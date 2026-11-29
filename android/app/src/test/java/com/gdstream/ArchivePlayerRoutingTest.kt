@@ -15,19 +15,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class ArchivePlayerRoutingTest {
+    @Test fun onlyPlayerAgentsCanOwnAnOpenEndedIsoRequest() {
+        for (agent in listOf("GDStream", "Dalvik/2.1.0 (Linux; Android 14)", "LibVLC/3.0", "mpv/0.39", "MX Player", "JustPlayer"))
+            assertTrue(agent, isPlaybackUserAgent(agent))
+        for (agent in listOf("GDStream/2.0", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)", MEDIA_PROBE_USER_AGENT, "okhttp/4", "(absent)"))
+            assertFalse(agent, isPlaybackUserAgent(agent))
+    }
+
     @Test fun dvdProbeSuppressionFollowsTheSelectedEntryAndPlaybackLifetime() {
         val base = "http://127.0.0.1:9090"
         val vob = "$base/zip/disc/%5BDVD%20Main%5D.vob"
         val hls = "$base/hls/disc/dvd.m3u8"
         try {
             ArchiveProxyStreams.prepare(hls)
-            assertTrue(ArchiveProxyStreams.skipDvdTrackProbe(vob))
-            assertFalse(ArchiveProxyStreams.skipDvdTrackProbe(vob.replace("/disc/", "/other/")))
+            assertTrue(ArchiveProxyStreams.skipMediaProbe(vob))
+            assertFalse(ArchiveProxyStreams.skipMediaProbe(vob.replace("/disc/", "/other/")))
             ArchiveProxyStreams.prepare(vob)
-            assertFalse(ArchiveProxyStreams.skipDvdTrackProbe(vob))
+            assertTrue(ArchiveProxyStreams.skipMediaProbe(vob))
             ArchiveProxyStreams.prepare(hls)
             ArchiveProxyStreams.stop(hls)
-            assertFalse(ArchiveProxyStreams.skipDvdTrackProbe(vob))
+            assertFalse(ArchiveProxyStreams.skipMediaProbe(vob))
         } finally { ArchiveProxyStreams.stop(hls) }
     }
 

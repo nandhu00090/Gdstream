@@ -126,6 +126,10 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   const original = player();
   const { source, selectedTextTrack, subtitleStyle } = original.props;
   expect(source.uri).toBe(url);
+  expect(source.bufferConfig).toEqual({
+    minBufferMs: 25000, maxBufferMs: 60000,
+    bufferForPlaybackMs: 2500, bufferForPlaybackAfterRebufferMs: 5000,
+  });
   await Renderer.act(async () => {
     await original.props.onLoad({ duration: 7200, audioTracks: [{ language: 'tam' }] });
     original.props.onTextTracks({ textTracks: [{ language: 'eng' }] });

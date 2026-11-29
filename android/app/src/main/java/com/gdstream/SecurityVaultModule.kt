@@ -1271,8 +1271,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val playbackRange = if (segments[0] == "zip" && method == "GET") try {
                 HttpByteRange.parse(rangeHeader, entry.uncompressedSize)
             } catch (_: java.io.IOException) { null } else null
-            val primary = playbackRange != null && if (isoPlayback) playbackRange.openEnded
-                else playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
+            val primary = playbackRange != null && if (isoPlayback) playbackRange.openEnded && isPlaybackUserAgent(userAgent)
+                else userAgent != MEDIA_PROBE_USER_AGENT && playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
             val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary)
             isoSession = session
             registration = (if (offline) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary) { reason ->
@@ -1281,6 +1281,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 remoteConnToClean.get()?.disconnect()
             }
             session.checkActive()
+            // prepare() cancels already registered sockets. Check after registration to
+            // also catch extractor requests that arrived concurrently with the handoff.
+            if (!offline && userAgent == MEDIA_PROBE_USER_AGENT && ArchiveProxyStreams.ownsEntry(entry.id)) {
+                val out = proxyOutput(socket)
+                out.write("HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+                return
+            }
             val totalSize = entry.uncompressedSize
             val mimeType = when {
                 entry.fileName.endsWith(".mp4", ignoreCase = true) ||
@@ -1399,7 +1407,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else if (hls == null) {
                     val direct = entry.standalone && entry.isBdavM2ts
-                    if (!entry.standalone && playbackRange?.openEnded == true && playbackRange.start > 0 && entry.sourceSize > 0) {
+                    if (!entry.standalone && primary && playbackRange.start > 0 && entry.sourceSize > 0) {
                         isoChunkCache.prefetchSeek(file, playbackRange.start, entry.sourceSize, session, ::upstream)
                     }
                     var first = true
@@ -1407,12 +1415,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     file.serve(method, rangeHeader, "video/MP2T".takeIf { entry.isBdavM2ts } ?: mimeType,
                         out, ioExecutor, session, entry.bluRay?.durationUs ?: 0L,
                         maxReadBytes = if (direct) 188 * 320 else IsoChunkCache.BLOCK_BYTES,
-                        firstReadBytes = if (direct) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
+                        firstReadBytes = if (entry.isBdavM2ts) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
                         pipelineDepth = if (direct) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
                         if (!direct) return@serve readTs(start, length)
                         val target = start / 188 * 192
                         val block = IsoChunkCache.BLOCK_BYTES.toLong()
-                        val seekHead = first && entry.directCursor.begin(session.id, start)
+                        val seekHead = primary && first && entry.directCursor.begin(session.id, start)
                         if (seekHead) {
                             val ranges = entry.directCursor.seekBlocks(target, entry.sourceSize)
                             appendDebugLog("M2TS_SEEK_PREFETCH", "targetByte=$start blocks=${ranges.map { it.first / block }}")
@@ -1421,7 +1429,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         first = false
                         val data = readTs(start, length)
                         val next = (start + length) / 188 * 192
-                        if (entry.directCursor.advance(session.id, start + length) && !seekHead && next >= warmAt) {
+                        if (primary && entry.directCursor.advance(session.id, start + length) && !seekHead && next >= warmAt) {
                             val window = entry.directCursor.playbackWindow(next, entry.sourceSize)
                             warmAt = window.first
                             if (!window.isEmpty()) isoChunkCache.prefetch(listOf(window), entry.sourceSize, session, fetch = ::upstream)
@@ -1441,7 +1449,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val seek = audioPid == null && hls.videoSeek(hlsSegment)
                         val owner = IsoReadSession()
                         val lease = ArchiveProxyStreams.registry.register(entry.id, false, owner::cancel)
-                        // Start all three physical reads before looking up PSI or probing a PES cut.
+                        // Queue physical read-ahead before looking up PSI or probing a PES cut.
                         val flights = try {
                             isoChunkCache.prefetch(listOf(blocks), entry.sourceSize, owner, priority = seek, fetch = ::upstream)
                         } catch (error: Exception) {

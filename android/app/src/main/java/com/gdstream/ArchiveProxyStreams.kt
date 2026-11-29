@@ -13,6 +13,15 @@ internal fun dvdVlcPlayer(player: String?) = player == "org.videolan.vlc" || pla
 internal fun isVlcUserAgent(userAgent: String?): Boolean =
     !userAgent.isNullOrBlank() && (userAgent.contains("VLC", ignoreCase = true) || userAgent.contains("LibVLC", ignoreCase = true))
 
+// MediaExtractor and the download engine both identify as GDStream/2.0. Tag inspector
+// reads separately so playback preparation can discard late probes without blocking downloads.
+internal const val MEDIA_PROBE_USER_AGENT = "Mozilla/5.0 (Linux; Android 14; GDStream/2.0) MediaInfo"
+private val externalPlayerAgent = Regex("""\b(?:Dalvik/|(?:Lib)?VLC\b|mpv\b|MX(?:\s*Player)?\b|Just\s*Player\b)""", RegexOption.IGNORE_CASE)
+
+internal fun isPlaybackUserAgent(agent: String): Boolean =
+    agent.equals("GDStream", true) || (!agent.contains("GDStream/2.0", true) &&
+        !agent.startsWith("Mozilla/", true) && externalPlayerAgent.containsMatchIn(agent))
+
 internal fun dvdPlayerNeedsAvc(player: String, platformMpeg2: () -> Boolean): Boolean = when {
     dvdVlcPlayer(player) ||
         player == "is.xyz.mpv" || player.startsWith("is.xyz.mpv.") || player == "live.mehiz.mpvkt" ||
@@ -100,34 +109,29 @@ internal object ArchiveProxyStreams {
             uri.rawPath.split('/').takeIf { it.size >= 3 && it[1] in listOf("zip", "hls") }?.get(2)
     } catch (_: Exception) { null }
 
-    private var lastPlayback: String? = null
-    @Volatile private var dvdHlsEntry: String? = null
+    @Volatile private var lastPlayback: String? = null
 
-    fun skipDvdTrackProbe(url: String): Boolean {
-        val active = dvdHlsEntry ?: return false
-        if (streamId(url) != active) return false
-        val path = java.net.URI(url).rawPath
-        return path.startsWith("/zip/$active/") && path.endsWith(".vob", true)
-    }
+    fun ownsEntry(id: String) = lastPlayback == id
+
+    fun skipMediaProbe(url: String): Boolean =
+        lastPlayback?.let { it == streamId(url) } == true
 
     @Synchronized fun prepare(url: String) {
         registry.resume()
         val next = streamId(url)
-        lastPlayback?.takeIf { it != next }?.let { registry.cancelStream(it, "playback source changed") }
-        next?.let { registry.cancelStream(it, "new playback / external handoff") }
+        val previous = lastPlayback
         lastPlayback = next
-        dvdHlsEntry = next?.takeIf { java.net.URI(url).rawPath == "/hls/$it/dvd.m3u8" }
+        previous?.takeIf { it != next }?.let { registry.cancelStream(it, "playback source changed") }
+        next?.let { registry.cancelStream(it, "new playback / external handoff") }
     }
     @Synchronized fun stop(url: String) {
         val id = streamId(url) ?: return
         if (id == lastPlayback) {
             lastPlayback = null
-            dvdHlsEntry = null
         }
         registry.cancelStream(id, "player stopped")
     }
     @Synchronized fun stopAll(reason: String) {
-        dvdHlsEntry = null
         lastPlayback = null
         registry.stopAll(reason)
     }

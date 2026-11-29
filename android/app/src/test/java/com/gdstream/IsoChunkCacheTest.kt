@@ -35,7 +35,7 @@ class IsoChunkCacheTest {
         } finally { caches.clear() }
     }
 
-    @Test fun discsShareSixSlotsAndTrimDuringAFetchPreventsReadmission() {
+    @Test fun discsShareFourSlotsAndTrimDuringAFetchPreventsReadmission() {
         val caches = IsoChunkCaches()
         val session = IsoReadSession()
         val discs = listOf("a", "b").map { caches.acquire("https://origin/$it", session) }
@@ -44,7 +44,7 @@ class IsoChunkCacheTest {
                 val start = i * 1024L
                 discs[i % 2].read(start, start, 0, 8191, session, blockBytes = 1024) { _, _, _ -> ByteArray(1024) }
             }
-            assertEquals(6 * 1024, discs.sumOf { it.cachedBytes() })
+            assertEquals(4 * 1024, discs.sumOf { it.cachedBytes() })
             discs.first().read(0, 0, 0, 99, session) { _, _, _ ->
                 caches.evict()
                 ByteArray(100)
@@ -53,10 +53,10 @@ class IsoChunkCacheTest {
         } finally { session.cancel(); caches.clear() }
     }
 
-    @Test fun segmentReadAheadUsesThreeWorkersAndSharesAll32MiBWithDemandReads() {
+    @Test fun segmentReadAheadUsesTwoWorkersAndSharesAll36MiBWithDemandReads() {
         val cache = IsoChunkCache()
-        val size = 32L * 1024 * 1024
-        val entered = CountDownLatch(3)
+        val size = 36L * 1024 * 1024
+        val entered = CountDownLatch(2)
         val release = CountDownLatch(1)
         val done = CountDownLatch((size / block).toInt())
         val calls = AtomicInteger()
@@ -69,7 +69,7 @@ class IsoChunkCacheTest {
                 ByteArray((to - from + 1).toInt()) { (from / block).toByte() }
             }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            assertEquals(3, calls.get())
+            assertEquals(2, calls.get())
             release.countDown()
             assertTrue(done.await(5, TimeUnit.SECONDS))
             repeat((size / block).toInt()) { i ->
@@ -182,11 +182,11 @@ class IsoChunkCacheTest {
         } finally { cache.clear() }
     }
 
-    @Test fun threePlaybackBlocksStartTogetherWhenOneRangeStalls() {
+    @Test fun twoPlaybackBlocksStartTogetherWhenOneRangeStalls() {
         val cache = IsoChunkCache()
         val client = IsoReadSession()
         val release = CountDownLatch(1)
-        val started = CountDownLatch(3)
+        val started = CountDownLatch(2)
         val window = M2tsReadCursor().playbackWindow(5 * block + 192, 12 * block)
         try {
             val futures = cache.prefetch(listOf(window), 12 * block, client) { from, to, _ ->
@@ -208,14 +208,14 @@ class IsoChunkCacheTest {
         val cursor = M2tsReadCursor()
         assertFalse(cursor.begin(1, 0))
         cursor.advance(1, block)
-        assertFalse(cursor.begin(2, block / 2))
+        assertFalse(cursor.begin(2, block - 4 * 1024 * 1024))
         assertTrue(cursor.begin(3, 5 * block + 192))
         assertFalse(cursor.advance(2, block))
         val size = 7 * block + 512
         assertEquals(listOf(5 * block until 6 * block, 6 * block until 7 * block),
             cursor.seekBlocks(5 * block + 192, size))
         assertEquals(6 * block until size, cursor.playbackWindow(5 * block + 192, size))
-        assertEquals(2 * block until 5 * block, cursor.playbackWindow(block, size))
+        assertEquals(2 * block until 4 * block, cursor.playbackWindow(block, size))
         assertTrue(cursor.playbackWindow(7 * block, size).isEmpty())
     }
 
