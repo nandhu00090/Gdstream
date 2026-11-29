@@ -1309,6 +1309,7 @@ const App = () => {
   const subtitlesActive = !dvdSelected && !!selectedText && selectedText.type !== 'disabled' && selectedText.type !== 'external';
 
   const subtitleStyle = useMemo(() => ({
+    opacity: 1,
     paddingBottom: resizeMode === 'cover' ? 70 : 20,
     fontSize: subtitleSize,
     subtitlesFollowVideo: resizeMode !== 'cover',
@@ -2379,7 +2380,7 @@ const App = () => {
                 : ent
             )
           : [];
-        const movie = isoMovieDetails({ ...zipItem, outerUrl: zipUrl, outerSize: sizeHint, metadata: metadataMap[zipItem.name] }, entries);
+        const movie = isoMovieDetails({ ...zipItem, _parentPath: effectiveBasePath, outerUrl: zipUrl, outerSize: sizeHint, metadata: metadataMap[zipItem.name] }, entries);
         if (movie) {
           if (movie.mediaInfo) {
             setMediaInfoMap(prev => ({ ...prev, [movie.name]: movie.mediaInfo }));
@@ -2946,6 +2947,43 @@ const App = () => {
     });
   };
 
+  const [bitmapOnlyDisc, setBitmapOnlyDisc] = useState('');
+  const pgsHint = bitmapOnlyDisc && bitmapOnlyDisc === selectedFile?.link && !externalSubtitle
+    ? <Text style={styles.pgsHint}>Blu-ray PGS subtitles are supported in In-App Player</Text> : null;
+  const subtitleDiscovery = useRef<{url: string; ready: Promise<boolean>} | null>(null);
+  const discoverDiscSubtitles = (file: any): Promise<boolean> => {
+    const url = file?.link;
+    if (typeof url !== 'string' || file.archiveFormat !== 'ISO' || !SecurityVault?.registerFolderSubtitles ||
+        !/\.m2ts(?:$|[?#])/i.test(file.innerName || url)) return Promise.resolve(false);
+    const existing = subtitleDiscovery.current;
+    if (existing?.url === url) return existing.ready;
+    const ready = (async () => {
+      const parent = file._parentPath || currentPath;
+      let rows = parent === '/0:/' ? homeFiles : parent === currentPath ? folderFiles : [];
+      if (!file.outerUrl?.startsWith('file:') && !rows.some((item: any) => item.name === file.name)) {
+        rows = await requestRawDirectory(parent).catch(() => []);
+      }
+      const candidates = rows.filter((item: any) => /\.(srt|vtt)$/i.test(item.name)).map((item: any) => ({
+        name: item.name, url: getPlayableUrl(vaultRef.current.baseUrl, parent, item.name, /^\/\d+:\//.test(parent) ? undefined : item.link),
+      }));
+      return Boolean(await SecurityVault.registerFolderSubtitles(url, candidates));
+    })().catch(() => {
+      if (subtitleDiscovery.current?.url === url) subtitleDiscovery.current = null;
+      return false;
+    });
+    subtitleDiscovery.current = { url, ready };
+    return ready;
+  };
+  useEffect(() => {
+    let active = true;
+    if (selectedFile?.archiveFormat === 'ISO' && !selectedFile.isoPending) {
+      discoverDiscSubtitles(selectedFile).then(onlyPgs => {
+        if (active) setBitmapOnlyDisc(onlyPgs ? selectedFile.link : '');
+      });
+    }
+    return () => { active = false; };
+  }, [selectedFile]);
+
   const fetchDirectory = async (path: string, isPullRefresh = false, isSeasonSwitch = false) => {
     const { baseUrl } = vaultRef.current;
     if (!baseUrl) { setLoading(false); setFolderLoading(false); return; }
@@ -3128,6 +3166,7 @@ const App = () => {
     hasRestoredResumeRef.current = false;
     setSelectedAudio(undefined);
     setSelectedText({ type: 'disabled' });
+    setTextTracks([]);
     setCurrentTime(0);
     const knownDuration = playbackDuration(file, 0);
     setDuration(knownDuration);
@@ -3320,6 +3359,7 @@ const App = () => {
       // Pass the registered ISO entry to native so the chooser and VLC use its CLPI playlist.
       const url = targetFile.archiveFormat === 'ISO' && targetFile.link
         ? targetFile.link : await resolvePlaybackUrl(targetFile);
+      await discoverDiscSubtitles(targetFile);
       const picked = targetFile === selectedFile ? externalSubtitle : null;
       await SecurityVault?.setExternalSubtitle?.(url, picked?.name ?? null, picked?.content ?? null);
       if (vlc) await VideoPlayerManager.playVideoInVlc(url);
@@ -3597,7 +3637,7 @@ const App = () => {
         setSelectedAudio({ type: 'index', value: String(selectedIdx >= 0 ? selectedIdx : 0) });
       }
     }
-    setTextTracks(Array.isArray(meta.textTracks) ? meta.textTracks : []);
+    if (Array.isArray(meta.textTracks) && meta.textTracks.length) setTextTracks(meta.textTracks);
     if (hasRestoredResumeRef.current) return;
     hasRestoredResumeRef.current = true;
     try {
@@ -3849,6 +3889,7 @@ const App = () => {
             </FocusableButton>
           </View>
           <ScrollView style={{ maxHeight: 270 }}>
+            {!isAudio && pgsHint}
             {!isAudio && (
               <FocusableButton hasTVPreferredFocus={true} style={styles.menuItem} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
                 <Icon name="check" size={20} color="#E50914" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
@@ -3945,7 +3986,7 @@ const App = () => {
               </FocusableButton>
             ))}
             {tracks.map((track, index) => {
-              const indexStr = String(index);
+              const indexStr = String(track.index ?? index);
               const title = track.language?.trim().toUpperCase() || `Track ${index + 1}`;
               const detail = track.title?.trim() || 'Default';
               const label = title.toLowerCase() === detail.toLowerCase() ? title : `${title} • ${detail}`;
@@ -4622,6 +4663,7 @@ const App = () => {
               />
             </View>
 
+            {pgsHint}
             {!dlTask ? (
               <FocusableButton
                 focusId="detail_dl_btn"
@@ -5714,6 +5756,7 @@ const styles = StyleSheet.create({
   playerWrapper: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' },
+  pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
   externalSubtitleText: { color: '#FFFFFF', backgroundColor: 'transparent', fontWeight: '700', textAlign: 'center', textShadowColor: 'rgba(0, 0, 0, 0.95)', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 4 },
   gestureHudContainer: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center' },

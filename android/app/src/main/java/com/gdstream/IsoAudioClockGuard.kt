@@ -42,7 +42,7 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
             IsoAudioCandidate(key(group, index), group.getTrackFormat(index).sampleMimeType, group.isTrackSupported(index))
         } }
         val chosen = policy.choose(candidates)
-        val params = AudioTrackCatalog.clearedAudioParameters(player)
+        val params = AudioTrackCatalog.clearedParameters(player, C.TRACK_TYPE_AUDIO)
         if (chosen == null) {
             if (audioDisabled || !rejectSelected && candidates.any { it.mime == "audio/ac3" }) return false
             audioDisabled = true

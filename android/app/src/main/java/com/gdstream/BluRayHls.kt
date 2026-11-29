@@ -8,10 +8,11 @@ import java.io.IOException
 internal class BluRayHls private constructor(val segments: List<Segment>, val audio: List<BluRayStream>,
     private val convertDts: Boolean = false, private val videoCodec: String? = null) {
     fun transcodes(pid: Int) = convertDts && audio.any { it.pid == pid && it.dts }
-    private var lastVideoRequest = -1
+    private var lastVideoOffset = 0L
     @Synchronized fun videoSeek(index: Int): Boolean {
-        val seek = lastVideoRequest < 0 || index != lastVideoRequest && index != lastVideoRequest + 1
-        lastVideoRequest = index
+        val offset = segments[index].start
+        val seek = kotlin.math.abs(offset - lastVideoOffset) > IsoChunkCache.HLS_RADIUS
+        lastVideoOffset = offset
         return seek
     }
 

@@ -63,7 +63,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
                 val lang = sequenceOf(stream.language.takeIf { resolved == 0x90 }, esInfo.language, audioTracks[pid]?.language, stream.language,
                     primaryLanguage.takeIf { stream.audio && (audioTracks.keys.firstOrNull() ?: pid) == pid })
                     .firstOrNull { !it.isNullOrBlank() && it != "und" }
-                streams[pid] = stream.copy(language = lang.orEmpty())
+                streams[pid] = stream.copy(type = resolved, language = lang.orEmpty())
                 if (stream.audio) audioTracks[pid] = BluRayAudio(pid, resolved, lang.orEmpty())
                 reader(resolved, TsPayloadReader.EsInfo(esInfo.streamType, lang, esInfo.audioType, esInfo.dvbSubtitleInfos, esInfo.descriptorBytes))
             }.also(pidReaders::add)
@@ -256,7 +256,9 @@ internal class BluRayPidReader(
         // Publish the PMT format before endTracks, even when the first audio PES is far away.
         // The elementary reader refines the same track and format ID when its first frame arrives.
         pmtFormat(pid, type, ids.formatId)?.let { output.track(pid, C.TRACK_TYPE_AUDIO).format(it) }
-        reader?.init(adjuster, output, freshIds)
+        // Keep a playlist PGS track's format ID stable when the PMT also announces it.
+        val trackIds = if (pid in 0x1200..0x121f) TsPayloadReader.TrackIdGenerator(pid, 8192) else freshIds
+        reader?.init(adjuster, output, trackIds)
         if (pid in 0x1100..0x111f) DebugLogger.log("ISO_AUDIO_BIND", "pid=$pid type=$type active=${reader != null}")
     }
     override fun consume(data: androidx.media3.common.util.ParsableByteArray, flags: Int) {

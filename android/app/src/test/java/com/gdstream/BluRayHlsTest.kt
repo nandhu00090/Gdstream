@@ -24,6 +24,17 @@ class BluRayHlsTest {
         assertTrue(hls.segments.all { it.start % 188 == 0L && it.end % 188 == 0L })
         assertTrue(playlist.contains("#EXTINF:0.123456,"))
     }
+    @Test fun seekDetectionUsesDistanceInBothDirectionsAcrossVariableSizeSegments() {
+        val step = 16L * 1024 * 1024 / 188 * 188
+        val offsets = listOf(0L, step, 2 * step, 3 * step, 8 * step)
+        val points = offsets.mapIndexed { i, offset -> BluRayPoint(i * 2_000_000L, offset) }
+        val hls = BluRayHls.create(BluRayProfile(10_000_000L, points, emptyList()), 9 * step)!!
+        assertFalse(hls.videoSeek(3))
+        assertFalse(hls.videoSeek(0))
+        assertTrue(hls.videoSeek(4))
+        assertTrue(hls.videoSeek(3))
+    }
+
     @Test fun indexedPlaylistPrefersNativeSurroundAndServesTimedText() {
         val profile = BluRayProfile(4_000_000L, listOf(BluRayPoint(0, 0), BluRayPoint(2_000_000, 188)), emptyList(),
             listOf(BluRayStream(4352, 0x83), BluRayStream(4353, 0x81, language = "eng", layout = "5.1")))

@@ -262,7 +262,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val file = IsoVirtualFile(entry.segments, entry.isBdavM2ts)
                         val cache = isoChunkCaches.acquire(entry.archiveUrl, warmSession, entry.sourceSize)
                         val flights = if (entry.isBdavM2ts && !entry.standalone) {
-                            cache.prefetchPlayback(file, 0L, entry.sourceSize, warmSession, seek = false) { from, to, owner ->
+                            cache.prefetchHls(file, 0L, entry.sourceSize, warmSession, seek = false) { from, to, owner ->
                                 fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
                             }
                         } else {
@@ -481,26 +481,87 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(true)
     }
 
-    private data class WarmRendition(val entryId: String, val index: Int, val session: IsoReadSession,
+    private data class FolderSubtitle(val name: String, val url: String)
+    private val folderSubtitles = ConcurrentHashMap<String, List<FolderSubtitle>>()
+
+    @ReactMethod
+    fun registerFolderSubtitles(url: String, candidates: com.facebook.react.bridge.ReadableArray, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val entry = ArchiveProxyStreams.streamId(url)?.let { archiveEntryRegistry[it] }
+                if (entry?.hls == null) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                val source = android.net.Uri.parse(entry.archiveUrl)
+                val name = source.fragment?.takeIf { it.startsWith("name=") }?.removePrefix("name=")
+                    ?: source.lastPathSegment.orEmpty()
+                val stem = name.substringBeforeLast('.')
+                fun matches(name: String): Boolean {
+                    val base = name.substringBeforeLast('.')
+                    return stem.isNotEmpty() && name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("srt", "vtt") &&
+                        (base.equals(stem, true) || base.startsWith("$stem.", true) || base.startsWith("$stem - ", true))
+                }
+                val found = if (source.scheme == "file") {
+                    java.io.File(requireNotNull(source.path)).parentFile?.listFiles().orEmpty()
+                        .filter { it.isFile && matches(it.name) }.map { FolderSubtitle(it.name, it.toURI().toString()) }
+                } else (0 until candidates.size()).mapNotNull { index ->
+                    val row = candidates.getMap(index) ?: return@mapNotNull null
+                    val title = row.getString("name") ?: return@mapNotNull null
+                    val link = row.getString("url") ?: return@mapNotNull null
+                    if (matches(title) && android.net.Uri.parse(link).scheme in setOf("http", "https")) FolderSubtitle(title, link) else null
+                }
+                folderSubtitles[entry.id] = found.distinctBy { it.url }.sortedBy { it.name }
+                val profile = entry.bluRay
+                promise.resolve(found.isEmpty() && profile?.sidecars.isNullOrEmpty() && profile?.streams?.any { it.type == 0x90 } == true)
+            } catch (error: Exception) { promise.reject("BLURAY_SIDECARS", error) }
+        }
+    }
+
+    private fun readFolderSubtitle(sub: FolderSubtitle, session: IsoReadSession): ByteArray {
+        val local = android.net.Uri.parse(sub.url)
+        val conn = if (local.scheme == "file") null else if (librarySource(sub.url)) {
+            ensureVaultSessionReady()
+            rangeConnections.open(sub.url, null, session = session)
+        } else publicRanges.open(sub.url, null, session = session)
+        try {
+            val input = conn?.inputStream ?: java.io.File(requireNotNull(local.path)).inputStream()
+            return input.use {
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(16384)
+                while (true) {
+                    session.checkActive()
+                    val n = it.read(buffer)
+                    if (n < 0) break
+                    if (out.size() + n > 8 * 1024 * 1024) throw java.io.IOException("Subtitle exceeds 8 MiB")
+                    out.write(buffer, 0, n)
+                }
+                out.toByteArray()
+            }
+        } finally { conn?.let(session::disconnect) }
+    }
+
+    private data class WarmRendition(val entryId: String, val index: Int, val offset: Long, val session: IsoReadSession,
                                      val task: java.util.concurrent.Future<ByteArray?>)
     private val warmRenditions = mutableListOf<WarmRendition>()
 
-    private fun warmNextSegment(entryId: String, current: Int, last: Int, load: (IsoReadSession) -> ByteArray?) {
+    private fun warmNextSegment(entryId: String, current: Int, hls: BluRayHls, seek: Boolean, load: (IsoReadSession) -> ByteArray?) {
         synchronized(warmRenditions) {
             warmRenditions.removeAll {
-                val obsolete = it.entryId != entryId || it.index !in current..current + 1 || it.session.isCancelled
-                if (obsolete) it.session.cancel("HLS playback window moved")
-                obsolete
+                val distant = kotlin.math.abs(it.offset - hls.segments[current].start) > IsoChunkCache.HLS_RADIUS
+                val cancel = it.entryId != entryId || seek && distant
+                if (cancel) it.session.cancel("HLS playback window moved")
+                cancel || distant && it.task.isDone || it.session.isCancelled
             }
             val next = current + 1
-            if (next > last || warmRenditions.any { it.index == next }) return
+            if (next > hls.segments.lastIndex || warmRenditions.any { it.index == next }) return
             val owner = IsoReadSession(cancelOrphanedReads = true)
             val lease = ArchiveProxyStreams.registry.register(entryId, false, owner::cancel)
             val task = ioExecutor.submit<ByteArray?> {
                 try { owner.checkActive(); load(owner) }
                 finally { lease.close() }
             }
-            warmRenditions.add(WarmRendition(entryId, next, owner, task))
+            warmRenditions.add(WarmRendition(entryId, next, hls.segments[next].start, owner, task))
         }
     }
 
@@ -1288,7 +1349,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val resource = segments.getOrNull(2).orEmpty()
             val sidecars = entry?.bluRay?.sidecars.orEmpty()
             val picked = externalSubtitle?.takeIf { it.id == entryId }
-            val subtitleNames = sidecars.map { it.name } + listOfNotNull(picked?.name)
+            val folder = folderSubtitles[entryId].orEmpty()
+            val subtitleNames = sidecars.map { it.name } + folder.map { it.name } + listOfNotNull(picked?.name)
             val subIndex = Regex("""sub_(\d+)\.(?:vtt|m3u8)""").matchEntire(resource)?.groupValues?.get(1)?.toIntOrNull()
                 ?.takeIf { it in subtitleNames.indices }
             val audioMatch = Regex("audio_([0-9]+)(?:\\.m3u8|_seg_[0-9]+\\.ts)").matchEntire(resource)
@@ -1501,7 +1563,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val vtt = subIndex != null && resource.endsWith(".vtt")
                     val playlist = when {
                         subIndex != null && vtt -> {
-                            val bytes = if (subIndex == sidecars.size) checkNotNull(picked).bytes else {
+                            val bytes = if (subIndex == sidecars.size + folder.size) checkNotNull(picked).bytes
+                            else if (subIndex >= sidecars.size) readFolderSubtitle(folder[subIndex - sidecars.size], session) else {
                                 val sub = IsoVirtualFile(sidecars[subIndex].extents, false)
                                 require(sub.size in 1..8L * 1024 * 1024)
                                 sub.readRaw(0, sub.size.toInt(), ::fetch)
@@ -1520,8 +1583,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else {
                     val segment = hls.segments[hlsSegment]
+                    val videoGet = method == "GET" && audioPid == null && !userAgent.contains("GDStream/2.0", true)
+                    val seek = videoGet && hls.videoSeek(hlsSegment)
                     if (method == "GET" && entry.sourceSize > 0 && (entry.standalone || audioPid == null && !userAgent.contains("GDStream/2.0", true))) {
-                        val seek = audioPid == null && hls.videoSeek(hlsSegment)
                         val owner = IsoReadSession()
                         val lease = ArchiveProxyStreams.registry.register(entry.id, false, owner::cancel)
                         // Queue physical read-ahead before looking up PSI or probing a PES cut.
@@ -1529,7 +1593,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             if (entry.standalone) {
                                 val blocks = StandaloneBdav.readAhead(segment.start, entry.sourceSize)
                                 isoChunkCache.prefetch(listOf(blocks), entry.sourceSize, owner, priority = seek, fetch = ::upstream)
-                            } else isoChunkCache.prefetchPlayback(file, segment.start, entry.sourceSize, owner, seek, ::playbackFetch)
+                            } else isoChunkCache.prefetchHls(file, segment.start, entry.sourceSize, owner, seek, ::playbackFetch)
                         } catch (error: Exception) {
                             lease.close()
                             owner.cancel()
@@ -1556,7 +1620,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                     val defaultPid = hls.audio.firstOrNull()?.pid
                     if (!entry.standalone && audioPid == null && method == "GET" && !userAgent.contains("GDStream/2.0", true)) {
-                        warmNextSegment(entry.id, hlsSegment, hls.segments.lastIndex) { owner ->
+                        warmNextSegment(entry.id, hlsSegment, hls, seek) { owner ->
                             val next = hls.segments[hlsSegment + 1]
                             // The video and audio renditions share these physical ISO blocks.
                             val count = minOf(next.end - next.start, BluRayHls.IO_BYTES.toLong()).toInt()

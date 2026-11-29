@@ -313,6 +313,7 @@ class BluRayExtractorTest {
         reader.packetStarted(1000, 0)
         display.forEach { reader.consume(ParsableByteArray(byteArrayOf(it))) }
         assertEquals("application/pgs", capture.formats.single().sampleMimeType)
+        assertEquals("Tamil • PGS", capture.formats.single().label)
         assertEquals(listOf(Sample(1000, 8)), capture.samples)
         assertArrayEquals(display, capture.data.toByteArray())
         reader.consume(ParsableByteArray(display.copyOf(4)))

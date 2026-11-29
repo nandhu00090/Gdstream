@@ -101,6 +101,17 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
+        fun textTrackCatalog(rawPlayer: Any) =
+            AudioTrackCatalog.list((rawPlayer as androidx.media3.exoplayer.ExoPlayer).currentTracks, C.TRACK_TYPE_TEXT)
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun selectTextTrackFromCatalog(rawPlayer: Any, type: String?, value: String?) =
+            AudioTrackCatalog.select(rawPlayer as androidx.media3.exoplayer.ExoPlayer, type, value,
+                preserveDefault = false, trackType = C.TRACK_TYPE_TEXT)
+
+        @androidx.annotation.Keep
+        @JvmStatic
         fun archiveHttp(url: String, headers: Map<String, String>, retryCount: Int):
             android.util.Pair<DataSource.Factory, LoadErrorHandlingPolicy>? {
             if (!SecurityVaultModule.isIsoStream(url)) {

@@ -35,16 +35,16 @@ class IsoChunkCacheTest {
         } finally { caches.clear() }
     }
 
-    @Test fun discsShareFourSlotsAndTrimDuringAFetchPreventsReadmission() {
+    @Test fun eachDiscKeepsSixteenSlotsAndTrimDuringAFetchPreventsReadmission() {
         val caches = IsoChunkCaches()
         val session = IsoReadSession()
         val discs = listOf("a", "b").map { caches.acquire("https://origin/$it", session) }
         try {
-            repeat(8) { i ->
+            repeat(36) { i ->
                 val start = i * 1024L
-                discs[i % 2].read(start, start, 0, 8191, session, blockBytes = 1024) { _, _, _ -> ByteArray(1024) }
+                discs[i % 2].read(start, start, 0, 36 * 1024L - 1, session, blockBytes = 1024) { _, _, _ -> ByteArray(1024) }
             }
-            assertEquals(4 * 1024, discs.sumOf { it.cachedBytes() })
+            assertEquals(32 * 1024, discs.sumOf { it.cachedBytes() })
             discs.first().read(0, 0, 0, 99, session) { _, _, _ ->
                 caches.evict()
                 ByteArray(100)
@@ -102,6 +102,34 @@ class IsoChunkCacheTest {
                 cache.read(i * block, i * block, 0, size - 1, session) { _, _, _ -> error("window cache miss") }
             }
         } finally { session.cancel(); cache.clear() }
+    }
+
+    @Test fun hlsReadsShareFlightsAndKeepTrailingBlocksForLaggingAudio() {
+        val size = 32 * block
+        val file = IsoVirtualFile(listOf(0L to size), false)
+        val cache = IsoChunkCache()
+        val video = IsoReadSession()
+        val audio = IsoReadSession()
+        val release = CountDownLatch(1)
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        fun fetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
+            calls.add(start)
+            check(release.await(5, TimeUnit.SECONDS))
+            owner.checkActive()
+            return ByteArray((end - start + 1).toInt())
+        }
+        try {
+            val pending = cache.prefetchHls(file, 8 * block, size, video, false, ::fetch)
+            val overlap = cache.prefetchHls(file, 9 * block, size, audio, false, ::fetch)
+            assertSame(pending[1], overlap[0])
+            release.countDown()
+            (pending + overlap).forEach { it.get(5, TimeUnit.SECONDS) }
+            for (head in 10L..26L)
+                cache.prefetchHls(file, head * block, size, video, false, ::fetch).forEach { it.get() }
+            assertTrue(cache.playbackBlocks.any { it.start <= 26 * block - IsoChunkCache.HLS_RADIUS && it.end >= 26 * block - IsoChunkCache.HLS_RADIUS })
+            cache.read(21 * block, 21 * block, 0, size - 1, audio) { _, _, _ -> error("lagging audio cache miss") }
+            assertEquals(calls.distinct().size, calls.size)
+        } finally { release.countDown(); video.cancel(); audio.cancel(); cache.clear() }
     }
 
     @Test fun sixReadersShareOneFetchAndOneAbortDoesNotCancelTheOthers() {

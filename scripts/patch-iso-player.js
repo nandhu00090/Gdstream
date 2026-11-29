@@ -9,7 +9,7 @@ function patchIsoPlayer(content) {
     'if (e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
     'if (gdIsoPolicy == null && e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
   );
-  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchArchiveHttp(patchIsoAudioCatalog(patchBluRayFactory(content)));
+  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))));
   const replace = (anchor, replacement) => {
     if (!content.includes(anchor)) throw new Error(`react-native-video ISO patch anchor missing: ${anchor}`);
     content = content.replace(anchor, replacement);
@@ -44,7 +44,7 @@ function patchIsoPlayer(content) {
   replace('    public void onPlayerError(@NonNull PlaybackException e) {', '    public void onPlayerError(@NonNull PlaybackException e) {\n        if (recoverIsoAudio(e)) return;');
   // RNVLoadControl subclasses DefaultLoadControl. Set its default as well as the stable JS source config.
   replace(': DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS ,', ': 2000 , // ISO fast startup; explicit source config still takes precedence');
-  return patchArchiveHttp(patchIsoAudioCatalog(patchBluRayFactory(content)));
+  return patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))));
 }
 module.exports = { patchIsoPlayer };
 
@@ -101,6 +101,33 @@ function patchIsoAudioCatalog(content) {
                         .invoke(null, player, type, value, gdIsoPolicy != null));
                 if (handled) return;
             } catch (Exception error) { DebugLog.e(TAG, "ISO audio selection: " + error); }
+        }`);
+  return content;
+}
+
+function patchIsoTextCatalog(content) {
+  if (content.includes('GD_ISO_TEXT_CATALOG')) return content;
+  const insert = (anchor, body) => {
+    if (!content.includes(anchor)) throw new Error('ISO text catalog anchor missing: ' + anchor);
+    content = content.replace(anchor, anchor + body);
+  };
+  const listing = `
+        // GD_ISO_TEXT_CATALOG
+        if (player != null && gdIsoPolicy != null) {
+            try {
+                return (ArrayList<Track>) Class.forName("com.gdstream.VideoPlayerModule")
+                        .getMethod("textTrackCatalog", Object.class).invoke(null, player);
+            } catch (ReflectiveOperationException error) { DebugLog.e(TAG, "ISO text catalog: " + error); }
+        }`;
+  insert('    private ArrayList<Track> getBasicTextTrackInfo() {', listing);
+  insert('    private ArrayList<Track> getTextTrackInfo() {', listing);
+  insert('    public void setSelectedTrack(int trackType, String type, String value) {', `
+        if (player != null && gdIsoPolicy != null && trackType == C.TRACK_TYPE_TEXT) {
+            try {
+                if (Boolean.TRUE.equals(Class.forName("com.gdstream.VideoPlayerModule")
+                        .getMethod("selectTextTrackFromCatalog", Object.class, String.class, String.class)
+                        .invoke(null, player, type, value))) return;
+            } catch (ReflectiveOperationException error) { DebugLog.e(TAG, "ISO text selection: " + error); }
         }`);
   return content;
 }
