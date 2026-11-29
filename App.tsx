@@ -1306,6 +1306,12 @@ const App = () => {
     return () => { active = false; };
   }, [dvdPlayerUrl]);
   const dvdSelected = !!dvdPlayerUrl && selectedText?.type === 'dvd';
+  const englishDvdTrack = dvdSelected && dvdTracks[selectedText.value] === 'English' ? Number(selectedText.value) : -1;
+  useEffect(() => {
+    if (englishDvdTrack < 0) return;
+    VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, englishDvdTrack, subtitleDelay);
+    return () => VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, -1, 0);
+  }, [dvdPlayerUrl, englishDvdTrack, subtitleDelay, playbackIdentity]);
   const subtitlesActive = !dvdSelected && !!selectedText && selectedText.type !== 'disabled' && selectedText.type !== 'external';
 
   const subtitleStyle = useMemo(() => ({
@@ -4152,7 +4158,7 @@ const App = () => {
           />
         )}
 
-        {dvdSelected && (
+        {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} zoom={resizeMode === 'cover'} />
         )}

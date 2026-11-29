@@ -9,7 +9,7 @@ function patchIsoPlayer(content) {
     'if (e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
     'if (gdIsoPolicy == null && e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
   );
-  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))));
+  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content)))));
   const replace = (anchor, replacement) => {
     if (!content.includes(anchor)) throw new Error(`react-native-video ISO patch anchor missing: ${anchor}`);
     content = content.replace(anchor, replacement);
@@ -44,7 +44,7 @@ function patchIsoPlayer(content) {
   replace('    public void onPlayerError(@NonNull PlaybackException e) {', '    public void onPlayerError(@NonNull PlaybackException e) {\n        if (recoverIsoAudio(e)) return;');
   // RNVLoadControl subclasses DefaultLoadControl. Set its default as well as the stable JS source config.
   replace(': DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS ,', ': 2000 , // ISO fast startup; explicit source config still takes precedence');
-  return patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))));
+  return patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content)))));
 }
 module.exports = { patchIsoPlayer };
 
@@ -165,4 +165,25 @@ function patchArchiveHttp(content) {
                 }`).replace('new HlsMediaSource.Factory(\n                        dataSourceFactory',
                 'new HlsMediaSource.Factory(\n                        archiveHttp != null ? archiveHttp.first : dataSourceFactory')
     .replace(retry, 'archiveHttp != null ? archiveHttp.second : ' + retry);
+}
+
+// Attach to the same SubtitleView that renders embedded SRT, after PlayerView's own listener.
+function patchDiscPresentation(content) {
+  if (content.includes('private java.lang.AutoCloseable gdDiscSubtitles;')) return content;
+  const close = '    private void closeIsoPolicy() {';
+  const attach = '            gdIsoPolicy = (java.lang.AutoCloseable) bridge.getMethod';
+  if (!content.includes(close) || !content.includes(attach)) throw new Error('Disc subtitle hook anchor missing');
+  return content.replace(close, `    private java.lang.AutoCloseable gdDiscSubtitles;
+${close}
+        if (gdDiscSubtitles != null) {
+            try { gdDiscSubtitles.close(); } catch (Exception error) { DebugLog.e(TAG, "Subtitle detach: " + error); }
+            gdDiscSubtitles = null;
+        }`).replace('        } catch (Exception error) { DebugLog.e(TAG, "ISO policy attach: " + error); }',
+    `        } catch (Exception error) { DebugLog.e(TAG, "ISO policy attach: " + error); }
+        try {
+            gdDiscSubtitles = (java.lang.AutoCloseable) Class.forName("com.gdstream.VideoPlayerModule")
+                    .getMethod("attachDiscSubtitles", Object.class, Object.class, String.class)
+                    .invoke(null, player, exoPlayerView.getPlayerView().getSubtitleView(),
+                            runningSource.getUri() == null ? null : runningSource.getUri().toString());
+        } catch (Exception error) { DebugLog.e(TAG, "Subtitle attach: " + error); }`);
 }

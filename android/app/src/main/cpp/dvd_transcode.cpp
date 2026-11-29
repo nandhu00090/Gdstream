@@ -294,13 +294,13 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_gdstream_DvdProxy_decodeSpu(
             if (display.argb.empty()) return nullptr;
             auto type = env->FindClass("com/gdstream/DvdSpu$Bitmap");
             if (!type) return nullptr;
-            auto init = env->GetMethodID(type, "<init>", "(JJIIII[I)V");
+            auto init = env->GetMethodID(type, "<init>", "(JJIIII[IZ)V");
             if (!init) return nullptr;
             auto pixels = env->NewIntArray(display.argb.size());
             if (!pixels) return nullptr;
             env->SetIntArrayRegion(pixels, 0, display.argb.size(), display.argb.data());
             return env->ExceptionCheck() ? nullptr : env->NewObject(type, init, static_cast<jlong>(display.show),
-                static_cast<jlong>(display.stop), display.x, display.y, display.w, display.h, pixels);
+                static_cast<jlong>(display.stop), display.x, display.y, display.w, display.h, pixels, static_cast<jboolean>(display.ordinary));
         }
         if (display.segments.empty()) return nullptr;
         auto type = env->FindClass("com/gdstream/DvdSpu$Display");

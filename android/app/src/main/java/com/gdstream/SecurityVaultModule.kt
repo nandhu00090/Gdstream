@@ -438,13 +438,17 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     fun dvdSubtitleWindow(url: String, track: Int, timeUs: Double, promise: Promise) {
         ioExecutor.execute {
             try {
-                val entry = dvdTitle(url)
-                val window = if (entry == null || track !in entry.dvdHls.tracks.subtitles.indices) null
-                    else if (java.net.URI(url).rawPath.startsWith("/hls/")) dvdSubtitles.at(entry.id, timeUs.toLong())
-                    else rawDvdSubtitles(entry, track, timeUs.toLong())
+                val window = builtInDvdWindow(url, track, timeUs.toLong())
                 promise.resolve(window?.let { Arguments.makeNativeMap(it.render(track)) })
             } catch (error: Exception) { promise.reject("DVD_SUBTITLE", error) }
         }
+    }
+
+    internal fun builtInDvdWindow(url: String, track: Int, timeUs: Long): DvdSubtitleWindow? {
+        val entry = dvdTitle(url) ?: return null
+        if (track !in entry.dvdHls.tracks.subtitles.indices) return null
+        return if (java.net.URI(url).rawPath.startsWith("/hls/")) dvdSubtitles.at(entry.id, timeUs)
+            else rawDvdSubtitles(entry, track, timeUs)
     }
 
     private fun rawDvdSubtitles(entry: ArchiveEntryTarget, track: Int, timeUs: Long): DvdSubtitleWindow? {

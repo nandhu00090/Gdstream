@@ -4,7 +4,7 @@ package com.gdstream
  * The PTS belongs to the first fragment, which can be in the preceding HLS segment. */
 internal class DvdSpu {
     data class Display(val show: Long, val stop: Long, val segments: ByteArray)
-    data class Bitmap(val show: Long, val stop: Long, val x: Int, val y: Int, val width: Int, val height: Int, val argb: IntArray)
+    data class Bitmap(val show: Long, val stop: Long, val x: Int, val y: Int, val width: Int, val height: Int, val argb: IntArray, val ordinary: Boolean)
     class Source(val packet: ByteArray, val palette: IntArray, val canvasHeight: Int)
     data class Cue(val track: Int, val showUs: Long, val stopUs: Long, val source: Source)
 

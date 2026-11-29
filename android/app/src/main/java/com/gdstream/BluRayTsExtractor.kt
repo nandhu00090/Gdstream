@@ -104,7 +104,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     override fun sniff(input: ExtractorInput) = delegate.sniff(input)
     override fun init(output: ExtractorOutput) {
         // Both pre-bound playlist PIDs and PMT-discovered PIDs use this one cue transcoder.
-        val transcoded = SubtitleTranscodingExtractorOutput(output, subtitleParser)
+        val transcoded = SubtitleTranscodingExtractorOutput(output, DiscPgsParserFactory(subtitleParser))
         subtitles = transcoded
         playlistPgs.forEach { (pid, reader) ->
             reader.init(clock, transcoded, TsPayloadReader.TrackIdGenerator(pid, 8192))

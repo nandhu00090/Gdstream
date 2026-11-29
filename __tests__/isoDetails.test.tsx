@@ -3,6 +3,7 @@ import Renderer from 'react-test-renderer';
 import { BackHandler, NativeModules } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import App from '../App';
+import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
 jest.mock('react-native', () => {
   const rn = jest.requireActual('react-native');
@@ -24,6 +25,7 @@ jest.mock('react-native', () => {
     getAllWatchProgress: jest.fn().mockResolvedValue({ times: {}, durations: {} }),
     playVideo: jest.fn().mockResolvedValue(true),
     resetWindowBrightness: jest.fn(),
+    setDvdDialogue: jest.fn(),
     removeWatchProgress: jest.fn().mockResolvedValue(true),
   };
   return rn;
@@ -219,4 +221,37 @@ test('Back from internal playback and unmount during playback both release the b
     await Renderer.act(async () => renderer.unmount());
     expect(reset).toHaveBeenCalledTimes(2);
   } finally { back.mockRestore(); }
+});
+
+test('only the selected English DVD track uses the native subtitle view and Off clears it', async () => {
+  const vault = NativeModules.SecurityVault;
+  const url = 'http://127.0.0.1/hls/id/dvd.m3u8';
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.vob', link: 'http://127.0.0.1/zip/id/feature.vob' }]));
+  vault.dvdPlaybackUrl.mockResolvedValue(url);
+  vault.dvdSubtitleTracks.mockResolvedValueOnce(['English', 'Tamil']);
+  await mount();
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
+
+  async function pressLabel(label: string) {
+    let node = renderer.root.findAll(n => typeof n.type === 'string' && n.children.join('') === label)[0];
+    if (!node) throw new Error('Missing control ' + label);
+    while (typeof node.props.onPress !== 'function') node = node.parent!;
+    await Renderer.act(async () => node.props.onPress());
+  }
+  const select = NativeModules.VideoPlayerManager.setDvdDialogue;
+  await pressLabel('Subtitles');
+  await pressLabel('English • DVD 1');
+  expect(select).toHaveBeenLastCalledWith(url, 0, 0);
+  expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
+  await pressLabel('Subtitles');
+  await pressLabel('Tamil • DVD 2');
+  expect(select).toHaveBeenLastCalledWith(url, -1, 0);
+  expect(renderer.root.findByType(DvdSubtitleOverlay).props.track).toBe(1);
+  await pressLabel('Subtitles');
+  await pressLabel('English • DVD 1');
+  await pressLabel('Subtitles');
+  await pressLabel('Off (Disable Subtitles)');
+  expect(select.mock.calls.slice(-2)).toEqual([[url, 0, 0], [url, -1, 0]]);
+  expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
 });

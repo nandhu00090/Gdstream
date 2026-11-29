@@ -108,16 +108,6 @@ const newSubtitleMethod = `    private void applyTransparentSubtitleStyle(View v
             sv.setVisibility(View.VISIBLE);
             sv.bringToFront();
             sv.setApplyEmbeddedStyles(true);
-            for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
-                if (group.getType() != C.TRACK_TYPE_TEXT) continue;
-                for (int i = 0; i < group.length; i++) {
-                    Format format = group.getTrackFormat(i);
-                    if (group.isTrackSelected(i) && (androidx.media3.common.MimeTypes.APPLICATION_PGS.equals(format.sampleMimeType)
-                            || androidx.media3.common.MimeTypes.APPLICATION_PGS.equals(format.codecs))) {
-                        sv.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION);
-                    }
-                }
-            }
         } else {
             sv.setApplyEmbeddedStyles(false);
         }

@@ -62,6 +62,11 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile
         private var instance: VideoPlayerModule? = null
 
+        // Accessed on the player's application (main) looper, including React selection updates.
+        private var discSubtitles: DiscSubtitlePresenter? = null
+        private data class DvdSelection(val url: String, val track: Int, val delayUs: Long)
+        private var dvdSelection: DvdSelection? = null
+
         @JvmField
         @Volatile
         var preferredHdrMode: String = "hdr"
@@ -146,6 +151,24 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         fun archiveExtractors(url: String?): ExtractorsFactory {
             if (url == null || !SecurityVaultModule.isIsoStream(url)) return DefaultExtractorsFactory()
             return isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv")
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun attachDiscSubtitles(rawPlayer: Any, rawView: Any?, url: String?): AutoCloseable? {
+            if (url == null || !SecurityVaultModule.isIsoStream(url)) return null
+            val player = rawPlayer as? androidx.media3.common.Player ?: return null
+            val view = rawView as? androidx.media3.ui.SubtitleView ?: return null
+            val presenter = DiscSubtitlePresenter(url, player, view) { track, timeUs ->
+                instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)
+                    ?.builtInDvdWindow(url, track, timeUs)
+            }
+            discSubtitles = presenter
+            dvdSelection?.takeIf { it.url == url }?.let { presenter.selectDvd(it.track, it.delayUs) }
+            return AutoCloseable {
+                if (discSubtitles === presenter) discSubtitles = null
+                presenter.close()
+            }
         }
 
         @androidx.annotation.Keep
@@ -243,6 +266,16 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     }
 
     override fun getName(): String = "VideoPlayerManager"
+
+    @ReactMethod
+    fun setDvdDialogue(url: String, track: Int, delaySeconds: Double) {
+        UiThreadUtil.runOnUiThread {
+            val delayUs = (delaySeconds * 1_000_000).toLong()
+            if (track >= 0) dvdSelection = DvdSelection(url, track, delayUs)
+            else if (dvdSelection?.url == url) dvdSelection = null
+            discSubtitles?.takeIf { it.url == url }?.selectDvd(track, delayUs)
+        }
+    }
 
     @Synchronized
     private fun readHistoryJson(): JSONObject {

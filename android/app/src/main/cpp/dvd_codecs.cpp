@@ -215,6 +215,7 @@ Display subpicture(const uint8_t *data, int size, const int32_t *clut, int width
         const auto &r = *sub.rects[0];
         if (r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 || r.x > width - r.w ||
             r.y > height - r.h || r.linesize[0] < r.w || !r.data[0] || !r.data[1]) return display;
+        display.ordinary = sub.num_rects == 1 && !(r.flags & AV_SUBTITLE_FLAG_FORCED);
         display.x = r.x;
         display.y = r.y;
         display.w = r.w;
