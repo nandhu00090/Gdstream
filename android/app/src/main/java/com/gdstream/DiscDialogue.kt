@@ -14,9 +14,9 @@ import kotlin.math.ceil
 
 internal class DiscDialogue(val bitmap: Bitmap, val lines: Int, val left: Int = 0, val top: Int = 0) {
     companion object {
-        fun from(cue: Cue): DiscDialogue? {
+        fun from(cue: Cue, detectTouchingLines: Boolean = false): DiscDialogue? {
             val src = cue.bitmap ?: return null
-            val box = DiscDialogueBounds.find(src.width, src.height, cue.position, cue.line, cue.size, cue.bitmapHeight) { y, row ->
+            val box = DiscDialogueBounds.find(src.width, src.height, cue.position, cue.line, cue.size, cue.bitmapHeight, detectTouchingLines) { y, row ->
                 src.getPixels(row, 0, src.width, 0, y, src.width, 1)
             } ?: return null
             val bitmap = Bitmap.createBitmap(src, box.left, box.top, box.width, box.height)
@@ -26,16 +26,17 @@ internal class DiscDialogue(val bitmap: Bitmap, val lines: Int, val left: Int = 
 
     /** A bitmap fallback is inline ink in an ordinary unpositioned text cue. StaticLayout then
      * supplies exactly the SRT bottom padding, baseline, font metrics and zoom transformation. */
-    fun fallback(pixelAspect: Float, availableWidth: Int): Cue {
+    fun fallback(pixelAspect: Float, availableWidth: Int, onDrawn: (Float, Float) -> Unit): Cue {
         val span = object : ReplacementSpan(), LanguageFeatureSpan {
             private val ink = Rect()
+            private var reported = false
             private fun bounds(paint: Paint): RectF {
                 paint.getTextBounds("Ag", 0, 2, ink)
                 val lineStep = paint.fontMetricsInt.run { descent - ascent }
-                val inkHeight = ink.height() + (lines - 1) * lineStep
                 val ratio = bitmap.width * pixelAspect / bitmap.height
-                val width = minOf(inkHeight * ratio, (availableWidth - paint.textSize / 3).coerceAtLeast(1f))
-                return RectF(0f, ink.bottom - width / ratio, width, ink.bottom.toFloat())
+                val maxWidth = (availableWidth - paint.textSize / 3).coerceAtLeast(1f)
+                val height = discFallbackHeight(lines, ink.height(), lineStep, ratio, maxWidth)
+                return RectF(0f, ink.bottom - height, height * ratio, ink.bottom.toFloat())
             }
             override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
                 val box = bounds(paint)
@@ -52,6 +53,10 @@ internal class DiscDialogue(val bitmap: Bitmap, val lines: Int, val left: Int = 
                 val box = bounds(paint)
                 box.offset(x, y.toFloat())
                 canvas.drawBitmap(bitmap, null, box, bitmapPaint)
+                if (!reported) {
+                    reported = true
+                    onDrawn(box.width(), box.height())
+                }
             }
         }
         val inline = SpannableString("\uFFFC").apply { setSpan(span, 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }

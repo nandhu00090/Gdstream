@@ -41,6 +41,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.module.annotations.ReactModule
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -80,6 +81,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
+@ReactModule(name = SecurityVaultModule.NAME)
 class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
@@ -190,6 +192,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private val archiveProxyLock = Any()
 
     companion object {
+        const val NAME = "SecurityVault"
         private val isoChunkCaches = IsoChunkCaches()
         private val hlsSegments = BluRaySegmentCache()
         internal fun evictIsoChunks() = isoChunkCaches.evict()
@@ -229,7 +232,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    override fun getName(): String = "SecurityVault"
+    override fun getName(): String = NAME
 
     private fun appendDebugLog(tag: String, msg: String) = DebugLogger.log(tag, msg)
 

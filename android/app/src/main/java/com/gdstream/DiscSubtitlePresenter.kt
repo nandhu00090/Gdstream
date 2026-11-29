@@ -40,6 +40,7 @@ internal class DiscSubtitlePresenter(
     private var dvdTrack = -1
     private var delayUs = 0L
     private var windows = emptyList<DvdSubtitleWindow>()
+    private var windowStatus: String? = null
     private var loading = false
     private var dvdSource: DvdSpu.Source? = null
     private val clockUs get() = player.currentPosition * 1000 - delayUs
@@ -68,17 +69,21 @@ internal class DiscSubtitlePresenter(
         return null
     }
 
-    private fun retire(clear: Boolean) {
+    private fun retire(clear: Boolean, reason: String = "cue") {
         revision++
         recognition.queue.clear()
         redraw = null
-        if (clear && ownsView) view.setCues(emptyList())
+        if (clear && ownsView) {
+            view.setCues(emptyList())
+            if (dvdTrack >= 0) DebugLogger.log("DVD_SUBTITLE_CLEAR", "track=$dvdTrack timeUs=$clockUs reason=$reason")
+        }
         ownsView = false
     }
 
-    private fun reset() {
+    private fun reset(reason: String) {
         session++
-        retire(true)
+        retire(true, reason)
+        windowStatus = null
         decode.queue.clear()
         windows = emptyList()
         loading = false
@@ -87,7 +92,7 @@ internal class DiscSubtitlePresenter(
 
     fun selectDvd(track: Int, delay: Long) {
         if (track == dvdTrack && delay == delayUs) return
-        reset()
+        reset(if (track < 0) "off" else "selection")
         dvdTrack = track
         delayUs = delay
         main.removeCallbacks(tick)
@@ -107,8 +112,8 @@ internal class DiscSubtitlePresenter(
             target.trackIndices.none { target.mediaTrackGroup.getFormat(it) == selectedPgs }) retire(true)
     }
 
-    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) = reset()
-    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = reset()
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) = reset("discontinuity/$reason")
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = reset("media")
 
     override fun onCues(cueGroup: CueGroup) {
         if (dvdTrack >= 0) {
@@ -124,7 +129,10 @@ internal class DiscSubtitlePresenter(
         val lines = when (cue.textAlignment) {
             Layout.Alignment.ALIGN_NORMAL -> 1
             Layout.Alignment.ALIGN_CENTER -> 2
-            else -> return
+            else -> {
+                DebugLogger.log("PGS_SUBTITLE_RENDER", "path=authored timeUs=${cueGroup.presentationTimeUs} bitmap=${bitmap.width}x${bitmap.height}")
+                return
+            }
         }
         selectedPgs = track
         val id = revision
@@ -133,15 +141,10 @@ internal class DiscSubtitlePresenter(
         })
     }
 
-    private fun DvdSubtitleWindow.cueAt(time: Long): DvdSpu.Cue? {
-        val relative = time - startUs
-        return cues.find { it.track == dvdTrack && relative in it.showUs until it.stopUs }
-    }
-
     private fun updateDvd() {
         val now = clockUs
         val window = windows.find { now in it.startUs until it.endUs }
-        val cue = window?.cueAt(now)
+        val cue = window?.cueAt(dvdTrack, now)
         if (cue?.source !== dvdSource) {
             retire(true)
             dvdSource = cue?.source
@@ -149,7 +152,7 @@ internal class DiscSubtitlePresenter(
                 val id = revision
                 drawDvd(cue.source) {
                     val time = clockUs
-                    id == revision && windows.find { time in it.startUs until it.endUs }?.cueAt(time)?.source === cue.source
+                    id == revision && windows.find { time in it.startUs until it.endUs }?.cueAt(dvdTrack, time)?.source === cue.source
                 }
             }
         }
@@ -160,13 +163,22 @@ internal class DiscSubtitlePresenter(
         val generation = session
         loading = true
         decode.execute {
-            val next = try { readWindow(track, at) } catch (error: Exception) {
-                DebugLogger.log("DVD_SUBTITLE", isoFailureDetails(error))
-                null
-            }
+            val lookup = try { Result.success(readWindow(track, at)) } catch (error: Exception) { Result.failure(error) }
+            val next = lookup.getOrNull()
             main.post {
                 if (generation == session) {
                     loading = false
+                    val status = when {
+                        lookup.isFailure -> "error"
+                        next == null -> "waiting"
+                        next.cues.none { it.track == track } -> "empty"
+                        else -> "cues"
+                    }
+                    if (status != windowStatus) {
+                        windowStatus = status
+                        val detail = lookup.exceptionOrNull()?.let(::isoFailureDetails).orEmpty()
+                        DebugLogger.log("DVD_SUBTITLE_WINDOW", "track=$track queryUs=$at status=$status startUs=${next?.startUs} endUs=${next?.endUs} $detail")
+                    }
                     if (next != null) windows = listOfNotNull(window, next)
                 }
             }
@@ -179,7 +191,11 @@ internal class DiscSubtitlePresenter(
             val image = try { DvdProxy.bitmap(source) } catch (error: Exception) {
                 DebugLogger.log("DVD_SUBTITLE", isoFailureDetails(error))
                 null
-            } ?: return@execute
+            }
+            if (image == null) {
+                DebugLogger.log("DVD_SUBTITLE_BITMAP", "decode=empty")
+                return@execute
+            }
             val bitmap = Bitmap.createBitmap(image.argb, image.width, image.height, Bitmap.Config.ARGB_8888)
             val authored = Cue.Builder().setBitmap(bitmap).setPosition(image.x / 720f).setPositionAnchor(Cue.ANCHOR_TYPE_START)
                 .setLine(image.y.toFloat() / source.canvasHeight, Cue.LINE_TYPE_FRACTION).setLineAnchor(Cue.ANCHOR_TYPE_START)
@@ -187,6 +203,8 @@ internal class DiscSubtitlePresenter(
             val dialogue = if (image.ordinary) DiscDialogue.from(authored) else null
             main.post {
                 if (!active()) return@post
+                view.visibility = View.VISIBLE
+                DebugLogger.log("DVD_SUBTITLE_BITMAP", "track=$dvdTrack timeUs=$clockUs decoded=${image.width}x${image.height} path=${if (dialogue == null) "authored" else "dialogue"}")
                 if (dialogue != null) present(dialogue, 720f / source.canvasHeight, start, active, dvd = true)
                 else display {
                     // The authored coordinates refer to the full displayed DVD plane, including
@@ -208,9 +226,19 @@ internal class DiscSubtitlePresenter(
     }
 
     private fun present(dialogue: DiscDialogue, planeAspect: Float, start: Long, active: () -> Boolean, dvd: Boolean = false) {
+        val tag = if (dvd) "DVD_SUBTITLE_RENDER" else "PGS_SUBTITLE_RENDER"
+        val timeUs = if (dvd) clockUs else player.currentCues.presentationTimeUs
+        var loggedWidth = -1
         display {
             val pixelAspect = if (dvd && view.width > 0 && view.height > 0) view.width.toFloat() / view.height / planeAspect else 1f
-            dialogue.fallback(pixelAspect, view.width - view.paddingLeft - view.paddingRight)
+            val available = view.width - view.paddingLeft - view.paddingRight
+            dialogue.fallback(pixelAspect, available) { w, h ->
+                if (!closed && loggedWidth != available) {
+                    loggedWidth = available
+                    val geometry = "lines=${dialogue.lines} crop=${dialogue.bitmap.width}x${dialogue.bitmap.height} available=$available drawn=${w.toInt()}x${h.toInt()}"
+                    decode.execute { DebugLogger.log(tag, "path=bitmap timeUs=$timeUs $geometry") }
+                }
+            }
         }
         val deadline = start + 1000
         recognition.execute {
@@ -220,7 +248,10 @@ internal class DiscSubtitlePresenter(
                 null
             } ?: return@execute
             main.post {
-                if (SystemClock.elapsedRealtime() < deadline && active()) display { Cue.Builder().setText(text).build() }
+                if (SystemClock.elapsedRealtime() < deadline && active()) {
+                    display { Cue.Builder().setText(text).build() }
+                    DebugLogger.log(tag, "path=text timeUs=$timeUs lines=${dialogue.lines}")
+                }
             }
         }
     }
@@ -230,7 +261,7 @@ internal class DiscSubtitlePresenter(
         player.removeListener(this)
         view.removeOnLayoutChangeListener(layout)
         main.removeCallbacks(tick)
-        reset()
+        reset("detach")
         decode.shutdown()
         recognition.execute { ocr.close() }
         recognition.shutdown()

@@ -160,10 +160,14 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             val player = rawPlayer as? androidx.media3.common.Player ?: return null
             val view = rawView as? androidx.media3.ui.SubtitleView ?: return null
             val presenter = DiscSubtitlePresenter(url, player, view) { track, timeUs ->
-                instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)
-                    ?.builtInDvdWindow(url, track, timeUs)
+                val vault = checkNotNull(instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)) {
+                    "DVD subtitle window reader could not resolve SecurityVault"
+                }
+                vault.builtInDvdWindow(url, track, timeUs)
             }
             discSubtitles = presenter
+            if (Uri.parse(url).lastPathSegment?.let { it.endsWith(".vob", true) || it == "dvd.m3u8" } == true)
+                DebugLogger.log("DVD_SUBTITLE_ATTACH", "pendingTrack=${dvdSelection?.takeIf { it.url == url }?.track}")
             dvdSelection?.takeIf { it.url == url }?.let { presenter.selectDvd(it.track, it.delayUs) }
             return AutoCloseable {
                 if (discSubtitles === presenter) discSubtitles = null
@@ -273,7 +277,9 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             val delayUs = (delaySeconds * 1_000_000).toLong()
             if (track >= 0) dvdSelection = DvdSelection(url, track, delayUs)
             else if (dvdSelection?.url == url) dvdSelection = null
-            discSubtitles?.takeIf { it.url == url }?.selectDvd(track, delayUs)
+            val presenter = discSubtitles?.takeIf { it.url == url }
+            DebugLogger.log("DVD_SUBTITLE_SELECT", "track=$track attached=${presenter != null} delayUs=$delayUs")
+            presenter?.selectDvd(track, delayUs)
         }
     }
 

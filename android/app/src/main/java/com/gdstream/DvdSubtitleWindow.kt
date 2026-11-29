@@ -6,6 +6,12 @@ import java.io.ByteArrayOutputStream
 
 /** A segment on the player's presentation clock. Keep SPUs compressed until their track is selected. */
 internal data class DvdSubtitleWindow(val startUs: Long, val endUs: Long, val cues: List<DvdSpu.Cue>) {
+    fun cueAt(track: Int, playbackUs: Long): DvdSpu.Cue? {
+        if (playbackUs !in startUs until endUs) return null
+        val relativeUs = playbackUs - startUs
+        return cues.find { it.track == track && relativeUs in it.showUs until it.stopUs }
+    }
+
     /** Cue times are relative to this segment. Map zero to the PTS of its first encoded picture,
      * including after a cold seek, a PGC discontinuity or a 33-bit MPEG clock wrap. */
     fun webVtt(track: Int, firstPts: Long, recognize: (DvdSpu.Source) -> String): ByteArray = buildString {

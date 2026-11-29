@@ -26,7 +26,7 @@ internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory
                 parser.parse(data, offset, length, outputOptions) { group ->
                     val cue = group.cues.singleOrNull()
                     val original = cue?.bitmap
-                    val dialogue = cue?.let { DiscDialogue.from(it) }
+                    val dialogue = cue?.let { DiscDialogue.from(it, detectTouchingLines = true) }
                     if (cue == null || original == null || dialogue == null) output.accept(group)
                     else {
                         // Keep the same authored image after trimming its transparent border.
