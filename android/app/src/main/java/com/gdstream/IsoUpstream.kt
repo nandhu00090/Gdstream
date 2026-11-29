@@ -29,7 +29,7 @@ internal fun expiredDownloadStatus(status: Int?) = status == 403 || status == 40
 
 /** Redirected library links use the same seek window as direct SharePoint links. */
 internal object IsoHostPolicy {
-    val slots = Semaphore(3, true)
+    val slots = Semaphore(IsoRangeReader.PLAYBACK_LANES, true)
     private val redirects = object : LinkedHashMap<String, Boolean>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 128
     }
@@ -225,12 +225,11 @@ internal object IsoRangeReader {
     internal const val WINDOW_BYTES = 12 * 1024 * 1024
     internal const val MAX_CONCURRENT_READS = 2
     internal const val READ_STALL_MS = 25_000
-    // Preserve the overall network budget while limiting any one disc (including
-    // its probes and seek prefetches) to two upstream requests.
-    private val upstreamSlots = Semaphore(3, true)
+    internal const val PLAYBACK_LANES = 4
+    private val upstreamSlots = Semaphore(PLAYBACK_LANES, true)
     private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
     private val sources = HashMap<String, SourceReads>()
-    private val workerRetryDelaysMs = longArrayOf(250, 500, 900, 900)
+    private val workerRetryDelaysMs = longArrayOf(250, 500, 900)
     private val retryDelaysMs = longArrayOf(400, 1000, 2000)
     private val activeReads = java.util.concurrent.ConcurrentHashMap<Any, IsoReadSession>()
     fun cancelAll(reason: String) { activeReads.values.toSet().forEach { it.cancel(reason) } }
@@ -288,13 +287,14 @@ internal object IsoRangeReader {
         onFailure: (IsoRangeException) -> Unit = {},
         pause: ((Long) -> Unit)? = null,
         session: IsoReadSession = IsoReadSession(),
-        cancelWithPlayback: Boolean = true
+        cancelWithPlayback: Boolean = true,
+        playbackWindow: Boolean = false
     ): ByteArray {
         val registration = Any()
         if (cancelWithPlayback) activeReads[registration] = session
         val source = canonicalIsoSourceUrl(url)
         val reads = synchronized(sources) { sources.getOrPut(source) { SourceReads() }.also { it.readers++ } }
-        return try { readFullyInternal(url, start, end, open, onFailure, pause, session, reads.slots) }
+        return try { readFullyInternal(url, start, end, open, onFailure, pause, session, reads.slots.takeUnless { playbackWindow }) }
         finally {
             activeReads.remove(registration)
             synchronized(sources) { if (--reads.readers == 0) sources.remove(source) }
@@ -309,7 +309,7 @@ internal object IsoRangeReader {
         onFailure: (IsoRangeException) -> Unit = {},
         pause: ((Long) -> Unit)? = null,
         session: IsoReadSession,
-        sourceSlots: Semaphore
+        sourceSlots: Semaphore?
     ): ByteArray {
         require(start >= 0 && end >= start && end - start < Int.MAX_VALUE)
         val result = ByteArray((end - start + 1).toInt())
@@ -326,7 +326,7 @@ internal object IsoRangeReader {
             var sourcePermit: IsoReadSession.Permit? = null
             var delay = 0L
             try {
-                sourcePermit = session.acquire(sourceSlots)
+                sourcePermit = sourceSlots?.let(session::acquire)
                 permit = session.acquire(upstreamSlots)
                 session.checkActive()
                 if (++requests > 4096) throw IOException("Too many capped upstream ranges")

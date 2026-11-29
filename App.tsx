@@ -3328,7 +3328,9 @@ const App = () => {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     try {
       await SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
-      const url = await resolvePlaybackUrl(targetFile);
+      // Pass the registered ISO entry to native so the chooser and VLC use its CLPI playlist.
+      const url = targetFile.archiveFormat === 'ISO' && targetFile.link
+        ? targetFile.link : await resolvePlaybackUrl(targetFile);
       if (vlc) await VideoPlayerManager.playVideoInVlc(url);
       else if (await VideoPlayerManager.playVideo(url, 'Open with external player') === false) setPlayMode(null);
     } catch (error) {

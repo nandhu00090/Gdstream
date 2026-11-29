@@ -90,8 +90,8 @@ internal class IsoVirtualFile(
         return result
     }
 
-    fun seekRanges(start: Long) = mappedRanges(start,
-        minOf(size - start, IsoChunkCache.BLOCK_BYTES.toLong() * IsoRangeReader.MAX_CONCURRENT_READS).toInt())
+    fun seekRanges(start: Long, lanes: Int = IsoRangeReader.MAX_CONCURRENT_READS) = mappedRanges(start,
+        minOf(size - start, IsoChunkCache.BLOCK_BYTES.toLong() * lanes).toInt())
 
     fun mappedRanges(start: Long, length: Int): List<LongRange> {
         val rawStart = if (bdav) (start / 188L) * 192L else start

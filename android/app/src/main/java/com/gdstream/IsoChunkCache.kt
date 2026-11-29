@@ -56,12 +56,14 @@ internal class IsoBlockStore(private val maxBytes: Int = 48 * 1024 * 1024) {
     private var fetching = 0
     private var generation = 0L
 
-    fun reserve(): Long {
+    fun reserve(key: IsoBlockKey): Long {
         slots.acquire()
         synchronized(this) {
             fetching++
             while (cached.size + fetching > capacity) {
-                val victim = cached.keys.firstOrNull { it.start != 0L } ?: cached.keys.first()
+                val window = key.owner.playbackBlocks
+                val obsolete = if (key in window) cached.keys.firstOrNull { it !in window } else null
+                val victim = obsolete ?: cached.keys.firstOrNull { it.start != 0L } ?: cached.keys.first()
                 cached.remove(victim)
             }
             return generation
@@ -100,7 +102,7 @@ internal class IsoChunkCache(
         private val warmWorkers = java.util.concurrent.Executors.newFixedThreadPool(IsoRangeReader.MAX_CONCURRENT_READS) { task ->
             Thread(task, "ISOReadAhead").apply { isDaemon = true }
         }
-        private val sharedExecutor = java.util.concurrent.Executors.newFixedThreadPool(IsoRangeReader.MAX_CONCURRENT_READS) { task ->
+        private val sharedExecutor = java.util.concurrent.Executors.newFixedThreadPool(IsoRangeReader.PLAYBACK_LANES) { task ->
             Thread(task, "ISOChunkFetch").apply { isDaemon = true }
         }
     }
@@ -137,6 +139,14 @@ internal class IsoChunkCache(
     private val flights = HashMap<IsoBlockKey, Flight>()
     private var window = emptyList<LongRange>()
 
+    @Volatile internal var playbackBlocks: Set<IsoBlockKey> = emptySet()
+        private set
+
+    fun prefetchPlayback(file: IsoVirtualFile, start: Long, sourceSize: Long, session: IsoReadSession,
+                         seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray) =
+        prefetchBlocks(file.seekRanges(start, IsoRangeReader.PLAYBACK_LANES), sourceSize, session,
+            priority = seek, discSeek = seek, fetch = fetch, playback = true)
+
     fun prefetch(ranges: List<LongRange>, sourceSize: Long, session: IsoReadSession,
                  priority: Boolean = false, fetch: (Long, Long, IsoReadSession) -> ByteArray) =
         prefetchBlocks(ranges, sourceSize, session, priority, discSeek = false, fetch)
@@ -146,15 +156,20 @@ internal class IsoChunkCache(
         prefetchBlocks(file.seekRanges(start), sourceSize, session, priority = true, discSeek = true, fetch)
 
     private fun prefetchBlocks(ranges: List<LongRange>, sourceSize: Long, session: IsoReadSession, priority: Boolean,
-                               discSeek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<ByteArray>> {
+                               discSeek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray, playback: Boolean = false): List<java.util.concurrent.Future<ByteArray>> {
         val target = ranges.firstOrNull()?.first ?: return emptyList()
         val desired = LinkedHashSet<IsoBlockKey>()
+        val limit = when {
+            playback -> IsoRangeReader.PLAYBACK_LANES
+            discSeek -> IsoRangeReader.MAX_CONCURRENT_READS
+            else -> Int.MAX_VALUE
+        }
         ranges@ for (range in ranges) {
             var start = range.first / BLOCK_BYTES * BLOCK_BYTES
             while (start <= range.last && start < sourceSize) {
                 val full = key(start, minOf(start + BLOCK_BYTES, sourceSize) - 1)
                 desired.add(full)
-                if (discSeek && desired.size == IsoRangeReader.MAX_CONCURRENT_READS) break@ranges
+                if (desired.size == limit) break@ranges
                 start += BLOCK_BYTES
             }
         }
@@ -164,6 +179,7 @@ internal class IsoChunkCache(
                 session.checkActive()
                 if (!priority && flights.any { it.value.discSeek } && desired.none { flights[it]?.discSeek == true })
                     return emptyList()
+                if (playback) playbackBlocks = desired
                 val far = window.isNotEmpty() && window.all {
                     target < it.first - 32L * 1024 * 1024 || target > it.last + 32L * 1024 * 1024
                 }
@@ -176,14 +192,14 @@ internal class IsoChunkCache(
                         flight.discSeek = key in desired
                     }
                 }
-                abandoned = if (priority || far) flights.filter { (key, flight) -> flight.readers == 0 && key !in desired }
+                abandoned = if (priority || far) flights.filter { (key, flight) -> (flight.readers == 0 || playback && discSeek) && key !in desired }
                     .also { flights.keys.removeAll(it.keys) }.values else emptyList()
                 desired.mapNotNull { key ->
                     if (blocks.get(key) != null) return@mapNotNull null
                     val flight = flight(key, fetch)
                     if (discSeek) flight.discSeek = true
                     keepWarm(key, flight, session)
-                    schedule(flight, priority)
+                    schedule(flight, priority || playback)
                     flight.task
                 }
             }
@@ -216,7 +232,7 @@ internal class IsoChunkCache(
             Flight().also { created ->
                 created.task = object : java.util.concurrent.FutureTask<ByteArray>({
                     created.owner.checkActive()
-                    val generation = blocks.reserve()
+                    val generation = blocks.reserve(key)
                     var completed: ByteArray? = null
                     try {
                         created.owner.checkActive()
@@ -345,6 +361,7 @@ internal class IsoChunkCache(
 
     fun cancelFlights() {
         val active = synchronized(lock) {
+            playbackBlocks = emptySet()
             window = emptyList()
             flights.values.toList().also { flights.clear() }
         }

@@ -293,7 +293,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
                 if (point.timeUs - boundaries.last().timeUs >= targetUs && point.position > boundaries.last().position) boundaries.add(point)
             }
             boundaries.add(BluRayPoint(profile.durationUs, size))
-            return BluRayHls(boundaries.zipWithNext { a, b -> Segment(a.position, b.position, b.timeUs - a.timeUs) }, supportedAudio)
+            return BluRayHls(boundaries.zipWithNext { a, b -> Segment(a.position, b.position, b.timeUs - a.timeUs) }, supportedAudio, convertDts)
         }
     }
 }

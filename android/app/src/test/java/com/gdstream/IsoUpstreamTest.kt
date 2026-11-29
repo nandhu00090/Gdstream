@@ -161,17 +161,17 @@ class IsoUpstreamTest {
         } finally { release.countDown(); session.cancel(); cache.clear(); pool.shutdownNow() }
     }
 
-    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithTwoDestinationRanges() {
+    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithFourDestinationRanges() {
         val block = IsoChunkCache.BLOCK_BYTES.toLong()
         val size = 12 * block
         val cache = IsoChunkCache()
         val client = IsoReadSession()
         val abandoned = CountDownLatch(2)
         val entered = CountDownLatch(2)
-        val active = CountDownLatch(2)
+        val active = CountDownLatch(4)
         val finish = CountDownLatch(1)
         fun fetch(from: Long, to: Long, owner: IsoReadSession): ByteArray {
-            return IsoRangeReader.readFully("https://origin/disc.iso", from, to, session = owner, open = { a, b ->
+            return IsoRangeReader.readFully("https://origin/disc.iso", from, to, session = owner, playbackWindow = true, open = { a, b ->
                 object : Connection(206, "bytes $a-$b/$size", ByteArray(0)) {
                     private val closedSocket = CountDownLatch(1)
                     override fun disconnect() {
@@ -196,8 +196,8 @@ class IsoUpstreamTest {
             assertTrue(entered.await(3, TimeUnit.SECONDS))
             // A nearby seek must retire the old window even below the automatic distance threshold.
             val file = IsoVirtualFile(listOf(0L to size), true)
-            val flights = cache.prefetchSeek(file, 2 * block + 188, size, client, ::fetch)
-            assertEquals(2, flights.size)
+            val flights = cache.prefetchPlayback(file, 2 * block + 188, size, client, seek = true, fetch = ::fetch)
+            assertEquals(4, flights.size)
             assertTrue(abandoned.await(2, TimeUnit.SECONDS))
             assertTrue(active.await(2, TimeUnit.SECONDS))
             finish.countDown()
@@ -206,14 +206,14 @@ class IsoUpstreamTest {
     }
 
     @Test fun sharePointLimitsActiveRangesUntilTheirConnectionsClose() {
-        val pool = Executors.newFixedThreadPool(4)
-        val firstThree = CountDownLatch(3)
-        val fourth = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(5)
+        val firstFour = CountDownLatch(4)
+        val fifth = CountDownLatch(1)
         val release = CountDownLatch(1)
         val count = AtomicInteger()
-        val sessions = List(4) { IsoReadSession() }
+        val sessions = List(5) { IsoReadSession() }
         val connections = RangeConnections({ emptyMap() }, configure = {
-            if (count.incrementAndGet() <= 3) firstThree.countDown() else fourth.countDown()
+            if (count.incrementAndGet() <= 4) firstFour.countDown() else fifth.countDown()
             release.await(5, TimeUnit.SECONDS)
             throw java.io.IOException("test finished")
         })
@@ -223,11 +223,11 @@ class IsoUpstreamTest {
                     connections.openIsoRange("http://localhost/download.aspx", 0, 3, session)
                 }
             } }
-            assertTrue(firstThree.await(3, TimeUnit.SECONDS))
-            assertFalse(fourth.await(150, TimeUnit.MILLISECONDS))
+            assertTrue(firstFour.await(3, TimeUnit.SECONDS))
+            assertFalse(fifth.await(150, TimeUnit.MILLISECONDS))
             release.countDown()
             jobs.forEach { it.get(2, TimeUnit.SECONDS) }
-            assertEquals(0L, fourth.count)
+            assertEquals(0L, fifth.count)
             assertTrue(IsoHostPolicy.throttled("https://tenant.sharepoint.com/sites/movie"))
         } finally { release.countDown(); sessions.forEach { it.cancel() }; pool.shutdownNow() }
     }
@@ -248,7 +248,7 @@ class IsoUpstreamTest {
                     open = { _, _ -> attempts++; Connection(status, null, ByteArray(0)) },
                     onFailure = { failures.add(it) }, pause = {})
             }
-            assertEquals(when (status) { 429, 500, 502, 503 -> 5; 404 -> 4; else -> 1 }, attempts)
+            assertEquals(when (status) { 429, 500, 502, 503, 404 -> 4; else -> 1 }, attempts)
             assertTrue(failures.all { it.status == status && it.start == start })
         }
     }

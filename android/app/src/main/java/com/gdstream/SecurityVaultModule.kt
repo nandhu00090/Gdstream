@@ -165,7 +165,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
         val bluRayStartsUs by lazy { hls?.segments?.runningFold(0L) { start, segment -> start + segment.durationUs }.orEmpty() }
         internal val hls: BluRayHls? by lazy { if (isBdavM2ts) BluRayHls.create(bluRay, uncompressedSize, standalone,
-            standalone && bluRay?.streams?.any { it.dts } == true && FfmpegBridge.available) else null }
+            bluRay?.streams?.any { it.dts } == true && FfmpegBridge.available) else null }
     }
 
     private val verifiedTrailerCache = ConcurrentHashMap<String, VerifiedTrailerInfo>()
@@ -247,9 +247,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     (player != null && dvdPlayerNeedsAvc(player) { DvdProxy.canDecodeMpeg2(entry.resolvedInfo) })
                 check(!avc || entry.dvdEncoder != null) { "AVC conversion unavailable for this DVD. Open it in VLC." }
                 externalDvdUrl(url, entry.id, entry.fileName, avc, muxed = vlc)
-            } else if (!entry.isBdavM2ts) url else if (!entry.standalone) {
-                directArchiveUrl(java.net.URI(url), entry.id, entry.fileName)
-            } else if (entry.hls != null) {
+            } else if (!entry.isBdavM2ts) url else if (entry.hls != null) {
                 val uri = java.net.URI(url)
                 "${uri.scheme}://${uri.rawAuthority}/hls/${entry.id}/index.m3u8"
             } else externalIsoTsUrl(url, entry.fileName, true)
@@ -263,13 +261,19 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     try {
                         val file = IsoVirtualFile(entry.segments, entry.isBdavM2ts)
                         val cache = isoChunkCaches.acquire(entry.archiveUrl, warmSession, entry.sourceSize)
-                        val firstSegment = if (entry.standalone) entry.hls?.segments?.firstOrNull() else null
-                        val length = minOf(file.size, firstSegment?.end ?: (32L * 1024 * 1024)).toInt()
-                        val flights = cache.prefetch(file.mappedRanges(0L, length), entry.sourceSize, warmSession) { from, to, owner ->
-                            if (entry.standalone) readStandalone(entry.archiveUrl, from, to, owner)
-                            else fetchIsoByteRange(entry.archiveUrl, from, to, owner)
+                        val flights = if (entry.isBdavM2ts && !entry.standalone) {
+                            cache.prefetchPlayback(file, 0L, entry.sourceSize, warmSession, seek = false) { from, to, owner ->
+                                fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
+                            }
+                        } else {
+                            val firstSegment = if (entry.standalone) entry.hls?.segments?.firstOrNull() else null
+                            val length = minOf(file.size, firstSegment?.end ?: (32L * 1024 * 1024)).toInt()
+                            cache.prefetch(file.mappedRanges(0L, length), entry.sourceSize, warmSession) { from, to, owner ->
+                                if (entry.standalone) readStandalone(entry.archiveUrl, from, to, owner)
+                                else fetchIsoByteRange(entry.archiveUrl, from, to, owner)
+                            }
                         }
-                        appendDebugLog("EXTERNAL_PREFETCH", "entry=${entry.id} bytes=$length")
+                        appendDebugLog("EXTERNAL_PREFETCH", "entry=${entry.id} pendingBlocks=${flights.size}")
                         flights.forEach { it.get() }
                     } catch (_: Exception) {
                         // Foreground playback retries any failed speculative block.
@@ -487,9 +491,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             catch (_: java.io.InterruptedIOException) { return }
         try {
             val cache = isoChunkCaches.acquire(entry.archiveUrl, owner, entry.sourceSize)
-            val flights = cache.prefetchSeek(file, start, entry.sourceSize, owner) { from, to, session ->
-                fetchIsoByteRange(entry.archiveUrl, from, to, session)
+            val fetch = { from: Long, to: Long, session: IsoReadSession ->
+                fetchIsoByteRange(entry.archiveUrl, from, to, session, playbackWindow = !dvd)
             }
+            val flights = if (dvd) cache.prefetchSeek(file, start, entry.sourceSize, owner, fetch)
+                else cache.prefetchPlayback(file, start, entry.sourceSize, owner, seek = true, fetch = fetch)
             ioExecutor.execute {
                 try { flights.forEach { it.get() } } catch (_: Exception) {
                     // A subsequent demand read can retry an interrupted speculative fetch.
@@ -1019,11 +1025,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun fetchIsoByteRange(isoUrl: String, start: Long, endInclusive: Long,
-                                  session: IsoReadSession = IsoReadSession(), cancelWithPlayback: Boolean = true): ByteArray =
+                                  session: IsoReadSession = IsoReadSession(), cancelWithPlayback: Boolean = true,
+                                  playbackWindow: Boolean = false): ByteArray =
         IsoRangeReader.readFully(isoUrl, start, endInclusive, open = { from, to ->
             if (cancelWithPlayback) ArchiveProxyStreams.registry.checkActive()
             openLibraryIsoRange(isoUrl, from, to, session)
-        }, session = session, cancelWithPlayback = cancelWithPlayback)
+        }, session = session, cancelWithPlayback = cancelWithPlayback, playbackWindow = playbackWindow)
 
     private val publicRanges = RangeConnections({ emptyMap() })
     private fun librarySource(url: String): Boolean {
@@ -1316,6 +1323,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 fun upstream(from: Long, to: Long, owner: IsoReadSession): ByteArray =
                     if (entry.standalone) readStandalone(entry.archiveUrl, from, to, owner)
                     else fetchIsoByteRange(entry.archiveUrl, from, to, owner)
+                fun playbackFetch(from: Long, to: Long, owner: IsoReadSession) =
+                    fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
                     val extent = if (entry.sourceSize > 0) 0L to entry.sourceSize else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
                     return isoChunkCache.read(start, end, extent.first, extent.first + extent.second - 1, owner,
@@ -1407,16 +1416,21 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else if (hls == null) {
                     val direct = entry.standalone && entry.isBdavM2ts
-                    if (!entry.standalone && primary && playbackRange.start > 0 && entry.sourceSize > 0) {
+                    val discWindow = !entry.standalone && entry.isBdavM2ts && primary && entry.sourceSize > 0
+                    if (!discWindow && !entry.standalone && primary && playbackRange.start > 0 && entry.sourceSize > 0) {
                         isoChunkCache.prefetchSeek(file, playbackRange.start, entry.sourceSize, session, ::upstream)
                     }
                     var first = true
                     var warmAt = 0L
                     file.serve(method, rangeHeader, "video/MP2T".takeIf { entry.isBdavM2ts } ?: mimeType,
                         out, ioExecutor, session, entry.bluRay?.durationUs ?: 0L,
-                        maxReadBytes = if (direct) 188 * 320 else IsoChunkCache.BLOCK_BYTES,
+                        maxReadBytes = if (discWindow) 188 * 4096 else if (direct) 188 * 320 else IsoChunkCache.BLOCK_BYTES,
                         firstReadBytes = if (entry.isBdavM2ts) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
-                        pipelineDepth = if (direct) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
+                        pipelineDepth = if (direct || discWindow) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
+                        if (discWindow) {
+                            isoChunkCache.prefetchPlayback(file, start, entry.sourceSize, session, seek = first, fetch = ::playbackFetch)
+                            first = false
+                        }
                         if (!direct) return@serve readTs(start, length)
                         val target = start / 188 * 192
                         val block = IsoChunkCache.BLOCK_BYTES.toLong()
@@ -1444,14 +1458,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else {
                     val segment = hls.segments[hlsSegment]
-                    if (entry.standalone && method == "GET" && entry.sourceSize > 0) {
-                        val blocks = StandaloneBdav.readAhead(segment.start, entry.sourceSize)
+                    if (method == "GET" && entry.sourceSize > 0 && (entry.standalone || audioPid == null && !userAgent.contains("GDStream/2.0", true))) {
                         val seek = audioPid == null && hls.videoSeek(hlsSegment)
                         val owner = IsoReadSession()
                         val lease = ArchiveProxyStreams.registry.register(entry.id, false, owner::cancel)
                         // Queue physical read-ahead before looking up PSI or probing a PES cut.
                         val flights = try {
-                            isoChunkCache.prefetch(listOf(blocks), entry.sourceSize, owner, priority = seek, fetch = ::upstream)
+                            if (entry.standalone) {
+                                val blocks = StandaloneBdav.readAhead(segment.start, entry.sourceSize)
+                                isoChunkCache.prefetch(listOf(blocks), entry.sourceSize, owner, priority = seek, fetch = ::upstream)
+                            } else isoChunkCache.prefetchPlayback(file, segment.start, entry.sourceSize, owner, seek, ::playbackFetch)
                         } catch (error: Exception) {
                             lease.close()
                             owner.cancel()
@@ -1464,13 +1480,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                 lease.close()
                                 owner.cancel()
                             }
-                        }
-                    } else if (method == "GET" && entry.sourceSize > 0) {
-                        val seek = audioPid == null && hls.videoSeek(hlsSegment)
-                        if (seek) isoChunkCache.prefetchSeek(file, segment.start, entry.sourceSize, session, ::upstream)
-                        else {
-                            val length = minOf(segment.end - segment.start, IsoRangeReader.MAX_CONCURRENT_READS * IsoChunkCache.BLOCK_BYTES.toLong())
-                            isoChunkCache.prefetch(file.mappedRanges(segment.start, length.toInt()), entry.sourceSize, session, fetch = ::upstream)
                         }
                     }
                     val prefix = hls.prefix(program, renditionStreams, audioPid)

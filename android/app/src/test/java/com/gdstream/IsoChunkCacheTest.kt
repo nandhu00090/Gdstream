@@ -80,6 +80,30 @@ class IsoChunkCacheTest {
         } finally { release.countDown(); cache.clear() }
     }
 
+    @Test fun slidingPlaybackWindowFetchesOnlyNewPhysicalBlocksAcrossExtents() {
+        val cache = IsoChunkCache()
+        val session = IsoReadSession()
+        val size = 12 * block
+        val file = IsoVirtualFile(listOf(0L to block, 6 * block to 5 * block), true)
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        fun warm(start: Long) {
+            cache.prefetchPlayback(file, start, size, session, seek = start == 0L) { from, to, _ ->
+                requests.add(from / block)
+                ByteArray((to - from + 1).toInt())
+            }.forEach { it.get(3, TimeUnit.SECONDS) }
+        }
+        try {
+            warm(0)
+            assertEquals(listOf(0L, 6L, 7L, 8L), requests.sorted())
+            // Advance into the second extent using the exposed 188-byte packet offsets.
+            warm((block / 192 + 1) * 188)
+            assertEquals(listOf(0L, 6L, 7L, 8L, 9L), requests.sorted())
+            for (i in 6L..9L) {
+                cache.read(i * block, i * block, 0, size - 1, session) { _, _, _ -> error("window cache miss") }
+            }
+        } finally { session.cancel(); cache.clear() }
+    }
+
     @Test fun sixReadersShareOneFetchAndOneAbortDoesNotCancelTheOthers() {
         val workers = Executors.newFixedThreadPool(4)
         val consumers = Executors.newFixedThreadPool(6)

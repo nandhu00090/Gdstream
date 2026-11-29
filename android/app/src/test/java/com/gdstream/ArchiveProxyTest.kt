@@ -213,9 +213,9 @@ class ArchiveProxyTest {
             val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
             assertNotNull(registry["disc"]!!.hls)
             val direct = restored.getString("link")
-            val oldMaster = "http://127.0.0.1:$activePort/hls/disc/index.m3u8"
-            assertEquals(direct, SecurityVaultModule.externalPlayerUrl(direct, "com.brouken.player"))
-            assertEquals(direct, SecurityVaultModule.externalPlayerUrl(oldMaster))
+            val master = "http://127.0.0.1:$activePort/hls/disc/index.m3u8"
+            assertEquals(master, SecurityVaultModule.externalPlayerUrl(direct, "com.brouken.player"))
+            assertEquals(master, SecurityVaultModule.externalPlayerUrl(master))
             assertEquals("https://example/disc.iso?fresh=1", registry["disc"]!!.archiveUrl)
             assertEquals(376L, registry["disc"]!!.uncompressedSize)
             target.put("uncompressedSize", 188) // Old per-extent rounding must not survive validation.
