@@ -973,12 +973,12 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
         var currentUrl = urlStr
         var redirects = 0
         while (redirects < 5) {
-            if (ArchiveProxyStreams.skipDvdTrackProbe(urlStr)) return null
+            if (ArchiveProxyStreams.skipMediaProbe(urlStr)) return null
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 15000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
+                setRequestProperty("User-Agent", MEDIA_PROBE_USER_AGENT)
                 setRequestProperty("Range", rangeHeader)
             }
             val code = conn.responseCode
@@ -1110,7 +1110,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
         }
         inspectorPool.submit {
             try {
-                if (ArchiveProxyStreams.skipDvdTrackProbe(url)) {
+                if (ArchiveProxyStreams.skipMediaProbe(url)) {
                     promise.resolve(null)
                     return@submit
                 }
@@ -1195,7 +1195,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     }
                 } else {
                     // Fallback for MP4 containers via MediaExtractor
-                    if (ArchiveProxyStreams.skipDvdTrackProbe(url)) {
+                    if (ArchiveProxyStreams.skipMediaProbe(url)) {
                         promise.resolve(null)
                         return@submit
                     }
@@ -1205,7 +1205,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                             extractor.setDataSource(url.removePrefix("file://"))
                         } else {
                             val headers = mapOf(
-                                "User-Agent" to "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)"
+                                "User-Agent" to MEDIA_PROBE_USER_AGENT
                             )
                             extractor.setDataSource(url, headers)
                         }
@@ -1785,7 +1785,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
 
         latestPreviewTargetMs.set(targetMs)
         inspectorPool.submit {
-            if (latestPreviewTargetMs.get() != targetMs || ArchiveProxyStreams.skipDvdTrackProbe(url)) {
+            if (latestPreviewTargetMs.get() != targetMs || ArchiveProxyStreams.skipMediaProbe(url)) {
                 promise.resolve(null); return@submit
             }
             try {
@@ -1800,11 +1800,11 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 }
 
                 // Fallback for MP4/MOV via MediaExtractor + Hardware MediaCodec
-                if (ArchiveProxyStreams.skipDvdTrackProbe(url)) { promise.resolve(null); return@submit }
+                if (ArchiveProxyStreams.skipMediaProbe(url)) { promise.resolve(null); return@submit }
                 val ext = MediaExtractor()
                 try {
                     if (url.startsWith("file://") || url.startsWith("/")) ext.setDataSource(url.removePrefix("file://"))
-                    else ext.setDataSource(url, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)"))
+                    else ext.setDataSource(url, mapOf("User-Agent" to MEDIA_PROBE_USER_AGENT))
                     for (i in 0 until ext.trackCount) {
                         val fmt = ext.getTrackFormat(i)
                         val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue

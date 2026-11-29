@@ -107,7 +107,9 @@ class IsoUpstreamTest {
             release.countDown()
             assertArrayEquals(byteArrayOf(1, 2, 3, 4), probe.get(3, TimeUnit.SECONDS))
             assertArrayEquals(probe.get(), player.get(3, TimeUnit.SECONDS))
-            assertEquals(listOf(400L, 1000L, 2000L), pauses)
+            assertEquals(400L, pauses.first())
+            assertTrue(pauses[1] in 500L..600L)
+            assertTrue(pauses[2] in 900L..1000L)
             assertEquals(4, attempts.get())
         } finally { release.countDown(); cache.clear(); pool.shutdownNow() }
     }
@@ -159,25 +161,25 @@ class IsoUpstreamTest {
         } finally { release.countDown(); session.cancel(); cache.clear(); pool.shutdownNow() }
     }
 
-    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithThreeDestinationRanges() {
+    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithTwoDestinationRanges() {
         val block = IsoChunkCache.BLOCK_BYTES.toLong()
         val size = 12 * block
         val cache = IsoChunkCache()
         val client = IsoReadSession()
-        val abandoned = CountDownLatch(3)
-        val entered = CountDownLatch(3)
-        val active = CountDownLatch(3)
+        val abandoned = CountDownLatch(2)
+        val entered = CountDownLatch(2)
+        val active = CountDownLatch(2)
         val finish = CountDownLatch(1)
         fun fetch(from: Long, to: Long, owner: IsoReadSession): ByteArray {
             return IsoRangeReader.readFully("https://origin/disc.iso", from, to, session = owner, open = { a, b ->
                 object : Connection(206, "bytes $a-$b/$size", ByteArray(0)) {
                     private val closedSocket = CountDownLatch(1)
                     override fun disconnect() {
-                        if (closedSocket.count != 0L && a < 3 * block) abandoned.countDown()
+                        if (closedSocket.count != 0L && a < 2 * block) abandoned.countDown()
                         closedSocket.countDown()
                     }
                     override fun getInputStream(): InputStream {
-                        if (a < 3 * block) {
+                        if (a < 2 * block) {
                             entered.countDown()
                             closedSocket.await(5, TimeUnit.SECONDS)
                             throw SocketException("old read abandoned")
@@ -190,12 +192,12 @@ class IsoUpstreamTest {
             })
         }
         try {
-            cache.prefetch(listOf(0L until 3 * block), size, client, fetch = ::fetch)
+            cache.prefetch(listOf(0L until 2 * block), size, client, fetch = ::fetch)
             assertTrue(entered.await(3, TimeUnit.SECONDS))
             // A nearby seek must retire the old window even below the automatic distance threshold.
             val file = IsoVirtualFile(listOf(0L to size), true)
-            val flights = cache.prefetchSeek(file, 3 * block + 188, size, client, ::fetch)
-            assertEquals(3, flights.size)
+            val flights = cache.prefetchSeek(file, 2 * block + 188, size, client, ::fetch)
+            assertEquals(2, flights.size)
             assertTrue(abandoned.await(2, TimeUnit.SECONDS))
             assertTrue(active.await(2, TimeUnit.SECONDS))
             finish.countDown()
@@ -238,7 +240,7 @@ class IsoUpstreamTest {
         })
         assertEquals(listOf(start, start + 2, start + 4, start + 6), positions)
         assertArrayEquals(ByteArray(8) { it.toByte() }, result)
-        for (status in listOf(200, 403, 404, 410, 416, 429, 503)) {
+        for (status in listOf(200, 403, 404, 410, 416, 429, 500, 502, 503)) {
             var attempts = 0
             val failures = ArrayList<IsoRangeException>()
             assertThrows(IsoRangeException::class.java) {
@@ -246,7 +248,7 @@ class IsoUpstreamTest {
                     open = { _, _ -> attempts++; Connection(status, null, ByteArray(0)) },
                     onFailure = { failures.add(it) }, pause = {})
             }
-            assertEquals(if (status in listOf(404, 429, 503)) 4 else 1, attempts)
+            assertEquals(when (status) { 429, 500, 502, 503 -> 5; 404 -> 4; else -> 1 }, attempts)
             assertTrue(failures.all { it.status == status && it.start == start })
         }
     }
@@ -290,9 +292,9 @@ class IsoUpstreamTest {
         }
     }
 
-    @Test fun parallelProbesNeverExceedThreeUpstreamReads() {
+    @Test fun parallelProbesNeverExceedTwoUpstreamReads() {
         val pool = Executors.newFixedThreadPool(10)
-        val entered = CountDownLatch(3)
+        val entered = CountDownLatch(2)
         val release = CountDownLatch(1)
         val active = AtomicInteger()
         val peak = AtomicInteger()
@@ -315,10 +317,10 @@ class IsoUpstreamTest {
                 }
             }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            assertEquals(3, peak.get())
+            assertEquals(2, peak.get())
             release.countDown()
             jobs.forEach { assertEquals(4, it.get(5, TimeUnit.SECONDS).size) }
-            assertEquals(3, peak.get()); assertEquals(0, active.get())
+            assertEquals(2, peak.get()); assertEquals(0, active.get())
         } finally { release.countDown(); pool.shutdownNow() }
     }
 
@@ -410,24 +412,24 @@ class IsoUpstreamTest {
         assertEquals(3, requested.size)
         assertEquals(start, requested.first().first)
         assertEquals(start + length - 1, requested.last().second)
-        assertTrue(requested.all { (from, to) -> to - from + 1 <= 8 * 1024 * 1024 })
+        assertTrue(requested.all { (from, to) -> to - from + 1 <= 12 * 1024 * 1024 })
         assertTrue(connections.all { it.closed })
     }
 
-    @Test fun abortedClientSocketsDisconnectBlockedReadsAndImmediatelyReleaseAllThreePermits() {
+    @Test fun abortedClientSocketsDisconnectBlockedReadsAndImmediatelyReleaseBothPermits() {
         assertCancelledProbes { clients -> clients.forEach { it.close() } }
     }
 
-    @Test fun serviceShutdownClosesProxySocketsAndReleasesAllThreeUpstreamPermits() {
+    @Test fun serviceShutdownClosesProxySocketsAndReleasesBothUpstreamPermits() {
         try { assertCancelledProbes { SecurityVaultModule.stopArchiveStreams("Recents or idle timeout") } }
         finally { ArchiveProxyStreams.registry.resume() }
     }
 
     private fun assertCancelledProbes(abort: (List<java.net.Socket>) -> Unit) {
         val pool = Executors.newCachedThreadPool()
-        val entered = CountDownLatch(3)
-        val disconnected = CountDownLatch(3)
-        val sessions = List(3) { IsoReadSession() }
+        val entered = CountDownLatch(2)
+        val disconnected = CountDownLatch(2)
+        val sessions = List(2) { IsoReadSession() }
         val clients = ArrayList<java.net.Socket>()
         val accepted = ArrayList<java.net.Socket>()
         val watches = ArrayList<IsoClientWatch>()
@@ -474,8 +476,8 @@ class IsoUpstreamTest {
                 }
                 assertArrayEquals(byteArrayOf(1, 2, 3, 4), next.get(1, TimeUnit.SECONDS))
                 assertTrue(connections.all { it.closed })
-                // Also proves cancelled workers did not double-release and raise the three-request limit.
-                parallelProbesNeverExceedThreeUpstreamReads()
+                // Also proves cancelled workers did not double-release and raise the two-request limit.
+                parallelProbesNeverExceedTwoUpstreamReads()
             } finally {
                 sessions.forEach { it.cancel("test cleanup") }
                 watches.forEach { it.close() }

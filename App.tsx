@@ -46,7 +46,7 @@ import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { usePlaybackSource } from './playbackSession';
+import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -516,6 +516,7 @@ const App = () => {
   const [watchlist, setWatchlist] = useState<Record<string, boolean>>({});
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
+  const mediaInspection = useRef<AbortController | null>(null);
   const [scanningMediaInfo, setScanningMediaInfo] = useState(false);
   const [savedTimesMap, setSavedTimesMap] = useState<Record<string, number>>({});
   const [savedDurationsMap, setSavedDurationsMap] = useState<Record<string, number>>({});
@@ -1006,7 +1007,7 @@ const App = () => {
   const [preparedUrl, setPreparedUrl] = useState('');
   const preparingFile = useRef<any>(null);
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
-  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity);
+  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO');
 
   const requestPreviewAtTime = useCallback((sec: number) => {
     const active = selectedFileRef.current;
@@ -1023,7 +1024,7 @@ const App = () => {
       return;
     }
     const streamUrl = getStreamUrl(active);
-    if (!streamUrl || !MediaInfoModule?.extractPreviewFrame) return;
+    if (!streamUrl || isArchiveProxyUrl(streamUrl) || !MediaInfoModule?.extractPreviewFrame) return;
     MediaInfoModule.extractPreviewFrame(streamUrl, sec * 1000)
       .then((uri: string | null) => {
         if (uri) {
@@ -2220,11 +2221,13 @@ const App = () => {
   useEffect(() => {
     if (!selectedFile || selectedFile.isoPending || playMode !== null) return;
     const targets = versionGroup.length > 1 ? versionGroup : [selectedFile];
-    let cancelled = false;
+    const inspection = new AbortController();
+    mediaInspection.current = inspection;
+    const { signal } = inspection;
 
     const runMultiMediaInfo = async () => {
       for (const fileObj of targets) {
-        if (cancelled || !fileObj?.name) break;
+        if (signal.aborted || !fileObj?.name) break;
         const fName = fileObj.name;
         if (fileObj.archiveFormat === 'ISO' && fileObj.mediaInfo) {
           if (mediaInfoMap[fName] !== fileObj.mediaInfo) setMediaInfoMap(prev => ({ ...prev, [fName]: fileObj.mediaInfo }));
@@ -2243,7 +2246,7 @@ const App = () => {
           const cached = await AsyncStorage.getItem(cacheKey);
           if (cached) {
             const parsed: RealMediaInfo = JSON.parse(cached);
-            if (!cancelled) {
+            if (!signal.aborted) {
               setMediaInfoMap(prev => ({ ...prev, [fName]: parsed }));
               if (parsed.durationSec > 0) {
                 savedDurationsRef.current[fName] = parsed.durationSec;
@@ -2254,15 +2257,15 @@ const App = () => {
           }
         } catch {}
 
-        if (cancelled) break; // The chooser handoff may have happened during the cache lookup.
+        if (signal.aborted) break; // The chooser handoff may have happened during the cache lookup.
         if (!MediaInfoModule?.inspectMedia) continue;
         if (fName === selectedFile.name) setScanningMediaInfo(true);
         try {
           const streamUrl = await resolvePlaybackUrl(fileObj);
-          if (cancelled) break;
+          if (signal.aborted) break;
           const originalLanguage = discProbe ? fileObj.metadata?.originalLanguage ?? metadataMap[fName]?.originalLanguage ?? '' : '';
           const res: RealMediaInfo | null = await MediaInfoModule.inspectMedia(streamUrl, fName, originalLanguage);
-          if (res && !cancelled && (res.width > 0 || res.audioTracks?.length > 0 || (discProbe && res.durationSec > 0 && !!res.videoCodec))) {
+          if (res && !signal.aborted && (res.width > 0 || res.audioTracks?.length > 0 || (discProbe && res.durationSec > 0 && !!res.videoCodec))) {
             setMediaInfoMap(prev => ({ ...prev, [fName]: res }));
             if (res.durationSec > 0) {
               savedDurationsRef.current[fName] = res.durationSec;
@@ -2274,12 +2277,17 @@ const App = () => {
             }
           }
         } catch {} finally {
-          if (!cancelled && fName === selectedFile.name) setScanningMediaInfo(false);
+          if (!signal.aborted && fName === selectedFile.name) setScanningMediaInfo(false);
         }
       }
     };
     const miTimer = setTimeout(runMultiMediaInfo, 350);
-    return () => { cancelled = true; clearTimeout(miTimer); };
+    return () => {
+      inspection.abort();
+      mediaInspection.current = null;
+      clearTimeout(miTimer);
+      setScanningMediaInfo(false);
+    };
   }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
@@ -2917,6 +2925,7 @@ const App = () => {
       await SecurityVault?.prepareArchivePlayback?.(url);
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (selectedFileRef.current !== file) return;
+      mediaInspection.current?.abort();
       setPreparedUrl(url);
     } catch (error) {
       if ((error as any)?.code === 'DVD_MPEG2_UNSUPPORTED') { showDvdFallback(file); return; }
@@ -3068,6 +3077,7 @@ const App = () => {
 
   const openInExternalPlayer = async (targetFile = selectedFile, vlc = false) => {
     if (!targetFile || targetFile.isoPending) return;
+    mediaInspection.current?.abort();
     closeInternalPlayer(false);
     setPlayMode('external'); // Suppress metadata probes while the external player owns the stream.
     // Commit the paused/unmounted native view before handing the proxy to the external app.
@@ -3333,7 +3343,7 @@ const App = () => {
       durationRef.current = loadedDur;
       if (!isIsoPlayback && selectedFile && MediaInfoModule?.prewarmTimelinePreviews) {
         const sUrl = getStreamUrl(selectedFile);
-        if (sUrl && prewarmedUrlRef.current !== sUrl) {
+        if (sUrl && !isArchiveProxyUrl(sUrl) && prewarmedUrlRef.current !== sUrl) {
           prewarmedUrlRef.current = sUrl;
           previewCacheRef.current = {};
           setTimeout(() => {

@@ -47,7 +47,7 @@ internal class IsoChunkCaches {
 
 internal data class IsoBlockKey(val owner: IsoChunkCache, val start: Long, val end: Long)
 
-/** A shared slot covers an 8 MiB fetch from allocation until eviction. Demand
+/** A shared slot covers a physical block from allocation until eviction. Demand
  * readers can still finish copying their bytes after an entry is evicted. */
 internal class IsoBlockStore(private val maxBytes: Int = 48 * 1024 * 1024) {
     private val capacity = (maxBytes / IsoChunkCache.BLOCK_BYTES).coerceIn(1, 6)
@@ -92,7 +92,7 @@ internal class IsoChunkCache(
     private val blocks: IsoBlockStore = IsoBlockStore(maxBytes)
 ) {
     companion object {
-        const val BLOCK_BYTES = 8 * 1024 * 1024
+        const val BLOCK_BYTES = IsoRangeReader.WINDOW_BYTES
         const val METADATA_BLOCK_BYTES = 2 * 1024 * 1024
         private val orphanTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "ISOIdleRange").apply { isDaemon = true }

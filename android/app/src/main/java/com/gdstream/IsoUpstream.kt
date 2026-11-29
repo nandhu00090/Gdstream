@@ -222,10 +222,15 @@ internal fun isoFailureDetails(error: Throwable): String = generateSequence(erro
 }
 
 internal object IsoRangeReader {
-    internal const val WINDOW_BYTES = 8 * 1024 * 1024
-    internal const val MAX_CONCURRENT_READS = 3
+    internal const val WINDOW_BYTES = 12 * 1024 * 1024
+    internal const val MAX_CONCURRENT_READS = 2
     internal const val READ_STALL_MS = 25_000
-    private val upstreamSlots = Semaphore(MAX_CONCURRENT_READS, true)
+    // Preserve the overall network budget while limiting any one disc (including
+    // its probes and seek prefetches) to two upstream requests.
+    private val upstreamSlots = Semaphore(3, true)
+    private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
+    private val sources = HashMap<String, SourceReads>()
+    private val workerRetryDelaysMs = longArrayOf(250, 500, 900, 900)
     private val retryDelaysMs = longArrayOf(400, 1000, 2000)
     private val activeReads = java.util.concurrent.ConcurrentHashMap<Any, IsoReadSession>()
     fun cancelAll(reason: String) { activeReads.values.toSet().forEach { it.cancel(reason) } }
@@ -287,8 +292,13 @@ internal object IsoRangeReader {
     ): ByteArray {
         val registration = Any()
         if (cancelWithPlayback) activeReads[registration] = session
-        return try { readFullyInternal(url, start, end, open, onFailure, pause, session) }
-        finally { activeReads.remove(registration) }
+        val source = canonicalIsoSourceUrl(url)
+        val reads = synchronized(sources) { sources.getOrPut(source) { SourceReads() }.also { it.readers++ } }
+        return try { readFullyInternal(url, start, end, open, onFailure, pause, session, reads.slots) }
+        finally {
+            activeReads.remove(registration)
+            synchronized(sources) { if (--reads.readers == 0) sources.remove(source) }
+        }
     }
 
     private fun readFullyInternal(
@@ -298,7 +308,8 @@ internal object IsoRangeReader {
         open: (Long, Long) -> HttpURLConnection,
         onFailure: (IsoRangeException) -> Unit = {},
         pause: ((Long) -> Unit)? = null,
-        session: IsoReadSession = IsoReadSession()
+        session: IsoReadSession,
+        sourceSlots: Semaphore
     ): ByteArray {
         require(start >= 0 && end >= start && end - start < Int.MAX_VALUE)
         val result = ByteArray((end - start + 1).toInt())
@@ -312,8 +323,10 @@ internal object IsoRangeReader {
             var conn: HttpURLConnection? = null
             var status: Int? = null
             var permit: IsoReadSession.Permit? = null
-            var retry = false
+            var sourcePermit: IsoReadSession.Permit? = null
+            var delay = 0L
             try {
+                sourcePermit = session.acquire(sourceSlots)
                 permit = session.acquire(upstreamSlots)
                 session.checkActive()
                 if (++requests > 4096) throw IOException("Too many capped upstream ranges")
@@ -347,15 +360,17 @@ internal object IsoRangeReader {
                 onFailure(failure)
                 val causes = generateSequence<Throwable>(e) { it.cause }.take(12).toList()
                 if (failure.status == 403 || failure.status == 410) throw failure
-                retry = failure.status in listOf(404, 408, 429, 500, 502, 503, 504) ||
+                val workerBusy = failure.status in listOf(429, 500, 502, 503)
+                val retry = workerBusy || failure.status in listOf(404, 408, 504) ||
                     causes.any { it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException }
-                if (!retry || failures > retryDelaysMs.size || requests > 4096) throw failure
+                val delays = if (workerBusy) workerRetryDelaysMs else retryDelaysMs
+                if (!retry || failures > delays.size || requests > 4096) throw failure
+                delay = delays[failures - 1] + if (workerBusy) kotlin.random.Random.nextLong(0, 101) else 0L
             } finally {
-                try { conn?.let { session.disconnect(it) } } finally { permit?.close() }
+                try { conn?.let { session.disconnect(it) } } finally { permit?.close(); sourcePermit?.close() }
             }
-            if (retry) {
+            if (delay > 0) {
                 session.checkActive()
-                val delay = retryDelaysMs[failures - 1]
                 session.log("ISO_UPSTREAM_RETRY", "physical=$next-$windowEnd backoffMs=$delay")
                 try { if (pause != null) pause(delay) else session.awaitRetry(delay) } catch (interrupted: InterruptedException) {
                     Thread.currentThread().interrupt()
@@ -393,6 +408,6 @@ internal class M2tsReadCursor {
     fun playbackWindow(position: Long, size: Long): LongRange {
         val block = IsoChunkCache.BLOCK_BYTES.toLong()
         val start = (position / block + 1) * block
-        return start until minOf(size, start + 3 * block)
+        return start until minOf(size, start + IsoRangeReader.MAX_CONCURRENT_READS * block)
     }
 }

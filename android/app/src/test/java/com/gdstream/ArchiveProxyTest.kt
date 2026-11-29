@@ -336,7 +336,7 @@ class ArchiveProxyTest {
         }
     }
 
-    @Test fun openEndedIsoSeeksDisplaceAllThreeReadsWhileBoundedProbesLeavePlaybackActive() {
+    @Test fun playerSeeksReplaceBothReadsWhileFullAndBoundedProbesLeavePlaybackActive() {
         val module = SecurityVaultModule(mock(ReactApplicationContext::class.java))
         val pool = Executors.newCachedThreadPool()
         val block = IsoChunkCache.BLOCK_BYTES.toLong()
@@ -352,7 +352,7 @@ class ArchiveProxyTest {
             .apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         val entries = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
-        // A sparse first block serves startup and the small probe locally. The next three
+        // A sparse first block serves startup and the small probe locally. The next two
         // origin GETs remain stalled until the proxy disconnects them on a seek.
         entries[id] = SecurityVaultModule.ArchiveEntryTarget(id, "http://127.0.0.1:${origin.localPort}/download.aspx",
             "title.vob", "ISO", 0, sourceSize, sourceSize, 0, segments = listOf(-1L to block, 0L to sourceSize - block),
@@ -379,20 +379,25 @@ class ArchiveProxyTest {
                 }
             }
         }
-        fun request(range: String?): Pair<Socket, java.util.concurrent.Future<*>> {
+        fun request(range: String?, agent: String = "GDStream"): Pair<Socket, java.util.concurrent.Future<*>> {
             val job = pool.submit { handler.invoke(module, proxy.accept()) }
             val client = Socket(bind, proxy.localPort)
             clients.add(client)
             client.soTimeout = 3000
             val header = range?.let { "Range: bytes=$it\r\n" }.orEmpty()
-            client.getOutputStream().write("GET /zip/$id/title.vob HTTP/1.1\r\n${header}Connection: close\r\n\r\n".toByteArray())
+            client.getOutputStream().write("GET /zip/$id/title.vob HTTP/1.1\r\nUser-Agent: $agent\r\n${header}Connection: close\r\n\r\n".toByteArray())
             return client to job
         }
         fun assertWindow(start: Long) {
-            val actual = List(3) { reads.poll(3, TimeUnit.SECONDS) }
-            assertEquals((start until start + 3).toSet(), actual.toSet())
+            val actual = List(2) { reads.poll(3, TimeUnit.SECONDS) }
+            assertEquals((start until start + 2).toSet(), actual.toSet())
         }
+        val url = "http://127.0.0.1:${proxy.localPort}/zip/$id/title.vob"
         try {
+            ArchiveProxyStreams.prepare(url)
+            val (lateProbe, lateJob) = request(null, MEDIA_PROBE_USER_AGENT)
+            lateProbe.use { assertTrue(it.getInputStream().bufferedReader().readLine().startsWith("HTTP/1.1 409")) }
+            lateJob.get(3, TimeUnit.SECONDS)
             val (_, full) = request(null)
             assertWindow(0)
             val (probe, done) = request("0-524287")
@@ -402,15 +407,24 @@ class ArchiveProxyTest {
             val (_, seek) = request("${8 * block}-")
             assertWindow(7)
             full.get(1, TimeUnit.SECONDS)
-            request("${16 * block}-")
+            fun fullProbe() {
+                val (client, probeJob) = request(null, "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
+                client.use { assertEquals('H'.code, it.getInputStream().read()) }
+                probeJob.get(3, TimeUnit.SECONDS)
+            }
+            fullProbe()
+            assertFalse(seek.isDone)
+            val (_, external) = request("${16 * block}-", "Dalvik/2.1.0")
             assertWindow(15)
             seek.get(1, TimeUnit.SECONDS)
+            fullProbe()
+            assertFalse(external.isDone)
         } finally {
             clients.forEach { it.close() }
             origin.close()
             upstreams.forEach { it.close() }
             proxy.close()
-            ArchiveProxyStreams.registry.cancelStream(id, "test finished")
+            ArchiveProxyStreams.stop(url)
             pool.shutdownNow()
             (field(module, "ioExecutor") as ExecutorService).shutdownNow()
         }
