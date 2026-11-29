@@ -1,6 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
+  AppStateStatus,
   Easing,
   Image,
   ImageProps,
@@ -17,6 +19,55 @@ import {
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const AnimatedImage = Animated.createAnimatedComponent(Image);
+
+// Shared single AppState listener so all ambient loops pause cleanly in background
+const appActiveSubscribers = new Set<(active: boolean) => void>();
+let globalAppIsActive = AppState?.currentState ? AppState.currentState === 'active' : true;
+let appStateSub: { remove?: () => void } | null = null;
+
+const ensureAppStateSubscription = () => {
+  if (appStateSub || !AppState?.addEventListener) return;
+  appStateSub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+    const active = nextState === 'active';
+    if (active === globalAppIsActive) return;
+    globalAppIsActive = active;
+    appActiveSubscribers.forEach(cb => cb(active));
+  });
+};
+
+export const useIsAppActive = (): boolean => {
+  const [active, setActive] = useState<boolean>(globalAppIsActive);
+  useEffect(() => {
+    ensureAppStateSubscription();
+    appActiveSubscribers.add(setActive);
+    setActive(globalAppIsActive);
+    return () => {
+      appActiveSubscribers.delete(setActive);
+      if (appActiveSubscribers.size === 0 && appStateSub?.remove) {
+        appStateSub.remove();
+        appStateSub = null;
+      }
+    };
+  }, []);
+  return active;
+};
+
+const AnimationActiveContext = createContext<boolean>(true);
+
+export const AnimationActiveProvider: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(({
+  active,
+  children,
+}) => (
+  <AnimationActiveContext.Provider value={active}>
+    {children}
+  </AnimationActiveContext.Provider>
+));
+
+const useAnimationsEnabled = (localActive = true): boolean => {
+  const appActive = useIsAppActive();
+  const layerActive = useContext(AnimationActiveContext);
+  return appActive && layerActive && localActive;
+};
 
 // ---------------------------------------------------------------------------
 // 1a. ShimmerCardGrid — Metallic Shimmer Skeleton (2-col / TV 5-col grid)
@@ -90,14 +141,20 @@ const ShimmerSkeletonCard: React.FC<{
   );
 };
 
-export const ShimmerCardGrid: React.FC<ShimmerCardGridProps> = ({
+export const ShimmerCardGrid: React.FC<ShimmerCardGridProps> = React.memo(({
   columns = 2,
   count = 6,
   style,
 }) => {
   const shimmerProgress = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      shimmerProgress.stopAnimation();
+      return;
+    }
+    shimmerProgress.setValue(0);
     const loop = Animated.loop(
       Animated.timing(shimmerProgress, {
         toValue: 1,
@@ -108,7 +165,7 @@ export const ShimmerCardGrid: React.FC<ShimmerCardGridProps> = ({
     );
     loop.start();
     return () => loop.stop();
-  }, [shimmerProgress]);
+  }, [shimmerProgress, animationsEnabled]);
 
   return (
     <View style={[styles.shimmerGrid, style]} accessibilityLabel="Loading catalog">
@@ -122,7 +179,7 @@ export const ShimmerCardGrid: React.FC<ShimmerCardGridProps> = ({
       ))}
     </View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 1b. FadeInPoster — Smooth 250ms Poster Settle (Opacity 0->1, Scale 1.03->1)
@@ -131,7 +188,7 @@ export interface FadeInPosterProps extends ImageProps {
   durationMs?: number;
 }
 
-export const FadeInPoster: React.FC<FadeInPosterProps> = ({
+export const FadeInPoster: React.FC<FadeInPosterProps> = React.memo(({
   style,
   onLoad,
   source,
@@ -175,7 +232,7 @@ export const FadeInPoster: React.FC<FadeInPosterProps> = ({
       style={[style, { opacity, transform: [{ scale }] }]}
     />
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 2. CinemaArcLoader — Dual Counter-Rotating Arcs + 3-Bar Equalizer Pulse
@@ -189,7 +246,7 @@ interface CinemaArcLoaderProps {
   style?: StyleProp<ViewStyle>;
 }
 
-export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = ({
+export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = React.memo(({
   size = 'medium',
   statusText,
   messages,
@@ -204,8 +261,17 @@ export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = ({
   const bar3 = useRef(new Animated.Value(0.5)).current;
   const textOpacity = useRef(new Animated.Value(1)).current;
   const [msgIdx, setMsgIdx] = React.useState(0);
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      outerSpin.stopAnimation();
+      innerSpin.stopAnimation();
+      bar1.stopAnimation();
+      bar2.stopAnimation();
+      bar3.stopAnimation();
+      return;
+    }
     const outerLoop = Animated.loop(
       Animated.timing(outerSpin, {
         toValue: 1,
@@ -258,7 +324,7 @@ export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = ({
       b2.stop();
       b3.stop();
     };
-  }, [outerSpin, innerSpin, bar1, bar2, bar3]);
+  }, [outerSpin, innerSpin, bar1, bar2, bar3, animationsEnabled]);
 
   useEffect(() => {
     if (!messages || messages.length <= 1) return;
@@ -370,7 +436,7 @@ export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = ({
       )}
     </View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 2b. DiscInspectLoader — High-Contrast Blu-ray / DVD Laser & Telemetry Loader
@@ -392,11 +458,12 @@ const DVD_TELEMETRY = [
 export const DiscInspectLoader: React.FC<{
   discType: 'bluray' | 'dvd';
   headline?: string;
-}> = ({ discType, headline }) => {
+}> = React.memo(({ discType, headline }) => {
   const spinAnim = useRef(new Animated.Value(0)).current;
   const laserAnim = useRef(new Animated.Value(0)).current;
   const textFade = useRef(new Animated.Value(1)).current;
   const [stepIdx, setStepIdx] = React.useState(0);
+  const animationsEnabled = useAnimationsEnabled(true);
 
   const steps = discType === 'dvd' ? DVD_TELEMETRY : BLURAY_TELEMETRY;
   const accentColor = discType === 'dvd' ? '#F5C518' : '#38BDF8';
@@ -404,6 +471,11 @@ export const DiscInspectLoader: React.FC<{
   const defaultHeadline = discType === 'dvd' ? 'Inspecting DVD disc...' : 'Inspecting Blu-ray disc...';
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      spinAnim.stopAnimation();
+      laserAnim.stopAnimation();
+      return;
+    }
     const spinLoop = Animated.loop(
       Animated.timing(spinAnim, {
         toValue: 1,
@@ -451,7 +523,7 @@ export const DiscInspectLoader: React.FC<{
       laserLoop.stop();
       clearInterval(interval);
     };
-  }, [spinAnim, laserAnim, textFade, steps.length]);
+  }, [spinAnim, laserAnim, textFade, steps.length, animationsEnabled]);
 
   const spin = spinAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const laserX = laserAnim.interpolate({ inputRange: [0, 1], outputRange: [-120, 420] });
@@ -485,7 +557,7 @@ export const DiscInspectLoader: React.FC<{
       </View>
     </View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 2c. CascadeSpecPill — 35ms Staggered Spring Pop-in for MediaInfo Pills
@@ -536,12 +608,13 @@ export const CascadeSpecPill: React.FC<{
 // ---------------------------------------------------------------------------
 // 3. TopSyncProgressBar — Sleek 2.5px Crimson Progress Line Under Header
 // ---------------------------------------------------------------------------
-export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<ViewStyle> }> = ({
+export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<ViewStyle> }> = React.memo(({
   visible,
   style,
 }) => {
   const slideAnim = useRef(new Animated.Value(0)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(visible);
 
   useEffect(() => {
     Animated.timing(opacityAnim, {
@@ -550,7 +623,7 @@ export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<
       useNativeDriver: true,
     }).start();
 
-    if (!visible) {
+    if (!animationsEnabled) {
       slideAnim.stopAnimation();
       return;
     }
@@ -566,7 +639,7 @@ export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<
     );
     loop.start();
     return () => loop.stop();
-  }, [visible, slideAnim, opacityAnim]);
+  }, [visible, animationsEnabled, slideAnim, opacityAnim]);
 
   const translateX = slideAnim.interpolate({
     inputRange: [0, 1],
@@ -585,7 +658,7 @@ export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<
       />
     </Animated.View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 4. TactileSpringPressable — Spring Press (0.96 -> 1.0) + GPU Rim & Sheen
@@ -601,7 +674,7 @@ export interface TactileSpringPressableProps extends Omit<PressableProps, 'style
   children?: React.ReactNode;
 }
 
-export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = ({
+export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = React.memo(({
   style,
   innerRef,
   activeScale = 0.96,
@@ -609,6 +682,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = ({
   glowBorderRadius = 12,
   highlighted = false,
   enableSheen = false,
+  unstable_pressDelay = 0,
   onPressIn,
   onPressOut,
   children,
@@ -707,6 +781,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = ({
   return (
     <AnimatedPressable
       ref={innerRef}
+      unstable_pressDelay={unstable_pressDelay}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       style={[resolvedStyle, { transform: [{ scale }] }]}
@@ -752,7 +827,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = ({
       />
     </AnimatedPressable>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 5a. StaggeredSection — Fade + Slide Up (translateY: 14->0, 240ms)
@@ -869,13 +944,14 @@ export const TierRimGlowCard: React.FC<{
   borderRadius?: number;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
-}> = ({ tier = 'none', isDv = false, borderRadius = 12, style, children }) => {
+}> = React.memo(({ tier = 'none', isDv = false, borderRadius = 12, style, children }) => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const active = tier !== 'none';
   const cfg = tier !== 'none' ? TIER_GLOW_CONFIG[tier] : null;
+  const animationsEnabled = useAnimationsEnabled(active && !!cfg);
 
   useEffect(() => {
-    if (!active || !cfg) {
+    if (!animationsEnabled || !cfg) {
       pulseAnim.stopAnimation();
       return;
     }
@@ -898,7 +974,7 @@ export const TierRimGlowCard: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [active, cfg, pulseAnim]);
+  }, [animationsEnabled, cfg, pulseAnim]);
 
   const primaryOpacity = pulseAnim.interpolate({
     inputRange: [0, 1],
@@ -946,7 +1022,7 @@ export const TierRimGlowCard: React.FC<{
       )}
     </View>
   );
-};
+});
 
 export const Ambient4KGlowCard: React.FC<{
   active?: boolean;
@@ -969,12 +1045,14 @@ export const GlintBadge: React.FC<{
   tintColor?: string;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
-}> = ({ active = true, pulse = false, tintColor, style, children }) => {
+}> = React.memo(({ active = true, pulse = false, tintColor, style, children }) => {
   const glintProgress = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const glintEnabled = useAnimationsEnabled(active);
+  const pulseEnabled = useAnimationsEnabled(pulse);
 
   useEffect(() => {
-    if (!active) {
+    if (!glintEnabled) {
       glintProgress.stopAnimation();
       return;
     }
@@ -997,10 +1075,10 @@ export const GlintBadge: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [active, glintProgress]);
+  }, [glintEnabled, glintProgress]);
 
   useEffect(() => {
-    if (!pulse) {
+    if (!pulseEnabled) {
       pulseAnim.setValue(1);
       return;
     }
@@ -1022,7 +1100,7 @@ export const GlintBadge: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [pulse, pulseAnim]);
+  }, [pulseEnabled, pulseAnim]);
 
   const glintX = glintProgress.interpolate({
     inputRange: [0, 1],
@@ -1044,7 +1122,7 @@ export const GlintBadge: React.FC<{
       )}
     </Animated.View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 8. WaveCascadeCard — 35ms Diagonal Stagger on Filter / Folder Transitions
@@ -1054,7 +1132,7 @@ export const WaveCascadeCard: React.FC<{
   transitionKey: string | number;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
-}> = ({ index, transitionKey, style, children }) => {
+}> = React.memo(({ index, transitionKey, style, children }) => {
   const opacity = useRef(new Animated.Value(0)).current;
   const scale = useRef(new Animated.Value(0.94)).current;
   const translateY = useRef(new Animated.Value(10)).current;
@@ -1095,12 +1173,12 @@ export const WaveCascadeCard: React.FC<{
       {children}
     </Animated.View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 9. KenBurnsBackdrop — Ultra-Smooth 14s Looping Cinema Drift
 // ---------------------------------------------------------------------------
-export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = ({
+export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = React.memo(({
   style,
   durationMs = 280,
   onLoad,
@@ -1108,8 +1186,13 @@ export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = ({
 }) => {
   const fadeOpacity = useRef(new Animated.Value(0)).current;
   const driftAnim = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      driftAnim.stopAnimation();
+      return;
+    }
     driftAnim.setValue(0);
     const loop = Animated.loop(
       Animated.sequence([
@@ -1129,7 +1212,7 @@ export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = ({
     );
     loop.start();
     return () => loop.stop();
-  }, [driftAnim]);
+  }, [driftAnim, animationsEnabled]);
 
   const scale = driftAnim.interpolate({ inputRange: [0, 1], outputRange: [1.0, 1.07] });
   const translateX = driftAnim.interpolate({ inputRange: [0, 1], outputRange: [-6, 6] });
@@ -1154,7 +1237,7 @@ export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = ({
       ]}
     />
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 10. SeekBurstOverlay — Double-Tap ±10s Expanding Ripple & Chevron Burst
@@ -1249,11 +1332,12 @@ export const SeekBurstOverlay: React.FC<{
 export const DownloadPulseBadge: React.FC<{
   active: boolean;
   children: React.ReactNode;
-}> = ({ active, children }) => {
+}> = React.memo(({ active, children }) => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(active);
 
   useEffect(() => {
-    if (!active) {
+    if (!animationsEnabled) {
       pulseAnim.setValue(0);
       return;
     }
@@ -1275,7 +1359,7 @@ export const DownloadPulseBadge: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [active, pulseAnim]);
+  }, [animationsEnabled, pulseAnim]);
 
   const scale = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [1.0, 1.14] });
   const opacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.0] });
@@ -1285,12 +1369,17 @@ export const DownloadPulseBadge: React.FC<{
       {children}
     </Animated.View>
   );
-};
+});
 
-export const ProgressGlowTip: React.FC = () => {
+export const ProgressGlowTip: React.FC = React.memo(() => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      pulseAnim.stopAnimation();
+      return;
+    }
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -1309,7 +1398,7 @@ export const ProgressGlowTip: React.FC = () => {
     );
     loop.start();
     return () => loop.stop();
-  }, [pulseAnim]);
+  }, [pulseAnim, animationsEnabled]);
 
   const scale = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.3] });
   const opacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] });
@@ -1320,7 +1409,7 @@ export const ProgressGlowTip: React.FC = () => {
       style={[styles.progressGlowTip, { opacity, transform: [{ scale }] }]}
     />
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 12. Infuse Pro MediaInfo Telemetry Components
@@ -1371,13 +1460,14 @@ export const BitrateMeterBar: React.FC<{
 export const MiniEqualizerPulse: React.FC<{
   active?: boolean;
   color?: string;
-}> = ({ active = true, color = '#F5C518' }) => {
+}> = React.memo(({ active = true, color = '#F5C518' }) => {
   const b1 = useRef(new Animated.Value(0.45)).current;
   const b2 = useRef(new Animated.Value(0.95)).current;
   const b3 = useRef(new Animated.Value(0.6)).current;
+  const animationsEnabled = useAnimationsEnabled(active);
 
   useEffect(() => {
-    if (!active) {
+    if (!animationsEnabled) {
       b1.setValue(0.4);
       b2.setValue(0.6);
       b3.setValue(0.5);
@@ -1401,7 +1491,7 @@ export const MiniEqualizerPulse: React.FC<{
       l2.stop();
       l3.stop();
     };
-  }, [active, b1, b2, b3]);
+  }, [animationsEnabled, b1, b2, b3]);
 
   return (
     <View style={styles.miniEqRow}>
@@ -1413,7 +1503,7 @@ export const MiniEqualizerPulse: React.FC<{
       ))}
     </View>
   );
-};
+});
 
 export const CopySpecPill: React.FC<{
   label?: string;
@@ -1485,6 +1575,7 @@ export const PlayHeroButton: React.FC<
   const nudgeX = useRef(new Animated.Value(0)).current;
   const switchScale = useRef(new Animated.Value(1)).current;
   const prevTriggerRef = useRef(pulseTrigger);
+  const animationsEnabled = useAnimationsEnabled(!inspecting);
 
   useEffect(() => {
     if (pulseTrigger !== undefined && prevTriggerRef.current !== pulseTrigger) {
@@ -1497,7 +1588,7 @@ export const PlayHeroButton: React.FC<
   }, [pulseTrigger, switchScale]);
 
   useEffect(() => {
-    if (inspecting) {
+    if (!animationsEnabled) {
       auraAnim.stopAnimation();
       sweepAnim.stopAnimation();
       return;
@@ -1523,7 +1614,7 @@ export const PlayHeroButton: React.FC<
       auraLoop.stop();
       sweepLoop.stop();
     };
-  }, [inspecting, auraAnim, sweepAnim]);
+  }, [animationsEnabled, auraAnim, sweepAnim]);
 
   const auraOpacity = auraAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 0.65] });
   const sweepX = sweepAnim.interpolate({ inputRange: [0, 1], outputRange: [-130, 420] });
@@ -1711,11 +1802,12 @@ export const TrailerGlowButton: React.FC<
   TactileSpringPressableProps & {
     available: boolean;
   }
-> = ({ available, children, style, ...rest }) => {
+> = React.memo(({ available, children, style, ...rest }) => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(available);
 
   useEffect(() => {
-    if (!available) {
+    if (!animationsEnabled) {
       pulseAnim.stopAnimation();
       return;
     }
@@ -1728,7 +1820,7 @@ export const TrailerGlowButton: React.FC<
     );
     loop.start();
     return () => loop.stop();
-  }, [available, pulseAnim]);
+  }, [animationsEnabled, pulseAnim]);
 
   const violetOpacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 0.8] });
   const pinkOpacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0.2] });
@@ -1750,7 +1842,7 @@ export const TrailerGlowButton: React.FC<
       </TactileSpringPressable>
     </View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 14. SeriesCycleBadge — Synchronized Season / Rating Pill Flip (Never Blank)
@@ -1758,14 +1850,15 @@ export const TrailerGlowButton: React.FC<
 export const SeriesCycleBadge: React.FC<{
   seasonText: string;
   rating?: number | null;
-}> = ({ seasonText, rating }) => {
+}> = React.memo(({ seasonText, rating }) => {
   const phase = useRef(new Animated.Value(0)).current;
   const hasValidRating = typeof rating === 'number' && Number.isFinite(rating) && rating > 0.1;
   const safeSeason = seasonText || 'S01';
   const ratingText = hasValidRating ? `★ ${rating!.toFixed(1)}` : '';
+  const animationsEnabled = useAnimationsEnabled(hasValidRating && !!safeSeason);
 
   useEffect(() => {
-    if (!hasValidRating || !safeSeason) {
+    if (!animationsEnabled) {
       phase.setValue(0);
       return;
     }
@@ -1790,7 +1883,7 @@ export const SeriesCycleBadge: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [hasValidRating, safeSeason, phase]);
+  }, [animationsEnabled, phase]);
 
   if (!hasValidRating) {
     return (
@@ -1842,7 +1935,7 @@ export const SeriesCycleBadge: React.FC<{
       </Animated.View>
     </GlintBadge>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 15. VersionOptionCard — Tactile Version Switcher with Radio Pop & Sheen
@@ -1937,11 +2030,12 @@ export const HeroPortraitPoster: React.FC<{
   isDv?: boolean;
   style?: StyleProp<ViewStyle>;
   imageStyle?: StyleProp<ImageStyle>;
-}> = ({ source, tier = 'none', isDv = false, style, imageStyle }) => {
+}> = React.memo(({ source, tier = 'none', isDv = false, style, imageStyle }) => {
   const enterOpacity = useRef(new Animated.Value(0)).current;
   const enterScale = useRef(new Animated.Value(0.9)).current;
   const enterY = useRef(new Animated.Value(12)).current;
   const periodicSweep = useRef(new Animated.Value(0)).current;
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
     enterOpacity.setValue(0);
@@ -1970,6 +2064,10 @@ export const HeroPortraitPoster: React.FC<{
   }, [enterOpacity, enterScale, enterY]);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      periodicSweep.stopAnimation();
+      return;
+    }
     periodicSweep.setValue(0);
     const loop = Animated.loop(
       Animated.sequence([
@@ -1989,7 +2087,7 @@ export const HeroPortraitPoster: React.FC<{
     );
     loop.start();
     return () => loop.stop();
-  }, [periodicSweep]);
+  }, [periodicSweep, animationsEnabled]);
 
   const periodicX = periodicSweep.interpolate({ inputRange: [0, 1], outputRange: [-90, 175] });
   const resolvedGlow = tier === '4k' ? (isDv ? '#C084FC' : '#F5C518') : tier === '1080p' ? '#38BDF8' : tier === 'sd' ? '#F59E0B' : '#E50914';
@@ -2015,7 +2113,7 @@ export const HeroPortraitPoster: React.FC<{
       </TierRimGlowCard>
     </Animated.View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 17. SeasonTriggerPill, SeasonBottomSheet & SeasonOptionRow
@@ -2028,12 +2126,13 @@ export const SeasonTriggerPill: React.FC<
     isOpen: boolean;
     chevronIcon?: React.ReactNode;
   }
-> = ({ label, currentIndex = 0, totalCount, isOpen, chevronIcon, style, ...rest }) => {
+> = React.memo(({ label, currentIndex = 0, totalCount, isOpen, chevronIcon, style, ...rest }) => {
   const dotPulse = useRef(new Animated.Value(0)).current;
   const radarAnim = useRef(new Animated.Value(0)).current;
   const rimPulse = useRef(new Animated.Value(0)).current;
   const sheenAnim = useRef(new Animated.Value(0)).current;
   const chevronAnim = useRef(new Animated.Value(isOpen ? 1 : 0)).current;
+  const animationsEnabled = useAnimationsEnabled(true);
 
   useEffect(() => {
     Animated.spring(chevronAnim, {
@@ -2045,6 +2144,13 @@ export const SeasonTriggerPill: React.FC<
   }, [isOpen, chevronAnim]);
 
   useEffect(() => {
+    if (!animationsEnabled) {
+      dotPulse.stopAnimation();
+      radarAnim.stopAnimation();
+      rimPulse.stopAnimation();
+      sheenAnim.stopAnimation();
+      return;
+    }
     dotPulse.setValue(0);
     radarAnim.setValue(0);
     rimPulse.setValue(0);
@@ -2086,7 +2192,7 @@ export const SeasonTriggerPill: React.FC<
       rimLoop.stop();
       sheenLoop.stop();
     };
-  }, [dotPulse, radarAnim, rimPulse, sheenAnim]);
+  }, [dotPulse, radarAnim, rimPulse, sheenAnim, animationsEnabled]);
 
   const dotScale = dotPulse.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.15] });
   const radarScale = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 2.3] });
@@ -2143,7 +2249,7 @@ export const SeasonTriggerPill: React.FC<
       </TactileSpringPressable>
     </View>
   );
-};
+});
 
 export const SeasonBottomSheet: React.FC<{
   seriesTitle: string;
@@ -2151,7 +2257,7 @@ export const SeasonBottomSheet: React.FC<{
   onClose: () => void;
   closeIcon?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ seriesTitle, seasonCount, onClose, closeIcon, children }) => {
+}> = React.memo(({ seriesTitle, seasonCount, onClose, closeIcon, children }) => {
   const backdropOpacity = useRef(new Animated.Value(0)).current;
   const sheetY = useRef(new Animated.Value(48)).current;
 
@@ -2208,7 +2314,7 @@ export const SeasonBottomSheet: React.FC<{
       </Animated.View>
     </View>
   );
-};
+});
 
 export const SeasonOptionRow: React.FC<
   TactileSpringPressableProps & {
@@ -2219,7 +2325,7 @@ export const SeasonOptionRow: React.FC<
     active: boolean;
     rightIcon: React.ReactNode;
   }
-> = ({ index, seasonNumber, label, specs, active, rightIcon, style, onPress, ...rest }) => {
+> = React.memo(({ index, seasonNumber, label, specs, active, rightIcon, style, onPress, ...rest }) => {
   const enterOpacity = useRef(new Animated.Value(0)).current;
   const enterY = useRef(new Animated.Value(12)).current;
   const checkScale = useRef(new Animated.Value(active ? 1 : 0.8)).current;
@@ -2337,7 +2443,7 @@ export const SeasonOptionRow: React.FC<
       </TactileSpringPressable>
     </Animated.View>
   );
-};
+});
 
 // ---------------------------------------------------------------------------
 // 18. ZoomHudPill — Centered Obsidian-Glass Player Zoom Indicator
@@ -2345,7 +2451,7 @@ export const SeasonOptionRow: React.FC<
 export const ZoomHudPill: React.FC<{
   visible: boolean;
   zoomPct: number;
-}> = ({ visible, zoomPct }) => {
+}> = React.memo(({ visible, zoomPct }) => {
   const opacity = useRef(new Animated.Value(0)).current;
   const scale = useRef(new Animated.Value(0.92)).current;
 
@@ -2379,7 +2485,7 @@ export const ZoomHudPill: React.FC<{
       </View>
     </Animated.View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   shimmerGrid: {

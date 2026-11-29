@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Dimensions,
+  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions,
   StatusBar, RefreshControl, AppState, Share,
 } from 'react-native';
 import Video from 'react-native-video';
@@ -36,6 +36,8 @@ import {
   TrailerGlowButton,
   SeriesCycleBadge,
   VersionOptionCard,
+  AnimationActiveProvider,
+  useIsAppActive,
   HeroPortraitPoster,
   SeasonTriggerPill,
   SeasonBottomSheet,
@@ -404,20 +406,26 @@ const FocusableButton = ({
   );
 };
 
-const DiscSpecsSkeleton = () => {
+const DiscSpecsSkeleton = React.memo(() => {
   const phase = useRef(new Animated.Value(0)).current;
+  const appActive = useIsAppActive();
   useEffect(() => {
+    if (!appActive) {
+      phase.stopAnimation();
+      return;
+    }
+    phase.setValue(0);
     const loop = Animated.loop(Animated.timing(phase, { toValue: 1, duration: 1400, useNativeDriver: true }));
     loop.start();
     return () => loop.stop();
-  }, [phase]);
+  }, [phase, appActive]);
   return <View accessibilityLabel="Inspecting Blu-ray media specifications" style={{ gap: 14, marginTop: 16 }}>
     {[0.95, 0.8, 0.9, 0.65].map((width, index) => <View key={index} style={{ height: 16, width: `${width * 100}%`, backgroundColor: '#232936', borderRadius: 6, overflow: 'hidden' }}>
       <Animated.View style={{ height: 16, width: 110, backgroundColor: '#414B5E', opacity: 0.5,
         transform: [{ translateX: phase.interpolate({ inputRange: [0, 1], outputRange: [-110, 700] }) }] }} />
     </View>)}
   </View>;
-};
+});
 
 const parseCueTime = (ts: string) => {
   const m = ts.trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
@@ -471,6 +479,235 @@ const normalizeAudioTrackSpec = (rawSpec: string, index: number, allSpecs: strin
   }
   return spec;
 };
+
+interface CatalogCardItemProps {
+  item: any;
+  index: number;
+  isFolderCard: boolean;
+  viewMode: 'grid' | 'list';
+  isInsideFolder: boolean;
+  classified?: FolderClassification;
+  meta?: MediaMetadata;
+  realMi?: RealMediaInfo;
+  epCardMeta?: { stillUrl?: string | null; epTitle?: string; runtimeMin?: number };
+  cardRes: string;
+  savedSec: number;
+  totalDur: number;
+  isFav: boolean;
+  versionCount: number;
+  catalogTransitionKey: string;
+  seriesBadgeSeasonText: string;
+  seriesBadgeRating: number | null;
+  onCardPress: (item: any) => void;
+  onRecordFocus: (isFolderCard: boolean, focusId: string) => void;
+}
+
+const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
+  item,
+  index,
+  isFolderCard,
+  viewMode,
+  isInsideFolder,
+  classified,
+  meta,
+  realMi,
+  epCardMeta,
+  cardRes,
+  savedSec,
+  totalDur,
+  isFav,
+  versionCount,
+  catalogTransitionKey,
+  seriesBadgeSeasonText,
+  seriesBadgeRating,
+  onCardPress,
+  onRecordFocus,
+}) => {
+  const isFolder = isSeriesContainerItem(item, classified);
+  const isPhysicalFolder = Boolean(item?.mimeType?.includes('folder'));
+  const isMovieFolder = Boolean(item?._movieFolder || classified?.kind === 'movie');
+  const rawInfo = parseMediaFilename(item.name, isFolder);
+  const effectiveBadges = rawInfo.badges.length > 0
+    ? rawInfo.badges
+    : (item._folderLangName ? [item._folderLangName] : (classified?.langName ? [classified.langName] : []));
+  const info: ParsedMediaInfo = isMovieFolder
+    ? {
+        ...rawInfo,
+        year: rawInfo.year || item._folderYear || classified?.year || '',
+        langCode: rawInfo.langCode || item._folderLangCode || classified?.langCode || '',
+        langName: rawInfo.langName || item._folderLangName || classified?.langName || '',
+        badges: effectiveBadges,
+      }
+    : rawInfo;
+
+  const resumePct = totalDur > 0 && savedSec > 0 ? Math.min(98, Math.max(5, (savedSec / totalDur) * 100)) : 45;
+  const showSeriesBadge = isFolder || (!isInsideFolder && !!info.seasonEpisode);
+  const cardFocusId = isFolderCard ? `fcard_${index}` : `card_${index}`;
+
+  const handleFocus = useCallback(() => {
+    onRecordFocus(isFolderCard, cardFocusId);
+  }, [onRecordFocus, isFolderCard, cardFocusId]);
+
+  const handlePressCard = useCallback(() => {
+    onRecordFocus(isFolderCard, cardFocusId);
+    onCardPress(item);
+  }, [onRecordFocus, isFolderCard, cardFocusId, onCardPress, item]);
+
+  const has4kOrHdr = Boolean(
+    cardRes === '4K' ||
+    cardRes === '2160p' ||
+    realMi?.hasDV ||
+    realMi?.hasHDR ||
+    info.hasDV ||
+    info.hasHDR,
+  );
+  const is1080Card = Boolean(
+    cardRes === '1080p' ||
+    cardRes === 'FHD' ||
+    /\b(1080p|fhd|full\s*hd)\b/i.test(item.name || ''),
+  );
+  const isSdCard = Boolean(
+    cardRes === '720p' ||
+    cardRes === '480i' ||
+    cardRes === '576i' ||
+    cardRes === 'SD' ||
+    cardRes === 'DVD' ||
+    /\b(720p|480p|480i|576i|dvd|dvd5|dvd9|dvdrip|vob)\b/i.test(`${cardRes} ${item.name || ''}`),
+  );
+  const cardGlowTier: CardGlowTier = versionCount > 1 ? 'multi' : has4kOrHdr ? '4k' : is1080Card ? '1080p' : isSdCard ? 'sd' : 'none';
+  const isDvCard = Boolean(realMi?.hasDV || info.hasDV);
+  const ratingNumeric = parseFloat(String(meta?.rating || '0'));
+  const hasHighRatingGlint = Number.isFinite(ratingNumeric) && ratingNumeric >= 7.5;
+
+  if (viewMode === 'list') {
+    return (
+      <WaveCascadeCard index={index} transitionKey={catalogTransitionKey}>
+        <FocusableButton
+          focusId={cardFocusId}
+          enableSheen={true}
+          style={styles.listCard}
+          onFocus={handleFocus}
+          onPress={handlePressCard}>
+          <View style={styles.listPosterFallback}>
+            <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder' : 'movie'} size={26} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
+            {!!meta?.poster && (
+              <FadeInPoster source={{ uri: meta.poster }} style={[styles.listPosterThumb, StyleSheet.absoluteFill]} resizeMode="cover" />
+            )}
+          </View>
+          <View style={styles.listCardBody}>
+            <Text style={styles.listCardTitle} numberOfLines={1}>
+              {!isFolder && info.episodeNum > 0 ? `E${info.episodeNum < 10 ? `0${info.episodeNum}` : info.episodeNum} • ${info.cleanTitle}` : info.cleanTitle}
+            </Text>
+            <View style={styles.listCardMetaRow}>
+              {!!(meta?.year || info.year) && <Text style={styles.cardSubText}>{meta?.year || info.year}</Text>}
+              {!!info.seasonEpisode && <Text style={styles.cardSeasonTag}>{info.seasonEpisode}</Text>}
+              {!!cardRes && <Text style={styles.cardQualityTag}>{cardRes}</Text>}
+              {versionCount > 1 && <Text style={styles.cardSeasonTag}>{versionCount} Versions</Text>}
+              {savedSec > 3 && <Text style={styles.cardResumeTag}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
+            </View>
+          </View>
+        </FocusableButton>
+      </WaveCascadeCard>
+    );
+  }
+
+  const isEpisodeStillCard = Boolean(isFolderCard && !isFolder && (info.episodeNum > 0 || !!info.seasonEpisode || !!epCardMeta));
+  const cardImageUri = isEpisodeStillCard
+    ? (epCardMeta?.stillUrl || meta?.backdrop || meta?.poster)
+    : meta?.poster;
+
+  return (
+    <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.posterGridSlot}>
+      <TierRimGlowCard tier={cardGlowTier} isDv={isDvCard} borderRadius={12}>
+        <FocusableButton
+          focusId={cardFocusId}
+          enableSheen={true}
+          style={[styles.posterCard, { maxWidth: '100%', margin: 0 }]}
+          onFocus={handleFocus}
+          onPress={handlePressCard}>
+          <View style={[styles.posterImageContainer, isEpisodeStillCard && { aspectRatio: 16 / 9 }]}>
+            <View style={styles.posterFallback}>
+              <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder-special' : 'local-movies'} size={isEpisodeStillCard ? 30 : 38} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
+              <Text style={styles.posterFallbackTitle} numberOfLines={2}>{epCardMeta?.epTitle || info.cleanTitle}</Text>
+            </View>
+            {!!cardImageUri && (
+              <FadeInPoster source={{ uri: cardImageUri }} style={[styles.posterImage, StyleSheet.absoluteFill]} resizeMode="cover" />
+            )}
+
+            <View style={styles.posterTopBadges}>
+              {showSeriesBadge ? (
+                <SeriesCycleBadge
+                  seasonText={seriesBadgeSeasonText}
+                  rating={seriesBadgeRating}
+                />
+              ) : info.seasonEpisode ? (
+                <View style={styles.folderPill}><Text style={styles.folderPillText}>{info.seasonEpisode}</Text></View>
+              ) : meta?.rating ? (
+                <GlintBadge
+                  active={hasHighRatingGlint}
+                  tintColor="rgba(253, 230, 138, 0.52)"
+                  style={styles.ratingPill}>
+                  <Text style={styles.ratingPillText}>★ {meta.rating}</Text>
+                </GlintBadge>
+              ) : <View />}
+
+              {!!cardRes && (
+                <GlintBadge
+                  active={cardRes === '4K' || cardRes === '2160p' || cardRes === '1080p' || cardRes === 'FHD'}
+                  tintColor={cardRes === '1080p' || cardRes === 'FHD' ? 'rgba(56, 189, 248, 0.45)' : undefined}
+                  style={[styles.resPill, cardRes === '4K' && styles.resPill4K]}>
+                  <Text style={styles.resPillText}>{cardRes}</Text>
+                </GlintBadge>
+              )}
+            </View>
+
+            {versionCount > 1 && (
+              <GlintBadge
+                active={true}
+                pulse={true}
+                tintColor="rgba(56, 189, 248, 0.55)"
+                style={[styles.multiVersionBadge, { borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.65)' }]}>
+                <Text style={styles.multiVersionBadgeText}>{versionCount} VERSIONS</Text>
+              </GlintBadge>
+            )}
+
+            {isFav && (
+              <View style={styles.posterFavBadge}><Icon name="favorite" size={13} color="#E50914" /></View>
+            )}
+
+            {savedSec > 3 && (
+              <View style={styles.resumeBarBg}>
+                <View style={[styles.resumeBarFill, { width: `${resumePct}%` }]}>
+                  <ProgressGlowTip />
+                </View>
+              </View>
+            )}
+          </View>
+
+          <View style={styles.posterCardFooter}>
+            <Text style={styles.posterTitle} numberOfLines={1}>
+              {!isFolder && info.episodeNum > 0
+                ? (epCardMeta?.epTitle ? `E${String(info.episodeNum).padStart(2, '0')} • ${epCardMeta.epTitle}` : `Episode ${info.episodeNum} • ${info.cleanTitle}`)
+                : info.cleanTitle}
+            </Text>
+            <View style={styles.posterSubRow}>
+              {savedSec > 3 ? (
+                <Text style={styles.posterResumeText}>▶ {formatRemainingLabel(savedSec, totalDur)}</Text>
+              ) : (
+                <>
+                  <Text style={styles.posterYear}>{meta?.year || info.year || (isFolder ? 'Series' : 'Movie')}</Text>
+                  {(realMi?.languages?.length ? realMi.languages.slice(0, 2) : info.badges.slice(0, 2)).map((b, idx) => (
+                    <Text key={idx} style={styles.posterMiniTag}>• {b}</Text>
+                  ))}
+                </>
+              )}
+            </View>
+          </View>
+        </FocusableButton>
+      </TierRimGlowCard>
+    </WaveCascadeCard>
+  );
+});
 
 const App = () => {
   const vaultRef = useRef<{ baseUrl: string; username: string; password: string; tmdbKey: string }>({
@@ -916,6 +1153,8 @@ const App = () => {
   const [zoomHudVisible, setZoomHudVisible] = useState(false);
   const [showAudioBrowserModal, setShowAudioBrowserModal] = useState(false);
   const zoomPctRef = useRef(0);
+  const lastRenderedZoomPctRef = useRef(0);
+  const zoomHudVisibleRef = useRef(false);
   const pinchActiveRef = useRef(false);
   const pinchStartDistRef = useRef(1);
   const pinchStartZoomRef = useRef(0);
@@ -1391,6 +1630,8 @@ const App = () => {
   const resetPlayerZoom = useCallback((immediate = false) => {
     clearTimeout(zoomHideTimerRef.current);
     zoomPctRef.current = 0;
+    lastRenderedZoomPctRef.current = 0;
+    zoomHudVisibleRef.current = false;
     panXRef.current = 0;
     panYRef.current = 0;
     pinchActiveRef.current = false;
@@ -2869,11 +3110,14 @@ const App = () => {
     }
   };
 
-  const handleSelectSeason = async (seasonItem: SeasonFolderItem) => {
+  const closeSeasonModal = useCallback(() => setShowSeasonModal(false), []);
+  const openSeasonModal = useCallback(() => setShowSeasonModal(true), []);
+
+  const handleSelectSeason = useCallback(async (seasonItem: SeasonFolderItem) => {
     setShowSeasonModal(false);
     setActiveSeason(seasonItem);
     await fetchDirectory(seasonItem.path, false, true);
-  };
+  }, []);
 
   const handleRefresh = useCallback(() => {
     if (seasonFolders.length > 0 && activeSeason) {
@@ -3196,8 +3440,17 @@ const App = () => {
     };
 
     return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponder: () => false,
+      onStartShouldSetPanResponderCapture: () => false,
+      onMoveShouldSetPanResponder: (evt, gestureState) => {
+        if (isLockedRef.current) return false;
+        const touchCount = evt.nativeEvent.touches?.length || 0;
+        if (touchCount >= 2) return true;
+        if (zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
+          return true;
+        }
+        return false;
+      },
       onPanResponderGrant: evt => {
         const touches = evt.nativeEvent.touches || [];
         if (touches.length >= 2) {
@@ -3209,14 +3462,12 @@ const App = () => {
           return;
         }
         pinchActiveRef.current = false;
-        const screenW = Dimensions.get('window').width || 800;
-        const side = evt.nativeEvent.pageX < screenW / 2 ? 'left' : 'right';
         panStartRef.current = { x: panXRef.current, y: panYRef.current };
         gestureStartRef.current = {
-          side,
-          startVal: side === 'left' ? brightnessRef.current : volumeRef.current,
+          side: 'left',
+          startVal: brightnessRef.current,
           isSwiping: false,
-          isPanning: false,
+          isPanning: zoomPctRef.current > 0,
         };
       },
       onPanResponderMove: (evt, gestureState) => {
@@ -3232,7 +3483,6 @@ const App = () => {
             pinchStartZoomRef.current = zoomPctRef.current;
             gestureStartRef.current.isSwiping = false;
             gestureStartRef.current.isPanning = false;
-            setGestureIndicator(prev => ({ ...prev, visible: false }));
           }
           const dist = getPinchDistance(touches);
           const ratio = dist / Math.max(12, pinchStartDistRef.current);
@@ -3252,82 +3502,68 @@ const App = () => {
           videoScaleAnim.setValue(nextScale);
           videoPanXAnim.setValue(clampedPan.x);
           videoPanYAnim.setValue(clampedPan.y);
-          setZoomPct(snappedPct);
-          setZoomHudVisible(true);
+
+          if (!zoomHudVisibleRef.current) {
+            zoomHudVisibleRef.current = true;
+            setZoomHudVisible(true);
+          }
+          if (
+            Math.abs(snappedPct - lastRenderedZoomPctRef.current) >= 2 ||
+            (snappedPct === 0 && lastRenderedZoomPctRef.current !== 0)
+          ) {
+            lastRenderedZoomPctRef.current = snappedPct;
+            setZoomPct(snappedPct);
+          }
           return;
         }
 
         if (pinchActiveRef.current) return;
         const { dy, dx } = gestureState;
 
-        if (zoomPctRef.current > 0) {
-          if (!gestureStartRef.current.isPanning && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+        if (zoomPctRef.current > 0 && (gestureStartRef.current.isPanning || Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+          if (!gestureStartRef.current.isPanning) {
             gestureStartRef.current.isPanning = true;
             clearTimeout(singleTapTimer.current);
           }
-          if (gestureStartRef.current.isPanning) {
-            const clamped = clampPan(
-              zoomPctRef.current,
-              panStartRef.current.x + dx,
-              panStartRef.current.y + dy,
-            );
-            panXRef.current = clamped.x;
-            panYRef.current = clamped.y;
-            videoPanXAnim.setValue(clamped.x);
-            videoPanYAnim.setValue(clamped.y);
-            return;
-          }
-        }
-
-        if (!gestureStartRef.current.isSwiping && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
-          gestureStartRef.current.isSwiping = true;
-          clearTimeout(singleTapTimer.current);
-        }
-        if (gestureStartRef.current.isSwiping) {
-          const screenH = Dimensions.get('window').height || 400;
-          clearTimeout(gestureHideTimer.current);
-          if (gestureStartRef.current.side === 'left') {
-            const nextVal = Math.max(0, Math.min(1, gestureStartRef.current.startVal + (-dy / (screenH * 0.65))));
-            brightnessRef.current = nextVal;
-            setBrightnessLevel(nextVal);
-            VideoPlayerManager?.setSystemBrightness?.(nextVal);
-            setGestureIndicator({ visible: true, type: 'brightness', value: nextVal });
-          } else {
-            // 0% to 200% Real Hardware LoudnessEnhancer Sound Boost
-            const boostVal = Math.max(0, Math.min(2.0, gestureStartRef.current.startVal + (-dy / (screenH * 0.42))));
-            volumeRef.current = boostVal;
-            setVolumeLevel(boostVal);
-            VideoPlayerManager?.setSystemVolume?.(boostVal);
-            setGestureIndicator({ visible: true, type: 'volume', value: boostVal });
-          }
+          const clamped = clampPan(
+            zoomPctRef.current,
+            panStartRef.current.x + dx,
+            panStartRef.current.y + dy,
+          );
+          panXRef.current = clamped.x;
+          panYRef.current = clamped.y;
+          videoPanXAnim.setValue(clamped.x);
+          videoPanYAnim.setValue(clamped.y);
         }
       },
-      onPanResponderRelease: evt => {
+      onPanResponderRelease: () => {
         if (pinchActiveRef.current) {
           pinchActiveRef.current = false;
+          if (lastRenderedZoomPctRef.current !== zoomPctRef.current) {
+            lastRenderedZoomPctRef.current = zoomPctRef.current;
+            setZoomPct(zoomPctRef.current);
+          }
           clearTimeout(zoomHideTimerRef.current);
-          zoomHideTimerRef.current = setTimeout(() => setZoomHudVisible(false), 1200);
-          gestureStartRef.current.isSwiping = false;
-          gestureStartRef.current.isPanning = false;
-          return;
-        }
-        if (gestureStartRef.current.isPanning) {
-          gestureStartRef.current.isPanning = false;
-          return;
-        }
-        if (gestureStartRef.current.isSwiping) {
-          gestureHideTimer.current = setTimeout(() => setGestureIndicator(prev => ({ ...prev, visible: false })), 900);
-        } else {
-          const screenW = Dimensions.get('window').width || 800;
-          handleZoneTapRef.current(evt.nativeEvent.pageX >= screenW / 2);
+          zoomHideTimerRef.current = setTimeout(() => {
+            zoomHudVisibleRef.current = false;
+            setZoomHudVisible(false);
+          }, 1200);
         }
         gestureStartRef.current.isSwiping = false;
+        gestureStartRef.current.isPanning = false;
       },
       onPanResponderTerminate: () => {
         if (pinchActiveRef.current) {
           pinchActiveRef.current = false;
+          if (lastRenderedZoomPctRef.current !== zoomPctRef.current) {
+            lastRenderedZoomPctRef.current = zoomPctRef.current;
+            setZoomPct(zoomPctRef.current);
+          }
           clearTimeout(zoomHideTimerRef.current);
-          zoomHideTimerRef.current = setTimeout(() => setZoomHudVisible(false), 1200);
+          zoomHideTimerRef.current = setTimeout(() => {
+            zoomHudVisibleRef.current = false;
+            setZoomHudVisible(false);
+          }, 1200);
         }
         gestureStartRef.current.isSwiping = false;
         gestureStartRef.current.isPanning = false;
@@ -3442,9 +3678,9 @@ const App = () => {
         <SeasonBottomSheet
           seriesTitle={seriesParentTitle || 'SERIES'}
           seasonCount={seasonFolders.length}
-          onClose={() => setShowSeasonModal(false)}
+          onClose={closeSeasonModal}
           closeIcon={<Icon name="close" size={18} color="#E2E8F0" />}>
-          <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
+          <ScrollView style={{ maxHeight: 360 }} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
             {seasonFolders.map((sItem, sIdx) => {
               const isSelected = activeSeason?.seasonNum === sItem.seasonNum;
               return (
@@ -3773,6 +4009,7 @@ const App = () => {
 
     return (
       <FocusLayerContext.Provider value="player">
+      <AnimationActiveProvider active={true}>
       <View style={styles.playerWrapper}>
         <StatusBar hidden={true} />
         <Animated.View
@@ -3888,7 +4125,19 @@ const App = () => {
           </View>
         )}
 
-        {!IS_TV && <View style={StyleSheet.absoluteFill} {...playerPanResponder.panHandlers} />}
+        {!IS_TV && (
+          <View style={StyleSheet.absoluteFill} {...playerPanResponder.panHandlers}>
+            <Pressable
+              unstable_pressDelay={0}
+              style={StyleSheet.absoluteFill}
+              onPress={evt => {
+                if (pinchActiveRef.current) return;
+                const screenW = Dimensions.get('window').width || 800;
+                handleZoneTapRef.current(evt.nativeEvent.pageX >= screenW / 2);
+              }}
+            />
+          </View>
+        )}
 
         <ZoomHudPill visible={zoomHudVisible} zoomPct={zoomPct} />
 
@@ -3946,7 +4195,10 @@ const App = () => {
         {showControls && !isLocked && (
           <View style={styles.controlsOverlay} pointerEvents="box-none">
             <View style={styles.netflixTopBar}>
-              <FocusableButton style={styles.netflixCircleBtn} onPress={closeInternalPlayer}>
+              <FocusableButton
+                style={styles.netflixCircleBtn}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                onPress={closeInternalPlayer}>
                 <Icon name="arrow-back" size={24} color="white" />
               </FocusableButton>
               <View style={styles.netflixTitleCenter}>
@@ -3974,18 +4226,25 @@ const App = () => {
                 {zoomPct !== 0 && (
                   <FocusableButton
                     style={styles.zoomResetTopPill}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     onPress={() => resetPlayerZoom(false)}>
                     <Icon name="center-focus-weak" size={15} color="#38BDF8" />
                     <Text style={styles.zoomResetTopPillText}>Reset 0%</Text>
                   </FocusableButton>
                 )}
                 {!IS_TV && (
-                  <FocusableButton style={styles.netflixCircleBtn} onPress={handleEnterPiP}>
+                  <FocusableButton
+                    style={styles.netflixCircleBtn}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={handleEnterPiP}>
                     <Icon name="picture-in-picture-alt" size={20} color="white" />
                   </FocusableButton>
                 )}
                 {!IS_TV && (
-                  <FocusableButton style={styles.netflixCircleBtn} onPress={() => { setIsLocked(true); setActiveMenu(null); }}>
+                  <FocusableButton
+                    style={styles.netflixCircleBtn}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={() => { setIsLocked(true); setActiveMenu(null); }}>
                     <Icon name="lock-open" size={20} color="white" />
                   </FocusableButton>
                 )}
@@ -4099,6 +4358,7 @@ const App = () => {
         )}
         {renderFloatingMenu()}
       </View>
+      </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
   };
@@ -4153,6 +4413,7 @@ const App = () => {
 
     return (
       <FocusLayerContext.Provider value="detail">
+      <AnimationActiveProvider active={true}>
       <View style={styles.detailScreen}>
         <StatusBar hidden={false} barStyle="light-content" />
         <View style={styles.detailStickyBar} pointerEvents="box-none">
@@ -4719,6 +4980,7 @@ const App = () => {
         </View>
         </Animated.ScrollView>
       </View>
+      </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
   };
@@ -4755,6 +5017,11 @@ const App = () => {
         ) : (
           <FlatList
             data={downloads}
+            initialNumToRender={8}
+            maxToRenderPerBatch={8}
+            windowSize={5}
+            removeClippedSubviews={true}
+            scrollEventThrottle={16}
             contentContainerStyle={{ padding: 14, paddingBottom: 40 }}
             keyExtractor={item => item.id}
             renderItem={({ item, index }) => {
@@ -4825,208 +5092,59 @@ const App = () => {
   const numColumns = viewMode === 'grid' ? (IS_TV ? 5 : 2) : 1;
   const activeDownloadsCount = downloads.filter(d => d.status === 'downloading').length;
 
+  const handlePressRef = useRef<(it: any) => void>(() => {});
+  handlePressRef.current = handlePress;
+  const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
+  const onRecordCatalogFocus = useCallback((isFolderCard: boolean, cardFocusId: string) => {
+    if (isFolderCard) lastFolderCardIdRef.current = cardFocusId;
+    else lastHomeCardIdRef.current = cardFocusId;
+  }, []);
+  const catalogTransitionKey = `${activeCategory}|${sortBy}|${viewMode}|${currentPath}`;
+
   const renderCatalogCard = ({ item, index, isFolderCard = false }: { item: any; index: number; isFolderCard?: boolean }) => {
     const classified = item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined;
     const isFolder = isSeriesContainerItem(item, classified);
-    const isPhysicalFolder = Boolean(item?.mimeType?.includes('folder'));
-    const isMovieFolder = Boolean(item?._movieFolder || classified?.kind === 'movie');
     const rawInfo = parseMediaFilename(item.name, isFolder);
-    const effectiveBadges = rawInfo.badges.length > 0
-      ? rawInfo.badges
-      : (item._folderLangName ? [item._folderLangName] : (classified?.langName ? [classified.langName] : []));
-    const info: ParsedMediaInfo = isMovieFolder
-      ? {
-          ...rawInfo,
-          year: rawInfo.year || item._folderYear || classified?.year || '',
-          langCode: rawInfo.langCode || item._folderLangCode || classified?.langCode || '',
-          langName: rawInfo.langName || item._folderLangName || classified?.langName || '',
-          badges: effectiveBadges,
-        }
-      : rawInfo;
     const meta = metadataMap[item.name] || (item._folderName ? metadataMap[item._folderName] : undefined);
     const realMi: RealMediaInfo | undefined = item.mediaInfo ?? mediaInfoMap[item.name];
     const activeVerForCard = item._versions?.find((v: any) => (savedTimesMap[v.name] || 0) > 3) || item._versions?.[0] || item;
     const savedSec = savedTimesMap[activeVerForCard.name] || 0;
     const totalDur = savedDurationsMap[activeVerForCard.name] || mediaInfoMap[activeVerForCard.name]?.durationSec || 0;
-    const resumePct = totalDur > 0 && savedSec > 0 ? Math.min(98, Math.max(5, (savedSec / totalDur) * 100)) : 45;
-    const cardRes = highestResolutionLabel(item, mediaInfoMap) || realMi?.resolution || info.resolution || '';
+    const cardRes = highestResolutionLabel(item, mediaInfoMap) || realMi?.resolution || rawInfo.resolution || '';
     const isFav = Boolean(
       watchlist[item.name] ||
       (item._folderName && watchlist[item._folderName]) ||
       item._versions?.some((v: any) => watchlist[v.name]),
     );
     const versionCount = item._versions?.length || 1;
-    const showSeriesBadge = isFolder || (!isInsideFolder && !!info.seasonEpisode);
-
-    const cardFocusId = isFolderCard ? `fcard_${index}` : `card_${index}`;
-    const recordCardFocus = () => {
-      if (isFolderCard) lastFolderCardIdRef.current = cardFocusId;
-      else lastHomeCardIdRef.current = cardFocusId;
-    };
-    const catalogTransitionKey = `${activeCategory}|${sortBy}|${viewMode}|${currentPath}`;
-    const has4kOrHdr = Boolean(
-      cardRes === '4K' ||
-      cardRes === '2160p' ||
-      realMi?.hasDV ||
-      realMi?.hasHDR ||
-      info.hasDV ||
-      info.hasHDR,
-    );
-    const is1080Card = Boolean(
-      cardRes === '1080p' ||
-      cardRes === 'FHD' ||
-      /\b(1080p|fhd|full\s*hd)\b/i.test(item.name || ''),
-    );
-    const isSdCard = Boolean(
-      cardRes === '720p' ||
-      cardRes === '480i' ||
-      cardRes === '576i' ||
-      cardRes === 'SD' ||
-      cardRes === 'DVD' ||
-      /\b(720p|480p|480i|576i|dvd|dvd5|dvd9|dvdrip|vob)\b/i.test(`${cardRes} ${item.name || ''}`),
-    );
-    const cardGlowTier: CardGlowTier = versionCount > 1 ? 'multi' : has4kOrHdr ? '4k' : is1080Card ? '1080p' : isSdCard ? 'sd' : 'none';
-    const isDvCard = Boolean(realMi?.hasDV || info.hasDV);
-    const ratingNumeric = parseFloat(String(meta?.rating || '0'));
-    const hasHighRatingGlint = Number.isFinite(ratingNumeric) && ratingNumeric >= 7.5;
-
-    if (viewMode === 'list') {
-      return (
-        <WaveCascadeCard index={index} transitionKey={catalogTransitionKey}>
-          <FocusableButton
-            focusId={cardFocusId}
-            enableSheen={true}
-            style={styles.listCard}
-            onFocus={recordCardFocus}
-            onPress={() => {
-              recordCardFocus();
-              handlePress(item);
-            }}>
-            <View style={styles.listPosterFallback}>
-              <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder' : 'movie'} size={26} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
-              {!!meta?.poster && (
-                <FadeInPoster source={{ uri: meta.poster }} style={[styles.listPosterThumb, StyleSheet.absoluteFill]} resizeMode="cover" />
-              )}
-            </View>
-            <View style={styles.listCardBody}>
-              <Text style={styles.listCardTitle} numberOfLines={1}>
-                {!isFolder && info.episodeNum > 0 ? `E${info.episodeNum < 10 ? `0${info.episodeNum}` : info.episodeNum} • ${info.cleanTitle}` : info.cleanTitle}
-              </Text>
-              <View style={styles.listCardMetaRow}>
-                {!!(meta?.year || info.year) && <Text style={styles.cardSubText}>{meta?.year || info.year}</Text>}
-                {!!info.seasonEpisode && <Text style={styles.cardSeasonTag}>{info.seasonEpisode}</Text>}
-                {!!cardRes && <Text style={styles.cardQualityTag}>{cardRes}</Text>}
-                {versionCount > 1 && <Text style={styles.cardSeasonTag}>{versionCount} Versions</Text>}
-                {savedSec > 3 && <Text style={styles.cardResumeTag}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
-              </View>
-            </View>
-          </FocusableButton>
-        </WaveCascadeCard>
-      );
-    }
-
+    const showSeriesBadge = isFolder || (!isInsideFolder && !!rawInfo.seasonEpisode);
+    const seriesBadgeData = showSeriesBadge
+      ? getHomeSeriesBadgeText(item, rawInfo, meta)
+      : { seasonText: 'S01', rating: null };
     const epCardMeta = !isFolder ? episodeCardsMetaMap[item.name] : undefined;
-    const isEpisodeStillCard = Boolean(isFolderCard && !isFolder && (info.episodeNum > 0 || !!info.seasonEpisode || !!epCardMeta));
-    const cardImageUri = isEpisodeStillCard
-      ? (epCardMeta?.stillUrl || meta?.backdrop || meta?.poster)
-      : meta?.poster;
 
     return (
-      <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.posterGridSlot}>
-        <TierRimGlowCard tier={cardGlowTier} isDv={isDvCard} borderRadius={12}>
-          <FocusableButton
-            focusId={cardFocusId}
-            enableSheen={true}
-            style={[styles.posterCard, { maxWidth: '100%', margin: 0 }]}
-            onFocus={recordCardFocus}
-            onPress={() => {
-              recordCardFocus();
-              handlePress(item);
-            }}>
-            <View style={[styles.posterImageContainer, isEpisodeStillCard && { aspectRatio: 16 / 9 }]}>
-              <View style={styles.posterFallback}>
-                <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder-special' : 'local-movies'} size={isEpisodeStillCard ? 30 : 38} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
-                <Text style={styles.posterFallbackTitle} numberOfLines={2}>{epCardMeta?.epTitle || info.cleanTitle}</Text>
-              </View>
-              {!!cardImageUri && (
-                <FadeInPoster source={{ uri: cardImageUri }} style={[styles.posterImage, StyleSheet.absoluteFill]} resizeMode="cover" />
-              )}
-
-              <View style={styles.posterTopBadges}>
-                {showSeriesBadge ? (() => {
-                  const badgeInfo = getHomeSeriesBadgeText(item, info, meta);
-                  return (
-                    <SeriesCycleBadge
-                      seasonText={badgeInfo.seasonText}
-                      rating={badgeInfo.rating}
-                    />
-                  );
-                })() : info.seasonEpisode ? (
-                  <View style={styles.folderPill}><Text style={styles.folderPillText}>{info.seasonEpisode}</Text></View>
-                ) : meta?.rating ? (
-                  <GlintBadge
-                    active={hasHighRatingGlint}
-                    tintColor="rgba(253, 230, 138, 0.52)"
-                    style={styles.ratingPill}>
-                    <Text style={styles.ratingPillText}>★ {meta.rating}</Text>
-                  </GlintBadge>
-                ) : <View />}
-
-                {!!cardRes && (
-                  <GlintBadge
-                    active={cardRes === '4K' || cardRes === '2160p' || cardRes === '1080p' || cardRes === 'FHD'}
-                    tintColor={cardRes === '1080p' || cardRes === 'FHD' ? 'rgba(56, 189, 248, 0.45)' : undefined}
-                    style={[styles.resPill, cardRes === '4K' && styles.resPill4K]}>
-                    <Text style={styles.resPillText}>{cardRes}</Text>
-                  </GlintBadge>
-                )}
-              </View>
-
-              {versionCount > 1 && (
-                <GlintBadge
-                  active={true}
-                  pulse={true}
-                  tintColor="rgba(56, 189, 248, 0.55)"
-                  style={[styles.multiVersionBadge, { borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.65)' }]}>
-                  <Text style={styles.multiVersionBadgeText}>{versionCount} VERSIONS</Text>
-                </GlintBadge>
-              )}
-
-              {isFav && (
-                <View style={styles.posterFavBadge}><Icon name="favorite" size={13} color="#E50914" /></View>
-              )}
-
-              {savedSec > 3 && (
-                <View style={styles.resumeBarBg}>
-                  <View style={[styles.resumeBarFill, { width: `${resumePct}%` }]}>
-                    <ProgressGlowTip />
-                  </View>
-                </View>
-              )}
-            </View>
-
-        <View style={styles.posterCardFooter}>
-          <Text style={styles.posterTitle} numberOfLines={1}>
-            {!isFolder && info.episodeNum > 0
-              ? (epCardMeta?.epTitle ? `E${String(info.episodeNum).padStart(2, '0')} • ${epCardMeta.epTitle}` : `Episode ${info.episodeNum} • ${info.cleanTitle}`)
-              : info.cleanTitle}
-          </Text>
-              <View style={styles.posterSubRow}>
-                {savedSec > 3 ? (
-                  <Text style={styles.posterResumeText}>▶ {formatRemainingLabel(savedSec, totalDur)}</Text>
-                ) : (
-                  <>
-                    <Text style={styles.posterYear}>{meta?.year || info.year || (isFolder ? 'Series' : 'Movie')}</Text>
-                    {(realMi?.languages?.length ? realMi.languages.slice(0, 2) : info.badges.slice(0, 2)).map((b, idx) => (
-                      <Text key={idx} style={styles.posterMiniTag}>• {b}</Text>
-                    ))}
-                  </>
-                )}
-              </View>
-            </View>
-          </FocusableButton>
-        </TierRimGlowCard>
-      </WaveCascadeCard>
+      <CatalogCardItem
+        item={item}
+        index={index}
+        isFolderCard={isFolderCard}
+        viewMode={viewMode}
+        isInsideFolder={isInsideFolder}
+        classified={classified}
+        meta={meta}
+        realMi={realMi}
+        epCardMeta={epCardMeta}
+        cardRes={cardRes}
+        savedSec={savedSec}
+        totalDur={totalDur}
+        isFav={isFav}
+        versionCount={versionCount}
+        catalogTransitionKey={catalogTransitionKey}
+        seriesBadgeSeasonText={seriesBadgeData.seasonText}
+        seriesBadgeRating={seriesBadgeData.rating}
+        onCardPress={onCatalogCardPress}
+        onRecordFocus={onRecordCatalogFocus}
+      />
     );
   };
 
@@ -5151,7 +5269,7 @@ const App = () => {
           </View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <FocusableButton focusId="hdr_dl" isHeaderControl={true} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
+            <FocusableButton focusId="hdr_dl" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
               <DownloadPulseBadge active={activeDownloadsCount > 0}>
                 <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
                 {downloads.length > 0 && (
@@ -5159,10 +5277,10 @@ const App = () => {
                 )}
               </DownloadPulseBadge>
             </FocusableButton>
-            <FocusableButton focusId="hdr_refresh" accessibilityLabel="Refresh Library" isHeaderControl={true} style={styles.headerIconBtn} onPress={handleRefresh}>
+            <FocusableButton focusId="hdr_refresh" accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={handleRefresh}>
               <Icon name="refresh" size={21} color="white" />
             </FocusableButton>
-            <FocusableButton focusId="hdr_view" isHeaderControl={true} style={styles.headerIconBtn} onPress={() => setViewMode(prev => (prev === 'grid' ? 'list' : 'grid'))}>
+            <FocusableButton focusId="hdr_view" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setViewMode(prev => (prev === 'grid' ? 'list' : 'grid'))}>
               <Icon name={viewMode === 'grid' ? 'view-list' : 'grid-view'} size={22} color="white" />
             </FocusableButton>
           </View>
@@ -5204,9 +5322,10 @@ const App = () => {
         </View>
 
         <View style={{ marginBottom: 10 }}>
-          <ScrollView focusable={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}>
+          <ScrollView focusable={false} horizontal scrollEventThrottle={16} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}>
             <FocusableButton
               focusId="hdr_sort" isHeaderControl={true}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={[styles.sortToggleBtn, { paddingVertical: 7, paddingHorizontal: 11 }]}
               onPress={() => setSortBy(prev => (prev === 'newest' ? 'az' : 'newest'))}>
               <Icon name="sort" size={15} color="#E50914" />
@@ -5218,6 +5337,7 @@ const App = () => {
                 <FocusableButton
                   key={cat.id}
                   focusId={`chip_${cat.id}`} isHeaderControl={true}
+                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                   style={[styles.filterChip, isSelected && styles.filterChipActive]}
                   onPress={() => setActiveCategory(cat.id)}>
                   <Text style={[styles.filterChipText, isSelected && styles.filterChipTextActive]}>{cat.label}</Text>
@@ -5230,6 +5350,7 @@ const App = () => {
         <View style={{ flex: 1, position: 'relative' }}>
           {/* Home Catalog FlatList stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
+          <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
           <View
             style={{ flex: 1 }}
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
@@ -5242,11 +5363,12 @@ const App = () => {
                 key={`home-catalog-${viewMode}-${numColumns}`}
                 data={homeDisplayedFiles}
                 numColumns={numColumns}
-                initialNumToRender={15}
-                maxToRenderPerBatch={10}
-                windowSize={7}
+                initialNumToRender={8}
+                maxToRenderPerBatch={8}
+                windowSize={5}
+                scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
-                removeClippedSubviews={false}
+                removeClippedSubviews={true}
                 ListHeaderComponent={!isInsideFolder ? renderContinueWatchingHeader() ?? undefined : undefined}
                 refreshControl={
                   !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder} onRefresh={handleRefresh} tintColor="#E50914" colors={['#E50914']} progressBackgroundColor="#181C24" /> : undefined
@@ -5257,14 +5379,16 @@ const App = () => {
               />
             )}
           </View>
+          </AnimationActiveProvider>
           </FocusLayerContext.Provider>
 
           {/* Series / Folder Overlay Layer */}
           {isInsideFolder && (
             <FocusLayerContext.Provider value="folder">
+            <AnimationActiveProvider active={!isCatalogCovered && isInsideFolder}>
             <View style={styles.seriesFolderOverlay}>
               <View style={styles.seriesNavRow}>
-                <FocusableButton focusId="f_back" isHeaderControl={true} style={[styles.backFolderBar, { flex: 1, marginHorizontal: 0, marginBottom: 0 }]} onPress={goBack}>
+                <FocusableButton focusId="f_back" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={[styles.backFolderBar, { flex: 1, marginHorizontal: 0, marginBottom: 0 }]} onPress={goBack}>
                   <Icon name="arrow-back" size={18} color="white" />
                   <Text style={styles.backFolderText} numberOfLines={1}>
                     {seriesParentTitle ? `Back • ${seriesParentTitle}` : `Back • ${decodeURIComponent(currentPath)}`}
@@ -5281,11 +5405,12 @@ const App = () => {
                       focusId="f_season"
                       Component={SeasonTriggerPill}
                       isHeaderControl={true}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       label={activeSeason.label}
                       currentIndex={activeSeasonIdx}
                       totalCount={seasonFolders.length}
                       isOpen={showSeasonModal}
-                      onPress={() => setShowSeasonModal(true)}
+                      onPress={openSeasonModal}
                       chevronIcon={<Icon name="keyboard-arrow-down" size={20} color="#E2E8F0" />}
                     />
                   );
@@ -5301,11 +5426,12 @@ const App = () => {
                   key={`folder-catalog-${currentPath}-${viewMode}-${numColumns}`}
                   data={folderDisplayedFiles}
                   numColumns={numColumns}
-                  initialNumToRender={15}
-                  maxToRenderPerBatch={10}
-                  windowSize={7}
+                  initialNumToRender={8}
+                  maxToRenderPerBatch={8}
+                  windowSize={5}
+                  scrollEventThrottle={16}
                   keyboardShouldPersistTaps="handled"
-                  removeClippedSubviews={false}
+                  removeClippedSubviews={true}
                   ListHeaderComponent={renderContinueWatchingHeader() ?? undefined}
                   refreshControl={
                     !IS_TV ? <RefreshControl refreshing={refreshing && isInsideFolder} onRefresh={handleRefresh} tintColor="#E50914" colors={['#E50914']} progressBackgroundColor="#181C24" /> : undefined
@@ -5316,6 +5442,7 @@ const App = () => {
                 />
               )}
             </View>
+            </AnimationActiveProvider>
             </FocusLayerContext.Provider>
           )}
         </View>

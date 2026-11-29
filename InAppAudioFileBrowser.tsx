@@ -110,7 +110,68 @@ interface InAppAudioFileBrowserProps {
   onClose: () => void;
 }
 
-const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
+const AudioBrowserEntryRow = React.memo<{
+  item: LocalDirEntry;
+  isSelected: boolean;
+  onPressItem: (item: LocalDirEntry) => void;
+}>(({ item, isSelected, onPressItem }) => {
+  if (item.isDirectory) {
+    return (
+      <TactileSpringPressable
+        onPress={() => onPressItem(item)}
+        activeScale={0.98}
+        glowColor="rgba(245, 197, 24, 0.55)"
+        glowBorderRadius={12}
+        style={styles.entryRow}>
+        <View style={styles.folderIconBox}>
+          <Icon name="folder" size={20} color="#F5C518" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.entryName} numberOfLines={1}>
+            {item.name}
+          </Text>
+          <Text style={styles.entrySub}>Folder</Text>
+        </View>
+        <Icon name="chevron-right" size={20} color="#64748B" />
+      </TactileSpringPressable>
+    );
+  }
+
+  const codec = getCodecBadge(item.name, item.ext);
+
+  return (
+    <TactileSpringPressable
+      onPress={() => onPressItem(item)}
+      activeScale={0.98}
+      glowColor={codec.text}
+      glowBorderRadius={12}
+      style={[styles.entryRow, isSelected && styles.entryRowSelected]}>
+      <View style={[styles.audioIconBox, { borderColor: codec.border, backgroundColor: codec.bg }]}>
+        <Icon name="audiotrack" size={19} color={codec.text} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.entryName, isSelected && { color: '#FFFFFF' }]} numberOfLines={1}>
+          {item.name}
+        </Text>
+        <View style={styles.audioMetaRow}>
+          <View style={[styles.codecBadge, { backgroundColor: codec.bg, borderColor: codec.border }]}>
+            <Text style={[styles.codecBadgeText, { color: codec.text }]}>{codec.label}</Text>
+          </View>
+          {item.size > 0 && (
+            <Text style={styles.entrySub}>{formatFileSize(item.size)}</Text>
+          )}
+        </View>
+      </View>
+      {isSelected ? (
+        <Icon name="check-circle" size={20} color="#E50914" />
+      ) : (
+        <Icon name="play-circle-outline" size={20} color="#94A3B8" />
+      )}
+    </TactileSpringPressable>
+  );
+});
+
+const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = React.memo(({
   visible,
   initialPath = DEFAULT_START_PATH,
   currentAudioUri,
@@ -256,7 +317,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
     void loadDirectory(INTERNAL_ROOT, true);
   };
 
-  const handleEntryPress = (item: LocalDirEntry) => {
+  const handleEntryPress = useCallback((item: LocalDirEntry) => {
     if (item.isDirectory) {
       void loadDirectory(item.path, true);
       return;
@@ -266,7 +327,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
       : `file://${item.path}`);
     onSelectAudio({ name: item.name, uri });
     onClose();
-  };
+  }, [loadDirectory, onSelectAudio, onClose]);
 
   const audioCount = entries.filter(e => !e.isDirectory).length;
   const folderCount = entries.filter(e => e.isDirectory).length;
@@ -292,6 +353,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
             <View style={styles.navActionsRow}>
               <TactileSpringPressable
                 onPress={handleBack}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 activeScale={0.92}
                 glowColor="rgba(255, 255, 255, 0.35)"
                 glowBorderRadius={18}
@@ -301,6 +363,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
               </TactileSpringPressable>
               <TactileSpringPressable
                 onPress={handleHome}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 activeScale={0.92}
                 glowColor="rgba(255, 255, 255, 0.35)"
                 glowBorderRadius={18}
@@ -310,6 +373,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
               </TactileSpringPressable>
               <TactileSpringPressable
                 onPress={handleUp}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 disabled={currentDir === INTERNAL_ROOT || currentDir === '/'}
                 activeScale={0.92}
                 glowColor="rgba(255, 255, 255, 0.35)"
@@ -320,6 +384,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
               </TactileSpringPressable>
               <TactileSpringPressable
                 onPress={onClose}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 activeScale={0.92}
                 glowColor="rgba(229, 9, 20, 0.65)"
                 glowBorderRadius={18}
@@ -333,6 +398,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
           {/* Quick-Shortcut Pills */}
           <ScrollView
             horizontal={true}
+            scrollEventThrottle={16}
             showsHorizontalScrollIndicator={false}
             style={styles.shortcutsScroller}
             contentContainerStyle={styles.shortcutsContent}>
@@ -389,64 +455,22 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
               <FlatList
                 data={entries}
                 keyExtractor={(it, idx) => it.path || `${it.name}_${idx}`}
+                initialNumToRender={8}
+                maxToRenderPerBatch={8}
+                windowSize={5}
+                removeClippedSubviews={true}
+                scrollEventThrottle={16}
                 showsVerticalScrollIndicator={true}
                 contentContainerStyle={{ paddingBottom: 8 }}
                 renderItem={({ item }) => {
-                  if (item.isDirectory) {
-                    return (
-                      <TactileSpringPressable
-                        onPress={() => handleEntryPress(item)}
-                        activeScale={0.98}
-                        glowColor="rgba(245, 197, 24, 0.55)"
-                        glowBorderRadius={12}
-                        style={styles.entryRow}>
-                        <View style={styles.folderIconBox}>
-                          <Icon name="folder" size={20} color="#F5C518" />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.entryName} numberOfLines={1}>
-                            {item.name}
-                          </Text>
-                          <Text style={styles.entrySub}>Folder</Text>
-                        </View>
-                        <Icon name="chevron-right" size={20} color="#64748B" />
-                      </TactileSpringPressable>
-                    );
-                  }
-
-                  const codec = getCodecBadge(item.name, item.ext);
                   const entryUri = item.uri || `file://${item.path}`;
-                  const isSelected = Boolean(currentAudioUri && currentAudioUri === entryUri);
-
+                  const isSelected = !item.isDirectory && Boolean(currentAudioUri && currentAudioUri === entryUri);
                   return (
-                    <TactileSpringPressable
-                      onPress={() => handleEntryPress(item)}
-                      activeScale={0.98}
-                      glowColor={codec.text}
-                      glowBorderRadius={12}
-                      style={[styles.entryRow, isSelected && styles.entryRowSelected]}>
-                      <View style={[styles.audioIconBox, { borderColor: codec.border, backgroundColor: codec.bg }]}>
-                        <Icon name="audiotrack" size={19} color={codec.text} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.entryName, isSelected && { color: '#FFFFFF' }]} numberOfLines={1}>
-                          {item.name}
-                        </Text>
-                        <View style={styles.audioMetaRow}>
-                          <View style={[styles.codecBadge, { backgroundColor: codec.bg, borderColor: codec.border }]}>
-                            <Text style={[styles.codecBadgeText, { color: codec.text }]}>{codec.label}</Text>
-                          </View>
-                          {item.size > 0 && (
-                            <Text style={styles.entrySub}>{formatFileSize(item.size)}</Text>
-                          )}
-                        </View>
-                      </View>
-                      {isSelected ? (
-                        <Icon name="check-circle" size={20} color="#E50914" />
-                      ) : (
-                        <Icon name="play-circle-outline" size={20} color="#94A3B8" />
-                      )}
-                    </TactileSpringPressable>
+                    <AudioBrowserEntryRow
+                      item={item}
+                      isSelected={isSelected}
+                      onPressItem={handleEntryPress}
+                    />
                   );
                 }}
               />
@@ -485,7 +509,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = ({
       </View>
     </Modal>
   );
-};
+});
 
 const styles = StyleSheet.create({
   backdrop: {
