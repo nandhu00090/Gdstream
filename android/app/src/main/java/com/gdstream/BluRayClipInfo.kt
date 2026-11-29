@@ -31,15 +31,29 @@ data class BluRayAudio(val pid: Int, val type: Int, val language: String) {
     }
     val label: String get() = displayLabel(0)
 }
+data class BluRaySidecar(val name: String, val extents: List<Pair<Long, Long>>) {
+    fun json() = JSONArray().put(name).put(JSONArray().apply {
+        extents.forEach { (offset, size) -> put(JSONArray().put(offset).put(size)) }
+    })
+    companion object {
+        fun fromJson(row: JSONArray): BluRaySidecar {
+            val ranges = row.getJSONArray(1)
+            return BluRaySidecar(row.getString(0), (0 until ranges.length()).map {
+                ranges.getJSONArray(it).let { range -> range.getLong(0) to range.getLong(1) }
+            })
+        }
+    }
+}
 data class BluRayProfile(val durationUs: Long, val points: List<BluRayPoint>, val audio: List<BluRayAudio>,
     val streams: List<BluRayStream> = emptyList(), val discLabel: String = "", val dolbyVision: Boolean = false,
-    val pcrIndex: StandalonePcrIndex? = null, val primaryLanguageHint: String = "") {
+    val pcrIndex: StandalonePcrIndex? = null, val primaryLanguageHint: String = "", val sidecars: List<BluRaySidecar> = emptyList()) {
     internal var program: BluRayPsi.Program? = null
     internal val mainAvcPid get() = streams.firstOrNull { it.video && it.pid != 0x1015 }?.takeIf { it.type == 0x1b }?.pid
     internal var avc: StandaloneBdav.Avc? = null
 
     fun toJson() = JSONObject().put("durationUs", durationUs)
         .put("streams", JSONArray().apply { streams.forEach { put(it.json()) } })
+        .put("sidecars", JSONArray().apply { sidecars.forEach { put(it.json()) } })
         .put("discLabel", discLabel).put("dolbyVision", dolbyVision)
         .put("points", JSONArray().apply { points.forEach { put(JSONArray().put(it.timeUs).put(it.position)) } })
         .put("audio", JSONArray().apply { audio.forEach { put(JSONArray().put(it.pid).put(it.type).put(it.language)) } })
@@ -55,7 +69,10 @@ data class BluRayProfile(val durationUs: Long, val points: List<BluRayPoint>, va
             return BluRayProfile(json.getLong("durationUs"), points, (0 until a.length()).map {
                 a.getJSONArray(it).let { BluRayAudio(it.getInt(0), it.getInt(1), it.getString(2)) }
             }, json.optJSONArray("streams")?.let { arr -> (0 until arr.length()).map { BluRayStream.fromJson(arr.getJSONArray(it)) } }.orEmpty(),
-                json.optString("discLabel", ""), json.optBoolean("dolbyVision", false))
+                json.optString("discLabel", ""), json.optBoolean("dolbyVision", false),
+                sidecars = json.optJSONArray("sidecars")?.let { rows ->
+                    (0 until rows.length()).map { BluRaySidecar.fromJson(rows.getJSONArray(it)) }
+                }.orEmpty())
         }
     }
 }

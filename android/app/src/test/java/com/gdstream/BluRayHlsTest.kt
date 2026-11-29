@@ -24,6 +24,21 @@ class BluRayHlsTest {
         assertTrue(hls.segments.all { it.start % 188 == 0L && it.end % 188 == 0L })
         assertTrue(playlist.contains("#EXTINF:0.123456,"))
     }
+    @Test fun indexedPlaylistPrefersNativeSurroundAndServesTimedText() {
+        val profile = BluRayProfile(4_000_000L, listOf(BluRayPoint(0, 0), BluRayPoint(2_000_000, 188)), emptyList(),
+            listOf(BluRayStream(4352, 0x83), BluRayStream(4353, 0x81, language = "eng", layout = "5.1")))
+        val hls = BluRayHls.create(profile, 376)!!
+        val master = String(hls.master(listOf("English.srt")))
+        assertTrue(master.lineSequence().first { "TYPE=AUDIO" in it }.contains("DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_4353.m3u8"))
+        assertTrue(master.lineSequence().single { "audio_4352.m3u8" in it }.contains("DEFAULT=NO"))
+        assertTrue(master.contains("URI=\"sub_0.m3u8\""))
+        assertTrue(String(hls.subtitlePlaylist(0)).contains("sub_0.vtt"))
+        val srt = "1\r\n00:00:01,001 --> 00:00:02,002\r\nHello"
+        val text = String(hls.subtitleBytes(srt.toByteArray(), 90000))
+        assertTrue(text.contains("MPEGTS:90000\n\n"))
+        assertTrue(text.contains("00:00:01.001 --> 00:00:02.002\nHello"))
+    }
+
     @Test fun standaloneDtsUsesMatchingAc3PlaylistAndPmtAndOwnsCompletePesAtAByteCut() {
         val bytes = javaClass.getResourceAsStream("/bluray/hdmv.ts.bin")!!.readBytes()
         val program = BluRayPsi.program(bytes)!!

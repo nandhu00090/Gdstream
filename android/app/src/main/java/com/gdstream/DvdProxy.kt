@@ -180,13 +180,16 @@ internal object DvdProxy {
         }
         val sequential = previous?.endUs == startUs
         if (sequential && !segments[index].discontinuity) {
-            previous!!.cues.lastOrNull()?.let {
-                val elapsed = startUs - previous.startUs
-                if (it.stopUs > elapsed) cues.add(it.copy(showUs = (it.showUs - elapsed).coerceAtLeast(0), stopUs = it.stopUs - elapsed))
+            val elapsed = startUs - checkNotNull(previous).startUs
+            for (cue in previous.cues) {
+                if (cue.stopUs > elapsed) cues.add(cue.copy(showUs = (cue.showUs - elapsed).coerceAtLeast(0),
+                    stopUs = cue.stopUs - elapsed))
             }
         }
-        val first = if (sequential || segments[index].discontinuity) index else (index - 1).coerceAtLeast(0)
+        var first = index
+        while (!sequential && first > 0 && !segments[first].discontinuity && startUs - starts[first] < 10_000_000) first--
         val spu = DvdSpu()
+        var packetPts = C.TIME_UNSET
         var program: DvdStreams.Program? = null
         fun consume(bytes: ByteArray, offset: Long, basePts: Long, originUs: Long, continuation: Boolean) {
             forEachPes(bytes) { id, from, end, pts ->
@@ -198,12 +201,17 @@ internal object DvdProxy {
                     program = active
                 }
                 if (active.subtitles.getOrNull(track) != (bytes[from].toInt() and 255)) return@forEachPes
-                if (continuation && pts != C.TIME_UNSET) { spu.reset(); return@forEachPes }
-                val us = pts.takeUnless { it == C.TIME_UNSET }?.let {
+                if (continuation && (!spu.pending || pts != C.TIME_UNSET && pts != packetPts)) {
+                    spu.reset()
+                    return@forEachPes
+                }
+                val newPts = pts.takeUnless { it == C.TIME_UNSET || spu.pending && it == packetPts }
+                if (newPts != null) packetPts = newPts
+                val us = newPts?.let {
                     val delta = ((it - basePts + (1L shl 32)) and 0x1ffffffffL) - (1L shl 32)
                     originUs + delta * 100 / 9
                 }
-                spu.consume(bytes, from + 1, end, us) emit@{ time, packet ->
+                spu.consume(bytes, from + 1, end, if (continuation) null else us) emit@{ time, packet ->
                     val source = DvdSpu.Source(packet, active.clut, height)
                     val image = bitmap(source) ?: return@emit
                     val show = time + image.show * 100 / 9
@@ -273,6 +281,7 @@ internal object DvdProxy {
     internal class TrackReaders(private val mux: DvdTsMux) {
         private val audio = List(maxOf(1, mux.streams.audio.size)) { i -> AudioTrack { us, bytes -> mux.audio(i, us, bytes) } }
         private val spu = List(mux.streams.subtitles.size) { DvdSpu() }
+        private val packetPts = LongArray(spu.size) { C.TIME_UNSET }
         private var program: DvdStreams.Program? = null
         private var discovered = -1
         fun reset() {
@@ -304,7 +313,7 @@ internal object DvdProxy {
                     active.subtitles.forEachIndexed { i, physical ->
                         val copy = pending[i]
                         if (copy != null && sub == physical) {
-                            if (pts != C.TIME_UNSET || mux.streams.programAt(pos + from) !== active) pending[i] = null
+                            if (mux.streams.programAt(pos + from) !== active || pts != C.TIME_UNSET && pts != packetPts[i]) pending[i] = null
                             else copy.consume(bytes, from + 1, end, null) { tick, packet ->
                                 display(i, tick, packet, active.clut, height)
                                 pending[i] = null
@@ -335,8 +344,10 @@ internal object DvdProxy {
                 val sub = if (id == 0xbd) data[start].toInt() and 255 else id
                 if (sub in 0x20..0x3f) {
                     active.subtitles.forEachIndexed { i, physical ->
-                        if (sub == physical) spu[i].consume(data, start + 1, end,
-                            pts.takeUnless { it == C.TIME_UNSET }?.let { mux.outputPts(it, sourceStart) }) { tick, packet ->
+                        if (sub != physical) return@forEachIndexed
+                        val newPts = pts.takeUnless { it == C.TIME_UNSET || spu[i].pending && it == packetPts[i] }
+                        if (newPts != null) packetPts[i] = newPts
+                        spu[i].consume(data, start + 1, end, newPts?.let { mux.outputPts(it, sourceStart) }) { tick, packet ->
                             display(i, tick, packet, active.clut, height)
                         }
                     }
@@ -452,25 +463,45 @@ internal object DvdProxy {
 
     private fun forEachPes(data: ByteArray, visit: (Int, Int, Int, Long) -> Unit) {
         fun u(p: Int) = data[p].toInt() and 255
-        for (sector in 0 until data.size - 13 step 2048) {
-            val limit = minOf(data.size, sector + 2048)
-            var p = sector
-            while (p + 6 <= limit && u(p) == 0 && u(p + 1) == 0 && u(p + 2) == 1) {
-                val id = u(p + 3)
-                if (id == 0xba && p + 14 <= limit) { p += 14 + (u(p + 13) and 7); continue }
-                val end = p + 6 + (u(p + 4) shl 8) + u(p + 5)
-                if (end > limit || end <= p) break
-                if ((id == 0xe0 || id == 0xbd || id in 0xc0..0xdf) && p + 9 <= end) {
-                    val payload = p + 9 + u(p + 8)
-                    val pts = if (u(p + 7) and 128 != 0 && p + 14 <= payload && payload <= end) {
-                        val t = p + 9
+        var p = 0
+        while (p + 6 <= data.size) {
+            if (u(p) != 0 || u(p + 1) != 0 || u(p + 2) != 1 || u(p + 3) < 0xb9) {
+                p++
+                continue
+            }
+            val id = u(p + 3)
+            if (id == 0xba) {
+                if (p + 14 > data.size) break
+                p += if (u(p + 4) and 0xc0 == 0x40) 14 + (u(p + 13) and 7) else 12
+                continue
+            }
+            if (id == 0xb9) { p += 4; continue }
+            val end = p + 6 + (u(p + 4) shl 8) + u(p + 5)
+            if (end > data.size) break
+            if ((id == 0xe0 || id == 0xbd || id in 0xc0..0xdf) && p + 9 <= end) {
+                var payload = p + 6
+                var ptsOffset = -1
+                if (u(payload) and 0xc0 == 0x80) {
+                    if (u(p + 7) and 0x80 != 0 && u(p + 8) >= 5) ptsOffset = p + 9
+                    payload = p + 9 + u(p + 8)
+                } else {
+                    while (payload < end && u(payload) == 0xff) payload++
+                    if (payload < end && u(payload) and 0xc0 == 0x40) payload += 2
+                    if (payload < end) {
+                        val prefix = u(payload) ushr 4
+                        if (prefix == 2 || prefix == 3) ptsOffset = payload
+                        payload += when (prefix) { 2 -> 5; 3 -> 10; else -> 1 }
+                    }
+                }
+                if (payload < end) {
+                    val t = ptsOffset
+                    val pts = if (t < 0 || t + 5 > payload) C.TIME_UNSET else
                         ((u(t).toLong() and 14) shl 29) or (u(t + 1).toLong() shl 22) or
                             ((u(t + 2).toLong() and 254) shl 14) or (u(t + 3).toLong() shl 7) or (u(t + 4) ushr 1).toLong()
-                    } else C.TIME_UNSET
-                    if (payload < end) visit(id, payload, end, pts)
+                    visit(id, payload, end, pts)
                 }
-                p = end
             }
+            p = end
         }
     }
 

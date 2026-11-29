@@ -28,26 +28,29 @@ internal class DvdSpu {
     }
 
     fun consume(data: ByteArray, from: Int, end: Int, pts: Long?, emit: (Long, ByteArray) -> Unit) {
-        if (pts != null) { reset(); start = pts }
+        if (pts != null && start != pts) { reset(); start = pts }
         val tick = start ?: return // Cold seek into a continuation.
         var pos = from
-        if (used < 2) {
-            val n = minOf(2 - used, end - pos)
-            data.copyInto(header, used, pos, pos + n)
-            used += n
+        while (pos < end) {
+            if (used < 2) {
+                val n = minOf(2 - used, end - pos)
+                data.copyInto(header, used, pos, pos + n)
+                used += n
+                pos += n
+                if (used < 2) return
+                val size = ((header[0].toInt() and 255) shl 8) or (header[1].toInt() and 255)
+                if (size < 8) { reset(); return }
+                packet = ByteArray(size).also { header.copyInto(it) }
+            }
+            val bytes = checkNotNull(packet)
+            val n = minOf(bytes.size - used, end - pos)
+            data.copyInto(bytes, used, pos, pos + n)
             pos += n
-            if (used < 2) return
-            val size = ((header[0].toInt() and 255) shl 8) or (header[1].toInt() and 255)
-            if (size < 8) { reset(); return }
-            packet = ByteArray(size).also { header.copyInto(it) }
-        }
-        val bytes = checkNotNull(packet)
-        val n = minOf(bytes.size - used, end - pos)
-        data.copyInto(bytes, used, pos, pos + n)
-        used += n
-        if (used == bytes.size) {
+            used += n
+            if (used < bytes.size) return
             reset()
             emit(tick, bytes)
+            if (pos < end) start = tick
         }
     }
 }

@@ -40,7 +40,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             val limit = minOf(completePesUntil ?: end, end + (end - start))
             while (position < end || remainingPes > 0 && position < limit) {
                 val boundary = if (position < end) end else limit
-                val chunk = read(position, minOf(boundary - position, 188L * 4096).toInt())
+                val chunk = read(position, minOf(boundary - position, IO_BYTES.toLong()).toInt())
                 require(chunk.isNotEmpty() && chunk.size % 188 == 0)
                 for (p in chunk.indices step 188) {
                     val packetPid = ((chunk[p + 1].toInt() and 31) shl 8) or (chunk[p + 2].toInt() and 255)
@@ -154,7 +154,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             }
 
             while (position < end) {
-                val chunk = read(position, minOf(end - position, 188L * 4096).toInt())
+                val chunk = read(position, minOf(end - position, IO_BYTES.toLong()).toInt())
                 require(chunk.isNotEmpty() && chunk.size % 188 == 0)
                 for (p in chunk.indices step 188) {
                     val packetPid = ((chunk[p + 1].toInt() and 31) shl 8) or (chunk[p + 2].toInt() and 255)
@@ -185,14 +185,14 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
         }
     }
 
-    fun master(): ByteArray = buildString {
+    fun master(sidecars: List<String> = emptyList()): ByteArray = buildString {
         append("#EXTM3U\n#EXT-X-VERSION:3\n")
         audio.forEachIndexed { i, track ->
             val language = track.language.takeIf { it.length == 3 && it.all { c -> c in 'a'..'z' } && it != "und" } ?: "und"
             val langName = bluRayLanguage(language)
             val codecLabel = when {
                 transcodes(track.pid) -> "${track.codec} -> AC-3"
-                track.type == 0x83 -> "AC-3"
+                track.type == 0x83 -> "TrueHD (AC-3 core)"
                 else -> track.codec
             }
             val displayName = if (langName == "Unknown") {
@@ -200,12 +200,20 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             } else {
                 "$langName ($codecLabel, ${i + 1})"
             }
-            append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"$displayName\",")
-            append("LANGUAGE=\"$language\",DEFAULT=${if (i == 0) "YES" else "NO"},AUTOSELECT=YES,URI=\"audio_${track.pid}.m3u8\"\n")
+            val layout = track.layout.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+            val auto = if (i != 0 && track.type in setOf(0x83, 0x85, 0x86)) "NO" else "YES"
+            append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"$displayName$layout\",")
+            append("LANGUAGE=\"$language\",DEFAULT=${if (i == 0) "YES" else "NO"},AUTOSELECT=$auto,URI=\"audio_${track.pid}.m3u8\"\n")
+        }
+        sidecars.forEachIndexed { i, sidecar ->
+            val name = sidecar.filter { it >= ' ' && it != '"' && it != '\\' }
+            append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"${i + 1}. $name\",")
+            append("DEFAULT=NO,AUTOSELECT=NO,URI=\"sub_$i.m3u8\"\n")
         }
         val peak = segments.maxOf { ((it.end - it.start) * 8.0e6 / it.durationUs).toLong() }.coerceAtLeast(1)
         append("#EXT-X-STREAM-INF:BANDWIDTH=$peak")
         if (audio.isNotEmpty()) append(",AUDIO=\"audio\"")
+        if (sidecars.isNotEmpty()) append(",SUBTITLES=\"subs\"")
         if (videoCodec != null) {
             val codecs = audio.map { track -> when {
                 transcodes(track.pid) || track.type in listOf(0x81, 0x83) -> "ac-3"
@@ -216,6 +224,29 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
         }
         append("\nvideo.m3u8\n")
     }.toByteArray()
+
+    fun subtitlePlaylist(index: Int): ByteArray {
+        val duration = segments.sumOf { it.durationUs }
+        return ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
+            "#EXT-X-TARGETDURATION:${(duration + 999999) / 1000000}\n#EXTINF:${java.math.BigDecimal.valueOf(duration, 6)},\n" +
+            "sub_$index.vtt\n#EXT-X-ENDLIST\n").toByteArray()
+    }
+
+    fun subtitleBytes(data: ByteArray, firstPts: Long): ByteArray {
+        val utf16 = data.size >= 2 && ((data[0] == 0xff.toByte() && data[1] == 0xfe.toByte()) ||
+            (data[0] == 0xfe.toByte() && data[1] == 0xff.toByte()))
+        val text = data.toString(if (utf16) Charsets.UTF_16 else Charsets.UTF_8)
+            .removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+        val map = "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:$firstPts"
+        if (text.startsWith("WEBVTT")) {
+            return (if ("X-TIMESTAMP-MAP=" in text.substringBefore("\n\n")) text
+                else text.substringBefore('\n') + "\n" + map + "\n" + text.substringAfter('\n', "")).toByteArray()
+        }
+        val times = Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})""")
+        return ("WEBVTT\n$map\n\n" + text.lineSequence().joinToString("\n") {
+            if ("-->" in it) times.replace(it, "$1.$2") else it
+        } + "\n").toByteArray()
+    }
 
     fun playlist(audioPid: Int? = null): ByteArray = buildString {
         append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n")
@@ -228,9 +259,18 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
     }.toByteArray(Charsets.UTF_8)
 
     companion object {
+        const val IO_BYTES = 188 * 8192
+        fun firstVideoPts(data: ByteArray, pid: Int): Long {
+            for (p in 0 until data.size - 187 step 188) {
+                if (data[p + 1].toInt() and 64 == 0 || (((data[p + 1].toInt() and 31) shl 8) or (data[p + 2].toInt() and 255)) != pid) continue
+                val pts = parsePtsFromTsPacket(data, p)
+                if (pts >= 0) return pts
+            }
+            return 0L
+        }
         // Never expose HDMV LPCM (0x80) as an HLS EXT-X-MEDIA TS track: Media3 DefaultTsPayloadReaderFactory
         // cannot parse 0x80 in TS and would emit 0 tracks (crashing Just Player).
-        private val HLS_SUPPORTED_AUDIO_TYPES = setOf(0x03, 0x04, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa2)
+        private val HLS_SUPPORTED_AUDIO_TYPES = setOf(0x03, 0x04, 0x0f, 0x11, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa2)
 
         private fun parsePtsFromTsPacket(chunk: ByteArray, p: Int): Long {
             fun u(i: Int) = chunk[i].toInt() and 255
@@ -263,6 +303,13 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
         fun create(profile: BluRayProfile?, size: Long, standalone: Boolean = false, convertDts: Boolean = false): BluRayHls? {
             if (profile == null || profile.durationUs <= 0 || size <= 0 || size % 188 != 0L) return null
             val supportedAudio = profile.streams.filter { it.audio && it.type in HLS_SUPPORTED_AUDIO_TYPES }.distinctBy { it.pid }
+                .sortedBy { track ->
+                    when {
+                        track.type !in setOf(0x81, 0x84, 0xa1, 0x0f, 0x11) -> 2
+                        (track.layout.substringBefore('.').toIntOrNull() ?: 0) > 2 -> 0
+                        else -> 1
+                    }
+                }
             if (standalone && profile.points.isEmpty()) {
                 val packets = size / 188
                 val target = StandaloneBdav.HLS_TARGET_PACKETS.toLong()

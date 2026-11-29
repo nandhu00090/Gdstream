@@ -132,7 +132,9 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun attachArchivePlayer(rawPlayer: Any, url: String?): AutoCloseable? {
             val player = rawPlayer as? androidx.media3.exoplayer.ExoPlayer ?: return null
-            // This hook runs on every source change, before prepare().
+            // The same stateless listener can follow successive sources on this player.
+            player.removeAnalyticsListener(VideoFormatDiagnostics)
+            player.addAnalyticsListener(VideoFormatDiagnostics)
             if (url == null || !SecurityVaultModule.isIsoStream(url)) return null
             when (Uri.parse(url).videoExtension) {
                 "vob" -> {
@@ -660,6 +662,29 @@ internal fun dvdMpeg2Unsupported(tracks: Tracks): Boolean {
     val videos = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
     return videos.none { it.isSupported } && videos.any { group ->
         (0 until group.length).any { group.getTrackFormat(it).sampleMimeType == "video/mpeg2" }
+    }
+}
+
+private object VideoFormatDiagnostics : AnalyticsListener {
+    override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format,
+                                           decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
+        val mime = format.sampleMimeType
+        val codecs = format.codecs.orEmpty().lowercase(java.util.Locale.ROOT)
+        val transfer = format.colorInfo?.colorTransfer
+        val profile = androidx.media3.common.util.CodecSpecificDataUtil.getCodecProfileAndLevel(format)?.first
+        val mode = when {
+            mime == "video/dolby-vision" || codecs.split(',').any {
+                it.trim().substringBefore('.') in setOf("dvhe", "dvh1", "dav1", "dvav", "dva1")
+            } -> "DV"
+            mime == "video/hevc" && profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus ||
+                mime == "video/av01" && profile == android.media.MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus ||
+                mime == "video/x-vnd.on2.vp9" && profile in listOf(android.media.MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR10Plus,
+                    android.media.MediaCodecInfo.CodecProfileLevel.VP9Profile3HDR10Plus) -> "HDR10+"
+            transfer == C.COLOR_TRANSFER_ST2084 -> "HDR10"
+            transfer == C.COLOR_TRANSFER_HLG -> "HLG"
+            else -> "SDR"
+        }
+        DebugLogger.log("EXO_VIDEO_FORMAT", "mode=$mode mime=$mime codecs=$codecs resolution=${format.width}x${format.height} colorTransfer=$transfer")
     }
 }
 

@@ -47,12 +47,20 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
         inferLanguageCodeFromName(profile?.discLabel.orEmpty())
     }
     private val fallback = DefaultTsPayloadReaderFactory(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+    private val clock = TimestampAdjuster(0)
+    // Some discs omit quiet subtitle PIDs from the initial PMT. The MPLS still
+    // identifies those streams before Media3 closes track discovery.
+    private val playlistPgs = streams.values.filter { it.type == 0x90 && it.pid in 0x1200..0x121f }
+        .associate { it.pid to PesReader(BluRayPgsReader(streams.values.toList(), it.language)) }
     private val payloads = object : TsPayloadReader.Factory {
-        override fun createInitialPayloadReaders() = fallback.createInitialPayloadReaders()
+        override fun createInitialPayloadReaders() = fallback.createInitialPayloadReaders().apply {
+            playlistPgs.forEach { (pid, reader) -> put(pid, reader) }
+        }
         override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader =
-            BluRayPidReader(profile?.audio.orEmpty(), streamType, dv != null, ::pmtAudioFormat) { pid, resolved ->
+            BluRayPidReader(profile?.audio.orEmpty(), streamType, dv != null, ::pmtAudioFormat) { pid, pmtType ->
+                val resolved = if (pid in 0x1200..0x121f && (streams[pid]?.type == 0x90 || pmtType in listOf(-1, 6))) 0x90 else pmtType
                 val stream = streams[pid] ?: BluRayStream(pid, resolved)
-                val lang = sequenceOf(esInfo.language, audioTracks[pid]?.language, stream.language,
+                val lang = sequenceOf(stream.language.takeIf { resolved == 0x90 }, esInfo.language, audioTracks[pid]?.language, stream.language,
                     primaryLanguage.takeIf { stream.audio && (audioTracks.keys.firstOrNull() ?: pid) == pid })
                     .firstOrNull { !it.isNullOrBlank() && it != "und" }
                 streams[pid] = stream.copy(language = lang.orEmpty())
@@ -88,11 +96,14 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
 
     private var subtitles: androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput? = null
     private val delegate = TsExtractor(TsExtractor.MODE_SINGLE_PMT, TsExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA,
-        DefaultSubtitleParserFactory(), TimestampAdjuster(0), payloads, 600 * 188)
+        DefaultSubtitleParserFactory(), clock, payloads, 600 * 188)
     override fun sniff(input: ExtractorInput) = delegate.sniff(input)
     override fun init(output: ExtractorOutput) {
         val transcoded = androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput(output, DefaultSubtitleParserFactory())
         subtitles = transcoded
+        playlistPgs.forEach { (pid, reader) ->
+            reader.init(clock, transcoded, TsPayloadReader.TrackIdGenerator(pid, 8192))
+        }
         delegate.init(object : ExtractorOutput {
             override fun track(id: Int, type: Int): TrackOutput {
                 val target = transcoded.track(id, type)

@@ -462,11 +462,46 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (height == 576 || height == 288) 576 else 480, previous) { start, length ->
                 file.readRaw(start, length) { from, to ->
                     cache.read(from, to, 0, entry.sourceSize - 1, owner, borrowFullBlock = true) { a, b, session ->
-                        fetchIsoByteRange(entry.archiveUrl, a, b, session)
+                        if (entry.standalone) readStandalone(entry.archiveUrl, a, b, session)
+                        else fetchIsoByteRange(entry.archiveUrl, a, b, session)
                     }
                 }
             }.also { entry.rawSubtitle = track to it }
         } finally { owner.cancel(); lease.close() }
+    }
+
+    private data class ExternalSubtitle(val id: String, val name: String, val bytes: ByteArray)
+    @Volatile private var externalSubtitle: ExternalSubtitle? = null
+
+    @ReactMethod
+    fun setExternalSubtitle(url: String, name: String?, content: String?, promise: Promise) {
+        val id = ArchiveProxyStreams.streamId(url)
+        externalSubtitle = if (id != null && name != null && content != null && archiveEntryRegistry[id]?.hls != null)
+            ExternalSubtitle(id, name, content.toByteArray()) else null
+        promise.resolve(true)
+    }
+
+    private data class WarmRendition(val entryId: String, val index: Int, val session: IsoReadSession,
+                                     val task: java.util.concurrent.Future<ByteArray?>)
+    private val warmRenditions = mutableListOf<WarmRendition>()
+
+    private fun warmNextSegment(entryId: String, current: Int, last: Int, load: (IsoReadSession) -> ByteArray?) {
+        synchronized(warmRenditions) {
+            warmRenditions.removeAll {
+                val obsolete = it.entryId != entryId || it.index !in current..current + 1 || it.session.isCancelled
+                if (obsolete) it.session.cancel("HLS playback window moved")
+                obsolete
+            }
+            val next = current + 1
+            if (next > last || warmRenditions.any { it.index == next }) return
+            val owner = IsoReadSession(cancelOrphanedReads = true)
+            val lease = ArchiveProxyStreams.registry.register(entryId, false, owner::cancel)
+            val task = ioExecutor.submit<ByteArray?> {
+                try { owner.checkActive(); load(owner) }
+                finally { lease.close() }
+            }
+            warmRenditions.add(WarmRendition(entryId, next, owner, task))
+        }
     }
 
     private val dvdSubtitles = DvdSubtitleWindows()
@@ -1251,6 +1286,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val hls = if (segments[0] == "hls" && entry?.archiveFormat == "ISO" && entry.isBdavM2ts)
                 entry.hls else null
             val resource = segments.getOrNull(2).orEmpty()
+            val sidecars = entry?.bluRay?.sidecars.orEmpty()
+            val picked = externalSubtitle?.takeIf { it.id == entryId }
+            val subtitleNames = sidecars.map { it.name } + listOfNotNull(picked?.name)
+            val subIndex = Regex("""sub_(\d+)\.(?:vtt|m3u8)""").matchEntire(resource)?.groupValues?.get(1)?.toIntOrNull()
+                ?.takeIf { it in subtitleNames.indices }
             val audioMatch = Regex("audio_([0-9]+)(?:\\.m3u8|_seg_[0-9]+\\.ts)").matchEntire(resource)
             val audioPid = audioMatch?.groupValues?.get(1)?.toIntOrNull()
             val hlsSegment = Regex("(?:audio_[0-9]+_)?seg_([0-9]+)\\.ts").matchEntire(resource)?.groupValues?.get(1)?.toIntOrNull()
@@ -1262,7 +1302,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val dvdIndex = dvdResource?.index
             val validPath = if (dvd) true else if (segments[0] == "hls") hls != null &&
                 (audioMatch == null || hls.audio.any { it.pid == audioPid }) &&
-                (resource in listOf("index.m3u8", "video.m3u8") || audioPid != null && resource.endsWith(".m3u8") ||
+                (subIndex != null || resource in listOf("index.m3u8", "video.m3u8") || audioPid != null && resource.endsWith(".m3u8") ||
                     hlsSegment != null && hlsSegment in hls.segments.indices)
                 else entry != null && archiveFilenameMatches(resource, entry.fileName, entry.archiveFormat == "ISO" && entry.isBdavM2ts)
             if (entry == null || segments.size != 3 || !validPath) {
@@ -1382,9 +1422,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         }
                         when {
                             subtitle != null -> DvdSubtitleOcr().use { ocr ->
-                                muxed.subtitles.webVtt(subtitle, muxed.firstVideoPts) { cue ->
+                                // Cold and out-of-order subtitle requests can miss an SPU first
+                                // transmitted before this encoder window. Recover it on the source clock.
+                                val window = if (muxed.subtitles.cues.any { it.track == subtitle }) muxed.subtitles else
+                                    rawDvdSubtitles(entry, subtitle, entry.dvdStartsUs[dvdIndex]) ?: muxed.subtitles
+                                window.webVtt(subtitle, muxed.firstVideoPts) { cue ->
                                     session.checkActive()
                                     ocr.recognize(cue)
+                                }.also { text ->
+                                    appendDebugLog("DVD_SUB_VTT", "track=$subtitle segment=$dvdIndex pts=${muxed.firstVideoPts} " +
+                                        "pictures=${window.cues.count { it.track == subtitle }} bytes=${text.size}")
                                 }
                             }
                             trackPid != null -> entry.dvdHls.rendition(muxed.bytes, trackPid, dvdIndex)
@@ -1451,9 +1498,24 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         data
                     }
                 } else if (hlsSegment == null) {
-                    val playlist = if (resource == "index.m3u8") hls.master() else hls.playlist(audioPid)
+                    val vtt = subIndex != null && resource.endsWith(".vtt")
+                    val playlist = when {
+                        subIndex != null && vtt -> {
+                            val bytes = if (subIndex == sidecars.size) checkNotNull(picked).bytes else {
+                                val sub = IsoVirtualFile(sidecars[subIndex].extents, false)
+                                require(sub.size in 1..8L * 1024 * 1024)
+                                sub.readRaw(0, sub.size.toInt(), ::fetch)
+                            }
+                            val head = rawTs(0, minOf(file.size, BluRayHls.IO_BYTES.toLong()).toInt())
+                            val videoPid = renditionStreams.firstOrNull { it.video }?.pid ?: 0x1011
+                            hls.subtitleBytes(bytes, BluRayHls.firstVideoPts(head, videoPid))
+                        }
+                        subIndex != null -> hls.subtitlePlaylist(subIndex)
+                        resource == "index.m3u8" -> hls.master(subtitleNames)
+                        else -> hls.playlist(audioPid)
+                    }
                     IsoVirtualFile(listOf(0L to playlist.size.toLong()), false).serve(method, rangeHeader,
-                        "application/vnd.apple.mpegurl", out, ioExecutor, session) { start, length ->
+                        if (vtt) "text/vtt" else "application/vnd.apple.mpegurl", out, ioExecutor, session) { start, length ->
                         playlist.copyOfRange(start.toInt(), start.toInt() + length)
                     }
                 } else {
@@ -1483,12 +1545,36 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         }
                     }
                     val prefix = hls.prefix(program, renditionStreams, audioPid)
+                    fun audioBytes(index: Int, pid: Int, owner: IsoReadSession): ByteArray {
+                        val slice = hls.segments[index]
+                        val header = hls.prefix(program, renditionStreams, pid)
+                        fun read(pos: Long, count: Int) = file.read(pos, count, { a, b -> cachedFetch(a, b, owner) }) { _, _ -> }
+                        val type = renditionStreams.firstOrNull { it.pid == pid }?.type ?: 0
+                        return if (hls.transcodes(pid)) StandaloneBdav.ac3Segment(slice,
+                            program.prefix(renditionStreams, pid, false), header, pid, file.size, reactContext.cacheDir, owner, ::read)
+                        else slice.audioBytes(header, pid, type, completePesUntil = file.size, read = ::read)
+                    }
+                    val defaultPid = hls.audio.firstOrNull()?.pid
+                    if (!entry.standalone && audioPid == null && method == "GET" && !userAgent.contains("GDStream/2.0", true)) {
+                        warmNextSegment(entry.id, hlsSegment, hls.segments.lastIndex) { owner ->
+                            val next = hls.segments[hlsSegment + 1]
+                            // The video and audio renditions share these physical ISO blocks.
+                            val count = minOf(next.end - next.start, BluRayHls.IO_BYTES.toLong()).toInt()
+                            file.mappedRanges(next.start, count).forEach { range ->
+                                cachedFetch(range.first, range.last, owner)
+                            }
+                            defaultPid?.let { audioBytes(hlsSegment + 1, it, owner) }
+                        }
+                    }
                     if (audioPid != null) {
-                        val audioType = renditionStreams.firstOrNull { it.pid == audioPid }?.type ?: 0
-                        val audio = if (hls.transcodes(audioPid)) {
-                            StandaloneBdav.ac3Segment(segment, program.prefix(renditionStreams, audioPid, false),
-                                prefix, audioPid, file.size, reactContext.cacheDir, session, ::rawTs)
-                        } else segment.audioBytes(prefix, audioPid, audioType, read = ::rawTs)
+                        val warm = if (audioPid == defaultPid) synchronized(warmRenditions) {
+                            warmRenditions.firstOrNull { it.entryId == entry.id && it.index == hlsSegment }
+                        } else null
+                        val prepared = try { warm?.task?.get() } catch (_: java.util.concurrent.ExecutionException) {
+                            session.checkActive()
+                            null
+                        }
+                        val audio = prepared ?: audioBytes(hlsSegment, audioPid, session)
                         IsoVirtualFile(listOf(0L to audio.size.toLong()), false).serve(method, rangeHeader, "video/MP2T",
                             out, ioExecutor, session) { start, length -> audio.copyOfRange(start.toInt(), start.toInt() + length) }
                     } else {
@@ -1496,7 +1582,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             ?: (segment to prefix)
                         val size = video.size(header)
                         IsoVirtualFile(listOf(0L to size), false).serve(method, rangeHeader, "video/MP2T",
-                            out, ioExecutor, session, maxReadBytes = 188 * 4096) { start, length ->
+                            out, ioExecutor, session, maxReadBytes = BluRayHls.IO_BYTES) { start, length ->
                                 video.read(header, start, length, ::readTs)
                             }
                     }
@@ -1974,6 +2060,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 // Re-read the IFO once for DVD indexes written before C_ADT extent selection.
                 if (o.optString("archiveFormat") == "ISO" && o.optString("fileName").endsWith(".vob", true) &&
                     o.optInt("dvdIndexVersion") != DvdTitleInfo.INDEX_VERSION) return null
+                if (o.optBoolean("isBdavM2ts") && o.optJSONObject("bluRay")?.has("sidecars") == false) return null
                 val dvdSegments = o.optJSONArray("dvdSegments")?.let { array ->
                     (0 until array.length()).map { array.getJSONArray(it).let { row ->
                         DvdProxy.Segment(row.getLong(0), row.getLong(1), row.getLong(2), row.optBoolean(3, true))
@@ -4390,6 +4477,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         appendDebugLog("ISO_BDMV_SCAN", "m2tsCount=${m2tsMap.size}, mplsCount=${mplsList.size}, clpiCount=${clpiMap.size}")
 
         if (m2tsMap.isNotEmpty()) {
+            val sidecars = allFiles.filter { !it.isDir && it.size in 1..8L * 1024 * 1024 &&
+                it.extents.isNotEmpty() && (it.name.endsWith(".srt", true) || it.name.endsWith(".vtt", true)) }
+                .map { BluRaySidecar(it.name, it.extents) }
             data class ResolvedPlaylist(
                 val mplsName: String,
                 val durationSec: Int,
@@ -4494,7 +4584,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
                 val base = profiles.firstOrNull() ?: BluRayProfile(playlist.durationSec * 1_000_000L, emptyList(), emptyList())
                 val streams = inspectAudio(sample,
-                    mergeBluRayStreams(profiles.flatMap { it.streams } + playlist.specs.streams))
+                    mergeBluRayStreams(playlist.specs.streams.filter { it.type == 0x90 } + profiles.flatMap { it.streams } + playlist.specs.streams))
                 return base.copy(durationUs = playlist.clips.sumOf { it.ticks } * 1_000_000 / 45000,
                     points = if (playlist.clips.size == 1) base.points else emptyList(),
                     audio = streams.filter { it.audio }.map { BluRayAudio(it.pid, it.type, it.language) },
@@ -4506,7 +4596,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (playlists.isNotEmpty()) {
                 val main = BluRayPlaylist.largest(playlists) { it.totalBytes }!!
                 val label = "$discTitle [Main Movie - ${formatIsoDurationLabel(main.durationSec)}].m2ts"
-                outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, main.totalBytes, main.segments, port, "video/mp2t", main.durationSec, profile(main)))
+                outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, main.totalBytes, main.segments, port, "video/mp2t", main.durationSec, profile(main).copy(sidecars = sidecars)))
                 appendDebugLog("ISO_MAIN_ONLY", "selected=${main.mplsName} bytes=${main.totalBytes} candidates=${playlists.size}")
                 return Pair(outItems, "")
             }
@@ -4522,7 +4612,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     appendDebugLog("ISO_CLPI_ERR", "clip=${f.name} ${isoFailureDetails(error)}")
                     null
                 }
-                val metadata = (profile ?: BluRayProfile(0, emptyList(), emptyList())).copy(discLabel = discLabel, streams = inspectAudio(sample, profile?.streams.orEmpty()))
+                val metadata = (profile ?: BluRayProfile(0, emptyList(), emptyList())).copy(discLabel = discLabel, sidecars = sidecars, streams = inspectAudio(sample, profile?.streams.orEmpty()))
                 val label = "$discTitle [Main Stream - ${f.name}].m2ts"
                 outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, f.size, f.extents, port, "video/mp2t",
                     (metadata.durationUs / 1_000_000).toInt(), metadata))

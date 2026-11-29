@@ -42,7 +42,6 @@ import {
   SeasonTriggerPill,
   SeasonBottomSheet,
   SeasonOptionRow,
-  ZoomHudPill,
 } from './LoadingAnimations';
 import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
@@ -1149,19 +1148,14 @@ const App = () => {
     if (!selectedFile && playMode === 'external') setPlayMode(null);
   }, [selectedFile, playMode]);
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
-  const [zoomPct, setZoomPct] = useState(0);
-  const [zoomHudVisible, setZoomHudVisible] = useState(false);
   const [showAudioBrowserModal, setShowAudioBrowserModal] = useState(false);
   const zoomPctRef = useRef(0);
-  const lastRenderedZoomPctRef = useRef(0);
-  const zoomHudVisibleRef = useRef(false);
   const pinchActiveRef = useRef(false);
   const pinchStartDistRef = useRef(1);
   const pinchStartZoomRef = useRef(0);
   const panXRef = useRef(0);
   const panYRef = useRef(0);
   const panStartRef = useRef({ x: 0, y: 0 });
-  const zoomHideTimerRef = useRef<any>(null);
   const videoScaleAnim = useRef(new Animated.Value(1)).current;
   const videoPanXAnim = useRef(new Animated.Value(0)).current;
   const videoPanYAnim = useRef(new Animated.Value(0)).current;
@@ -1628,15 +1622,10 @@ const App = () => {
   }, [restoreAllSavedWatchHistory]);
 
   const resetPlayerZoom = useCallback((immediate = false) => {
-    clearTimeout(zoomHideTimerRef.current);
     zoomPctRef.current = 0;
-    lastRenderedZoomPctRef.current = 0;
-    zoomHudVisibleRef.current = false;
     panXRef.current = 0;
     panYRef.current = 0;
     pinchActiveRef.current = false;
-    setZoomPct(0);
-    setZoomHudVisible(false);
     if (immediate) {
       videoScaleAnim.setValue(1);
       videoPanXAnim.setValue(0);
@@ -3331,6 +3320,8 @@ const App = () => {
       // Pass the registered ISO entry to native so the chooser and VLC use its CLPI playlist.
       const url = targetFile.archiveFormat === 'ISO' && targetFile.link
         ? targetFile.link : await resolvePlaybackUrl(targetFile);
+      const picked = targetFile === selectedFile ? externalSubtitle : null;
+      await SecurityVault?.setExternalSubtitle?.(url, picked?.name ?? null, picked?.content ?? null);
       if (vlc) await VideoPlayerManager.playVideoInVlc(url);
       else if (await VideoPlayerManager.playVideo(url, 'Open with external player') === false) setPlayMode(null);
     } catch (error) {
@@ -3441,6 +3432,16 @@ const App = () => {
       };
     };
 
+    function finishGesture() {
+      pinchActiveRef.current = false;
+      if (gestureStartRef.current.isSwiping) {
+        clearTimeout(gestureHideTimer.current);
+        gestureHideTimer.current = setTimeout(() => setGestureIndicator(prev => ({ ...prev, visible: false })), 600);
+      }
+      gestureStartRef.current.isSwiping = false;
+      gestureStartRef.current.isPanning = false;
+    }
+
     return PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onStartShouldSetPanResponderCapture: () => false,
@@ -3451,7 +3452,8 @@ const App = () => {
         if (zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
           return true;
         }
-        return false;
+        return touchCount === 1 && Math.abs(gestureState.dy) > 10 &&
+          Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2;
       },
       onPanResponderGrant: evt => {
         const touches = evt.nativeEvent.touches || [];
@@ -3464,10 +3466,13 @@ const App = () => {
           return;
         }
         pinchActiveRef.current = false;
+        const side = evt.nativeEvent.pageX < Dimensions.get('window').width / 2 ? 'left' : 'right';
+        clearTimeout(singleTapTimer.current);
+        clearTimeout(multiTapTimer.current);
         panStartRef.current = { x: panXRef.current, y: panYRef.current };
         gestureStartRef.current = {
-          side: 'left',
-          startVal: brightnessRef.current,
+          side,
+          startVal: side === 'left' ? brightnessRef.current : volumeRef.current,
           isSwiping: false,
           isPanning: zoomPctRef.current > 0,
         };
@@ -3478,11 +3483,11 @@ const App = () => {
         if (touches.length >= 2) {
           clearTimeout(singleTapTimer.current);
           clearTimeout(multiTapTimer.current);
-          clearTimeout(zoomHideTimerRef.current);
           if (!pinchActiveRef.current) {
             pinchActiveRef.current = true;
             pinchStartDistRef.current = getPinchDistance(touches);
             pinchStartZoomRef.current = zoomPctRef.current;
+            if (gestureStartRef.current.isSwiping) setGestureIndicator(prev => ({ ...prev, visible: false }));
             gestureStartRef.current.isSwiping = false;
             gestureStartRef.current.isPanning = false;
           }
@@ -3505,17 +3510,6 @@ const App = () => {
           videoPanXAnim.setValue(clampedPan.x);
           videoPanYAnim.setValue(clampedPan.y);
 
-          if (!zoomHudVisibleRef.current) {
-            zoomHudVisibleRef.current = true;
-            setZoomHudVisible(true);
-          }
-          if (
-            Math.abs(snappedPct - lastRenderedZoomPctRef.current) >= 2 ||
-            (snappedPct === 0 && lastRenderedZoomPctRef.current !== 0)
-          ) {
-            lastRenderedZoomPctRef.current = snappedPct;
-            setZoomPct(snappedPct);
-          }
           return;
         }
 
@@ -3536,40 +3530,29 @@ const App = () => {
           panYRef.current = clamped.y;
           videoPanXAnim.setValue(clamped.x);
           videoPanYAnim.setValue(clamped.y);
+          return;
         }
-      },
-      onPanResponderRelease: () => {
-        if (pinchActiveRef.current) {
-          pinchActiveRef.current = false;
-          if (lastRenderedZoomPctRef.current !== zoomPctRef.current) {
-            lastRenderedZoomPctRef.current = zoomPctRef.current;
-            setZoomPct(zoomPctRef.current);
-          }
-          clearTimeout(zoomHideTimerRef.current);
-          zoomHideTimerRef.current = setTimeout(() => {
-            zoomHudVisibleRef.current = false;
-            setZoomHudVisible(false);
-          }, 1200);
+        if (touches.length !== 1) return;
+        gestureStartRef.current.isSwiping = true;
+        clearTimeout(gestureHideTimer.current);
+        const { side, startVal } = gestureStartRef.current;
+        const height = Dimensions.get('window').height || 400;
+        const brightness = side === 'left';
+        const value = Math.max(0, Math.min(brightness ? 1 : 2,
+          startVal - dy / (height * (brightness ? 0.65 : 0.42))));
+        if (brightness) {
+          brightnessRef.current = value;
+          setBrightnessLevel(value);
+          VideoPlayerManager?.setSystemBrightness?.(value);
+        } else {
+          volumeRef.current = value;
+          setVolumeLevel(value);
+          VideoPlayerManager?.setSystemVolume?.(value);
         }
-        gestureStartRef.current.isSwiping = false;
-        gestureStartRef.current.isPanning = false;
+        setGestureIndicator({ visible: true, type: brightness ? 'brightness' : 'volume', value });
       },
-      onPanResponderTerminate: () => {
-        if (pinchActiveRef.current) {
-          pinchActiveRef.current = false;
-          if (lastRenderedZoomPctRef.current !== zoomPctRef.current) {
-            lastRenderedZoomPctRef.current = zoomPctRef.current;
-            setZoomPct(zoomPctRef.current);
-          }
-          clearTimeout(zoomHideTimerRef.current);
-          zoomHideTimerRef.current = setTimeout(() => {
-            zoomHudVisibleRef.current = false;
-            setZoomHudVisible(false);
-          }, 1200);
-        }
-        gestureStartRef.current.isSwiping = false;
-        gestureStartRef.current.isPanning = false;
-      },
+      onPanResponderRelease: finishGesture,
+      onPanResponderTerminate: finishGesture,
     });
   }, [videoScaleAnim, videoPanXAnim, videoPanYAnim]);
 
@@ -4141,7 +4124,6 @@ const App = () => {
           </View>
         )}
 
-        <ZoomHudPill visible={zoomHudVisible} zoomPct={zoomPct} />
 
         {gestureIndicator.visible && (
           <View style={[styles.gestureHudContainer, gestureIndicator.type === 'brightness' ? styles.gestureHudLeft : styles.gestureHudRight]} pointerEvents="none">
@@ -4225,15 +4207,6 @@ const App = () => {
                 </View>
               </View>
               <View style={styles.netflixTopRightRow}>
-                {zoomPct !== 0 && (
-                  <FocusableButton
-                    style={styles.zoomResetTopPill}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    onPress={() => resetPlayerZoom(false)}>
-                    <Icon name="center-focus-weak" size={15} color="#38BDF8" />
-                    <Text style={styles.zoomResetTopPillText}>Reset 0%</Text>
-                  </FocusableButton>
-                )}
                 {!IS_TV && (
                   <FocusableButton
                     style={styles.netflixCircleBtn}
@@ -5739,8 +5712,6 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   downloadsOverlayScreen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 40, backgroundColor: '#0B0C10', paddingTop: 38 },
   playerWrapper: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
-  zoomResetTopPill: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(15, 19, 28, 0.86)', borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.5)', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999 },
-  zoomResetTopPillText: { color: '#E2E8F0', fontSize: 12, fontWeight: '800' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },

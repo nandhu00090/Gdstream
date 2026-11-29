@@ -13,7 +13,9 @@ internal data class DvdSubtitleWindow(val startUs: Long, val endUs: Long, val cu
         for (cue in cues) {
             if (cue.track != track) continue
             val fromMs = cue.showUs.coerceAtLeast(0) / 1000
-            val untilMs = minOf(cue.stopUs, endUs - startUs) / 1000
+            val untilUs = minOf(cue.stopUs, endUs - startUs)
+            if (untilUs <= cue.showUs.coerceAtLeast(0)) continue
+            val untilMs = (untilUs + 999) / 1000
             if (untilMs <= fromMs) continue
             val lines = recognize(cue.source).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
             if (lines.isEmpty()) continue

@@ -277,6 +277,21 @@ class DvdTracksTest {
         return packet
     }
 
+    @Test fun repeatedPesTimestampKeepsPartialSpuAndConsumesFollowingUnit() {
+        val unit = javaClass.getResourceAsStream("/dvd/caption.spu")!!.readBytes()
+        val decoded = mutableListOf<ByteArray>()
+        val spu = DvdSpu()
+        fun consume(data: ByteArray) = spu.consume(data, 0, data.size, 90_000L) { pts, bytes ->
+            assertEquals(90_000L, pts)
+            decoded.add(bytes)
+        }
+        consume(unit.copyOf(1))
+        consume(unit.copyOfRange(1, unit.size) + unit)
+        assertEquals(2, decoded.size)
+        decoded.forEach { assertArrayEquals(unit, it) }
+        assertFalse(spu.pending)
+    }
+
     @Test fun rawMpeg2FallbackReassemblesSpuAcrossCutsAndPreservesPngTransparency() {
         val jni = System.getenv("GDSTREAM_TEST_DVD_JNI")
         assumeNotNull(jni)

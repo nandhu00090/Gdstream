@@ -2445,48 +2445,6 @@ export const SeasonOptionRow: React.FC<
   );
 });
 
-// ---------------------------------------------------------------------------
-// 18. ZoomHudPill — Centered Obsidian-Glass Player Zoom Indicator
-// ---------------------------------------------------------------------------
-export const ZoomHudPill: React.FC<{
-  visible: boolean;
-  zoomPct: number;
-}> = React.memo(({ visible, zoomPct }) => {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(0.92)).current;
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: visible ? 1 : 0,
-        duration: visible ? 140 : 220,
-        useNativeDriver: true,
-      }),
-      Animated.spring(scale, {
-        toValue: visible ? 1 : 0.92,
-        speed: 28,
-        bounciness: 5,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [visible, opacity, scale]);
-
-  const formattedPct = zoomPct > 0 ? `+${zoomPct}%` : `${zoomPct}%`;
-
-  return (
-    <Animated.View
-      pointerEvents="none"
-      style={[styles.zoomHudWrap, { opacity, transform: [{ scale }] }]}>
-      <View style={styles.zoomHudPill}>
-        <Text style={styles.zoomHudLabel}>Zoom: </Text>
-        <Text style={[styles.zoomHudValue, zoomPct !== 0 && { color: zoomPct > 0 ? '#38BDF8' : '#F5C518' }]}>
-          {formattedPct}
-        </Text>
-      </View>
-    </Animated.View>
-  );
-});
-
 const styles = StyleSheet.create({
   shimmerGrid: {
     flexDirection: 'row',
@@ -3181,33 +3139,5 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
   },
-  zoomHudWrap: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  zoomHudPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(11, 13, 19, 0.86)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 999,
-  },
-  zoomHudLabel: {
-    color: '#CBD5E1',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  zoomHudValue: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '900',
-  },
+
 });
