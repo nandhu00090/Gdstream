@@ -9,6 +9,8 @@ test('native ISO policy hooks are idempotent and fail loudly if upstream method 
     }
     private ArrayList<Track> getBasicTextTrackInfo() {
     }
+    private void selectTextTrackInternal(String type, String value) {
+    }
     private ArrayList<Track> getTextTrackInfo() {
     }
     private ArrayList<Track> getAudioTrackInfo() {
@@ -37,6 +39,7 @@ new ProgressiveMediaSource.Factory(
   expect(patched).toContain('getMethod("selectAudioTrackFromCatalog"');
   expect(patched.match(/getMethod\("textTrackCatalog"/g)).toHaveLength(2);
   expect(patched).toContain('getMethod("selectTextTrackFromCatalog"');
+  expect(patched).toContain('setSelectedTrack(C.TRACK_TYPE_TEXT, type, value);');
   expect(patched.match(/gdArchiveExtractors\(uri\)/g)).toHaveLength(4);
   expect(patched).toContain('getMethod("archiveExtractors", String.class)');
   expect(() => patchIsoPlayer('incompatible dependency')).toThrow('anchor missing');

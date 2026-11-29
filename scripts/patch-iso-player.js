@@ -106,6 +106,15 @@ function patchIsoAudioCatalog(content) {
 }
 
 function patchIsoTextCatalog(content) {
+  // RNV's selectedTextTrack prop bypasses setSelectedTrack and calls this method directly.
+  const propSetter = '    private void selectTextTrackInternal(String type, String value) {';
+  const redirect = `
+        if (player != null && gdIsoPolicy != null) {
+            setSelectedTrack(C.TRACK_TYPE_TEXT, type, value);
+            return;
+        }`;
+  if (!content.includes(propSetter)) throw new Error('ISO subtitle prop anchor missing');
+  if (!content.includes(propSetter + redirect)) content = content.replace(propSetter, propSetter + redirect);
   if (content.includes('GD_ISO_TEXT_CATALOG')) return content;
   const insert = (anchor, body) => {
     if (!content.includes(anchor)) throw new Error('ISO text catalog anchor missing: ' + anchor);

@@ -14,7 +14,11 @@ import java.io.ByteArrayOutputStream
 internal class BluRayPgsReader(private val tracks: List<BluRayStream>, private val language: String?) : ElementaryStreamReader {
     private lateinit var output: TrackOutput
     private val display = ByteArrayOutputStream()
-    private var pending = ByteArray(0)
+    private val header = ByteArray(3)
+    private var headerBytes = 0
+    private var remaining = 0
+    private var segmentTimeUs = C.TIME_UNSET
+    private var discardPes = false
     private var timeUs = C.TIME_UNSET
     private var displayTimeUs = C.TIME_UNSET
     override fun createTracks(extractorOutput: ExtractorOutput, idGenerator: TsPayloadReader.TrackIdGenerator) {
@@ -27,34 +31,64 @@ internal class BluRayPgsReader(private val tracks: List<BluRayStream>, private v
         val label = if (resolvedLang == "Unknown") "PGS Subtitle ${(if (idx >= 0) idx else 0) + 1}" else "$resolvedLang • PGS"
         DebugLogger.log("ISO_SUBTITLE_BIND", "pid=${idGenerator.trackId} language=${rawLang ?: "und"} label=$label mime=${MimeTypes.APPLICATION_PGS}")
         output = extractorOutput.track(idGenerator.trackId, C.TRACK_TYPE_TEXT)
-        output.format(Format.Builder().setId(idGenerator.formatId).setSampleMimeType(MimeTypes.APPLICATION_PGS)
+        output.format(Format.Builder().setId(idGenerator.trackId.toString()).setSampleMimeType(MimeTypes.APPLICATION_PGS)
             .setLanguage(rawLang).setLabel(label)
             .setContainerMimeType(MimeTypes.VIDEO_MP2T).build())
     }
-    override fun seek() { pending = ByteArray(0); display.reset(); timeUs = C.TIME_UNSET; displayTimeUs = C.TIME_UNSET }
-    override fun packetStarted(pesTimeUs: Long, flags: Int) { if (pesTimeUs != C.TIME_UNSET) timeUs = pesTimeUs }
+    override fun seek() {
+        headerBytes = 0
+        remaining = 0
+        display.reset()
+        timeUs = C.TIME_UNSET
+        displayTimeUs = C.TIME_UNSET
+        discardPes = false
+    }
+
+    // PesReader strips the entire (possibly split) PES header and adjusts the 33-bit 90 kHz PTS
+    // on the same clock as the video. Latch it at the first byte of the composition segment.
+    override fun packetStarted(pesTimeUs: Long, flags: Int) {
+        timeUs = pesTimeUs
+        discardPes = false
+    }
+
     override fun consume(data: ParsableByteArray) {
-        val bytes = ByteArray(data.bytesLeft()); data.readBytes(bytes, 0, bytes.size)
-        pending += bytes
-        var pos = 0
-        while (pending.size - pos >= 3) {
-            val type = pending[pos].toInt() and 255
-            val size = 3 + ((pending[pos + 1].toInt() and 255) shl 8) + (pending[pos + 2].toInt() and 255)
-            if (pending.size - pos < size) break
-            if (type == 0x16) { display.reset(); displayTimeUs = timeUs }
-            if (display.size() + size > 4 * 1024 * 1024) { seek(); return }
-            display.write(pending, pos, size)
-            pos += size
-            if (type == 0x80) {
-                val sample = display.toByteArray()
-                if (displayTimeUs != C.TIME_UNSET) {
+        while (data.bytesLeft() > 0) {
+            if (discardPes) { data.skipBytes(data.bytesLeft()); return }
+            if (headerBytes < 3) {
+                if (headerBytes == 0) segmentTimeUs = timeUs
+                val count = minOf(3 - headerBytes, data.bytesLeft())
+                data.readBytes(header, headerBytes, count)
+                headerBytes += count
+                if (headerBytes < 3) return
+                val type = header[0].toInt() and 255
+                remaining = ((header[1].toInt() and 255) shl 8) or (header[2].toInt() and 255)
+                if (type == 0x16) {
+                    display.reset()
+                    displayTimeUs = segmentTimeUs
+                }
+                if (type !in 0x14..0x18 && type != 0x80 || type == 0x80 && remaining != 0 ||
+                    display.size() + 3 + remaining > 4 * 1024 * 1024) {
+                    seek()
+                    discardPes = true
+                    continue
+                }
+                if (displayTimeUs != C.TIME_UNSET) display.write(header)
+            }
+            val count = minOf(remaining, data.bytesLeft())
+            if (displayTimeUs != C.TIME_UNSET) display.write(data.data, data.position, count)
+            data.skipBytes(count)
+            remaining -= count
+            if (remaining == 0) {
+                if (header[0] == 0x80.toByte() && displayTimeUs != C.TIME_UNSET) {
+                    val sample = display.toByteArray()
                     output.sampleData(ParsableByteArray(sample), sample.size)
                     output.sampleMetadata(displayTimeUs, C.BUFFER_FLAG_KEY_FRAME, sample.size, 0, null)
+                    display.reset()
+                    displayTimeUs = C.TIME_UNSET
                 }
-                display.reset(); displayTimeUs = C.TIME_UNSET
+                headerBytes = 0
             }
         }
-        pending = pending.copyOfRange(pos, pending.size)
     }
     override fun packetFinished(isEndOfInput: Boolean) {}
 }

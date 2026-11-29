@@ -2,7 +2,17 @@ package com.gdstream
 
 import androidx.media3.extractor.Ac3Util
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.channels.Channels
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** CLPI positions already address the continuous 188-byte virtual TS, not physical M2TS bytes. */
 internal class BluRayHls private constructor(val segments: List<Segment>, val audio: List<BluRayStream>,
@@ -11,7 +21,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
     private var lastVideoOffset = 0L
     @Synchronized fun videoSeek(index: Int): Boolean {
         val offset = segments[index].start
-        val seek = kotlin.math.abs(offset - lastVideoOffset) > IsoChunkCache.HLS_RADIUS
+        val seek = kotlin.math.abs(offset - lastVideoOffset) > IsoChunkCache.HLS_TRAILING_BYTES
         lastVideoOffset = offset
         return seek
     }
@@ -20,52 +30,97 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
     @Synchronized fun prefix(program: BluRayPsi.Program, streams: List<BluRayStream>, pid: Int?): ByteArray =
         prefixes.getOrPut(pid) { program.prefix(streams, pid, audio.isNotEmpty() && pid == null, pid != null && transcodes(pid)) }
 
-    data class Segment(val start: Long, val end: Long, val durationUs: Long) {
-        fun audioBytes(
-            prefix: ByteArray,
-            pid: Int,
-            streamType: Int = 0,
-            completePesUntil: Long? = null,
-            read: (Long, Int) -> ByteArray
-        ): ByteArray {
-            if (streamType == 0x83) {
-                return extractAc3CoreSegment(prefix, pid, read)
+    /** The rewritten PMT is authoritative for the video rendition, including any graphics PIDs. */
+    private var videoPids: BooleanArray? = null
+    @Synchronized private fun videoProgramPids(header: ByteArray): BooleanArray = videoPids ?: run {
+        val program = BluRayPsi.program(header) ?: throw IOException("Invalid HLS video prefix")
+        BooleanArray(8192).also { keep -> program.streams.forEach { keep[it.pid] = true } }
+    }.also { videoPids = it }
+
+    fun demux(index: Int, program: BluRayPsi.Program, streams: List<BluRayStream>, avc: StandaloneBdav.Avc?,
+              size: Long, videoOutput: OutputStream, read: (Long, Int) -> ByteArray,
+              encodeAc3: (ByteArray, ByteArray, Int) -> ByteArray): ByteArray {
+        val segment = segments[index]
+        val psi = prefix(program, streams, null)
+        val (video, header) = avc?.videoSegment(segment, psi, size, read) ?: (segment to psi)
+        videoOutput.write(header)
+        val writer = VideoRendition(video, videoOutput, videoProgramPids(psi), program.pcrPid)
+        val track = audio.first()
+        val convert = transcodes(track.pid)
+        val audioHeader = if (convert) program.prefix(streams, track.pid, false) else prefix(program, streams, track.pid)
+        val data = segment.demuxAudio(audioHeader, track.pid, track.type, size, writer, read)
+        if (!convert) return data
+        val ac3Header = prefix(program, streams, track.pid)
+        return if (data.size == audioHeader.size) ac3Header else encodeAc3(data, ac3Header, track.pid)
+    }
+
+    internal class VideoRendition(val range: Segment, private val output: OutputStream,
+                                  private val keep: BooleanArray, private val pcrPid: Int) {
+        fun packet(bytes: ByteArray, p: Int, pid: Int) {
+            if (keep[pid]) {
+                output.write(bytes, p, 188)
+            } else if (pid == pcrPid && bytes[p + 3].toInt() and 32 != 0 &&
+                (bytes[p + 4].toInt() and 255) in 7..183 && bytes[p + 5].toInt() and 16 != 0) {
+                // A disc may carry the program clock on an elementary stream removed from the PMT.
+                val clock = ByteArray(188) { 0xff.toByte() }
+                bytes.copyInto(clock, 0, p, p + 12)
+                clock[1] = (clock[1].toInt() and 31).toByte()
+                clock[3] = (32 or (clock[3].toInt() and 15)).toByte()
+                clock[4] = 183.toByte()
+                clock[5] = 16
+                output.write(clock)
             }
+        }
+    }
+
+    data class Segment(val start: Long, val end: Long, val durationUs: Long) {
+        fun audioBytes(prefix: ByteArray, pid: Int, streamType: Int = 0, completePesUntil: Long? = null,
+                       read: (Long, Int) -> ByteArray): ByteArray =
+            demuxAudio(prefix, pid, streamType, completePesUntil, null, read)
+
+        internal fun demuxAudio(prefix: ByteArray, pid: Int, streamType: Int, completePesUntil: Long?,
+                                video: VideoRendition?,
+                                read: (Long, Int) -> ByteArray): ByteArray {
             val out = ByteArrayOutputStream()
             out.write(prefix)
-            var position = start
+            val core = if (streamType == 0x83) Ac3CoreWriter(out, pid) else null
             var lastCc = 0
             var remainingPes = 0
-            // For independent transcoding, own every PES that starts inside this interval,
-            // including its continuation packets in the following byte slice.
+            var position = minOf(start, video?.range?.start ?: start)
+            val mainEnd = maxOf(end, video?.range?.end ?: end)
             val limit = minOf(completePesUntil ?: end, end + (end - start))
-            while (position < end || remainingPes > 0 && position < limit) {
-                val boundary = if (position < end) end else limit
-                val chunk = read(position, minOf(boundary - position, IO_BYTES.toLong()).toInt())
+            while (position < mainEnd || remainingPes > 0 && position < limit) {
+                val boundary = if (position < mainEnd) mainEnd else limit
+                // After the cut only a short PES continuation generally remains.
+                val batch = if (position < mainEnd) IO_BYTES else 188 * 256
+                val chunk = read(position, minOf(boundary - position, batch.toLong()).toInt())
                 require(chunk.isNotEmpty() && chunk.size % 188 == 0)
                 for (p in chunk.indices step 188) {
                     val packetPid = ((chunk[p + 1].toInt() and 31) shl 8) or (chunk[p + 2].toInt() and 255)
-                    if (packetPid == pid) {
-                        val pusi = (chunk[p + 1].toInt() and 0x40) != 0
-                        if (completePesUntil != null) {
-                            val payload = p + 4 + if (chunk[p + 3].toInt() and 32 != 0) 1 + (chunk[p + 4].toInt() and 255) else 0
-                            if (chunk[p + 3].toInt() and 16 == 0 || payload >= p + 188) continue
-                            if (pusi) {
-                                if (position + p >= end) return out.toByteArray()
-                                if (payload + 6 > p + 188) throw IOException("Truncated BDAV audio PES header")
-                                val size = ((chunk[payload + 4].toInt() and 255) shl 8) or (chunk[payload + 5].toInt() and 255)
-                                remainingPes = if (size > 0) 6 + size else Int.MAX_VALUE
-                            }
-                            if (remainingPes <= 0) continue
-                            remainingPes -= p + 188 - payload
+                    val offset = position + p
+                    if (video != null && offset >= video.range.start && offset < video.range.end) video.packet(chunk, p, packetPid)
+                    if (packetPid != pid || offset < start) continue
+                    val pusi = chunk[p + 1].toInt() and 64 != 0
+                    val payload = p + 4 + if (chunk[p + 3].toInt() and 32 != 0) 1 + (chunk[p + 4].toInt() and 255) else 0
+                    if (chunk[p + 3].toInt() and 16 == 0 || payload >= p + 188) continue
+                    // Each rendition owns the complete PES whose first packet falls inside its cut.
+                    if (completePesUntil != null) {
+                        if (pusi) {
+                            if (offset >= end) { remainingPes = 0; continue }
+                            if (payload + 6 > p + 188) throw IOException("Truncated BDAV audio PES header")
+                            val size = ((chunk[payload + 4].toInt() and 255) shl 8) or (chunk[payload + 5].toInt() and 255)
+                            remainingPes = if (size > 0) 6 + size else Int.MAX_VALUE
                         }
+                        if (remainingPes <= 0 || offset >= limit) continue
+                        remainingPes -= p + 188 - payload
+                    }
+                    if (core != null) {
+                        if (pusi) core.startPes(parsePtsFromTsPacket(chunk, p))
+                        core.payload.write(chunk, payload, p + 188 - payload)
+                    } else {
                         if (pusi) {
                             val pts = parsePtsFromTsPacket(chunk, p)
-                            if (pts >= 0L) {
-                                // Emit a spec-compliant adaptation-only PCR packet on audioPid
-                                // (CC does not increment for adaptation-only packets).
-                                out.write(pcrPacket(pid, lastCc, pts))
-                            }
+                            if (pts >= 0) out.write(pcrPacket(pid, lastCc, pts))
                         }
                         lastCc = chunk[p + 3].toInt() and 15
                         out.write(chunk, p, 188)
@@ -73,105 +128,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
                 }
                 position += chunk.size
             }
-            return out.toByteArray()
-        }
-
-        /** Extract only embedded AC-3 core frames (0x0B77) from Blu-ray TrueHD (0x83) PID and
-         * re-packetize as clean stream_id=0xBD PES with valid PCR on audioPid. */
-        private fun extractAc3CoreSegment(
-            prefix: ByteArray,
-            pid: Int,
-            read: (Long, Int) -> ByteArray
-        ): ByteArray {
-            val out = ByteArrayOutputStream()
-            out.write(prefix)
-            var position = start
-            var cc = 0
-            val pesBuf = ByteArrayOutputStream()
-            var pesPts = -1L
-
-            fun flushPes() {
-                if (pesBuf.size() < 9) { pesBuf.reset(); return }
-                val raw = pesBuf.toByteArray()
-                pesBuf.reset()
-                if (raw[0] != 0.toByte() || raw[1] != 0.toByte() || raw[2] != 1.toByte()) return
-                val headerLen = raw[8].toInt() and 255
-                val payloadStart = 9 + headerLen
-                if (payloadStart >= raw.size) return
-                // Scan payload for AC-3 syncword (0x0B77) and emit only valid AC-3 frames
-                val ac3Frames = ByteArrayOutputStream()
-                var i = payloadStart
-                while (i + 7 <= raw.size) {
-                    if (raw[i] == 0x0b.toByte() && raw[i + 1] == 0x77.toByte()) {
-                        val bsid = (raw[i + 5].toInt() and 255) ushr 3
-                        if (bsid <= 10) {
-                            val slice = raw.copyOfRange(i, minOf(raw.size, i + 8))
-                            val frameSize = Ac3Util.parseAc3SyncframeSize(slice)
-                            if (frameSize > 0 && i + frameSize <= raw.size) {
-                                ac3Frames.write(raw, i, frameSize)
-                                i += frameSize
-                                continue
-                            }
-                        }
-                    }
-                    i++
-                }
-                val ac3 = ac3Frames.toByteArray()
-                if (ac3.isEmpty()) return
-                val pts = if (pesPts >= 0L) pesPts else 0L
-                val pesSize = ac3.size + 8
-                val header = byteArrayOf(
-                    0, 0, 1, 0xbd.toByte(),
-                    (pesSize ushr 8).toByte(), pesSize.toByte(),
-                    0x80.toByte(), 0x80.toByte(), 5,
-                    (0x21 or ((pts ushr 29).toInt() and 0x0e)).toByte(),
-                    (pts ushr 22).toByte(),
-                    (((pts ushr 14) and 0xfe) or 1).toByte(),
-                    (pts ushr 7).toByte(),
-                    (((pts shl 1) and 0xfe) or 1).toByte()
-                )
-                val fullPes = header + ac3
-                var pos = 0
-                while (pos < fullPes.size) {
-                    val pkt = ByteArray(188) { 0xff.toByte() }
-                    pkt[0] = 0x47
-                    pkt[1] = ((pid ushr 8) or if (pos == 0) 0x40 else 0).toByte()
-                    pkt[2] = pid.toByte()
-                    val writePcr = pos == 0
-                    val count = minOf(fullPes.size - pos, if (writePcr) 176 else 184)
-                    val pad = 184 - count
-                    pkt[3] = ((if (pad > 0) 0x30 else 0x10) or (cc++ and 15)).toByte()
-                    if (pad > 0) pkt[4] = (pad - 1).toByte()
-                    if (pad > 1) pkt[5] = if (writePcr) 0x10 else 0
-                    if (writePcr) {
-                        for (b in 0..3) pkt[6 + b] = (pts ushr (25 - b * 8)).toByte()
-                        pkt[10] = (((pts and 1) shl 7) or 0x7e).toByte()
-                        pkt[11] = 0
-                    }
-                    fullPes.copyInto(pkt, 188 - count, pos, pos + count)
-                    out.write(pkt)
-                    pos += count
-                }
-            }
-
-            while (position < end) {
-                val chunk = read(position, minOf(end - position, IO_BYTES.toLong()).toInt())
-                require(chunk.isNotEmpty() && chunk.size % 188 == 0)
-                for (p in chunk.indices step 188) {
-                    val packetPid = ((chunk[p + 1].toInt() and 31) shl 8) or (chunk[p + 2].toInt() and 255)
-                    if (packetPid != pid) continue
-                    if ((chunk[p + 3].toInt() and 0x10) == 0) continue
-                    val pusi = (chunk[p + 1].toInt() and 0x40) != 0
-                    if (pusi) {
-                        flushPes()
-                        pesPts = parsePtsFromTsPacket(chunk, p)
-                    }
-                    val payStart = p + 4 + if ((chunk[p + 3].toInt() and 0x20) != 0) 1 + (chunk[p + 4].toInt() and 255) else 0
-                    if (payStart < p + 188) pesBuf.write(chunk, payStart, p + 188 - payStart)
-                }
-                position += chunk.size
-            }
-            flushPes()
+            core?.flushPes()
             return out.toByteArray()
         }
 
@@ -183,6 +140,81 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             if (headerBytes > 0) prefix.copyInto(result, 0, offset.toInt(), offset.toInt() + headerBytes)
             if (headerBytes < length) readTs(start + maxOf(0, offset - prefix.size), length - headerBytes).copyInto(result, headerBytes)
             return result
+        }
+    }
+
+    private class Ac3CoreWriter(private val out: OutputStream, private val pid: Int) {
+        val payload = ByteArrayOutputStream()
+        private var cc = 0
+        private var pesPts = -1L
+
+        fun startPes(pts: Long) {
+            flushPes()
+            pesPts = pts
+        }
+
+        fun flushPes() {
+            val raw = payload.toByteArray()
+            payload.reset()
+            if (raw.size < 9) return
+            if (raw[0] != 0.toByte() || raw[1] != 0.toByte() || raw[2] != 1.toByte()) return
+            val headerLen = raw[8].toInt() and 255
+            val payloadStart = 9 + headerLen
+            if (payloadStart >= raw.size) return
+            // Scan payload for AC-3 syncword (0x0B77) and emit only valid AC-3 frames
+            val ac3Frames = ByteArrayOutputStream()
+            var i = payloadStart
+            while (i + 7 <= raw.size) {
+                if (raw[i] == 0x0b.toByte() && raw[i + 1] == 0x77.toByte()) {
+                    val bsid = (raw[i + 5].toInt() and 255) ushr 3
+                    if (bsid <= 10) {
+                        val slice = raw.copyOfRange(i, minOf(raw.size, i + 8))
+                        val frameSize = Ac3Util.parseAc3SyncframeSize(slice)
+                        if (frameSize > 0 && i + frameSize <= raw.size) {
+                            ac3Frames.write(raw, i, frameSize)
+                            i += frameSize
+                            continue
+                        }
+                    }
+                }
+                i++
+            }
+            val ac3 = ac3Frames.toByteArray()
+            if (ac3.isEmpty()) return
+            val pts = if (pesPts >= 0L) pesPts else 0L
+            val pesSize = ac3.size + 8
+            val header = byteArrayOf(
+                0, 0, 1, 0xbd.toByte(),
+                (pesSize ushr 8).toByte(), pesSize.toByte(),
+                0x80.toByte(), 0x80.toByte(), 5,
+                (0x21 or ((pts ushr 29).toInt() and 0x0e)).toByte(),
+                (pts ushr 22).toByte(),
+                (((pts ushr 14) and 0xfe) or 1).toByte(),
+                (pts ushr 7).toByte(),
+                (((pts shl 1) and 0xfe) or 1).toByte()
+            )
+            val fullPes = header + ac3
+            var pos = 0
+            while (pos < fullPes.size) {
+                val pkt = ByteArray(188) { 0xff.toByte() }
+                pkt[0] = 0x47
+                pkt[1] = ((pid ushr 8) or if (pos == 0) 0x40 else 0).toByte()
+                pkt[2] = pid.toByte()
+                val writePcr = pos == 0
+                val count = minOf(fullPes.size - pos, if (writePcr) 176 else 184)
+                val pad = 184 - count
+                pkt[3] = ((if (pad > 0) 0x30 else 0x10) or (cc++ and 15)).toByte()
+                if (pad > 0) pkt[4] = (pad - 1).toByte()
+                if (pad > 1) pkt[5] = if (writePcr) 0x10 else 0
+                if (writePcr) {
+                    for (b in 0..3) pkt[6 + b] = (pts ushr (25 - b * 8)).toByte()
+                    pkt[10] = (((pts and 1) shl 7) or 0x7e).toByte()
+                    pkt[11] = 0
+                }
+                fullPes.copyInto(pkt, 188 - count, pos, pos + count)
+                out.write(pkt)
+                pos += count
+            }
         }
     }
 
@@ -343,6 +375,152 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             boundaries.add(BluRayPoint(profile.durationUs, size))
             return BluRayHls(boundaries.zipWithNext { a, b -> Segment(a.position, b.position, b.timeUs - a.timeUs) }, supportedAudio, convertDts)
         }
+    }
+}
+
+/** Keep the two renditions in one unlinked cache file. UHD video must not consume another
+ * 200+ MiB of Java heap. An HTTP range reader can outlive eviction of its segment. */
+internal class BluRayHlsFile private constructor(private val file: RandomAccessFile, private val audioStart: Long) {
+    private var references = 1
+
+    @Synchronized fun release() {
+        if (--references == 0) file.close()
+    }
+
+    @Synchronized fun open(audio: Boolean): Rendition {
+        val start = if (audio) audioStart else 0L
+        val size = if (audio) file.length() - start else audioStart
+        references++
+        return Rendition(start, size)
+    }
+
+    inner class Rendition(private val offset: Long, val size: Long) : AutoCloseable {
+        fun read(start: Long, length: Int): ByteArray {
+            require(start >= 0 && length >= 0 && start <= size - length)
+            // Cancelling a socket can interrupt its read task. Interruptible FileChannel reads
+            // would also close the shared channel for other clients of the cached pair.
+            return ByteArray(length).also { bytes ->
+                synchronized(file) { file.seek(offset + start); file.readFully(bytes) }
+            }
+        }
+        override fun close() = release()
+    }
+
+    companion object {
+        fun build(directory: File?, write: (OutputStream) -> ByteArray): BluRayHlsFile {
+            val path = File.createTempFile("bluray-hls-", ".ts", directory)
+            val file = try { RandomAccessFile(path, "rw") } finally { path.delete() }
+            try {
+                val video = Channels.newOutputStream(file.channel).buffered(128 * 1024)
+                val audio = write(video)
+                video.flush()
+                val cut = file.filePointer
+                file.write(audio)
+                return BluRayHlsFile(file, cut)
+            } catch (error: Throwable) {
+                file.close()
+                throw error
+            }
+        }
+    }
+}
+
+/** One shared demux per entry/segment, independent of the lifetime of either HTTP socket. */
+internal class BluRaySegmentCache {
+    private data class Key(val id: String, val index: Int)
+    private class Flight {
+        val owner = IsoReadSession(cancelOrphanedReads = true)
+        val ready = CompletableFuture<Unit>()
+        var readers = 0
+    }
+    private val cached = LinkedHashMap<Key, BluRayHlsFile>(8, 0.75f, true)
+    private val flights = mutableMapOf<Key, Flight>()
+    private var latest: Key? = null
+
+    // All map operations and file-reference transfers run under the same lock.
+    private fun flight(key: Key, executor: Executor, load: (Int, IsoReadSession) -> BluRayHlsFile): Flight {
+        flights[key]?.takeUnless { it.owner.isCancelled }?.let { return it }
+        val work = Flight()
+        val lease = ArchiveProxyStreams.registry.register(key.id, false, work.owner::cancel)
+        flights[key] = work
+        try {
+            executor.execute {
+                try {
+                    work.owner.checkActive()
+                    val file = load(key.index, work.owner)
+                    synchronized(this) {
+                        if (work.owner.isCancelled || flights[key] !== work) {
+                            file.release()
+                            throw InterruptedIOException("HLS build cancelled")
+                        }
+                        cached[key] = file
+                        if (cached.size > 8) cached.remove(cached.keys.first())?.release()
+                        flights.remove(key)
+                    }
+                    work.ready.complete(Unit)
+                } catch (error: Throwable) {
+                    synchronized(this) { flights.remove(key, work) }
+                    work.ready.completeExceptionally(error)
+                } finally {
+                    lease.close()
+                    work.owner.cancel()
+                }
+            }
+        } catch (error: Exception) {
+            flights.remove(key, work)
+            lease.close()
+            throw error
+        }
+        return work
+    }
+
+    fun open(id: String, index: Int, last: Int, audio: Boolean, playback: Boolean, session: IsoReadSession,
+             executor: Executor, load: (Int, IsoReadSession) -> BluRayHlsFile): BluRayHlsFile.Rendition {
+        val key = Key(id, index)
+        val next = Key(id, index + 1)
+        synchronized(this) {
+            session.checkActive()
+            if (playback && latest != key) {
+                latest = key
+                for ((old, work) in flights.toMap()) {
+                    if (old != key && old != next && work.readers == 0) {
+                        flights.remove(old)
+                        work.owner.cancel("HLS playback window moved")
+                    }
+                }
+            }
+        }
+        while (true) {
+            val work = synchronized(this) {
+                session.checkActive()
+                cached[key]?.let { file ->
+                    if (playback && latest == key && index < last && next !in cached) flight(next, executor, load)
+                    return file.open(audio)
+                }
+                flight(key, executor, load).also { it.readers++ }
+            }
+            try {
+                while (true) {
+                    session.checkActive()
+                    try { work.ready.get(200, TimeUnit.MILLISECONDS); break } catch (_: TimeoutException) {}
+                }
+            } catch (error: ExecutionException) {
+                throw (error.cause ?: error)
+            } finally {
+                synchronized(this) {
+                    work.readers--
+                    if (work.readers == 0 && !work.ready.isDone && flights.remove(key, work)) {
+                        work.owner.cancel("Last HLS client closed")
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized fun clear(id: String? = null) {
+        if (id == null || latest?.id == id) latest = null
+        for (key in cached.keys.filter { id == null || it.id == id }) cached.remove(key)?.release()
+        for (key in flights.keys.filter { id == null || it.id == id }) flights.remove(key)?.owner?.cancel("HLS playback stopped")
     }
 }
 

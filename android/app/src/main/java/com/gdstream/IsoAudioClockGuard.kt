@@ -2,6 +2,8 @@ package com.gdstream
 
 import android.os.Handler
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
@@ -11,7 +13,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 
 /** Attached only to localhost ISO transport streams; video uses its own clock if audio cannot run. */
-internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable, Player.Listener, AnalyticsListener {
+internal class IsoAudioClockGuard(private val player: ExoPlayer, private val onFallback: () -> Unit) : AutoCloseable, Player.Listener, AnalyticsListener {
     private companion object {
         val ac3FailureCodes = setOf(
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
@@ -22,6 +24,7 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
     }
     private val policy = IsoAudioPolicy()
     private val handler = Handler(player.applicationLooper)
+    private var lastAudioGroups = emptyList<Tracks.Group>()
     private var configured = false
     private var closed = false
     private var firstFrame = false
@@ -31,12 +34,20 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
     private val clock = IsoClockProgress { android.os.SystemClock.elapsedRealtime() }
 
     private fun key(group: Tracks.Group, index: Int) = "${group.mediaTrackGroup.id}:$index:${group.getTrackFormat(index).sampleMimeType}"
-    private fun selectAudio(rejectSelected: Boolean): Boolean {
-        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    private fun selectAudio(rejectSelected: Boolean, failedFormat: Format? = null): Boolean {
+        // Media3 can clear currentTracks as it enters STATE_IDLE on a fatal renderer error.
+        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.ifEmpty { lastAudioGroups }
         if (rejectSelected) {
-            val selected = groups.flatMap { group -> (0 until group.length)
-                .filter { group.isTrackSelected(it) }.map { key(group, it) } }
-            if (selected.isEmpty()) selectedKey?.let { policy.reject(it) } else selected.forEach { policy.reject(it) }
+            val failed = groups.firstNotNullOfOrNull { group ->
+                (0 until group.length).firstOrNull { i ->
+                    val format = group.getTrackFormat(i)
+                    failedFormat?.id != null && format.id == failedFormat.id && format.sampleMimeType == failedFormat.sampleMimeType
+                }?.let { key(group, it) }
+            }
+            val selected = groups.firstNotNullOfOrNull { group ->
+                (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { key(group, it) }
+            }
+            (failed ?: selected ?: selectedKey)?.let(policy::reject)
         }
         val candidates = groups.flatMap { group -> (0 until group.length).map { index ->
             IsoAudioCandidate(key(group, index), group.getTrackFormat(index).sampleMimeType, group.isTrackSupported(index))
@@ -53,11 +64,17 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
                 selectedKey = chosen.key
                 player.trackSelectionParameters = params.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                     .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i)).build()
-                DebugLogger.log("ISO_AUDIO_SELECT", "track=${chosen.key} supported=true")
+                DebugLogger.log(if (rejectSelected) "ISO_AUDIO_SWITCH" else "ISO_AUDIO_SELECT",
+                    "track=${chosen.key} fallback=$rejectSelected supported=true")
             }
         }
+        if (rejectSelected) onFallback()
         clock.reset()
         return true
+    }
+
+    override fun onCues(cueGroup: CueGroup) {
+        DebugLogger.log("ISO_SUBTITLE_CUE", "timeUs=${cueGroup.presentationTimeUs} count=${cueGroup.cues.size} bitmaps=${cueGroup.cues.count { it.bitmap != null }}")
     }
 
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -71,7 +88,9 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-        val selected = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.firstNotNullOfOrNull { group ->
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (groups.isNotEmpty()) lastAudioGroups = groups
+        val selected = groups.firstNotNullOfOrNull { group ->
             (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { key(group, it) }
         }
         if (selected != null && selected != selectedKey) { selectedKey = selected; clock.reset() }
@@ -91,11 +110,14 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
     }
 
     fun recover(error: PlaybackException): Boolean {
-        val renderer = error as? ExoPlaybackException ?: return false
-        val audio = renderer.type == ExoPlaybackException.TYPE_RENDERER &&
+        val renderer = error as? ExoPlaybackException
+        val sinkFailure = error.errorCode in setOf(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED, PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED)
+        val audio = sinkFailure || renderer != null && renderer.type == ExoPlaybackException.TYPE_RENDERER &&
             (renderer.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
                 (renderer.rendererIndex in 0 until player.rendererCount && player.getRendererType(renderer.rendererIndex) == C.TRACK_TYPE_AUDIO))
-        if (!audio || audioDisabled) return false
+        if (!audio || audioDisabled && C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) return false
         DebugLogger.log("ISO_AUDIO_ERR", isoFailureDetails(error))
         val timestampJump = generateSequence<Throwable>(error) { it.cause }
             .any { it is androidx.media3.exoplayer.audio.AudioSink.UnexpectedDiscontinuityException }
@@ -105,9 +127,9 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer) : AutoCloseable
             player.prepare()
             return true
         }
-        val ac3 = renderer.rendererFormat?.sampleMimeType == "audio/ac3" || selectedKey?.endsWith(":audio/ac3") == true
+        val ac3 = (renderer?.rendererFormat?.sampleMimeType ?: selectedKey?.substringAfterLast(':')) == "audio/ac3"
         if (ac3 && !timestampJump && error.errorCode !in ac3FailureCodes) return false
-        if (!selectAudio(true)) return false
+        if (!selectAudio(true, renderer?.rendererFormat)) return false
         player.prepare() // Reuse the existing MediaSource/player; no recursive source reload.
         return true
     }

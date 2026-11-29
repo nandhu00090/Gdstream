@@ -322,6 +322,67 @@ class BluRayExtractorTest {
         assertEquals(Sample(9000000, 8), capture.samples.last())
     }
 
+    @Test fun fragmentedUhdPgsPesProducesABitmapAtTheCompositionPts() {
+        val pid = 0x12a0
+        val capture = Capture()
+        val output = androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput(capture,
+            androidx.media3.extractor.text.DefaultSubtitleParserFactory())
+        val pes = androidx.media3.extractor.ts.PesReader(BluRayPgsReader(listOf(BluRayStream(pid, 0x90)), "eng"))
+        val clock = androidx.media3.common.util.TimestampAdjuster(0)
+        clock.adjustTsTimestamp(90_000)
+        pes.init(clock, output, TsPayloadReader.TrackIdGenerator(pid, 8192))
+        fun send(pts: Long, payload: ByteArray) {
+            val size = payload.size + 8
+            val header = byteArrayOf(0, 0, 1, 0xbd.toByte(), (size ushr 8).toByte(), size.toByte(),
+                0x80.toByte(), 0x80.toByte(), 5, (0x21 or ((pts ushr 29).toInt() and 14)).toByte(),
+                (pts ushr 22).toByte(), ((pts ushr 14) or 1).toByte(), (pts ushr 7).toByte(), ((pts shl 1) or 1).toByte())
+            pes.consume(ParsableByteArray(header.copyOf(4)), TsPayloadReader.FLAG_PAYLOAD_UNIT_START_INDICATOR)
+            pes.consume(ParsableByteArray(header.copyOfRange(4, header.size) + payload), 0)
+        }
+        // One 2x1 opaque object. The next PES arrives with a different PTS halfway through the PCS header.
+        val pcs = byteArrayOf(0x16, 0, 19, 0, 64, 0, 64, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0, 8)
+        val palette = byteArrayOf(0x14, 0, 7, 0, 0, 1, -1, -128, -128, -1)
+        val objectData = byteArrayOf(0x15, 0, 13, 0, 0, 0, 0xc0.toByte(), 0, 0, 6, 0, 2, 0, 1, 1, 1)
+        send(180_000, pcs.copyOf(1))
+        send(189_000, pcs.copyOfRange(1, pcs.size) + palette + objectData + byteArrayOf(0x80.toByte(), 0, 0))
+        assertEquals("application/pgs", capture.formats.single().codecs)
+        assertEquals(1_000_000L, capture.samples.single().time)
+        val bytes = capture.data.toByteArray()
+        val cue = androidx.media3.extractor.text.CueDecoder().decode(1_000_000L, bytes, 0, bytes.size).cues.single()
+        assertEquals(2, cue.bitmap!!.width)
+        assertEquals(1, cue.bitmap!!.height)
+    }
+
+    @Test fun losslessDecoderFailureCanSelectCompatibleAudioAfterMedia3ClearsCurrentTracks() {
+        val hd = Format.Builder().setId("1/4355").setSampleMimeType("audio/vnd.dts.hd").build()
+        val ac3 = Format.Builder().setId("1/4353").setSampleMimeType("audio/ac3").build()
+        fun group(format: Format, selected: Boolean) = androidx.media3.common.Tracks.Group(
+            androidx.media3.common.TrackGroup(format.id!!, format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(selected))
+        val compatible = group(ac3, false)
+        val tracks = androidx.media3.common.Tracks(listOf(group(hd, true), compatible))
+        val player = mock(androidx.media3.exoplayer.ExoPlayer::class.java)
+        `when`(player.applicationLooper).thenReturn(android.os.Looper.getMainLooper())
+        `when`(player.currentTracks).thenReturn(tracks)
+        `when`(player.trackSelectionParameters).thenReturn(androidx.media3.common.TrackSelectionParameters.Builder().build())
+        var recovered = false
+        IsoAudioClockGuard(player) { recovered = true }.use { guard ->
+            guard.onTracksChanged(tracks)
+            clearInvocations(player)
+            AudioTrackCatalog.select(player, "index", "99")
+            verify(player).currentTracks
+            verifyNoMoreInteractions(player)
+            `when`(player.currentTracks).thenReturn(androidx.media3.common.Tracks.EMPTY)
+            val error = androidx.media3.exoplayer.ExoPlaybackException.createForRenderer(IllegalStateException("decoder"),
+                "audio", 1, hd, C.FORMAT_HANDLED, false, androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED)
+            assertTrue(guard.recover(error))
+            assertTrue(recovered)
+            val chosen = org.mockito.ArgumentCaptor.forClass(androidx.media3.common.TrackSelectionParameters::class.java)
+            verify(player).setTrackSelectionParameters(chosen.capture())
+            assertEquals(compatible.mediaTrackGroup, chosen.value.overrides.values.single().mediaTrackGroup)
+            verify(player).prepare()
+        }
+    }
+
     @Test fun trueHdWaitsForMajorSyncAfterSeekAndSkipsAc3Companion() {
         val capture = Capture()
         val reader = BluRayTrueHdReader(listOf(BluRayAudio(0x1100, 0x83, "tam")), null)

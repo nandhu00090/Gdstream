@@ -57,27 +57,42 @@ internal object AudioTrackCatalog {
     }
 
     fun select(player: ExoPlayer, type: String?, value: String?, preserveDefault: Boolean = true, trackType: Int = C.TRACK_TYPE_AUDIO): Boolean {
-        // Initial undefined/default props must not undo IsoAudioClockGuard's automatic selection.
-        if (type.isNullOrEmpty() || type == "default" || type == "system") return preserveDefault
-        val params = clearedParameters(player, trackType)
-        if (type == "disabled") {
-            player.trackSelectionParameters = params.setTrackTypeDisabled(trackType, true).build()
+        val tag = if (trackType == C.TRACK_TYPE_TEXT) "ISO_SUBTITLE_SELECT" else "ISO_AUDIO_SWITCH"
+        // Undefined audio props must preserve the automatic choice, including after decoder recovery.
+        if (type.isNullOrEmpty() || type == "default" || type == "system") {
+            if (trackType != C.TRACK_TYPE_TEXT) return preserveDefault
+            player.trackSelectionParameters = clearedParameters(player, trackType).setTrackTypeDisabled(trackType, false).build()
             return true
         }
-        val entry = entries(player.currentTracks, trackType).withIndex().firstOrNull { (index, entry) ->
-            val format = entry.group.getTrackFormat(entry.index)
-            when (type) {
-                "index" -> index == value?.toIntOrNull()
-                "title" -> (if (trackType == C.TRACK_TYPE_TEXT) format.label else title(format, index)) == value
-                "language" -> format.language == value
-                else -> false
-            }
-        }?.value ?: return true
-        player.trackSelectionParameters = params.setTrackTypeDisabled(trackType, false)
+        if (type == "disabled") {
+            player.trackSelectionParameters = clearedParameters(player, trackType).setTrackTypeDisabled(trackType, true).build()
+            DebugLogger.log(tag, "off")
+            return true
+        }
+
+        val current = entries(player.currentTracks, trackType)
+        val entry = when (type) {
+            "index" -> value?.toIntOrNull()?.let(current::getOrNull)
+            "title" -> current.withIndex().firstOrNull { (i, item) ->
+                val format = item.group.getTrackFormat(item.index)
+                (if (trackType == C.TRACK_TYPE_TEXT) format.label else title(format, i)) == value
+            }?.value
+            "language" -> current.firstOrNull { it.group.getTrackFormat(it.index).language == value }
+            else -> null
+        }
+        if (entry == null || entry.index !in 0 until entry.group.mediaTrackGroup.length) {
+            DebugLogger.log(tag, "Ignoring stale selection type=$type value=$value tracks=${current.size}")
+            return true
+        }
+        val format = entry.group.getTrackFormat(entry.index)
+        if (!entry.group.isTrackSupported(entry.index)) {
+            DebugLogger.log(tag, "Unsupported id=${format.id} mime=${format.sampleMimeType}, retaining current track")
+            return true
+        }
+        player.trackSelectionParameters = clearedParameters(player, trackType).setTrackTypeDisabled(trackType, false)
             .setOverrideForType(TrackSelectionOverride(entry.group.mediaTrackGroup, entry.index)).build()
-        // A renderer selection consumes the existing sample queues. Never seek/reopen the ISO.
         if (preserveDefault && player.playerError != null) player.prepare()
-        DebugLogger.log(if (trackType == C.TRACK_TYPE_TEXT) "ISO_SUBTITLE_SELECT" else if (preserveDefault) "ISO_AUDIO_USER_SELECT" else "PLAYER_AUDIO_SELECT", "id=${entry.group.getTrackFormat(entry.index).id} type=$type value=$value")
+        DebugLogger.log(tag, "id=${format.id} mime=${format.sampleMimeType} group=${entry.group.mediaTrackGroup.id} track=${entry.index}")
         return true
     }
 }

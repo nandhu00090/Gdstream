@@ -1675,6 +1675,7 @@ const App = () => {
 
   const isoProgressAtRef = useRef(0);
   const isIsoPlayback = selectedFile?.archiveFormat === 'ISO';
+  const isBluRayPlayback = isIsoPlayback && /\.(?:m2ts|ts)(?:$|[?#])/i.test(playbackSource.uri);
   const failIsoPlayback = useCallback((message: string) => {
     closeInternalPlayer();
     Alert.alert('Disc playback failed', message);
@@ -3165,6 +3166,7 @@ const App = () => {
     lastSavedSec.current = -1;
     hasRestoredResumeRef.current = false;
     setSelectedAudio(undefined);
+    setAudioTracks([]);
     setSelectedText({ type: 'disabled' });
     setTextTracks([]);
     setCurrentTime(0);
@@ -3377,6 +3379,14 @@ const App = () => {
       { text: 'Open in VLC', onPress: () => openInExternalPlayer(file, true) },
     ]);
   };
+
+  useEffect(() => {
+    if (!isIsoPlayback || playMode !== 'internal') return;
+    const sub = DeviceEventEmitter.addListener('ISO_AUDIO_FALLBACK', (url: string) => {
+      if (url === playbackSource.uri) setSelectedAudio((track: any) => track?.type === 'index' ? undefined : track);
+    });
+    return () => sub.remove();
+  }, [isIsoPlayback, playMode, playbackSource.uri]);
 
   useEffect(() => {
     if (playMode !== 'internal') return;
@@ -3990,9 +4000,11 @@ const App = () => {
               const title = track.language?.trim().toUpperCase() || `Track ${index + 1}`;
               const detail = track.title?.trim() || 'Default';
               const label = title.toLowerCase() === detail.toLowerCase() ? title : `${title} • ${detail}`;
-              const isSelected = isAudio
-                ? (selectedAudio?.type === 'index' ? String(selectedAudio.value) === indexStr : !selectedAudio && !!track.selected)
-                : selectedText?.type === 'index' && String(selectedText?.value) === indexStr;
+              const selection = isAudio ? selectedAudio : selectedText;
+              const useNativeSelection = isBluRayPlayback || (isAudio && !selection);
+              const isSelected = useNativeSelection
+                ? !!track.selected && (isAudio ? !isExternalAudioSelected : subtitlesActive)
+                : selection?.type === 'index' && String(selection.value) === indexStr;
               return (
                 <FocusableButton
                   key={index}
@@ -4663,7 +4675,6 @@ const App = () => {
               />
             </View>
 
-            {pgsHint}
             {!dlTask ? (
               <FocusableButton
                 focusId="detail_dl_btn"

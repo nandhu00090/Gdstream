@@ -98,29 +98,37 @@ const oldSubtitleMethod = `    public void setSubtitleStyle(SubtitleStyle style)
 
 const newSubtitleMethod = `    private void applyTransparentSubtitleStyle(View view) {
         if (view == null) return;
-        try {
-            if (view instanceof androidx.media3.ui.SubtitleView) {
-                androidx.media3.ui.SubtitleView sv = (androidx.media3.ui.SubtitleView) view;
-                sv.setApplyEmbeddedStyles(false);
-                sv.setStyle(new androidx.media3.ui.CaptionStyleCompat(
-                        android.graphics.Color.WHITE,
-                        android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT,
-                        androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                        android.graphics.Color.BLACK,
-                        android.graphics.Typeface.DEFAULT_BOLD
-                ));
-            } else if (view instanceof ViewGroup) {
-                ViewGroup vg = (ViewGroup) view;
-                for (int i = 0; i < vg.getChildCount(); i++) {
-                    applyTransparentStyleToSubtitleViews(vg.getChildAt(i));
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            view.post(() -> applyTransparentSubtitleStyle(view));
+            return;
+        }
+        androidx.media3.ui.SubtitleView sv = exoPlayerView.getPlayerView().getSubtitleView();
+        if (sv == null) return;
+        if (gdIsoPolicy != null && player != null) {
+            sv.setVisibility(View.VISIBLE);
+            sv.bringToFront();
+            sv.setApplyEmbeddedStyles(true);
+            for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+                if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+                for (int i = 0; i < group.length; i++) {
+                    Format format = group.getTrackFormat(i);
+                    if (group.isTrackSelected(i) && (androidx.media3.common.MimeTypes.APPLICATION_PGS.equals(format.sampleMimeType)
+                            || androidx.media3.common.MimeTypes.APPLICATION_PGS.equals(format.codecs))) {
+                        sv.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION);
+                    }
                 }
             }
-        } catch (Exception ignored) {}
-    }
-
-    private void applyTransparentStyleToSubtitleViews(View view) {
-        applyTransparentSubtitleStyle(view);
+        } else {
+            sv.setApplyEmbeddedStyles(false);
+        }
+        sv.setStyle(new androidx.media3.ui.CaptionStyleCompat(
+                android.graphics.Color.WHITE,
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,
+                android.graphics.Typeface.DEFAULT_BOLD
+        ));
     }
 
     public void setSubtitleStyle(SubtitleStyle style) {
@@ -141,8 +149,13 @@ for (const file of targets) {
       renderersReplacement,
     );
 
-    if (content.includes(oldSubtitleMethod)) {
+    if (content.includes('    private void applyTransparentSubtitleStyle(View view) {')) {
+      // Refresh the previously installed helper on incremental installs as well as clean builds.
+      content = content.replace(/    private void applyTransparentSubtitleStyle\(View view\) \{[\s\S]*?    public void setSubtitleStyle\(SubtitleStyle style\) \{[\s\S]*?\n    \}/, newSubtitleMethod);
+    } else if (content.includes(oldSubtitleMethod)) {
       content = content.replace(oldSubtitleMethod, newSubtitleMethod);
+    } else {
+      throw new Error('PlayerView subtitle style anchor missing');
     }
 
     if (

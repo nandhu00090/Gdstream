@@ -53,9 +53,9 @@ class IsoChunkCacheTest {
         } finally { session.cancel(); caches.clear() }
     }
 
-    @Test fun segmentReadAheadUsesTwoWorkersAndSharesAll36MiBWithDemandReads() {
+    @Test fun segmentReadAheadUsesTwoWorkersAndSharesAllThreeBlocksWithDemandReads() {
         val cache = IsoChunkCache()
-        val size = 36L * 1024 * 1024
+        val size = 3 * block
         val entered = CountDownLatch(2)
         val release = CountDownLatch(1)
         val done = CountDownLatch((size / block).toInt())
@@ -84,7 +84,7 @@ class IsoChunkCacheTest {
         val cache = IsoChunkCache()
         val session = IsoReadSession()
         val size = 12 * block
-        val file = IsoVirtualFile(listOf(0L to block, 6 * block to 5 * block), true)
+        val file = IsoVirtualFile(listOf(0L to block, 6 * block to 6 * block), true)
         val requests = java.util.concurrent.ConcurrentLinkedQueue<Long>()
         fun warm(start: Long) {
             cache.prefetchPlayback(file, start, size, session, seek = start == 0L) { from, to, _ ->
@@ -94,11 +94,11 @@ class IsoChunkCacheTest {
         }
         try {
             warm(0)
-            assertEquals(listOf(0L, 6L, 7L, 8L), requests.sorted())
+            assertEquals(listOf(0L, 6L, 7L, 8L, 9L, 10L), requests.sorted())
             // Advance into the second extent using the exposed 188-byte packet offsets.
             warm((block / 192 + 1) * 188)
-            assertEquals(listOf(0L, 6L, 7L, 8L, 9L), requests.sorted())
-            for (i in 6L..9L) {
+            assertEquals(listOf(0L, 6L, 7L, 8L, 9L, 10L, 11L), requests.sorted())
+            for (i in 6L..11L) {
                 cache.read(i * block, i * block, 0, size - 1, session) { _, _, _ -> error("window cache miss") }
             }
         } finally { session.cancel(); cache.clear() }
@@ -121,13 +121,14 @@ class IsoChunkCacheTest {
         try {
             val pending = cache.prefetchHls(file, 8 * block, size, video, false, ::fetch)
             val overlap = cache.prefetchHls(file, 9 * block, size, audio, false, ::fetch)
+            assertEquals(6, pending.size)
             assertSame(pending[1], overlap[0])
             release.countDown()
             (pending + overlap).forEach { it.get(5, TimeUnit.SECONDS) }
             for (head in 10L..26L)
                 cache.prefetchHls(file, head * block, size, video, false, ::fetch).forEach { it.get() }
-            assertTrue(cache.playbackBlocks.any { it.start <= 26 * block - IsoChunkCache.HLS_RADIUS && it.end >= 26 * block - IsoChunkCache.HLS_RADIUS })
-            cache.read(21 * block, 21 * block, 0, size - 1, audio) { _, _, _ -> error("lagging audio cache miss") }
+            assertTrue(cache.playbackBlocks.any { it.start <= 26 * block - IsoChunkCache.HLS_TRAILING_BYTES && it.end >= 26 * block - IsoChunkCache.HLS_TRAILING_BYTES })
+            cache.read(22 * block, 22 * block, 0, size - 1, audio) { _, _, _ -> error("lagging audio cache miss") }
             assertEquals(calls.distinct().size, calls.size)
         } finally { release.countDown(); video.cancel(); audio.cancel(); cache.clear() }
     }

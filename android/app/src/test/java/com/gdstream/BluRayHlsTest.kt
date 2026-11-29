@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class BluRayHlsTest {
     @Test fun clpiVodKeepsExactFractionalDurationAndPacketAlignedCoverageAbove4Gb() {
@@ -86,6 +88,68 @@ class BluRayHlsTest {
         val passthrough = BluRayHls.create(profile, bytes.size.toLong(), standalone = true)!!
         assertFalse(passthrough.transcodes(pid))
         assertEquals(0x82, BluRayPsi.program(passthrough.prefix(program, program.streams, pid))!!.streams.single().type)
+    }
+
+    @Test fun videoAndDefaultAudioUseOneSequentialReadAndKeepTheAdvertisedPids() {
+        val bytes = javaClass.getResourceAsStream("/bluray/hdmv.ts.bin")!!.readBytes()
+        val program = BluRayPsi.program(bytes)!!
+        val hls = BluRayHls.create(BluRayProfile(1_000_000, emptyList(), emptyList(), program.streams),
+            bytes.size.toLong(), standalone = true)!!
+        val video = ByteArrayOutputStream()
+        var cursor = 0L
+        val audio = hls.demux(0, program, program.streams, null, bytes.size.toLong(), video, { pos, length ->
+            assertEquals(cursor, pos)
+            cursor += length
+            bytes.copyOfRange(pos.toInt(), pos.toInt() + length)
+        }) { _, _, _ -> error("unexpected transcode") }
+        assertEquals(bytes.size.toLong(), cursor)
+        val defaultPid = hls.audio.first().pid
+        val expected = hls.segments.first().audioBytes(hls.prefix(program, program.streams, defaultPid),
+            defaultPid, completePesUntil = cursor) { pos, length -> bytes.copyOfRange(pos.toInt(), pos.toInt() + length) }
+        assertArrayEquals(expected, audio)
+        val ts = video.toByteArray()
+        assertTrue(BluRayPsi.streams(ts).any { it.video })
+        assertFalse(BluRayPsi.streams(ts).any { it.audio })
+        fun packets(data: ByteArray, pid: Int) = (data.indices step 188).filter {
+            ((data[it + 1].toInt() and 31) shl 8) + (data[it + 2].toInt() and 255) == pid
+        }.flatMap { data.copyOfRange(it, it + 188).asList() }
+        assertEquals(packets(bytes, 0x1011), packets(ts, 0x1011))
+        assertTrue(packets(ts, defaultPid).isEmpty())
+    }
+
+    @Test fun audioFirstRequestSharesVideoBuildAndNextPairSurvivesASeekOrLruEvictionWhileOpen() {
+        val cache = BluRaySegmentCache()
+        val workers = Executors.newCachedThreadPool()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val warmed = CountDownLatch(1)
+        val loads = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+        fun open(n: Int, audio: Boolean, play: Boolean = false) =
+            cache.open("disc", n, 100, audio, play, IsoReadSession(), workers) { index, _ ->
+                loads.add(index)
+                if (index == 60) {
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+                if (index == 61) warmed.countDown()
+                BluRayHlsFile.build(null) { video -> video.write(index); byteArrayOf((index + 1).toByte()) }
+            }
+        ArchiveProxyStreams.registry.resume()
+        try {
+            val audio = workers.submit<BluRayHlsFile.Rendition> { open(60, true, true) }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val video = workers.submit<BluRayHlsFile.Rendition> { open(60, false, true) }
+            release.countDown()
+            audio.get(5, TimeUnit.SECONDS).use { assertArrayEquals(byteArrayOf(61), it.read(0, 1)) }
+            assertTrue(warmed.await(5, TimeUnit.SECONDS))
+            video.get(5, TimeUnit.SECONDS).use { held ->
+                for (n in 61..68) open(n, false).use { assertEquals(n.toByte(), it.read(0, 1).single()) }
+                assertEquals((60..68).toList(), loads.toList())
+                open(60, true).close()
+                assertEquals(2, loads.count { it == 60 })
+                assertEquals(60.toByte(), held.read(0, 1).single())
+            }
+        } finally { release.countDown(); cache.clear(); workers.shutdownNow() }
     }
 
     @Test fun absentOrInvalidClpiRequiresRawTsFallback() {

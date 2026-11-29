@@ -161,14 +161,14 @@ class IsoUpstreamTest {
         } finally { release.countDown(); session.cancel(); cache.clear(); pool.shutdownNow() }
     }
 
-    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithFourDestinationRanges() {
+    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithSixDestinationRanges() {
         val block = IsoChunkCache.BLOCK_BYTES.toLong()
         val size = 12 * block
         val cache = IsoChunkCache()
         val client = IsoReadSession()
         val abandoned = CountDownLatch(2)
         val entered = CountDownLatch(2)
-        val active = CountDownLatch(4)
+        val active = CountDownLatch(6)
         val finish = CountDownLatch(1)
         fun fetch(from: Long, to: Long, owner: IsoReadSession): ByteArray {
             return IsoRangeReader.readFully("https://origin/disc.iso", from, to, session = owner, playbackWindow = true, open = { a, b ->
@@ -197,7 +197,7 @@ class IsoUpstreamTest {
             // A nearby seek must retire the old window even below the automatic distance threshold.
             val file = IsoVirtualFile(listOf(0L to size), true)
             val flights = cache.prefetchPlayback(file, 2 * block + 188, size, client, seek = true, fetch = ::fetch)
-            assertEquals(4, flights.size)
+            assertEquals(6, flights.size)
             assertTrue(abandoned.await(2, TimeUnit.SECONDS))
             assertTrue(active.await(2, TimeUnit.SECONDS))
             finish.countDown()
@@ -206,14 +206,14 @@ class IsoUpstreamTest {
     }
 
     @Test fun sharePointLimitsActiveRangesUntilTheirConnectionsClose() {
-        val pool = Executors.newFixedThreadPool(5)
-        val firstFour = CountDownLatch(4)
-        val fifth = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(7)
+        val firstSix = CountDownLatch(6)
+        val seventh = CountDownLatch(1)
         val release = CountDownLatch(1)
         val count = AtomicInteger()
-        val sessions = List(5) { IsoReadSession() }
+        val sessions = List(7) { IsoReadSession() }
         val connections = RangeConnections({ emptyMap() }, configure = {
-            if (count.incrementAndGet() <= 4) firstFour.countDown() else fifth.countDown()
+            if (count.incrementAndGet() <= 6) firstSix.countDown() else seventh.countDown()
             release.await(5, TimeUnit.SECONDS)
             throw java.io.IOException("test finished")
         })
@@ -223,11 +223,11 @@ class IsoUpstreamTest {
                     connections.openIsoRange("http://localhost/download.aspx", 0, 3, session)
                 }
             } }
-            assertTrue(firstFour.await(3, TimeUnit.SECONDS))
-            assertFalse(fifth.await(150, TimeUnit.MILLISECONDS))
+            assertTrue(firstSix.await(3, TimeUnit.SECONDS))
+            assertFalse(seventh.await(150, TimeUnit.MILLISECONDS))
             release.countDown()
             jobs.forEach { it.get(2, TimeUnit.SECONDS) }
-            assertEquals(0L, fifth.count)
+            assertEquals(0L, seventh.count)
             assertTrue(IsoHostPolicy.throttled("https://tenant.sharepoint.com/sites/movie"))
         } finally { release.countDown(); sessions.forEach { it.cancel() }; pool.shutdownNow() }
     }
@@ -412,7 +412,7 @@ class IsoUpstreamTest {
         assertEquals(3, requested.size)
         assertEquals(start, requested.first().first)
         assertEquals(start + length - 1, requested.last().second)
-        assertTrue(requested.all { (from, to) -> to - from + 1 <= 12 * 1024 * 1024 })
+        assertTrue(requested.all { (from, to) -> to - from + 1 <= 16 * 1024 * 1024 })
         assertTrue(connections.all { it.closed })
     }
 

@@ -48,7 +48,7 @@ internal data class IsoBlockKey(val owner: IsoChunkCache, val start: Long, val e
 
 /** A shared slot covers a physical block from allocation until eviction. Demand
  * readers can still finish copying their bytes after an entry is evicted. */
-internal class IsoBlockStore(private val maxBytes: Int = 192 * 1024 * 1024) {
+internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYTES) {
     private val capacity = (maxBytes / IsoChunkCache.BLOCK_BYTES).coerceIn(1, 16)
     private val slots = java.util.concurrent.Semaphore(capacity, true)
     private val cached = LinkedHashMap<IsoBlockKey, ByteArray>(8, 0.75f, true)
@@ -88,13 +88,15 @@ internal class IsoBlockStore(private val maxBytes: Int = 192 * 1024 * 1024) {
 
 /** Physical blocks are immutable here: packet rewriting happens on each caller's copy. */
 internal class IsoChunkCache(
-    maxBytes: Int = 192 * 1024 * 1024,
+    maxBytes: Int = CACHE_BYTES,
     private val executor: java.util.concurrent.ExecutorService = sharedExecutor,
     private val blocks: IsoBlockStore = IsoBlockStore(maxBytes)
 ) {
     companion object {
-        const val HLS_RADIUS = 64L * 1024 * 1024
+        const val CACHE_BYTES = 256 * 1024 * 1024
+        const val HLS_TRAILING_BYTES = 64L * 1024 * 1024
         const val BLOCK_BYTES = IsoRangeReader.WINDOW_BYTES
+        const val HLS_AHEAD_BYTES = IsoRangeReader.PLAYBACK_LANES * BLOCK_BYTES.toLong()
         const val METADATA_BLOCK_BYTES = 2 * 1024 * 1024
         private val orphanTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "ISOIdleRange").apply { isDaemon = true }
@@ -150,8 +152,8 @@ internal class IsoChunkCache(
 
     fun prefetchHls(file: IsoVirtualFile, start: Long, sourceSize: Long, session: IsoReadSession,
                     seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<ByteArray>> {
-        val behind = (start - HLS_RADIUS).coerceAtLeast(0)
-        val until = minOf(file.size, start + HLS_RADIUS)
+        val behind = (start - HLS_TRAILING_BYTES).coerceAtLeast(0)
+        val until = minOf(file.size, start + HLS_AHEAD_BYTES)
         val retained = file.mappedRanges(behind, (until - behind).toInt())
         val ahead = file.mappedRanges(start, (until - start).toInt())
         return prefetchBlocks(ahead, sourceSize, session, seek, seek, fetch, playback = true, retained = retained)
@@ -198,7 +200,7 @@ internal class IsoChunkCache(
                     return emptyList()
                 if (playback) playbackBlocks = keep
                 val far = retained == null && window.isNotEmpty() && window.all {
-                    target < it.first - 32L * 1024 * 1024 || target > it.last + 32L * 1024 * 1024
+                    target < it.first - 32L * 1024 * 1024 || target - it.last - 1 > 32L * 1024 * 1024
                 }
                 window = ranges
                 if (discSeek) {

@@ -222,10 +222,10 @@ internal fun isoFailureDetails(error: Throwable): String = generateSequence(erro
 }
 
 internal object IsoRangeReader {
-    internal const val WINDOW_BYTES = 12 * 1024 * 1024
+    internal const val WINDOW_BYTES = 16 * 1024 * 1024
     internal const val MAX_CONCURRENT_READS = 2
     internal const val READ_STALL_MS = 25_000
-    internal const val PLAYBACK_LANES = 4
+    internal const val PLAYBACK_LANES = 6
     private val upstreamSlots = Semaphore(PLAYBACK_LANES, true)
     private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
     private val sources = HashMap<String, SourceReads>()

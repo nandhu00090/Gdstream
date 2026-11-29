@@ -191,6 +191,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
     companion object {
         private val isoChunkCaches = IsoChunkCaches()
+        private val hlsSegments = BluRaySegmentCache()
         internal fun evictIsoChunks() = isoChunkCaches.evict()
         @Volatile private var bluRayProfile: ((String) -> BluRayProfile?)? = null
         internal fun bluRayProfile(url: String): BluRayProfile? = ArchiveProxyStreams.streamId(url)?.let { bluRayProfile?.invoke(it) }
@@ -215,6 +216,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             ArchiveProxyStreams.stopAll(reason)
             IsoRangeReader.cancelAll(reason)
             isoChunkCaches.clear()
+            hlsSegments.clear()
             DvdProxy.stop()
             if (resumable) ArchiveProxyStreams.registry.resume()
             DebugLogger.log("ARCHIVE_PROXY_STOP_ALL", reason)
@@ -541,30 +543,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         } finally { conn?.let(session::disconnect) }
     }
 
-    private data class WarmRendition(val entryId: String, val index: Int, val offset: Long, val session: IsoReadSession,
-                                     val task: java.util.concurrent.Future<ByteArray?>)
-    private val warmRenditions = mutableListOf<WarmRendition>()
-
-    private fun warmNextSegment(entryId: String, current: Int, hls: BluRayHls, seek: Boolean, load: (IsoReadSession) -> ByteArray?) {
-        synchronized(warmRenditions) {
-            warmRenditions.removeAll {
-                val distant = kotlin.math.abs(it.offset - hls.segments[current].start) > IsoChunkCache.HLS_RADIUS
-                val cancel = it.entryId != entryId || seek && distant
-                if (cancel) it.session.cancel("HLS playback window moved")
-                cancel || distant && it.task.isDone || it.session.isCancelled
-            }
-            val next = current + 1
-            if (next > hls.segments.lastIndex || warmRenditions.any { it.index == next }) return
-            val owner = IsoReadSession(cancelOrphanedReads = true)
-            val lease = ArchiveProxyStreams.registry.register(entryId, false, owner::cancel)
-            val task = ioExecutor.submit<ByteArray?> {
-                try { owner.checkActive(); load(owner) }
-                finally { lease.close() }
-            }
-            warmRenditions.add(WarmRendition(entryId, next, hls.segments[next].start, owner, task))
-        }
-    }
-
     private val dvdSubtitles = DvdSubtitleWindows()
     private val dvdChunks = DvdSegmentCache()
 
@@ -617,6 +595,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         ArchiveProxyStreams.stop(url)
         ArchiveProxyStreams.streamId(url)?.let { id ->
             DvdProxy.stop(id)
+            hlsSegments.clear(id)
             isoChunkCaches.evict()
         }
         promise.resolve(true)
@@ -1380,8 +1359,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val playbackRange = if (segments[0] == "zip" && method == "GET") try {
                 HttpByteRange.parse(rangeHeader, entry.uncompressedSize)
             } catch (_: java.io.IOException) { null } else null
-            val primary = playbackRange != null && if (isoPlayback) playbackRange.openEnded && isPlaybackUserAgent(userAgent)
-                else userAgent != MEDIA_PROBE_USER_AGENT && playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
+            val secondaryProbe = userAgent.contains("GDStream/2.0", ignoreCase = true)
+            val primary = playbackRange != null && !secondaryProbe && if (isoPlayback) playbackRange.openEnded && isPlaybackUserAgent(userAgent)
+                else playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
             val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary)
             isoSession = session
             registration = (if (offline) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary) { reason ->
@@ -1427,10 +1407,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     else fetchIsoByteRange(entry.archiveUrl, from, to, owner)
                 fun playbackFetch(from: Long, to: Long, owner: IsoReadSession) =
                     fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
+                val hlsPlayerGet = hlsSegment != null && method == "GET" && !secondaryProbe
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
                     val extent = if (entry.sourceSize > 0) 0L to entry.sourceSize else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
                     return isoChunkCache.read(start, end, extent.first, extent.first + extent.second - 1, owner,
-                        borrowFullBlock = true, fetch = ::upstream)
+                        borrowFullBlock = true, fetch = if (hlsPlayerGet && !entry.standalone) ::playbackFetch else ::upstream)
                 }
                 fun fetch(start: Long, end: Long) = cachedFetch(start, end, session)
                 fun rawTs(start: Long, length: Int) = file.read(start, length, ::fetch) { _, _ -> }
@@ -1583,9 +1564,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else {
                     val segment = hls.segments[hlsSegment]
-                    val videoGet = method == "GET" && audioPid == null && !userAgent.contains("GDStream/2.0", true)
-                    val seek = videoGet && hls.videoSeek(hlsSegment)
-                    if (method == "GET" && entry.sourceSize > 0 && (entry.standalone || audioPid == null && !userAgent.contains("GDStream/2.0", true))) {
+                    if (writeArchiveOptions(method, out, true)) return
+                    val defaultPid = hls.audio.firstOrNull()?.pid
+                    val primaryRendition = audioPid == null || audioPid == defaultPid
+                    val seek = hlsPlayerGet && primaryRendition && hls.videoSeek(hlsSegment)
+                    if (hlsPlayerGet && entry.sourceSize > 0 && (entry.standalone || primaryRendition)) {
                         val owner = IsoReadSession()
                         val lease = ArchiveProxyStreams.registry.register(entry.id, false, owner::cancel)
                         // Queue physical read-ahead before looking up PSI or probing a PES cut.
@@ -1608,7 +1591,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             }
                         }
                     }
-                    val prefix = hls.prefix(program, renditionStreams, audioPid)
                     fun audioBytes(index: Int, pid: Int, owner: IsoReadSession): ByteArray {
                         val slice = hls.segments[index]
                         val header = hls.prefix(program, renditionStreams, pid)
@@ -1618,30 +1600,27 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             program.prefix(renditionStreams, pid, false), header, pid, file.size, reactContext.cacheDir, owner, ::read)
                         else slice.audioBytes(header, pid, type, completePesUntil = file.size, read = ::read)
                     }
-                    val defaultPid = hls.audio.firstOrNull()?.pid
-                    if (!entry.standalone && audioPid == null && method == "GET" && !userAgent.contains("GDStream/2.0", true)) {
-                        warmNextSegment(entry.id, hlsSegment, hls, seek) { owner ->
-                            val next = hls.segments[hlsSegment + 1]
-                            // The video and audio renditions share these physical ISO blocks.
-                            val count = minOf(next.end - next.start, BluRayHls.IO_BYTES.toLong()).toInt()
-                            file.mappedRanges(next.start, count).forEach { range ->
-                                cachedFetch(range.first, range.last, owner)
+                    if (defaultPid != null && primaryRendition) {
+                        hlsSegments.open(entry.id, hlsSegment, hls.segments.lastIndex, audioPid != null, hlsPlayerGet,
+                            session, ioExecutor) { index, owner ->
+                            fun read(pos: Long, count: Int) = file.read(pos, count, { a, b -> cachedFetch(a, b, owner) }) { _, _ -> }
+                            val psi = entry.program { read(0, minOf(file.size / 188, 16384).toInt() * 188) }
+                            val tracks = mergeBluRayStreams(streams + psi.streams)
+                            BluRayHlsFile.build(reactContext.cacheDir) { video ->
+                                hls.demux(index, psi, tracks, entry.bluRay?.avc, file.size, video, ::read) { dts, header, pid ->
+                                    FfmpegBridge.ac3(dts, header, pid, reactContext.cacheDir, owner)
+                                }
                             }
-                            defaultPid?.let { audioBytes(hlsSegment + 1, it, owner) }
+                        }.use { body ->
+                            IsoVirtualFile(listOf(0L to body.size), false).serve(method, rangeHeader, "video/MP2T",
+                                out, ioExecutor, session, maxReadBytes = BluRayHls.IO_BYTES, read = body::read)
                         }
-                    }
-                    if (audioPid != null) {
-                        val warm = if (audioPid == defaultPid) synchronized(warmRenditions) {
-                            warmRenditions.firstOrNull { it.entryId == entry.id && it.index == hlsSegment }
-                        } else null
-                        val prepared = try { warm?.task?.get() } catch (_: java.util.concurrent.ExecutionException) {
-                            session.checkActive()
-                            null
-                        }
-                        val audio = prepared ?: audioBytes(hlsSegment, audioPid, session)
+                    } else if (audioPid != null) {
+                        val audio = audioBytes(hlsSegment, audioPid, session)
                         IsoVirtualFile(listOf(0L to audio.size.toLong()), false).serve(method, rangeHeader, "video/MP2T",
                             out, ioExecutor, session) { start, length -> audio.copyOfRange(start.toInt(), start.toInt() + length) }
                     } else {
+                        val prefix = hls.prefix(program, renditionStreams, null)
                         val (video, header) = entry.bluRay?.avc?.videoSegment(segment, prefix, file.size, ::rawTs)
                             ?: (segment to prefix)
                         val size = video.size(header)

@@ -16,6 +16,7 @@ jest.mock('react-native', () => {
     writeDebugLog: jest.fn(),
     dvdPlaybackUrl: jest.fn(),
     dvdSubtitleTracks: jest.fn().mockResolvedValue([]),
+    registerFolderSubtitles: jest.fn().mockResolvedValue(true),
   };
   rn.NativeModules.SecurityVault.prepareArchivePlayback = jest.fn().mockResolvedValue(true);
   rn.NativeModules.MediaInfoModule = { inspectMedia: jest.fn() };
@@ -116,6 +117,8 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.m2ts', link: url, durationSec: 7200 }]));
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  expect(vault.registerFolderSubtitles).toHaveBeenCalled();
+  expect(renderedText(renderer.toJSON())).not.toContain('Blu-ray PGS subtitles are supported');
   await Renderer.act(async () => {
     const play = renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress;
     play();

@@ -29,6 +29,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.ts.PsExtractor
 import com.facebook.react.uimanager.util.ReactFindViewUtil
 import com.facebook.react.bridge.Arguments
@@ -96,8 +97,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun selectAudioTrackFromCatalog(rawPlayer: Any, type: String?, value: String?, preserveDefault: Boolean): Boolean =
+        fun selectAudioTrackFromCatalog(rawPlayer: Any, type: String?, value: String?, preserveDefault: Boolean): Boolean = try {
             AudioTrackCatalog.select(rawPlayer as androidx.media3.exoplayer.ExoPlayer, type, value, preserveDefault)
+        } catch (error: RuntimeException) {
+            DebugLogger.log("ISO_AUDIO_SWITCH", "value=$value ${isoFailureDetails(error)}")
+            true
+        }
 
         @androidx.annotation.Keep
         @JvmStatic
@@ -106,9 +111,13 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun selectTextTrackFromCatalog(rawPlayer: Any, type: String?, value: String?) =
+        fun selectTextTrackFromCatalog(rawPlayer: Any, type: String?, value: String?): Boolean = try {
             AudioTrackCatalog.select(rawPlayer as androidx.media3.exoplayer.ExoPlayer, type, value,
                 preserveDefault = false, trackType = C.TRACK_TYPE_TEXT)
+        } catch (error: RuntimeException) {
+            DebugLogger.log("ISO_SUBTITLE_SELECT", "value=$value ${isoFailureDetails(error)}")
+            true
+        }
 
         @androidx.annotation.Keep
         @JvmStatic
@@ -161,7 +170,11 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 else -> return null
             }
             DebugLogger.log("ISO_FFMPEG_READY", "available=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()} dtsHd=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(androidx.media3.common.MimeTypes.AUDIO_DTS_HD)} version=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.getVersion()}")
-            return IsoAudioClockGuard(player)
+            return IsoAudioClockGuard(player) {
+                instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
+                    ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    ?.emit("ISO_AUDIO_FALLBACK", url)
+            }
         }
 
         @androidx.annotation.Keep
@@ -658,8 +671,8 @@ internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(directRetr
 
 internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean): ExtractorsFactory = when (uri.videoExtension) {
     "vob" -> PsExtractor.FACTORY
-    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv)) }
-    else -> DefaultExtractorsFactory()
+    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv, DefaultSubtitleParserFactory())) }
+    else -> DefaultExtractorsFactory().setSubtitleParserFactory(DefaultSubtitleParserFactory())
 }
 
 internal fun externalVideoIntent(uri: Uri) = Intent(Intent.ACTION_VIEW).apply {
