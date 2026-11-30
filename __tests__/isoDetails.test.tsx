@@ -199,7 +199,7 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }
 });
 
-test('device pill and Debug Logs header open the same display report', async () => {
+test('device specs and logs open from the Home header beside Downloads', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
     androidVersion: '15', dv: true, hdr10: true, hdr10Plus: false, hlg: false, displayHdrTypes: [1], hardwareDecoders: ['c2.qti.hevc.decoder']});
@@ -207,11 +207,14 @@ test('device pill and Debug Logs header open the same display report', async () 
   await mount();
   expect(renderedText(renderer.toJSON())).toContain('DV • HDR10');
   const press = async (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
-  await press('search_device');
+  const actions = renderer.root.findByProps({focusId: 'hdr_dl'}).parent!;
+  expect(actions.findByProps({focusId: 'hdr_device'})).toBeTruthy();
+  expect(actions.findByProps({focusId: 'hdr_logs'})).toBeTruthy();
+  await press('hdr_device');
   expect(renderedText(renderer.toJSON())).toContain('Xiaomi Test panel');
   expect(renderedText(renderer.toJSON())).toContain('c2.qti.hevc.decoder');
   await press('diagnostics_close');
-  await press('search_logs');
+  await press('hdr_logs');
   expect(renderedText(renderer.toJSON())).toContain('[DEVICE_HDR_CAPS] dv=true');
   await press('logs_device');
   expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');

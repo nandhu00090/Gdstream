@@ -5396,7 +5396,17 @@ const App = () => {
             <Text style={styles.headerTitle}>GDStream</Text>
           </View>
 
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={styles.homeHeaderActions}>
+            {Platform.OS === 'android' && <>
+              <FocusableButton focusId="hdr_device" isHeaderControl accessibilityLabel="Device and display specs"
+                style={styles.devicePill} onPress={() => setDiagnostics('specs')}>
+                <Text style={styles.devicePillText}>{hdrTier}</Text>
+              </FocusableButton>
+              <FocusableButton focusId="hdr_logs" isHeaderControl accessibilityLabel="Debug logs"
+                style={styles.headerIconBtn} onPress={() => setDiagnostics('logs')}>
+                <Icon name="receipt-long" size={19} color="#B5BECA" />
+              </FocusableButton>
+            </>}
             <FocusableButton focusId="hdr_dl" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
               <DownloadPulseBadge active={activeDownloadsCount > 0}>
                 <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
@@ -5447,16 +5457,6 @@ const App = () => {
               <Icon name="close" size={18} color="#AAA" />
             </FocusableButton>
           )}
-          {Platform.OS === 'android' && <>
-            <FocusableButton focusId="search_device" isHeaderControl accessibilityLabel="Device and display specs"
-              style={styles.devicePill} onPress={() => setDiagnostics('specs')}>
-              <Text style={styles.devicePillText}>{hdrTier}</Text>
-            </FocusableButton>
-            <FocusableButton focusId="search_logs" isHeaderControl accessibilityLabel="Debug logs"
-              style={styles.headerIconBtn} onPress={() => setDiagnostics('logs')}>
-              <Icon name="receipt-long" size={19} color="#B5BECA" />
-            </FocusableButton>
-          </>}
         </View>
 
         <View style={{ marginBottom: 10 }}>
@@ -5717,7 +5717,8 @@ const styles = StyleSheet.create({
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
   securityAlertSub: { color: '#99A3B3', fontSize: 13, textAlign: 'center', lineHeight: 20, marginTop: 8 },
-  topHeaderBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 12 },
+  topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: 16, marginBottom: 12 },
+  homeHeaderActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', maxWidth: '100%', gap: 8 },
   devicePill: {paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14, backgroundColor: '#25313D', alignItems: 'center'},
   devicePillText: {fontSize: 11, fontWeight: '700', color: '#CBE6FB'},
   diagnosticBackdrop: {flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.76)', padding: 16},
