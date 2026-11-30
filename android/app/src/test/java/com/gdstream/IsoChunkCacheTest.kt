@@ -78,6 +78,57 @@ class IsoChunkCacheTest {
         } finally { session.cancel(); cache.clear() }
     }
 
+    @Test fun completedSeekBlocksSurviveSixHeapLeasesAndDiskPressureUntilBothClientsLeave() {
+        val store = IsoBlockStore()
+        val cache = IsoChunkCache(blocks = store)
+        val other = IsoChunkCache(blocks = store)
+        val size = 16 * block
+        val file = IsoVirtualFile(listOf(0L to size), false)
+        val video = IsoReadSession()
+        val audio = IsoReadSession()
+        val warm = IsoReadSession()
+        val entered = CountDownLatch(6)
+        val release = CountDownLatch(1)
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        fun fetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
+            requests.add(start)
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            return owner.blockBuffer((end - start + 1).toInt()).also { it[19] = (start / block).toByte() }
+        }
+        fun readFromDisk(i: Int) = cache.read(i * block + 19, i * block + 19, 0, size - 1, audio) { _, _, _ ->
+            error("duplicate upstream fetch for block $i")
+        }.single()
+        try {
+            // Seven simultaneous requests compete for the real pool of six 8 MiB arrays.
+            val pending = cache.prefetch(listOf(block until 8 * block), size, warm, priority = true, fetch = ::fetch)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            for (client in listOf(audio, video))
+                cache.requestHlsSegment(file, 2 * block, 4 * block, size, client, seek = false, fetch = ::fetch)
+            assertTrue(cache.prefetchHls(file, 10 * block, size, warm, false, ::fetch).isEmpty())
+            release.countDown()
+            pending.forEach { it.get(10, TimeUnit.SECONDS) }
+            for (i in 1..7) assertEquals(i.toByte(), readFromDisk(i))
+            video.cancel()
+            // Change the retention window, then fill all 32 shared disk slots from another source.
+            cache.requestHlsSegment(file, 15 * block, 16 * block, size, warm, seek = true, fetch = ::fetch)
+            assertEquals(15.toByte(), readFromDisk(15))
+            repeat(36) { i ->
+                other.read(i.toLong(), i.toLong(), 0, 35, warm, blockBytes = 1) { _, _, _ -> byteArrayOf(42) }
+            }
+            assertEquals(2.toByte(), readFromDisk(2))
+            assertEquals(3.toByte(), readFromDisk(3))
+            assertEquals((1..7).map { it * block } + 15 * block, requests.sorted())
+        } finally {
+            release.countDown()
+            video.cancel()
+            audio.cancel()
+            warm.cancel()
+            cache.clear()
+            other.clear()
+        }
+    }
+
     @Test fun segmentReadAheadUsesTwoWorkersAndSharesAllThreeBlocksWithDemandReads() {
         val cache = IsoChunkCache()
         val size = 3 * block

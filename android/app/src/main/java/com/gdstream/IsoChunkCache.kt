@@ -58,11 +58,32 @@ internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYT
     @Volatile var directory: File? = null
     private val capacity = (maxBytes / IsoChunkCache.BLOCK_BYTES).coerceAtLeast(1)
     private val cached = LinkedHashMap<IsoBlockKey, Int>(capacity, .75f, true)
+    private val pins = HashMap<IsoBlockKey, Int>()
     private var file: RandomAccessFile? = null
     private var generation = 0L
 
     @Synchronized fun epoch() = generation
     @Synchronized fun contains(key: IsoBlockKey) = cached.containsKey(key)
+    @Synchronized fun protect(keys: Set<IsoBlockKey>, session: IsoReadSession) {
+        // Keep a writable slot even if many clients seek to unrelated parts of the disc.
+        val held = ArrayList<IsoBlockKey>(keys.size)
+        for (key in keys) {
+            val count = pins[key]
+            if (count == null && pins.size >= capacity - 1) continue
+            pins[key] = (count ?: 0) + 1
+            held.add(key)
+        }
+        session.onCancel {
+            synchronized(this) {
+                for (key in held) {
+                    val remaining = pins.getValue(key) - 1
+                    if (remaining == 0) pins.remove(key) else pins[key] = remaining
+                }
+            }
+        }
+    }
+    @Synchronized fun pinned(key: IsoBlockKey) = key in pins
+    @Synchronized fun hasDemand() = pins.isNotEmpty()
     @Synchronized fun write(key: IsoBlockKey, epoch: Long, data: ByteArray) {
         if (epoch != generation || data.size > minOf(maxBytes, IsoChunkCache.BLOCK_BYTES)) return
         try {
@@ -77,8 +98,9 @@ internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYT
             val slot = cached.remove(key) ?: if (cached.size < capacity) {
                 (0 until capacity).first { it !in cached.values }
             } else {
-                val victim = cached.keys.firstOrNull { it !in it.owner.playbackBlocks && it.start != 0L }
-                    ?: cached.keys.firstOrNull { it.start != 0L } ?: cached.keys.first()
+                val victim = cached.keys.firstOrNull { it !in pins && it !in it.owner.playbackBlocks && it.start != 0L }
+                    ?: cached.keys.firstOrNull { it !in pins && it.start != 0L }
+                    ?: cached.keys.first { it !in pins }
                 checkNotNull(cached.remove(victim))
             }
             ring.seek(slot * IsoChunkCache.BLOCK_BYTES.toLong())
@@ -193,13 +215,30 @@ internal class IsoChunkCache(
         prefetchBlocks(file.seekRanges(start, IsoRangeReader.PLAYBACK_LANES), sourceSize, session,
             priority = seek, discSeek = seek, fetch = fetch, playback = true)
 
-    fun prefetchHls(file: IsoVirtualFile, start: Long, sourceSize: Long, session: IsoReadSession,
-                    seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<Int>> {
+    private fun hlsRetention(file: IsoVirtualFile, start: Long): List<LongRange> {
         val behind = (start - HLS_TRAILING_BYTES).coerceAtLeast(0)
         val until = minOf(file.size, start + HLS_AHEAD_BYTES)
-        val retained = file.mappedRanges(behind, (until - behind).toInt())
-        val ahead = file.mappedRanges(start, (until - start).toInt())
-        return prefetchBlocks(ahead, sourceSize, session, seek, seek, fetch, playback = true, retained = retained)
+        return file.mappedRanges(behind, (until - behind).toInt())
+    }
+
+    fun prefetchHls(file: IsoVirtualFile, start: Long, sourceSize: Long, session: IsoReadSession,
+                    seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<Int>> {
+        val ahead = file.mappedRanges(start, minOf(file.size - start, HLS_AHEAD_BYTES).toInt())
+        return prefetchBlocks(ahead, sourceSize, session, seek, seek, fetch, playback = true, retained = hlsRetention(file, start))
+    }
+
+    /** Only issue parallel GETs for the segment being consumed. Overlapping audio/video
+     * requests share both flights and disk pins until their individual sockets finish. */
+    fun requestHlsSegment(file: IsoVirtualFile, start: Long, end: Long, sourceSize: Long, session: IsoReadSession,
+                          seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray) {
+        val ranges = file.mappedRanges(start, minOf(end - start, HLS_AHEAD_BYTES).toInt())
+        val keys = blockKeys(ranges, sourceSize, Int.MAX_VALUE)
+        synchronized(lock) {
+            session.checkActive()
+            blocks.protect(keys, session)
+        }
+        prefetchBlocks(ranges, sourceSize, session, priority = true, discSeek = seek, fetch = fetch,
+            playback = true, retained = hlsRetention(file, start), demand = true)
     }
 
     fun prefetch(ranges: List<LongRange>, sourceSize: Long, session: IsoReadSession,
@@ -225,7 +264,8 @@ internal class IsoChunkCache(
 
     private fun prefetchBlocks(ranges: List<LongRange>, sourceSize: Long, session: IsoReadSession, priority: Boolean,
                                discSeek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray,
-                               playback: Boolean = false, retained: List<LongRange>? = null): List<java.util.concurrent.Future<Int>> {
+                               playback: Boolean = false, retained: List<LongRange>? = null,
+                               demand: Boolean = false): List<java.util.concurrent.Future<Int>> {
         val target = ranges.firstOrNull()?.first ?: return emptyList()
         val limit = when {
             retained != null -> Int.MAX_VALUE
@@ -235,10 +275,12 @@ internal class IsoChunkCache(
         }
         val desired = blockKeys(ranges, sourceSize, limit)
         val keep = retained?.let { blockKeys(it, sourceSize, Int.MAX_VALUE) } ?: desired
+        val keepFlights = if (demand) desired else keep
         var abandoned: Collection<Flight> = emptyList()
         try {
             return synchronized(lock) {
                 session.checkActive()
+                if (!demand && blocks.hasDemand() && (!priority || retained != null)) return emptyList()
                 if (retained == null && !priority && flights.any { it.value.discSeek } && desired.none { flights[it]?.discSeek == true })
                     return emptyList()
                 if (playback) playbackBlocks = keep
@@ -250,18 +292,20 @@ internal class IsoChunkCache(
                     // The player can close the old socket just after its timeline gesture.
                     // Keep shared demand alive until it detaches, then skip the orphan grace period.
                     flights.forEach { (key, flight) ->
-                        flight.retireAfterDemand = key !in keep
+                        flight.retireAfterDemand = key !in keepFlights && !blocks.pinned(key)
                         flight.discSeek = key in desired
                     }
                 }
-                abandoned = if (priority || far) flights.filter { (key, flight) -> (flight.readers == 0 || playback && discSeek) && key !in keep }
+                abandoned = if (discSeek || far || priority && !demand) flights.filter { (key, flight) ->
+                    (flight.readers == 0 || playback && discSeek && !demand) && key !in keepFlights && !blocks.pinned(key)
+                }
                     .also { flights.keys.removeAll(it.keys) }.values else emptyList()
                 desired.mapNotNull { key ->
                     if (blocks.contains(key)) return@mapNotNull null
                     val flight = flight(key, fetch)
                     if (discSeek) flight.discSeek = true
                     keepWarm(key, flight, session)
-                    schedule(flight, priority || playback)
+                    schedule(flight, priority || playback && retained == null)
                     flight.result
                 }
             }
@@ -299,12 +343,19 @@ internal class IsoChunkCache(
                     try {
                         created.owner.checkActive()
                         created.owner.allocateBlock = { length ->
-                            IsoFetchBuffers.buffer(length).also { created.pooled = it }
+                            (created.pooled ?: IsoFetchBuffers.buffer(length)).also { created.pooled = it }
                         }
-                        val data = fetch(key.start, key.end, created.owner)
-                        if (data.size.toLong() != key.end - key.start + 1) throw EOFException("Incomplete ISO cache block")
+                        val length = Math.toIntExact(key.end - key.start + 1)
+                        // A queued flight can outlive a seek and wait behind six leased buffers.
+                        // Recheck the disk index at dispatch as well as at reader admission.
+                        val disk = if (blocks.contains(key)) created.owner.blockBuffer(length).takeIf {
+                            blocks.copy(key, 0, it, 0, length)
+                        } else null
+                        val data = disk ?: fetch(key.start, key.end, created.owner)
+                        if (data.size != length) throw EOFException("Incomplete ISO cache block")
                         synchronized(lock) {
-                            if (flights[key] === created) blocks.write(key, generation, data)
+                            // Admit complete bytes before releasing the flight or its pooled array.
+                            if (disk == null && flights[key] === created) blocks.write(key, generation, data)
                             synchronized(created.progress) { created.buffer = data; created.available = data.size }
                         }
                         data.size
@@ -355,7 +406,7 @@ internal class IsoChunkCache(
             if (warmer) flight.warmers.remove(session) else flight.readers--
             releaseBuffer(flight)
             if (flight.readers != 0 || flights[key] !== flight) return
-            if (flight.retireAfterDemand || (session.cancelOrphanedReads && session.isCancelled && flight.warmers.isEmpty())) {
+            if ((flight.retireAfterDemand && !blocks.pinned(key)) || (session.cancelOrphanedReads && session.isCancelled && flight.warmers.isEmpty())) {
                 flights.remove(key)
                 return@synchronized
             }

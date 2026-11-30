@@ -1671,58 +1671,50 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val defaultPid = hls.audio.firstOrNull()?.pid
                     val primaryRendition = audioPid == null || audioPid == defaultPid
                     val seek = hlsPlayerGet && primaryRendition && hls.videoSeek(hlsSegment)
-                    if (hlsPlayerGet && entry.sourceSize > 0 && (entry.standalone || primaryRendition)) {
-                        val owner = IsoReadSession()
-                        val lease = ArchiveProxyStreams.registry.register(entry.id, false, owner::cancel)
-                        // Queue physical read-ahead before looking up PSI or probing a PES cut.
-                        val flights = try {
-                            if (entry.standalone) {
-                                val blocks = StandaloneBdav.readAhead(segment.start, entry.sourceSize)
-                                isoChunkCache.prefetch(listOf(blocks), entry.sourceSize, owner, priority = seek, fetch = ::upstream)
-                            } else isoChunkCache.prefetchHls(file, segment.start, entry.sourceSize, owner, seek, ::playbackFetch)
-                        } catch (error: Exception) {
-                            lease.close()
-                            owner.cancel()
-                            throw error
-                        }
-                        ioExecutor.execute {
-                            try { flights.forEach { it.get() } } catch (_: Exception) {
-                                // The next demand read retries any failed fetch.
-                            } finally {
-                                lease.close()
-                                owner.cancel()
-                            }
+                    // An open range from zero can be fulfilled as a complete 200 response before
+                    // the final size is known. Bounded and suffix requests retain exact 206 semantics.
+                    val fullGet = method == "GET" && (rangeHeader == null || rangeHeader.equals("bytes=0-", true))
+                    fun requestBlocks() {
+                        if (hlsPlayerGet && entry.sourceSize > 0) {
+                            isoChunkCache.requestHlsSegment(file, segment.start, segment.end, entry.sourceSize, session, seek,
+                                if (entry.standalone) ::upstream else ::playbackFetch)
                         }
                     }
-                    fun audioBytes(index: Int, pid: Int, owner: IsoReadSession): ByteArray {
-                        val slice = hls.segments[index]
+                    fun writeAudio(pid: Int, output: java.io.OutputStream) {
                         val header = hls.prefix(program, renditionStreams, pid)
-                        fun read(pos: Long, count: Int) = file.read(pos, count, { a, b -> cachedFetch(a, b, owner) }) { _, _ -> }
                         val type = renditionStreams.firstOrNull { it.pid == pid }?.type ?: 0
-                        return if (hls.transcodes(pid)) StandaloneBdav.ac3Segment(slice,
-                            program.prefix(renditionStreams, pid, false), header, pid, file.size, reactContext.cacheDir, owner, ::read)
-                        else slice.audioBytes(header, pid, type, completePesUntil = file.size, read = ::read)
+                        if (hls.transcodes(pid)) {
+                            output.write(header)
+                            output.flush()
+                            val ac3 = StandaloneBdav.ac3Segment(segment, program.prefix(renditionStreams, pid, false),
+                                header, pid, file.size, reactContext.cacheDir, session, ::rawTs)
+                            output.write(ac3, header.size, ac3.size - header.size)
+                        } else segment.demuxAudio(header, pid, type, file.size, null, output, ::rawTs)
                     }
                     if (defaultPid != null && primaryRendition) {
                         hlsSegments.open(entry.id, hlsSegment, hls.segments.lastIndex, audioPid != null, hlsPlayerGet,
-                            session, ioExecutor) { index, owner ->
+                            session, reactContext.cacheDir, ioExecutor, ::requestBlocks) { index, owner, video, audio ->
                             fun read(pos: Long, count: Int) = file.read(pos, count, { a, b -> cachedFetch(a, b, owner) }) { _, _ -> }
                             val psi = entry.program { read(0, minOf(file.size / 188, 16384).toInt() * 188) }
                             val tracks = mergeBluRayStreams(streams + psi.streams)
-                            BluRayHlsFile.build(reactContext.cacheDir) { video ->
-                                hls.demux(index, psi, tracks, entry.bluRay?.avc, file.size, video, ::read) { dts, header, pid ->
-                                    FfmpegBridge.ac3(dts, header, pid, reactContext.cacheDir, owner)
-                                }
+                            hls.demux(index, psi, tracks, entry.bluRay?.avc, file.size, video, audio, ::read) { dts, header, pid ->
+                                FfmpegBridge.ac3(dts, header, pid, reactContext.cacheDir, owner)
                             }
                         }.use { body ->
-                            IsoVirtualFile(listOf(0L to body.size), false).serve(method, rangeHeader, "video/MP2T",
+                            if (fullGet) serveChunkedHls(out, session, body::stream)
+                            else IsoVirtualFile(listOf(0L to body.size()), false).serve(method, rangeHeader, "video/MP2T",
                                 out, ioExecutor, session, maxReadBytes = BluRayHls.IO_BYTES, read = body::read)
                         }
                     } else if (audioPid != null) {
-                        val audio = audioBytes(hlsSegment, audioPid, session)
-                        IsoVirtualFile(listOf(0L to audio.size.toLong()), false).serve(method, rangeHeader, "video/MP2T",
-                            out, ioExecutor, session) { start, length -> audio.copyOfRange(start.toInt(), start.toInt() + length) }
+                        requestBlocks()
+                        if (fullGet) serveChunkedHls(out, session) { writeAudio(audioPid, it) }
+                        else {
+                            val audio = java.io.ByteArrayOutputStream().also { writeAudio(audioPid, it) }.toByteArray()
+                            IsoVirtualFile(listOf(0L to audio.size.toLong()), false).serve(method, rangeHeader, "video/MP2T",
+                                out, ioExecutor, session) { start, length -> audio.copyOfRange(start.toInt(), start.toInt() + length) }
+                        }
                     } else {
+                        requestBlocks()
                         val prefix = hls.prefix(program, renditionStreams, null)
                         val (video, header) = entry.bluRay?.avc?.videoSegment(segment, prefix, file.size, ::rawTs)
                             ?: (segment to prefix)

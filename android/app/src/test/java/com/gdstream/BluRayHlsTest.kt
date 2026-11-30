@@ -97,7 +97,8 @@ class BluRayHlsTest {
             bytes.size.toLong(), standalone = true)!!
         val video = ByteArrayOutputStream()
         var cursor = 0L
-        val audio = hls.demux(0, program, program.streams, null, bytes.size.toLong(), video, { pos, length ->
+        val audio = ByteArrayOutputStream()
+        hls.demux(0, program, program.streams, null, bytes.size.toLong(), video, audio, { pos, length ->
             assertEquals(cursor, pos)
             cursor += length
             bytes.copyOfRange(pos.toInt(), pos.toInt() + length)
@@ -106,7 +107,7 @@ class BluRayHlsTest {
         val defaultPid = hls.audio.first().pid
         val expected = hls.segments.first().audioBytes(hls.prefix(program, program.streams, defaultPid),
             defaultPid, completePesUntil = cursor) { pos, length -> bytes.copyOfRange(pos.toInt(), pos.toInt() + length) }
-        assertArrayEquals(expected, audio)
+        assertArrayEquals(expected, audio.toByteArray())
         val ts = video.toByteArray()
         assertTrue(BluRayPsi.streams(ts).any { it.video })
         assertFalse(BluRayPsi.streams(ts).any { it.audio })
@@ -125,31 +126,112 @@ class BluRayHlsTest {
         val warmed = CountDownLatch(1)
         val loads = java.util.concurrent.ConcurrentLinkedQueue<Int>()
         fun open(n: Int, audio: Boolean, play: Boolean = false) =
-            cache.open("disc", n, 100, audio, play, IsoReadSession(), workers) { index, _ ->
+            cache.open("disc", n, 100, audio, play, IsoReadSession(), null, workers, {}) { index, _, video, sound ->
                 loads.add(index)
                 if (index == 60) {
                     entered.countDown()
                     check(release.await(5, TimeUnit.SECONDS))
                 }
                 if (index == 61) warmed.countDown()
-                BluRayHlsFile.build(null) { video -> video.write(index); byteArrayOf((index + 1).toByte()) }
+                video.write(index)
+                sound.write(index + 1)
             }
         ArchiveProxyStreams.registry.resume()
         try {
-            val audio = workers.submit<BluRayHlsFile.Rendition> { open(60, true, true) }
+            val audio = workers.submit<BluRaySegmentCache.Rendition> { open(60, true, true) }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            val video = workers.submit<BluRayHlsFile.Rendition> { open(60, false, true) }
+            val video = workers.submit<BluRaySegmentCache.Rendition> { open(60, false, true) }
             release.countDown()
-            audio.get(5, TimeUnit.SECONDS).use { assertArrayEquals(byteArrayOf(61), it.read(0, 1)) }
+            audio.get(5, TimeUnit.SECONDS).use { assertEquals(1L, it.size()); assertArrayEquals(byteArrayOf(61), it.read(0, 1)) }
             assertTrue(warmed.await(5, TimeUnit.SECONDS))
             video.get(5, TimeUnit.SECONDS).use { held ->
-                for (n in 61..68) open(n, false).use { assertEquals(n.toByte(), it.read(0, 1).single()) }
+                for (n in 61..68) open(n, false).use { assertEquals(1L, it.size()); assertEquals(n.toByte(), it.read(0, 1).single()) }
                 assertEquals((60..68).toList(), loads.toList())
-                open(60, true).close()
+                open(60, true).use { assertEquals(1L, it.size()) }
                 assertEquals(2, loads.count { it == 60 })
                 assertEquals(60.toByte(), held.read(0, 1).single())
             }
         } finally { release.countDown(); cache.clear(); workers.shutdownNow() }
+    }
+
+    @Test fun coldVideoAndAudioSendHttpHeadersAndMediaWhileTheNextIsoReadIsBlocked() {
+        val bytes = javaClass.getResourceAsStream("/bluray/hdmv.ts.bin")!!.readBytes()
+        val program = BluRayPsi.program(bytes)!!
+        val hls = BluRayHls.create(BluRayProfile(1_000_000, emptyList(), emptyList(), program.streams),
+            bytes.size.toLong(), standalone = true)!!
+        val cache = BluRaySegmentCache()
+        val pool = Executors.newCachedThreadPool()
+        val start = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val builds = java.util.concurrent.atomic.AtomicInteger()
+        val headers = CountDownLatch(2)
+        val firstMedia = CountDownLatch(2)
+        ArchiveProxyStreams.registry.resume()
+        fun response(audio: Boolean) = pool.submit<ByteArray> {
+            val session = IsoReadSession()
+            val wire = object : ByteArrayOutputStream() {
+                var headerFlushed = false
+                var reported = false
+                override fun flush() {
+                    if (!headerFlushed) {
+                        assertTrue(toString("ISO-8859-1").endsWith("\r\n\r\n"))
+                        headerFlushed = true
+                        headers.countDown()
+                    }
+                    // The PAT/PMT alone do not count as media.
+                    if (!reported && size() > 4 * 188) { reported = true; firstMedia.countDown() }
+                }
+            }
+            cache.open("cold", 0, 0, audio, true, session, null, pool, {}) { index, _, v, a ->
+                check(builds.incrementAndGet() == 1)
+                hls.demux(index, program, program.streams, null, bytes.size.toLong(), v, a, { pos, count ->
+                    check((if (pos == 0L) start else finish).await(5, TimeUnit.SECONDS))
+                    bytes.copyOfRange(pos.toInt(), pos.toInt() + count)
+                }) { _, _, _ -> error("unexpected transcode") }
+            }.use { assertTrue(serveChunkedHls(wire, session, it::stream)) }
+            wire.toByteArray()
+        }
+        try {
+            val video = response(false)
+            val audio = response(true)
+            assertTrue("headers must precede the first upstream read", headers.await(5, TimeUnit.SECONDS))
+            start.countDown()
+            assertTrue("both renditions must deliver packets before the final read", firstMedia.await(5, TimeUnit.SECONDS))
+            assertFalse(video.isDone)
+            assertFalse(audio.isDone)
+            finish.countDown()
+            val expectedVideo = ByteArrayOutputStream()
+            val expectedAudio = ByteArrayOutputStream()
+            hls.demux(0, program, program.streams, null, bytes.size.toLong(), expectedVideo, expectedAudio,
+                { pos, count -> bytes.copyOfRange(pos.toInt(), pos.toInt() + count) }) { _, _, _ -> error("transcode") }
+            for ((future, expected) in listOf(video to expectedVideo, audio to expectedAudio)) {
+                val input = java.io.DataInputStream(future.get(5, TimeUnit.SECONDS).inputStream())
+                assertEquals("HTTP/1.1 200 OK", input.readLine())
+                assertTrue(generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }
+                    .toList().contains("Transfer-Encoding: chunked"))
+                val body = ByteArrayOutputStream()
+                while (true) {
+                    val count = input.readLine().toInt(16)
+                    if (count == 0) break
+                    body.write(ByteArray(count).also(input::readFully))
+                    assertEquals("", input.readLine())
+                }
+                assertEquals("", input.readLine())
+                assertEquals(-1, input.read())
+                assertArrayEquals(expected.toByteArray(), body.toByteArray())
+            }
+        } finally { start.countDown(); finish.countDown(); cache.clear(); pool.shutdownNow() }
+    }
+
+    @Test fun brokenProducerLeavesChunkedResponseIncomplete() {
+        val wire = ByteArrayOutputStream()
+        assertFalse(serveChunkedHls(wire, IsoReadSession()) { out ->
+            out.write(byteArrayOf(0x47))
+            out.flush()
+            throw java.io.EOFException("missing final block")
+        })
+        val response = wire.toString("US-ASCII")
+        assertEquals("1\r\nG\r\n", response.substringAfter("\r\n\r\n"))
     }
 
     @Test fun absentOrInvalidClpiRequiresRawTsFallback() {

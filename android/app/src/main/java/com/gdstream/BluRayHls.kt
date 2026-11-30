@@ -2,17 +2,8 @@ package com.gdstream
 
 import androidx.media3.extractor.Ac3Util
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
-import java.io.InterruptedIOException
 import java.io.OutputStream
-import java.io.RandomAccessFile
-import java.nio.channels.Channels
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /** CLPI positions already address the continuous 188-byte virtual TS, not physical M2TS bytes. */
 internal class BluRayHls private constructor(val segments: List<Segment>, val audio: List<BluRayStream>,
@@ -38,24 +29,35 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
     }.also { videoPids = it }
 
     fun demux(index: Int, program: BluRayPsi.Program, streams: List<BluRayStream>, avc: StandaloneBdav.Avc?,
-              size: Long, videoOutput: OutputStream, read: (Long, Int) -> ByteArray,
-              encodeAc3: (ByteArray, ByteArray, Int) -> ByteArray): ByteArray {
+              size: Long, videoOutput: OutputStream, audioOutput: OutputStream, read: (Long, Int) -> ByteArray,
+              encodeAc3: (ByteArray, ByteArray, Int) -> ByteArray) {
         val segment = segments[index]
         val psi = prefix(program, streams, null)
         val (video, header) = avc?.videoSegment(segment, psi, size, read) ?: (segment to psi)
         videoOutput.write(header)
+        videoOutput.flush()
         val writer = VideoRendition(video, videoOutput, videoProgramPids(psi), program.pcrPid)
         val track = audio.first()
         val convert = transcodes(track.pid)
         val audioHeader = if (convert) program.prefix(streams, track.pid, false) else prefix(program, streams, track.pid)
-        val data = segment.demuxAudio(audioHeader, track.pid, track.type, size, writer, read)
-        if (!convert) return data
-        val ac3Header = prefix(program, streams, track.pid)
-        return if (data.size == audioHeader.size) ac3Header else encodeAc3(data, ac3Header, track.pid)
+        if (convert) {
+            val ac3Header = prefix(program, streams, track.pid)
+            audioOutput.write(ac3Header)
+            audioOutput.flush()
+            val input = ByteArrayOutputStream()
+            segment.demuxAudio(audioHeader, track.pid, track.type, size, writer, input, read)
+            if (input.size() > audioHeader.size) {
+                val ac3 = encodeAc3(input.toByteArray(), ac3Header, track.pid)
+                audioOutput.write(ac3, ac3Header.size, ac3.size - ac3Header.size)
+            }
+        } else {
+            segment.demuxAudio(audioHeader, track.pid, track.type, size, writer, audioOutput, read)
+        }
     }
 
     internal class VideoRendition(val range: Segment, private val output: OutputStream,
                                   private val keep: BooleanArray, private val pcrPid: Int) {
+        fun flush() = output.flush()
         fun packet(bytes: ByteArray, p: Int, pid: Int) {
             if (keep[pid]) {
                 output.write(bytes, p, 188)
@@ -76,23 +78,24 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
     data class Segment(val start: Long, val end: Long, val durationUs: Long) {
         fun audioBytes(prefix: ByteArray, pid: Int, streamType: Int = 0, completePesUntil: Long? = null,
                        read: (Long, Int) -> ByteArray): ByteArray =
-            demuxAudio(prefix, pid, streamType, completePesUntil, null, read)
+            ByteArrayOutputStream().also { demuxAudio(prefix, pid, streamType, completePesUntil, null, it, read) }.toByteArray()
 
         internal fun demuxAudio(prefix: ByteArray, pid: Int, streamType: Int, completePesUntil: Long?,
-                                video: VideoRendition?,
-                                read: (Long, Int) -> ByteArray): ByteArray {
-            val out = ByteArrayOutputStream()
+                                video: VideoRendition?, out: OutputStream,
+                                read: (Long, Int) -> ByteArray) {
             out.write(prefix)
+            out.flush()
             val core = if (streamType == 0x83) Ac3CoreWriter(out, pid) else null
             var lastCc = 0
             var remainingPes = 0
-            var position = minOf(start, video?.range?.start ?: start)
+            val first = minOf(start, video?.range?.start ?: start)
+            var position = first
             val mainEnd = maxOf(end, video?.range?.end ?: end)
             val limit = minOf(completePesUntil ?: end, end + (end - start))
             while (position < mainEnd || remainingPes > 0 && position < limit) {
                 val boundary = if (position < mainEnd) mainEnd else limit
                 // After the cut only a short PES continuation generally remains.
-                val batch = if (position < mainEnd) IO_BYTES else 188 * 256
+                val batch = if (position == first || position >= mainEnd) 188 * 256 else IO_BYTES
                 val chunk = read(position, minOf(boundary - position, batch.toLong()).toInt())
                 require(chunk.isNotEmpty() && chunk.size % 188 == 0)
                 for (p in chunk.indices step 188) {
@@ -126,10 +129,12 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
                         out.write(chunk, p, 188)
                     }
                 }
+                video?.flush()
+                out.flush()
                 position += chunk.size
             }
             core?.flushPes()
-            return out.toByteArray()
+            out.flush()
         }
 
         fun size(prefix: ByteArray) = prefix.size + end - start
@@ -375,152 +380,6 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
             boundaries.add(BluRayPoint(profile.durationUs, size))
             return BluRayHls(boundaries.zipWithNext { a, b -> Segment(a.position, b.position, b.timeUs - a.timeUs) }, supportedAudio, convertDts)
         }
-    }
-}
-
-/** Keep the two renditions in one unlinked cache file. UHD video must not consume another
- * 200+ MiB of Java heap. An HTTP range reader can outlive eviction of its segment. */
-internal class BluRayHlsFile private constructor(private val file: RandomAccessFile, private val audioStart: Long) {
-    private var references = 1
-
-    @Synchronized fun release() {
-        if (--references == 0) file.close()
-    }
-
-    @Synchronized fun open(audio: Boolean): Rendition {
-        val start = if (audio) audioStart else 0L
-        val size = if (audio) file.length() - start else audioStart
-        references++
-        return Rendition(start, size)
-    }
-
-    inner class Rendition(private val offset: Long, val size: Long) : AutoCloseable {
-        fun read(start: Long, length: Int): ByteArray {
-            require(start >= 0 && length >= 0 && start <= size - length)
-            // Cancelling a socket can interrupt its read task. Interruptible FileChannel reads
-            // would also close the shared channel for other clients of the cached pair.
-            return ByteArray(length).also { bytes ->
-                synchronized(file) { file.seek(offset + start); file.readFully(bytes) }
-            }
-        }
-        override fun close() = release()
-    }
-
-    companion object {
-        fun build(directory: File?, write: (OutputStream) -> ByteArray): BluRayHlsFile {
-            val path = File.createTempFile("bluray-hls-", ".ts", directory)
-            val file = try { RandomAccessFile(path, "rw") } finally { path.delete() }
-            try {
-                val video = Channels.newOutputStream(file.channel).buffered(128 * 1024)
-                val audio = write(video)
-                video.flush()
-                val cut = file.filePointer
-                file.write(audio)
-                return BluRayHlsFile(file, cut)
-            } catch (error: Throwable) {
-                file.close()
-                throw error
-            }
-        }
-    }
-}
-
-/** One shared demux per entry/segment, independent of the lifetime of either HTTP socket. */
-internal class BluRaySegmentCache {
-    private data class Key(val id: String, val index: Int)
-    private class Flight {
-        val owner = IsoReadSession(cancelOrphanedReads = true)
-        val ready = CompletableFuture<Unit>()
-        var readers = 0
-    }
-    private val cached = LinkedHashMap<Key, BluRayHlsFile>(8, 0.75f, true)
-    private val flights = mutableMapOf<Key, Flight>()
-    private var latest: Key? = null
-
-    // All map operations and file-reference transfers run under the same lock.
-    private fun flight(key: Key, executor: Executor, load: (Int, IsoReadSession) -> BluRayHlsFile): Flight {
-        flights[key]?.takeUnless { it.owner.isCancelled }?.let { return it }
-        val work = Flight()
-        val lease = ArchiveProxyStreams.registry.register(key.id, false, work.owner::cancel)
-        flights[key] = work
-        try {
-            executor.execute {
-                try {
-                    work.owner.checkActive()
-                    val file = load(key.index, work.owner)
-                    synchronized(this) {
-                        if (work.owner.isCancelled || flights[key] !== work) {
-                            file.release()
-                            throw InterruptedIOException("HLS build cancelled")
-                        }
-                        cached[key] = file
-                        if (cached.size > 8) cached.remove(cached.keys.first())?.release()
-                        flights.remove(key)
-                    }
-                    work.ready.complete(Unit)
-                } catch (error: Throwable) {
-                    synchronized(this) { flights.remove(key, work) }
-                    work.ready.completeExceptionally(error)
-                } finally {
-                    lease.close()
-                    work.owner.cancel()
-                }
-            }
-        } catch (error: Exception) {
-            flights.remove(key, work)
-            lease.close()
-            throw error
-        }
-        return work
-    }
-
-    fun open(id: String, index: Int, last: Int, audio: Boolean, playback: Boolean, session: IsoReadSession,
-             executor: Executor, load: (Int, IsoReadSession) -> BluRayHlsFile): BluRayHlsFile.Rendition {
-        val key = Key(id, index)
-        val next = Key(id, index + 1)
-        synchronized(this) {
-            session.checkActive()
-            if (playback && latest != key) {
-                latest = key
-                for ((old, work) in flights.toMap()) {
-                    if (old != key && old != next && work.readers == 0) {
-                        flights.remove(old)
-                        work.owner.cancel("HLS playback window moved")
-                    }
-                }
-            }
-        }
-        while (true) {
-            val work = synchronized(this) {
-                session.checkActive()
-                cached[key]?.let { file ->
-                    if (playback && latest == key && index < last && next !in cached) flight(next, executor, load)
-                    return file.open(audio)
-                }
-                flight(key, executor, load).also { it.readers++ }
-            }
-            try {
-                while (true) {
-                    session.checkActive()
-                    try { work.ready.get(200, TimeUnit.MILLISECONDS); break } catch (_: TimeoutException) {}
-                }
-            } catch (error: ExecutionException) {
-                throw (error.cause ?: error)
-            } finally {
-                synchronized(this) {
-                    work.readers--
-                    if (work.readers == 0 && !work.ready.isDone && flights.remove(key, work)) {
-                        work.owner.cancel("Last HLS client closed")
-                    }
-                }
-            }
-        }
-    }
-
-    @Synchronized fun clear(id: String? = null) {
-        if (id == null || latest?.id == id) latest = null
-        for (key in cached.keys.filter { id == null || it.id == id }) cached.remove(key)?.release()
-        for (key in flights.keys.filter { id == null || it.id == id }) flights.remove(key)?.owner?.cancel("HLS playback stopped")
     }
 }
 
