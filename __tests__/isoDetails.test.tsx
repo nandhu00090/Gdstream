@@ -1,12 +1,13 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { BackHandler, NativeModules } from 'react-native';
+import { BackHandler, NativeModules, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import App from '../App';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
 jest.mock('react-native', () => {
   const rn = jest.requireActual('react-native');
+  rn.Platform.OS = 'android';
   rn.NativeModules.SecurityVault = {
     getVaultConfig: jest.fn().mockResolvedValue({ baseUrl: 'https://library' }),
     securePostDirectory: jest.fn().mockResolvedValue(JSON.stringify({ data: { files: [
@@ -55,6 +56,13 @@ function renderedText(node: any): string {
   return node?.children ? renderedText(node.children) : '';
 }
 let renderer: Renderer.ReactTestRenderer;
+async function pressLabel(label: string) {
+  let node = renderer.root.findAll(n => typeof n.type === 'string' && n.children.join('') === label)[0];
+  if (!node) throw new Error('Missing control ' + label);
+  while (typeof node.props.onPress !== 'function') node = node.parent!;
+  await Renderer.act(async () => node.props.onPress());
+}
+
 async function mount() {
   await Renderer.act(async () => { renderer = Renderer.create(<App />); });
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
@@ -146,6 +154,26 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   expect(player().props.subtitleStyle).toBe(subtitleStyle);
 });
 
+test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {
+  const vault = NativeModules.SecurityVault;
+  const url = 'http://127.0.0.1/zip/id/feature.m2ts';
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.m2ts', link: url }]));
+  await mount();
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
+  const viewport = renderer.root.findByType('GDStreamPlayerViewport' as any);
+  const picture = viewport.findByType('Video' as any);
+  const normal = picture.props.subtitleStyle;
+  expect(normal.paddingBottom).toBe(20);
+  expect(StyleSheet.flatten(viewport.props.style).transform).toBeUndefined();
+  await pressLabel('Fit');
+  expect(picture.props.resizeMode).toBe('cover');
+  expect(picture.props.subtitleStyle).toBe(normal);
+  await pressLabel('Zoom');
+  expect(picture.props.resizeMode).toBe('contain');
+  expect(picture.props.subtitleStyle).toBe(normal);
+});
+
 test('external DVD chooser gets the virtual VOB after ISO resolution', async () => {
   const direct = 'http://127.0.0.1:99/zip/disc/Example%20%5BDVD%20Main%5D.vob';
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([
@@ -233,12 +261,6 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
 
-  async function pressLabel(label: string) {
-    let node = renderer.root.findAll(n => typeof n.type === 'string' && n.children.join('') === label)[0];
-    if (!node) throw new Error('Missing control ' + label);
-    while (typeof node.props.onPress !== 'function') node = node.parent!;
-    await Renderer.act(async () => node.props.onPress());
-  }
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
   await pressLabel('Subtitles');
   await pressLabel('English • DVD 1');

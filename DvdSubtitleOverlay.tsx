@@ -11,8 +11,8 @@ export function dvdCueAt(cues: Cue[], timeUs: number) {
   return cues.find(cue => cue.showUs <= timeUs && timeUs < cue.stopUs);
 }
 
-export function dvdCueRect(cue: Cue, width: number, height: number, aspect: number, zoom: boolean) {
-  const fitWidth = zoom ? width / height > aspect : width / height < aspect;
+export function dvdCueRect(cue: Cue, width: number, height: number, aspect: number) {
+  const fitWidth = width / height < aspect;
   const videoWidth = fitWidth ? width : height * aspect;
   const videoHeight = fitWidth ? width / aspect : height;
   return {
@@ -23,8 +23,8 @@ export function dvdCueRect(cue: Cue, width: number, height: number, aspect: numb
   };
 }
 
-export default function DvdSubtitleOverlay({url, track, clock, delay, aspect, zoom}: {
-  url: string; track: number; clock: {current: number}; delay: number; aspect: number; zoom: boolean;
+export default function DvdSubtitleOverlay({url, track, clock, delay, aspect}: {
+  url: string; track: number; clock: {current: number}; delay: number; aspect: number;
 }) {
   const [size, setSize] = useState({width: 0, height: 0});
   const [cue, setCue] = useState<Cue>();
@@ -62,7 +62,7 @@ export default function DvdSubtitleOverlay({url, track, clock, delay, aspect, zo
       onLayout={({nativeEvent}) => setSize(nativeEvent.layout)}>
       {!!cue && size.width > 0 && size.height > 0 && aspect > 0 &&
         <Image source={{uri: cue.uri}} fadeDuration={0} resizeMode="stretch"
-          style={[{position: 'absolute'}, dvdCueRect(cue, size.width, size.height, aspect, zoom)]} />}
+          style={[{position: 'absolute'}, dvdCueRect(cue, size.width, size.height, aspect)]} />}
     </View>
   );
 }

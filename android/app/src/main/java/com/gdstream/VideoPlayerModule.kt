@@ -156,9 +156,10 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @androidx.annotation.Keep
         @JvmStatic
         fun attachDiscSubtitles(rawPlayer: Any, rawView: Any?, url: String?): AutoCloseable? {
-            if (url == null || !SecurityVaultModule.isIsoStream(url)) return null
             val player = rawPlayer as? androidx.media3.common.Player ?: return null
             val view = rawView as? androidx.media3.ui.SubtitleView ?: return null
+            val viewport = PlayerSubtitleBinding(player, view)
+            if (url == null || !SecurityVaultModule.isIsoStream(url)) return viewport
             val presenter = DiscSubtitlePresenter(url, player, view) { track, timeUs ->
                 val vault = checkNotNull(instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)) {
                     "DVD subtitle window reader could not resolve SecurityVault"
@@ -171,7 +172,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             dvdSelection?.takeIf { it.url == url }?.let { presenter.selectDvd(it.track, it.delayUs) }
             return AutoCloseable {
                 if (discSubtitles === presenter) discSubtitles = null
-                presenter.close()
+                try { presenter.close() } finally { viewport.close() }
             }
         }
 

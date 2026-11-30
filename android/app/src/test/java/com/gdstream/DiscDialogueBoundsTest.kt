@@ -7,14 +7,13 @@ import org.junit.Test
 class DiscDialogueBoundsTest {
     // Two synthetic lines with transparent margins on a DVD-size canvas. The same visible
     // lettering must qualify if a decoder emits only its cropped rectangle (PGS also does this).
-    private fun box(y: Int, twoLines: Boolean, cropped: Boolean, split: Boolean = false, bridge: Boolean = false,
-                    detectTouching: Boolean = true): DiscDialogueBounds? {
+    private fun box(y: Int, twoLines: Boolean, cropped: Boolean, split: Boolean = false, bridge: Boolean = false): DiscDialogueBounds? {
         val height = if (twoLines) 45 else 20
         val x0 = if (cropped) 230 else 0
         val y0 = if (cropped) y else 0
         val w = if (cropped) 260 else 720
         val h = if (cropped) height else 480
-        return DiscDialogueBounds.find(w, h, x0 / 720f, y0 / 480f, w / 720f, h / 480f, detectTouching) { row, pixels ->
+        return DiscDialogueBounds.find(w, h, x0 / 720f, y0 / 480f, w / 720f, h / 480f) { row, pixels ->
             for (x in pixels.indices) {
                 val dx = x + x0 - 230
                 val dy = row + y0 - y
@@ -37,8 +36,6 @@ class DiscDialogueBoundsTest {
     }
 
     @Test fun thinOutlinesBetweenBaselinesDoNotHalveTheLetterHeight() {
-        // The legacy empty-row detector saw the same height for this pair as for a single line.
-        assertEquals(1, box(350, true, true, bridge = true, detectTouching = false)!!.lines)
         val two = box(350, true, true, bridge = true)!!
         val one = box(350, false, true)!!
         assertEquals(2, two.lines)
@@ -47,5 +44,23 @@ class DiscDialogueBoundsTest {
         assertEquals(singleHeight, doubleHeight * one.height / two.height, 0.01f)
         assertEquals(singleHeight + 50f, doubleHeight, 0.01f)
         assertEquals(30f, discFallbackHeight(two.lines, 40, 50, 10f, 300f), 0.01f)
+    }
+
+    @Test fun dvdSubpictureWithShorterSecondLineGetsTwoBaselinesEvenWhenOutlinesTouch() {
+        fun classify(twoLines: Boolean): DiscDialogueBounds {
+            // Same 360x64 canvas and outer box for both controls. Only the row ink differs.
+            return checkNotNull(DiscDialogueBounds.find(360, 64, .25f, .72f, .5f, 64 / 480f) { y, row ->
+                for (x in row.indices) {
+                    val inLine = !twoLines || y < 29 || y >= 34 && x in 85..274
+                    val strokes = x % 12 < 7 || x == 359
+                    row[x] = if (strokes && inLine || x in 169..172 && y in 29..33) -1 else 0
+                }
+            })
+        }
+        val two = classify(true)
+        assertEquals(2, two.lines)
+        assertEquals(1, classify(false).lines)
+        // Observed font metrics and DVD display pixel aspect, with room to fit both lines.
+        assertEquals(127f, discFallbackHeight(two.lines, 56, 71, 360f / 64, 1830f), 0.01f)
     }
 }

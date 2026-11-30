@@ -3,7 +3,7 @@ import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, ScrollView, BackHandler, Animated,
   Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions,
-  StatusBar, RefreshControl, AppState, Share,
+  StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
@@ -282,6 +282,10 @@ const parseSeasonFolderSpecs = (folderName: string): string[] => {
   }
   return specs.slice(0, 4);
 };
+
+const PlayerViewport = Platform.OS === 'android'
+  ? requireNativeComponent<ViewProps>('GDStreamPlayerViewport')
+  : View;
 
 const zoomPctToScale = (pct: number): number => {
   const clamped = Math.max(-100, Math.min(300, pct));
@@ -1314,12 +1318,13 @@ const App = () => {
   }, [dvdPlayerUrl, englishDvdTrack, subtitleDelay, playbackIdentity]);
   const subtitlesActive = !dvdSelected && !!selectedText && selectedText.type !== 'disabled' && selectedText.type !== 'external';
 
+  const coverSubtitleStyle = Platform.OS !== 'android' && resizeMode === 'cover';
   const subtitleStyle = useMemo(() => ({
     opacity: 1,
-    paddingBottom: resizeMode === 'cover' ? 70 : 20,
+    paddingBottom: coverSubtitleStyle ? 70 : 20,
     fontSize: subtitleSize,
-    subtitlesFollowVideo: resizeMode !== 'cover',
-  }), [resizeMode, subtitleSize]);
+    subtitlesFollowVideo: Platform.OS !== 'android' && !coverSubtitleStyle,
+  }), [coverSubtitleStyle, subtitleSize]);
 
   const parsedExternalCues = useMemo(() => externalSubtitle?.content ? parseSubtitleFile(externalSubtitle.content) : [], [externalSubtitle]);
   const activeExternalSubtitleText = useMemo(() => {
@@ -4056,6 +4061,7 @@ const App = () => {
       <AnimationActiveProvider active={true}>
       <View style={styles.playerWrapper}>
         <StatusBar hidden={true} />
+        <PlayerViewport style={styles.videoPlayer}>
         <Animated.View
           pointerEvents="none"
           style={[
@@ -4136,6 +4142,7 @@ const App = () => {
           controls={false}
         />
         </Animated.View>
+        </PlayerViewport>
 
         {isExternalAudioSelected && !!externalAudio && (
           <Video
@@ -4160,7 +4167,7 @@ const App = () => {
 
         {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
-            clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} zoom={resizeMode === 'cover'} />
+            clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
         )}
 
         {isExternalSubtitleSelected && !!activeExternalSubtitleText && (

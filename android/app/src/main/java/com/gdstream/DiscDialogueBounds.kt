@@ -6,7 +6,7 @@ internal data class DiscDialogueBounds(val left: Int, val top: Int, val width: I
     companion object {
         /** Identify compact lower-centre dialogue using its visible ink on the authored canvas. */
         fun find(w: Int, h: Int, xFraction: Float, yFraction: Float, widthFraction: Float, heightFraction: Float,
-                 detectTouchingLines: Boolean = false, readRow: (Int, IntArray) -> Unit): DiscDialogueBounds? {
+                 readRow: (Int, IntArray) -> Unit): DiscDialogueBounds? {
             val pixels = IntArray(w)
             val rows = IntArray(h)
             val columns = BooleanArray(w)
@@ -46,7 +46,7 @@ internal data class DiscDialogueBounds(val left: Int, val top: Int, val width: I
                     gap = 0
                 }
             }
-            if (detectTouchingLines && lines == 1 && hasTwoInkBands(rows, top, bottom)) lines = 2
+            if (lines == 1 && hasTwoInkBands(rows, top, bottom)) lines = 2
             if (lines > 2 || inkArea.toFloat() / (width * height) > .82f || visibleWidth < visibleHeight * .65f) return null
             for (x in left..right) {
                 gap = if (columns[x]) 0 else gap + 1

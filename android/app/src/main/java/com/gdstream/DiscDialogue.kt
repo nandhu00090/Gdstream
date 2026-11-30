@@ -14,9 +14,9 @@ import kotlin.math.ceil
 
 internal class DiscDialogue(val bitmap: Bitmap, val lines: Int, val left: Int = 0, val top: Int = 0) {
     companion object {
-        fun from(cue: Cue, detectTouchingLines: Boolean = false): DiscDialogue? {
+        fun from(cue: Cue): DiscDialogue? {
             val src = cue.bitmap ?: return null
-            val box = DiscDialogueBounds.find(src.width, src.height, cue.position, cue.line, cue.size, cue.bitmapHeight, detectTouchingLines) { y, row ->
+            val box = DiscDialogueBounds.find(src.width, src.height, cue.position, cue.line, cue.size, cue.bitmapHeight) { y, row ->
                 src.getPixels(row, 0, src.width, 0, y, src.width, 1)
             } ?: return null
             val bitmap = Bitmap.createBitmap(src, box.left, box.top, box.width, box.height)
@@ -25,7 +25,7 @@ internal class DiscDialogue(val bitmap: Bitmap, val lines: Int, val left: Int = 
     }
 
     /** A bitmap fallback is inline ink in an ordinary unpositioned text cue. StaticLayout then
-     * supplies exactly the SRT bottom padding, baseline, font metrics and zoom transformation. */
+     * supplies exactly the SRT bottom padding, baseline and font metrics. */
     fun fallback(pixelAspect: Float, availableWidth: Int, onDrawn: (Float, Float) -> Unit): Cue {
         val span = object : ReplacementSpan(), LanguageFeatureSpan {
             private val ink = Rect()

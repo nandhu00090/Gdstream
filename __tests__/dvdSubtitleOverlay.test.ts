@@ -8,7 +8,7 @@ it('uses an inclusive show time and exclusive stop time in either seek direction
   for (const time of [14_000_000, 11_999_999]) expect(dvdCueAt([cue], time)).toBeUndefined();
 });
 
-it('places DVD canvas pixels inside the displayed video on fit and zoom', () => {
-  expect(dvdCueRect(cue, 1200, 600, 1.5, false)).toEqual({left: 240, top: 450, width: 180, height: 60});
-  expect(dvdCueRect(cue, 1200, 600, 1.5, true)).toEqual({left: 120, top: 500, width: 240, height: 80});
+it('places DVD canvas pixels on the normal fit rectangle of the viewport', () => {
+  expect(dvdCueRect(cue, 1200, 600, 1.5)).toEqual({left: 240, top: 450, width: 180, height: 60});
+  expect(dvdCueRect(cue, 900, 800, 1.5)).toEqual({left: 90, top: 550, width: 180, height: 60});
 });
