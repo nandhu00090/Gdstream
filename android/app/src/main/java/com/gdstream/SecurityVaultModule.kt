@@ -2675,7 +2675,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
                         if (previewUrl.isNotEmpty() && (trackName == normTarget || trackName.contains(normTarget))) {
                             if (year.isEmpty() || relYear.isEmpty() || kotlin.math.abs((relYear.toIntOrNull() ?: 0) - (year.toIntOrNull() ?: 0)) <= 1) {
-                                list.add(DirectTrailerStream("1080p Apple Cinema", 1080, previewUrl))
+                                list.add(DirectTrailerStream("Apple preview", 0, previewUrl))
                                 return list
                             }
                         }
@@ -3099,7 +3099,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         engine = "YT_CINEMA",
                         videoId = primary.videoId,
                         directStreams = emptyList(),
-                        maxQualityLabel = "4K / 1080p",
+                        maxQualityLabel = "YouTube",
                         languages = sortedLangs,
                         activeLangName = primary.langName
                     )
@@ -3107,7 +3107,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val res = Arguments.createMap()
                     res.putBoolean("available", true)
                     res.putString("cacheKey", cacheKey)
-                    res.putString("bestQuality", "4K / 1080p")
+                    res.putString("bestQuality", "YouTube")
                     res.putString("activeLang", primary.langName)
                     res.putInt("langCount", sortedLangs.size)
                     promise.resolve(res)
@@ -3221,7 +3221,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val uiHandler = Handler(Looper.getMainLooper())
             var controlsVisible = true
             var isZoomed = false
-            var activeQualityLabel = "1080p FHD"
+            var activeQualityLabel = "Auto"
             var activeLangLabel = info.activeLangName.ifEmpty { "Original" }
             var currentVideoId = info.videoId
 
@@ -3819,8 +3819,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             // Place touchOverlay right above playerStage and below controlsScrim
             root.addView(touchOverlay, 1)
 
+            var closeProviderControls: (() -> Unit)? = null
             // TV D-Pad Remote Key Support
             dialog.setOnKeyListener { _, keyCode, event ->
+                closeProviderControls?.let { close ->
+                    if (keyCode != android.view.KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+                    if (event.action == android.view.KeyEvent.ACTION_UP) close()
+                    return@setOnKeyListener true
+                }
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
                         if (sheetBackdrop.visibility == View.VISIBLE) {
@@ -3914,6 +3920,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .build()
                     )
+                    mp.setOnVideoSizeChangedListener { current, _, height ->
+                        if (current === mediaPlayer && height > 0) topQualityBadge.text = "${height}p"
+                    }
                     mp.setDisplay(surfaceView.holder)
                     mp.setOnPreparedListener {
                         prepared = true
@@ -4024,7 +4033,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 })
             } else {
-                // Fullscreen YouTube Cinema Engine with TRUE VP9/AV1 4K Support + Multi-Language Switcher
+                // YouTube owns rendition selection for each language-specific video.
                 val webView = WebView(activity).apply {
                     setBackgroundColor(Color.BLACK)
                     isClickable = false
@@ -4046,26 +4055,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
                 var isSeeking = false
                 var totalDurationSec = 0
-                val qualityMap = linkedMapOf(
-                    "hd2160" to "2160p 4K",
-                    "hd1440" to "1440p QHD",
-                    "hd1080" to "1080p FHD",
-                    "hd720" to "720p HD",
-                    "large" to "480p",
-                    "medium" to "360p"
-                )
-                var availableQualityCodes = listOf("hd2160", "hd1440", "hd1080", "hd720", "large")
-                var selectedQualityCode = "hd1080"
-
-                if (info.languages.size <= 1) {
-                    langPillBtn.text = "🌐 $activeLangLabel"
-                }
+                val qualityLabels = mapOf("highres" to "High resolution", "hd2160" to "2160p 4K",
+                    "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
+                    "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
 
                 fun updateBadgesUI() {
-                    val qName = qualityMap[selectedQualityCode] ?: activeQualityLabel
-                    activeQualityLabel = qName
-                    topQualityBadge.text = qName
-                    qualityPillBtn.text = "⚙ Quality: $qName ▾"
+                    topQualityBadge.text = activeQualityLabel
+                    qualityPillBtn.text = "⚙ Quality"
                     topLangBadge.text = activeLangLabel.uppercase(Locale.ROOT)
                     langPillBtn.text = if (info.languages.size > 1) {
                         "🌐 $activeLangLabel (${info.languages.size}) ▾"
@@ -4077,31 +4073,20 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
                 webView.addJavascriptInterface(object {
                     @JavascriptInterface
-                    fun onPlayerReady(durSec: Double, qualitiesCsv: String, activeQual: String) {
-                        uiHandler.post {
-                            spinner.visibility = View.GONE
-                            totalDurationSec = durSec.toInt().coerceAtLeast(0)
-                            if (qualitiesCsv.isNotEmpty()) {
-                                val list = qualitiesCsv.split(",").map { it.trim() }.filter { qualityMap.containsKey(it) }
-                                if (list.isNotEmpty()) {
-                                    availableQualityCodes = list
-                                }
-                            }
-                            if (activeQual.isNotEmpty() && qualityMap.containsKey(activeQual)) {
-                                selectedQualityCode = activeQual
-                            }
-                            updateBadgesUI()
-                            resetAutoHideTimer()
-                        }
+                    fun onReady() {
+                        uiHandler.post { spinner.visibility = View.GONE }
                     }
 
                     @JavascriptInterface
-                    fun onQualityChanged(newQual: String) {
+                    fun onQualityChanged(videoId: String, quality: String) {
                         uiHandler.post {
-                            spinner.visibility = View.GONE
-                            if (qualityMap.containsKey(newQual)) {
-                                selectedQualityCode = newQual
-                                updateBadgesUI()
+                            if (currentVideoId == videoId) {
+                                val label = qualityLabels[quality] ?: "Auto"
+                                if (label != activeQualityLabel) {
+                                    activeQualityLabel = label
+                                    appendDebugLog("TRAILER_QUALITY", "language=$activeLangLabel videoId=$videoId quality=$label")
+                                    updateBadgesUI()
+                                }
                             }
                         }
                     }
@@ -4129,35 +4114,48 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 onSeekDelta = { delta ->
                     webView.evaluateJavascript("window.seekBySec($delta);", null)
                 }
-                onOpenQualitySheet = {
-                    sheetTitleTv.text = "Select Trailer Quality"
-                    sheetItemsList.removeAllViews()
-                    for (qCode in availableQualityCodes) {
-                        val label = qualityMap[qCode] ?: qCode
-                        val sel = (qCode == selectedQualityCode)
-                        val rowTv = TextView(activity).apply {
-                            text = if (sel) "✓   $label" else "      $label"
-                            setTextColor(if (sel) Color.parseColor("#E50914") else Color.WHITE)
-                            textSize = 14f
-                            typeface = Typeface.DEFAULT_BOLD
-                            setPadding(dp(12), dp(11), dp(12), dp(11))
-                            background = makeCinemaPillBg(if (sel) "#2AE50914" else "#1A1E29", if (sel) "#E50914" else "#283040", 8)
-                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = dp(8)
-                            }
-                            setOnClickListener {
-                                sheetBackdrop.visibility = View.GONE
-                                selectedQualityCode = qCode
-                                updateBadgesUI()
-                                spinner.visibility = View.VISIBLE
-                                webView.evaluateJavascript("window.setTrailerQuality('$qCode');", null)
-                                resetAutoHideTimer()
-                            }
-                        }
-                        sheetItemsList.addView(rowTv)
-                    }
-                    sheetBackdrop.visibility = View.VISIBLE
+                // Let the user choose a real rendition in the playing iframe. Keep its clock and source intact.
+                val providerBar = LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.BLACK)
+                    visibility = View.GONE
                 }
+                val done = TextView(activity).apply {
+                    text = "‹  Done"
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(16), 0, dp(20), 0)
+                    attachTvFocusHighlight(this, pillNormalBg, pillFocusBg)
+                }
+                providerBar.addView(done)
+                providerBar.addView(TextView(activity).apply {
+                    text = "YouTube settings ⚙  →  Quality"
+                    setTextColor(Color.WHITE)
+                })
+                val barHeight = dp(40)
+                root.addView(providerBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barHeight, Gravity.TOP))
+                fun setProviderControls(open: Boolean) {
+                    val lp = playerStage.layoutParams as FrameLayout.LayoutParams
+                    lp.topMargin = if (open) barHeight else 0
+                    playerStage.layoutParams = lp
+                    val scale = if (!open && isZoomed) 1.28f else 1f
+                    playerStage.scaleX = scale
+                    playerStage.scaleY = scale
+                    providerBar.visibility = if (open) View.VISIBLE else View.GONE
+                    touchOverlay.visibility = if (open) View.GONE else View.VISIBLE
+                    webView.isFocusable = open
+                    webView.isFocusableInTouchMode = open
+                    webView.isClickable = open
+                    setControlsShown(!open)
+                    if (open) {
+                        webView.requestFocus()
+                        closeProviderControls = { setProviderControls(false) }
+                    } else {
+                        closeProviderControls = null
+                        qualityPillBtn.requestFocus()
+                    }
+                }
+                done.setOnClickListener { setProviderControls(false) }
+                onOpenQualitySheet = { setProviderControls(true) }
 
                 onOpenLanguageSheet = {
                     if (info.languages.isNotEmpty()) {
@@ -4180,10 +4178,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                     if (opt.videoId != currentVideoId) {
                                         currentVideoId = opt.videoId
                                         activeLangLabel = opt.langName
+                                        activeQualityLabel = "Auto"
                                         updateBadgesUI()
                                         spinner.visibility = View.VISIBLE
                                         webView.evaluateJavascript(
-                                            "window.switchTrailerVideo('${opt.videoId}', '$selectedQualityCode');",
+                                            "window.switchTrailerVideo('${opt.videoId}');",
                                             null
                                         )
                                     }
@@ -4212,139 +4211,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
 
-                // NOTE: VP9 & AV1 are ENABLED so true 2160p 4K & 1440p QHD adaptive streams play natively!
-                val html = """
-                    <!DOCTYPE html>
-                    <html>
-                    <head>
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-                    <style>
-                      * { margin: 0; padding: 0; box-sizing: border-box; background: #000; user-select: none; }
-                      html, body { width: 100%; height: 100%; overflow: hidden; background: #000; pointer-events: none; }
-                      .stage {
-                        position: fixed;
-                        top: -18%;
-                        left: 0;
-                        width: 100%;
-                        height: 136%;
-                        pointer-events: none;
-                        overflow: hidden;
-                      }
-                      #player { width: 100%; height: 100%; border: 0; pointer-events: none; }
-                    </style>
-                    </head>
-                    <body>
-                    <div class="stage"><div id="player"></div></div>
-                    <script src="https://www.youtube.com/iframe_api"></script>
-                    <script>
-                      var player;
-                      var activeVid = '$currentVideoId';
-                      var targetVq = 'hd1080';
-                      function onYouTubeIframeAPIReady() {
-                        player = new YT.Player('player', {
-                          videoId: activeVid,
-                          host: 'https://www.youtube-nocookie.com',
-                          playerVars: {
-                            'autoplay': 1,
-                            'controls': 0,
-                            'disablekb': 1,
-                            'fs': 0,
-                            'iv_load_policy': 3,
-                            'modestbranding': 1,
-                            'rel': 0,
-                            'showinfo': 0,
-                            'playsinline': 1
-                          },
-                          events: {
-                            'onReady': function(e) {
-                              try {
-                                if (e.target.setPlaybackQualityRange) {
-                                  e.target.setPlaybackQualityRange(targetVq, targetVq);
-                                }
-                                e.target.playVideo();
-                                var qList = e.target.getAvailableQualityLevels ? e.target.getAvailableQualityLevels() : [];
-                                var curQ = e.target.getPlaybackQuality ? e.target.getPlaybackQuality() : targetVq;
-                                var dur = e.target.getDuration ? e.target.getDuration() : 0;
-                                if (window.GDNativeBridge) {
-                                  window.GDNativeBridge.onPlayerReady(dur || 0, (qList || []).join(','), curQ || targetVq);
-                                }
-                              } catch(err) {}
-                            },
-                            'onStateChange': function(e) {
-                              try {
-                                if (e.data === YT.PlayerState.PLAYING) {
-                                  var qList = e.target.getAvailableQualityLevels ? e.target.getAvailableQualityLevels() : [];
-                                  var curQ = e.target.getPlaybackQuality ? e.target.getPlaybackQuality() : targetVq;
-                                  var dur = e.target.getDuration ? e.target.getDuration() : 0;
-                                  if (window.GDNativeBridge) {
-                                    window.GDNativeBridge.onPlayerReady(dur || 0, (qList || []).join(','), curQ || targetVq);
-                                  }
-                                }
-                              } catch(err) {}
-                            },
-                            'onPlaybackQualityChange': function(e) {
-                              try {
-                                if (window.GDNativeBridge && e && e.data) {
-                                  window.GDNativeBridge.onQualityChanged(e.data);
-                                }
-                              } catch(err) {}
-                            }
-                          }
-                        });
-                      }
-                      setInterval(function() {
-                        try {
-                          if (player && player.getCurrentTime) {
-                            var c = player.getCurrentTime() || 0;
-                            var d = player.getDuration ? (player.getDuration() || 0) : 0;
-                            var st = player.getPlayerState ? player.getPlayerState() : 1;
-                            if (window.GDNativeBridge) {
-                              window.GDNativeBridge.onTimeUpdate(c, d, st === 1);
-                            }
-                          }
-                        } catch(e) {}
-                      }, 400);
-                      window.togglePlay = function() {
-                        if (!player) return;
-                        var st = player.getPlayerState ? player.getPlayerState() : 1;
-                        if (st === 1) player.pauseVideo(); else player.playVideo();
-                      };
-                      window.seekToSec = function(sec) {
-                        if (player && player.seekTo) player.seekTo(sec, true);
-                      };
-                      window.seekBySec = function(delta) {
-                        if (player && player.getCurrentTime) {
-                          var t = Math.max(0, (player.getCurrentTime() || 0) + delta);
-                          player.seekTo(t, true);
-                        }
-                      };
-                      window.setTrailerQuality = function(vq) {
-                        targetVq = vq;
-                        if (player && player.getCurrentTime) {
-                          var t = player.getCurrentTime() || 0;
-                          if (player.setPlaybackQualityRange) {
-                            player.setPlaybackQualityRange(vq, vq);
-                          }
-                          if (player.setPlaybackQuality) {
-                            player.setPlaybackQuality(vq);
-                          }
-                          player.loadVideoById({'videoId': activeVid, 'startSeconds': t, 'suggestedQuality': vq});
-                        }
-                      };
-                      window.switchTrailerVideo = function(newVid, vq) {
-                        activeVid = newVid;
-                        targetVq = vq || targetVq;
-                        if (player && player.loadVideoById) {
-                          if (player.setPlaybackQualityRange) {
-                            player.setPlaybackQualityRange(targetVq, targetVq);
-                          }
-                          player.loadVideoById({'videoId': newVid, 'startSeconds': 0, 'suggestedQuality': targetVq});
-                        }
-                      };
-                    </script>
-                    </body>
-                    </html>
-                """.trimIndent()
+                val html = activity.assets.open("trailer-player.html").bufferedReader().use { it.readText() }
+                    .replace("__GDSTREAM_VIDEO_ID__", JSONObject.quote(currentVideoId))
 
                 webView.loadDataWithBaseURL(
                     "https://www.youtube-nocookie.com",

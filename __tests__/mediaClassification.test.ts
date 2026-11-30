@@ -1,6 +1,7 @@
 import {
   buildTvSearchQueries,
   classifyFolderContents,
+  formatOwnedSeasons,
   hasExplicitSeriesFolderMarker,
   hasEpisodeMarker,
   highestResolutionLabel,
@@ -296,4 +297,13 @@ describe('processCatalogItems root and search flattening', () => {
     });
     expect(seriesTab.map(c => c.name)).toEqual(['Dark (2017)']);
   });
+});
+
+test('owned seasons include compact episodes and pack ranges, and preserve gaps', () => {
+  const files = ['Series.S03E01.mkv', 'Series [S05-S06].zip', 'Series.2x04.mkv']
+    .map(name => ({name, mimeType: name.endsWith('.zip') ? 'application/zip' : 'video/x-matroska'}));
+  const result = classifyFolderContents('Series', files, '/0:/Series/');
+  expect(formatOwnedSeasons(result.seasons!)).toBe('S02-S03, S05-S06');
+  expect(parseMediaFilename(files[0].name).seasonNum).toBe(3);
+  expect(formatOwnedSeasons([])).toBe('');
 });

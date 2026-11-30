@@ -55,7 +55,8 @@ import {
   FolderClassification,
   parseMediaFilename,
   extractSeasonNumberFromFolder,
-  hasExplicitSeriesFolderMarker,
+  seasonNumbersInName,
+  formatOwnedSeasons,
   isAmbiguousDriveFolder,
   isSeriesContainerItem,
   highestResolutionLabel,
@@ -604,7 +605,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
             </Text>
             <View style={styles.listCardMetaRow}>
               {!!(meta?.year || info.year) && <Text style={styles.cardSubText}>{meta?.year || info.year}</Text>}
-              {!!info.seasonEpisode && <Text style={styles.cardSeasonTag}>{info.seasonEpisode}</Text>}
+              {!!(seriesBadgeSeasonText || info.seasonEpisode) && <Text style={styles.cardSeasonTag}>{seriesBadgeSeasonText || info.seasonEpisode}</Text>}
               {!!cardRes && <Text style={styles.cardQualityTag}>{cardRes}</Text>}
               {versionCount > 1 && <Text style={styles.cardSeasonTag}>{versionCount} Versions</Text>}
               {savedSec > 3 && <Text style={styles.cardResumeTag}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
@@ -778,7 +779,7 @@ const App = () => {
     });
     return () => { mounted = false; };
   }, []);
-  const [diagnostics, setDiagnostics] = useState<'logs' | 'specs' | 'specsFromLogs' | null>(null);
+  const [diagnostics, setDiagnostics] = useState<'logs' | 'specsFromLogs' | null>(null);
   const [logExcerpt, setLogExcerpt] = useState('');
   useEffect(() => {
     if (diagnostics !== 'logs') return;
@@ -799,192 +800,27 @@ const App = () => {
   const [selectedFile, setSelectedFile] = useState<any>(null);
 
   
-  const [seriesSeasonRangeMap, setSeriesSeasonRangeMap] = React.useState<Record<string, { min: number; max: number }>>({});
   const [folderClassifications, setFolderClassifications] = React.useState<Record<string, FolderClassification>>({});
-  const folderClassificationsRef = React.useRef<Record<string, FolderClassification>>({});
-  folderClassificationsRef.current = folderClassifications;
-  const folderClassifyingRef = React.useRef<Set<string>>(new Set());
+  const checkedFolderPaths = useRef(new Set<string>());
 
   const folderPathForItem = useCallback((item: any): string => {
     const baseFolderPath = currentPath.startsWith('/0:/') ? currentPath : '/0:/';
     return `${baseFolderPath}${encodeLibraryName(String(item?.name || ''))}/`;
   }, [currentPath]);
 
-  const extractSeasonRangeFromName = useCallback((raw: string): { min: number; max: number } | null => {
-    const rangeMatch = raw.match(/(?:[.\s_-]|\b)S(\d{1,2})\s*[-–]\s*S?(\d{1,2})(?:[.\s_-]|\b)/i)
-      || raw.match(/\bSeason[\s._-]*(\d{1,2})\s*[-–to]+\s*(?:Season[\s._-]*)?(\d{1,2})\b/i);
-    if (rangeMatch) {
-      const a = parseInt(rangeMatch[1], 10);
-      const b = parseInt(rangeMatch[2], 10);
-      if (a > 0 && b > 0) return { min: Math.min(a, b), max: Math.max(a, b) };
+  const looseSeriesSeasons = useMemo(() => {
+    const byTitle = new Map<string, Set<number>>();
+    for (const file of homeFiles) {
+      if (!file.name || file.mimeType?.includes('folder')) continue;
+      const numbers = seasonNumbersInName(file.name);
+      if (!numbers.length) continue;
+      const title = parseMediaFilename(file.name).searchTitle.toUpperCase();
+      const owned = byTitle.get(title) ?? new Set<number>();
+      numbers.forEach(season => owned.add(season));
+      byTitle.set(title, owned);
     }
-    const singleMatch = raw.match(/(?:[.\s_-]|\b)S(\d{1,2})(?:[\s._-]*E\d{1,3}|[.\s_-]|\b)/i)
-      || raw.match(/\bSeason[\s._-]*(\d{1,2})\b/i);
-    if (singleMatch) {
-      const s = parseInt(singleMatch[1], 10);
-      if (s > 0) return { min: s, max: s };
-    }
-    const fromHelper = extractSeasonNumberFromFolder(raw);
-    if (fromHelper !== null && fromHelper > 0) {
-      return { min: fromHelper, max: fromHelper };
-    }
-    return null;
-  }, []);
-
-  // Discover actual owned season range (e.g., S04 or S02-S03) strictly from Drive files/folders in memory
-  React.useEffect(() => {
-    const rawList: any[] = Array.isArray(activeRawFiles) ? activeRawFiles : [];
-    if (rawList.length === 0) return;
-
-    const localRangeMap: Record<string, { min: number; max: number }> = {};
-    for (const f of rawList) {
-      const name = String(f?.name || f?.title || '');
-      const parsedRange = extractSeasonRangeFromName(name);
-      if (parsedRange) {
-        const isDir = isSeriesContainerItem(f);
-        const fInfo = parseMediaFilename(name, isDir);
-        const clean = String(fInfo?.searchTitle || fInfo?.cleanTitle || '').trim().toUpperCase();
-        if (clean) {
-          const existing = localRangeMap[clean];
-          localRangeMap[clean] = existing
-            ? { min: Math.min(existing.min, parsedRange.min), max: Math.max(existing.max, parsedRange.max) }
-            : parsedRange;
-        }
-      }
-    }
-
-    if (Object.keys(localRangeMap).length > 0) {
-      setSeriesSeasonRangeMap(prev => {
-        const merged = { ...prev };
-        for (const [k, rng] of Object.entries(localRangeMap)) {
-          merged[k] = merged[k]
-            ? { min: Math.min(merged[k].min, rng.min), max: Math.max(merged[k].max, rng.max) }
-            : rng;
-        }
-        return merged;
-      });
-    }
-  }, [activeRawFiles, extractSeasonRangeFromName]);
-
-  const seriesMetaCacheRef = React.useRef<Record<string, { minSeason: number; maxSeason: number; rating: string }>>({});
-  const seriesPendingRef = React.useRef<Set<string>>(new Set());
-  const [, forceSeriesBadgeUpdate] = React.useState(0);
-
-  const ensureSeriesMetaLoaded = (itemObj: any, infoObj: any) => {
-    const classified = itemObj?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(itemObj)] : undefined;
-    if (classified && classified.kind !== 'series') return null;
-    if (isAmbiguousDriveFolder(itemObj) && !classified) return null;
-    const searchName = String(infoObj?.searchTitle || infoObj?.cleanTitle || itemObj?.name || '').trim();
-    const cleanKey = searchName.toUpperCase();
-    if (!cleanKey || cleanKey.length < 2) return null;
-    if (seriesMetaCacheRef.current[cleanKey]) {
-      return seriesMetaCacheRef.current[cleanKey];
-    }
-    if (seriesPendingRef.current.has(cleanKey)) return null;
-
-    seriesPendingRef.current.add(cleanKey);
-    setTimeout(async () => {
-      const foundSeasons: number[] = [];
-      let tmdbRating = '';
-
-      const ownRange = extractSeasonRangeFromName(String(itemObj?.name || ''));
-      if (ownRange) {
-        foundSeasons.push(ownRange.min, ownRange.max);
-      }
-
-      // Inspect actual season subfolders/episodes inside this Drive Series Folder
-      try {
-        if (itemObj?.mimeType?.includes('folder') && itemObj?.name) {
-          const baseFolderPath = currentPath.startsWith('/0:/') ? currentPath : '/0:/';
-          const subPath = `${baseFolderPath}${encodeLibraryName(itemObj.name)}/`;
-          const already = folderClassificationsRef.current[subPath];
-          if (already && already.kind === 'series' && already.minSeason > 0) {
-            foundSeasons.push(already.minSeason, already.maxSeason);
-          } else {
-            const subFiles = await requestRawDirectory(subPath);
-            if (Array.isArray(subFiles) && subFiles.length > 0) {
-              for (const sf of subFiles) {
-                const subRange = extractSeasonRangeFromName(String(sf?.name || ''));
-                if (subRange) {
-                  foundSeasons.push(subRange.min, subRange.max);
-                }
-              }
-            }
-          }
-        }
-      } catch (_e) {}
-
-      // Fetch TMDb rating only (never override owned seasons with total released TMDb seasons)
-      try {
-        const existingRating = metadataMap[itemObj?.name]?.rating;
-        if (existingRating) {
-          tmdbRating = existingRating;
-        } else {
-          const tmdbKey = vaultRef.current?.tmdbKey || '';
-          if (tmdbKey && !IS_TV) {
-            const hit = await searchTmdbTv(tmdbKey.trim(), searchName, infoObj?.year || '', Boolean(infoObj?.yearExplicit), infoObj?.langCode || '');
-            const voteAvg = Number(hit?.vote_average || 0);
-            if (voteAvg > 0) tmdbRating = voteAvg.toFixed(1);
-          }
-        }
-      } catch (_e) {}
-
-      const minS = foundSeasons.length > 0 ? Math.min(...foundSeasons) : 1;
-      const maxS = foundSeasons.length > 0 ? Math.max(...foundSeasons) : 1;
-
-      seriesMetaCacheRef.current[cleanKey] = {
-        minSeason: minS,
-        maxSeason: maxS,
-        rating: tmdbRating,
-      };
-      setSeriesSeasonRangeMap(prev => ({
-        ...prev,
-        [cleanKey]: prev[cleanKey]
-          ? { min: Math.min(prev[cleanKey].min, minS), max: Math.max(prev[cleanKey].max, maxS) }
-          : { min: minS, max: maxS },
-      }));
-      forceSeriesBadgeUpdate(v => v + 1);
-    }, 20);
-
-    return null;
-  };
-
-  const getHomeSeriesBadgeText = (itemObj: any, infoObj: any, metaObj: any): { seasonText: string; rating: number | null } => {
-    const cached = ensureSeriesMetaLoaded(itemObj, infoObj);
-    const cleanKey = String(infoObj?.searchTitle || infoObj?.cleanTitle || '').trim().toUpperCase();
-    const mappedRange = cleanKey ? seriesSeasonRangeMap[cleanKey] : undefined;
-    const ownRange = extractSeasonRangeFromName(String(itemObj?.name || ''));
-
-    const candidatesMin: number[] = [];
-    const candidatesMax: number[] = [];
-    if (cached && (cached.minSeason > 0 || cached.maxSeason > 0)) {
-      candidatesMin.push(cached.minSeason);
-      candidatesMax.push(cached.maxSeason);
-    }
-    if (mappedRange) {
-      candidatesMin.push(mappedRange.min);
-      candidatesMax.push(mappedRange.max);
-    }
-    if (ownRange) {
-      candidatesMin.push(ownRange.min);
-      candidatesMax.push(ownRange.max);
-    }
-
-    const minS = candidatesMin.length > 0 ? Math.min(...candidatesMin) : 1;
-    const maxS = candidatesMax.length > 0 ? Math.max(...candidatesMax) : 1;
-
-    const seasonText = maxS > minS
-      ? `S${String(minS).padStart(2, '0')}-S${String(maxS).padStart(2, '0')}`
-      : `S${String(minS).padStart(2, '0')}`;
-
-    const rawRating = metaObj?.rating ?? cached?.rating ?? null;
-    const parsedRating = typeof rawRating === 'number' ? rawRating : parseFloat(String(rawRating ?? ''));
-    const validRating = typeof parsedRating === 'number' && Number.isFinite(parsedRating) && parsedRating > 0.1
-      ? parsedRating
-      : null;
-
-    return { seasonText, rating: validRating };
-  };
+    return byTitle;
+  }, [homeFiles]);
 
   const [episodeTmdbMeta, setEpisodeTmdbMeta] = React.useState<{
     rating: string | null;
@@ -1147,7 +983,7 @@ const App = () => {
               loading: false,
               available: Boolean(verified?.available),
               cacheKey: verified?.cacheKey || cacheKey,
-              bestQuality: verified?.bestQuality || '1080p FHD',
+              bestQuality: verified?.bestQuality || '',
               title: searchTitle || 'Official Trailer',
             });
             return;
@@ -1973,9 +1809,9 @@ const App = () => {
     if (rawList.length === 0 || !vaultReady || playMode !== null) return;
 
     const pendingFolders = rawList.filter((f: any) => {
-      if (!isAmbiguousDriveFolder(f) || !f?.name) return false;
+      if (!f?.mimeType?.includes('folder') || !f.name) return false;
       const subPath = folderPathForItem(f);
-      return !folderClassificationsRef.current[subPath] && !folderClassifyingRef.current.has(subPath);
+      return !checkedFolderPaths.current.has(subPath);
     });
     if (pendingFolders.length === 0) return;
 
@@ -2003,18 +1839,7 @@ const App = () => {
           delete next[item.name];
           return next;
         });
-      } else if (classified.kind === 'series') {
-        const clean = String(classified.searchTitle || classified.title || '').trim().toUpperCase();
-        if (clean && classified.minSeason > 0) {
-          setSeriesSeasonRangeMap(prev => ({
-            ...prev,
-            [clean]: prev[clean]
-              ? { min: Math.min(prev[clean].min, classified.minSeason), max: Math.max(prev[clean].max, classified.maxSeason) }
-              : { min: classified.minSeason, max: classified.maxSeason },
-          }));
-        }
       }
-      folderClassificationsRef.current = { ...folderClassificationsRef.current, [subPath]: classified };
       batch[subPath] = classified;
     };
 
@@ -2034,10 +1859,16 @@ const App = () => {
             try {
               const parsed = JSON.parse(raw);
               if (Array.isArray(parsed?.files)) {
-                const classified = classifyFolderContents(String(item.name), parsed.files, subPath);
-                folderClassifyingRef.current.add(subPath);
+                // Older parent snapshots store the selected season's episodes in files.
+                const rows = Array.isArray(parsed.seasons) && parsed.seasons.length && parsed.displayPath !== subPath
+                  ? parsed.seasons.map((season: SeasonFolderItem) => ({name: season.folderName, mimeType: 'folder'}))
+                  : parsed.files;
+                const classified = classifyFolderContents(String(item.name), rows, subPath);
                 applyClassified(item, subPath, classified, cachedBatch);
-                continue;
+                if (classified.kind !== 'series') {
+                  checkedFolderPaths.current.add(subPath);
+                  continue;
+                }
               }
             } catch {}
           }
@@ -2070,23 +1901,17 @@ const App = () => {
           const item = toFetch[cursor++];
           if (!item?.name) continue;
           const subPath = folderPathForItem(item);
-          if (folderClassificationsRef.current[subPath] || folderClassifyingRef.current.has(subPath)) continue;
-          folderClassifyingRef.current.add(subPath);
-          let committed = false;
+          if (checkedFolderPaths.current.has(subPath)) continue;
           try {
             const subFiles = await requestRawDirectory(subPath);
-            if (cancelled || !Array.isArray(subFiles)) continue;
+            if (cancelled || checkedFolderPaths.current.has(subPath) || !Array.isArray(subFiles)) continue;
             const classified = classifyFolderContents(String(item.name), subFiles, subPath);
             const singleBatch: Record<string, FolderClassification> = {};
             applyClassified(item, subPath, classified, singleBatch);
-            committed = true;
-            if (!cancelled) {
-              setFolderClassifications(prev => ({ ...prev, ...singleBatch }));
-            }
+            checkedFolderPaths.current.add(subPath);
+            setFolderClassifications(prev => ({ ...prev, ...singleBatch }));
           } catch {
             // Allow retry on transient directory failure.
-          } finally {
-            if (!committed) folderClassifyingRef.current.delete(subPath);
           }
         }
       };
@@ -2303,7 +2128,7 @@ const App = () => {
     return () => { cancelled = true; };
   }, [isInsideFolder, folderFiles, seriesParentTitle, activeSeason, vaultReady, playMode]);
 
-  const buildProcessedList = useCallback((rawList: any[], isEpFolder: boolean) => {
+  const buildProcessedList = useCallback((rawList: any[], isEpFolder: boolean, parentPath: string) => {
     return processCatalogItems({
       rawList,
       isEpFolder,
@@ -2311,17 +2136,17 @@ const App = () => {
       activeCategory,
       sortBy,
       folderClassifications,
-      getFolderPath: folderPathForItem,
+      getFolderPath: item => parentPath + encodeLibraryName(item.name) + '/',
       mediaInfoMap,
       watchlist,
     });
-  }, [searchQuery, activeCategory, sortBy, mediaInfoMap, watchlist, folderClassifications, folderPathForItem]);
+  }, [searchQuery, activeCategory, sortBy, mediaInfoMap, watchlist, folderClassifications]);
 
-  const homeDisplayedFiles = useMemo(() => buildProcessedList(homeFiles, false), [homeFiles, buildProcessedList]);
+  const homeDisplayedFiles = useMemo(() => buildProcessedList(homeFiles, false, '/0:/'), [homeFiles, buildProcessedList]);
   const folderDisplayedFiles = useMemo(() => {
     const isEp = seasonFolders.length > 0 || (folderFiles.length > 1 && folderFiles.every(f => parseMediaFilename(f.name, false).episodeNum > 0));
-    return buildProcessedList(folderFiles, isEp);
-  }, [folderFiles, seasonFolders, buildProcessedList]);
+    return buildProcessedList(folderFiles, isEp, currentPath);
+  }, [folderFiles, seasonFolders, buildProcessedList, currentPath]);
 
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
 
@@ -3057,11 +2882,8 @@ const App = () => {
       setRefreshing(true);
       setSyncingCatalog(true);
       fetchedKeysRef.current.clear();
-      for (const k of Array.from(folderClassifyingRef.current)) {
-        if (k.startsWith(path)) folderClassifyingRef.current.delete(k);
-      }
-      for (const k of Object.keys(folderClassificationsRef.current)) {
-        if (k.startsWith(path)) delete folderClassificationsRef.current[k];
+      for (const k of Array.from(checkedFolderPaths.current)) {
+        if (k.startsWith(path)) checkedFolderPaths.current.delete(k);
       }
       setFolderClassifications(prev => {
         const next: Record<string, FolderClassification> = {};
@@ -3103,6 +2925,11 @@ const App = () => {
       if (!current()) return;
 
       if (!isSeasonSwitch && !isRoot) {
+        // Navigation has the complete parent listing, even when the screen will show just one season.
+        const folderName = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
+        const classified = classifyFolderContents(folderName, incomingFiles, path);
+        checkedFolderPaths.current.add(path);
+        setFolderClassifications(prev => ({...prev, [path]: classified}));
         const subFolders = incomingFiles.filter((f: any) => f.mimeType?.includes('folder'));
         const videoFiles = incomingFiles.filter((f: any) => !f.mimeType?.includes('folder'));
         const detectedSeasons: SeasonFolderItem[] = [];
@@ -4913,7 +4740,7 @@ const App = () => {
                 {trailerState.loading
                   ? '⏳ Verifying Official Trailer...'
                   : trailerState.available
-                  ? `🎬 Watch Official Trailer (In-App • ${trailerState.bestQuality})`
+                  ? `🎬 Watch Official Trailer (In-App${trailerState.bestQuality ? ` • ${trailerState.bestQuality}` : ''})`
                   : '🎬 Trailer Unavailable'}
               </Text>
             </FocusableButton>
@@ -5227,7 +5054,9 @@ const App = () => {
   const catalogTransitionKey = `${activeCategory}|${sortBy}|${viewMode}|${currentPath}`;
 
   const renderCatalogCard = ({ item, index, isFolderCard = false }: { item: any; index: number; isFolderCard?: boolean }) => {
-    const classified = item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined;
+    const parentPath = isFolderCard ? currentPath : '/0:/';
+    const classified = item?.mimeType?.includes('folder')
+      ? folderClassifications[parentPath + encodeLibraryName(item.name) + '/'] : undefined;
     const isFolder = isSeriesContainerItem(item, classified);
     const rawInfo = parseMediaFilename(item.name, isFolder);
     const meta = metadataMap[item.name] || (item._folderName ? metadataMap[item._folderName] : undefined);
@@ -5243,9 +5072,11 @@ const App = () => {
     );
     const versionCount = item._versions?.length || 1;
     const showSeriesBadge = isFolder || (!isInsideFolder && !!rawInfo.seasonEpisode);
-    const seriesBadgeData = showSeriesBadge
-      ? getHomeSeriesBadgeText(item, rawInfo, meta)
-      : { seasonText: 'S01', rating: null };
+    const numbers = classified?.seasons ?? (!isFolder && !isInsideFolder
+      ? looseSeriesSeasons.get(rawInfo.searchTitle.toUpperCase()) : undefined);
+    const seasonText = showSeriesBadge
+      ? formatOwnedSeasons(numbers ? [...numbers] : seasonNumbersInName(String(item.name))) || 'Series' : '';
+    const rating = Number(meta?.rating);
     const epCardMeta = !isFolder ? episodeCardsMetaMap[item.name] : undefined;
 
     return (
@@ -5265,8 +5096,8 @@ const App = () => {
         isFav={isFav}
         versionCount={versionCount}
         catalogTransitionKey={catalogTransitionKey}
-        seriesBadgeSeasonText={seriesBadgeData.seasonText}
-        seriesBadgeRating={seriesBadgeData.rating}
+        seriesBadgeSeasonText={seasonText}
+        seriesBadgeRating={Number.isFinite(rating) && rating > 0 ? rating : null}
         onCardPress={onCatalogCardPress}
         onRecordFocus={onRecordCatalogFocus}
       />
@@ -5374,8 +5205,6 @@ const App = () => {
 
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} /></View>;
 
-  const hdrTier = !hdrCaps ? 'Display' : hdrCaps.dv && hdrCaps.hdr10 ? 'DV • HDR10' :
-    hdrCaps.hdr10Plus ? 'HDR10+' : hdrCaps.hdr10 ? 'HDR10' : hdrCaps.dv ? 'DV' : 'SDR';
   const closeDiagnostics = () => setDiagnostics(diagnostics === 'specsFromLogs' ? 'logs' : null);
   const isCatalogCovered = !!selectedFile || playMode === 'internal' || activeTab === 'downloads';
 
@@ -5391,22 +5220,13 @@ const App = () => {
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <FocusableButton focusId="hdr_brand" isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="GDStream, open debug logs"
+            style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
             <View style={styles.logoMark}><Text style={styles.logoMarkText}>▶</Text></View>
             <Text style={styles.headerTitle}>GDStream</Text>
-          </View>
+          </FocusableButton>
 
           <View style={styles.homeHeaderActions}>
-            {Platform.OS === 'android' && <>
-              <FocusableButton focusId="hdr_device" isHeaderControl accessibilityLabel="Device and display specs"
-                style={styles.devicePill} onPress={() => setDiagnostics('specs')}>
-                <Text style={styles.devicePillText}>{hdrTier}</Text>
-              </FocusableButton>
-              <FocusableButton focusId="hdr_logs" isHeaderControl accessibilityLabel="Debug logs"
-                style={styles.headerIconBtn} onPress={() => setDiagnostics('logs')}>
-                <Icon name="receipt-long" size={19} color="#B5BECA" />
-              </FocusableButton>
-            </>}
             <FocusableButton focusId="hdr_dl" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
               <DownloadPulseBadge active={activeDownloadsCount > 0}>
                 <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />

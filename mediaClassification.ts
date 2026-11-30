@@ -28,6 +28,7 @@ export interface FolderClassification {
   langCode: string;
   langName: string;
   versions: any[];
+  seasons?: number[];
   minSeason: number;
   maxSeason: number;
 }
@@ -42,13 +43,35 @@ const EDITION_WORDS_RE = /\b(director'?s?\s*cut|extended(?:\s*cut)?|theatrical(?
 const QUALITY_STRIP_RE = /\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu\s*ray|remux|web\s*dl|webdl|webrip|web|hevc|avc|x264|x265|h\s*264|h\s*265|dv|dovi|dolby\s*vision|hdr10\+?|hdr|atmos|ddp\d*|dd\+?|aac|eac3|ac3|truehd|dts(?:hd)?|multi|dual|org|fhd|tam|tamil|tel|telugu|mal|malayalam|hin|hindi|kan|kannada|eng|english)\b/gi;
 const AUXILIARY_SUBFOLDER_RE = /^(?:subs?|subtitles?|sample|extras?|featurettes?|behind[\s._-]*the[\s._-]*scenes|audio|covers?|artwork|scans?)$/i;
 
+// Use the original separators so complete packs, brackets and compact S03E02 names agree.
+export function seasonNumbersInName(name: string): number[] {
+  const seasons = new Set<number>();
+  const text = name.replace(/[._]/g, ' ');
+  const marker = /\b(?:season[\s-]*|s)(\d{1,2})(?:\s*(?:[-–—]|to)\s*(?:season[\s-]*|s)?(\d{1,2}))?(?=\b|e\d)/gi;
+  for (const match of text.matchAll(marker)) {
+    const first = Number(match[1]), last = Number(match[2] ?? match[1]);
+    for (let n = Math.min(first, last); n <= Math.max(first, last); n++) seasons.add(n);
+  }
+  const episode = text.match(/\b(\d{1,2})x\d{1,3}\b/i);
+  if (episode) seasons.add(Number(episode[1]));
+  return [...seasons];
+}
+
+export function formatOwnedSeasons(seasons: number[]): string {
+  const numbers = [...new Set(seasons)].sort((a, b) => a - b);
+  const label = (n: number) => 'S' + String(n).padStart(2, '0');
+  const ranges: string[] = [];
+  for (let i = 0; i < numbers.length; i++) {
+    const first = numbers[i];
+    while (numbers[i + 1] === numbers[i] + 1) i++;
+    ranges.push(first === numbers[i] ? label(first) : label(first) + '-' + label(numbers[i]));
+  }
+  return ranges.join(', ');
+}
+
 export const extractSeasonNumberFromFolder = (name: string): number | null => {
-  const norm = name.replace(/[._-]+/g, ' ').trim();
-  const m1 = norm.match(/\bSeason\s*(\d{1,2})\b/i);
-  if (m1) return parseInt(m1[1], 10);
-  const m2 = norm.match(/\bS(\d{1,2})\b/i);
-  if (m2 && !/\bS\d{1,2}\s*[-–]\s*S?\d{1,2}\b/i.test(norm)) return parseInt(m2[1], 10);
-  return null;
+  const numbers = seasonNumbersInName(name);
+  return numbers.length === 1 ? numbers[0] : null;
 };
 
 export const hasEpisodeMarker = (name: string): boolean => {
@@ -122,10 +145,8 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   if (/\b(multi|dual)\b/i.test(normalized)) badges.push('Multi Audio');
   else if (langName) badges.push(langName);
 
-  let seasonNum = 0;
+  const seasonNum = seasonNumbersInName(withoutExt)[0] ?? 0;
   let episodeNum = 0;
-  const sMatch = normalized.match(/\b(?:S|Season\s*)(\d{1,2})\b/i) || normalized.match(/\b(\d{1,2})x\d{1,3}\b/i);
-  if (sMatch) seasonNum = parseInt(sMatch[1], 10);
   const eMatch = normalized.match(/\b(?:S\d{1,2}\s*E|E|Ep\s*|Episode\s*|\d{1,2}x)(\d{1,3})\b/i);
   if (eMatch && !isFolder) episodeNum = parseInt(eMatch[1], 10);
 
@@ -259,24 +280,16 @@ export const classifyFolderContents = (
   const nonSampleVideos = rawVideos.filter(f => !/\b(sample|trailer)\b/i.test(String(f.name || '')));
   const videos = nonSampleVideos.length > 0 ? nonSampleVideos : rawVideos;
 
-  const seasonNumbers: number[] = [];
-  const collectSeason = (n: number | null) => {
-    if (n !== null && n > 0) seasonNumbers.push(n);
-  };
-  for (const sf of subFolders) collectSeason(extractSeasonNumberFromFolder(String(sf.name || '')));
+  const seasonEntries = [...significantSubFolders, ...videos, ...subFiles.filter(f =>
+    !f.mimeType?.includes('folder') && /\.(zip|rar)$/i.test(String(f.name || '')))];
+  const seasonNumbers = seasonEntries.flatMap(entry => seasonNumbersInName(String(entry.name || '')));
 
   const folderExplicitSeries = hasExplicitSeriesFolderMarker(folderName);
   const subFolderExplicitSeries = subFolders.some(sf => hasExplicitSeriesFolderMarker(String(sf.name || '')));
   const videoHasEpisode = videos.some(v => hasEpisodeMarker(String(v.name || '')));
 
   const buildSeriesResult = (): FolderClassification => {
-    for (const v of videos) {
-      const p = parseMediaFilename(String(v.name || ''), false);
-      if (p.seasonNum > 0) seasonNumbers.push(p.seasonNum);
-    }
-    collectSeason(extractSeasonNumberFromFolder(folderName));
-    const minSeason = seasonNumbers.length > 0 ? Math.min(...seasonNumbers) : 1;
-    const maxSeason = seasonNumbers.length > 0 ? Math.max(...seasonNumbers) : 1;
+    const seasons = [...new Set(seasonNumbers.length ? seasonNumbers : seasonNumbersInName(folderName))].sort((a, b) => a - b);
     return {
       kind: 'series',
       folderPath,
@@ -287,8 +300,9 @@ export const classifyFolderContents = (
       langCode: folderInfo.langCode,
       langName: folderInfo.langName,
       versions: [],
-      minSeason,
-      maxSeason,
+      seasons,
+      minSeason: seasons[0] ?? 0,
+      maxSeason: seasons[seasons.length - 1] ?? 0,
     };
   };
 

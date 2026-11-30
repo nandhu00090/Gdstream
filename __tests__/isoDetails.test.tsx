@@ -199,27 +199,52 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }
 });
 
-test('device specs and logs open from the Home header beside Downloads', async () => {
+test('Home exposes logs through its existing title and device specs inside Logs', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
     androidVersion: '15', dv: true, hdr10: true, hdr10Plus: false, hlg: false, displayHdrTypes: [1], hardwareDecoders: ['c2.qti.hevc.decoder']});
   manager.getRecentDebugLog = jest.fn().mockResolvedValue('[DEVICE_HDR_CAPS] dv=true');
   await mount();
-  expect(renderedText(renderer.toJSON())).toContain('DV • HDR10');
+  expect(renderedText(renderer.toJSON())).not.toContain('DV • HDR10');
+  expect(renderer.root.findAllByProps({focusId: 'hdr_device'})).toHaveLength(0);
+  expect(renderer.root.findAllByProps({focusId: 'hdr_logs'})).toHaveLength(0);
   const press = async (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
-  const actions = renderer.root.findByProps({focusId: 'hdr_dl'}).parent!;
-  expect(actions.findByProps({focusId: 'hdr_device'})).toBeTruthy();
-  expect(actions.findByProps({focusId: 'hdr_logs'})).toBeTruthy();
-  await press('hdr_device');
-  expect(renderedText(renderer.toJSON())).toContain('Xiaomi Test panel');
-  expect(renderedText(renderer.toJSON())).toContain('c2.qti.hevc.decoder');
-  await press('diagnostics_close');
-  await press('hdr_logs');
+  await press('hdr_brand');
   expect(renderedText(renderer.toJSON())).toContain('[DEVICE_HDR_CAPS] dv=true');
   await press('logs_device');
   expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
   await press('diagnostics_close');
   expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+});
+
+test('Home reads all seasons in a restored parent and reconciles them with the fresh directory', async () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const folder = (name: string) => ({name, id: name, mimeType: 'application/vnd.google-apps.folder'});
+  const path = '/0:/The%20White%20Lotus/';
+  const seasons = [1, 2, 3].map(n => ({seasonNum: n, folderName: 'Season ' + n, path: path + 'Season%20' + n + '/'}));
+  await AsyncStorage.setItem(JSON.stringify(['directory_v1', 'https://library', '', path]), JSON.stringify({
+    files: [{name: 'The.White.Lotus.S01E01.mkv', mimeType: 'video/x-matroska'}], displayPath: seasons[0].path, seasons,
+  }));
+  let finish!: (raw: string) => void;
+  const listing = (files: any[]) => JSON.stringify({data: {files}});
+  vault.securePostDirectory.mockImplementation((url: string) => {
+    if (url === path) return new Promise<string>(resolve => { finish = resolve; });
+    if (url === '/0:/From/') return Promise.resolve(listing([1, 2, 3, 4].map(n => folder('S0' + n))));
+    return Promise.resolve(listing([folder('The White Lotus'), folder('From')]));
+  });
+  try {
+    await mount();
+    expect(renderedText(renderer.toJSON())).toContain('S01-S03');
+    expect(renderedText(renderer.toJSON())).toContain('S01-S04');
+    await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_view'}).props.onPress());
+    expect(renderedText(renderer.toJSON())).toContain('S01-S03');
+    await Renderer.act(async () => finish(listing([folder('S01'), folder('S03')])));
+    expect(renderedText(renderer.toJSON())).toContain('S01, S03');
+    expect(renderedText(renderer.toJSON())).not.toContain('S01-S03');
+  } finally {
+    vault.securePostDirectory.mockImplementation(original);
+  }
 });
 
 test('zoomed gestures use the original touch zone even after crossing an edge', async () => {
