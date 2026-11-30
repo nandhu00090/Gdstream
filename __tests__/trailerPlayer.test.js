@@ -2,31 +2,61 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-test('YouTube owns quality selection and switching language loads only the new trailer', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../android/app/src/main/assets/trailer-player.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace('__GDSTREAM_VIDEO_ID__', '"original"');
-  let options;
+const script = fs.readFileSync(path.join(__dirname, '../android/app/src/main/assets/trailer-player.js'), 'utf8');
+const english = 'P3uI5sLosKU';
+const tamil = 'eY5bSz-o5xo';
+
+function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto']) {
   const player = {
-    playVideo: jest.fn(),
-    loadVideoById: jest.fn(),
-    getVideoUrl: () => 'https://www.youtube.com/watch?v=original',
+    getVideoData: () => ({video_id: id}),
+    getAvailableQualityLevels: () => options,
+    setPlaybackQualityRange: jest.fn(),
+    getPlaybackQuality: jest.fn(() => 'hd720'),
+    getCurrentTime: () => 42,
+    getDuration: () => 120,
+    getPlayerState: () => 1,
+    seekTo: jest.fn(), pauseVideo: jest.fn(), playVideo: jest.fn(),
   };
-  const bridge = {onReady: jest.fn(), onQualityChanged: jest.fn()};
-  const context = {YT: {Player: function (_, config) { options = config; return player; }},
-    GDNativeBridge: bridge, setInterval: jest.fn(), URL: require('url').URL};
-  context.window = context;
+  const context = {window: {}, location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
+    document: {getElementById: () => player}};
   vm.runInNewContext(script, context);
-  context.onYouTubeIframeAPIReady();
-  expect(options.playerVars.controls).toBe(1);
-  expect(options.playerVars.disablekb).toBe(0);
-  options.events.onReady({target: player});
-  for (const quality of ['hd720', 'hd2160']) {
-    options.events.onPlaybackQualityChange({target: player, data: quality});
-    expect(bridge.onQualityChanged).toHaveBeenLastCalledWith('original', quality);
-  }
-  expect(player.loadVideoById).not.toHaveBeenCalled();
-  context.switchTrailerVideo('dubbed');
-  expect(player.loadVideoById.mock.calls).toEqual([['dubbed']]);
-  options.events.onPlaybackQualityChange({target: player, data: 'hd720'});
-  expect(bridge.onQualityChanged).toHaveBeenCalledTimes(2);
+  return {api: context.window.gdTrailer, player};
+}
+
+test('the native sheet lists the active trailer renditions and requests a range in place', () => {
+  const {api, player} = embed();
+  expect(api.qualities()).toEqual({videoId: english, levels: ['hd2160', 'hd1080', 'hd720', 'auto'], requested: 'auto'});
+  expect(api.choose(english, 'hd2160')).toBe(true);
+  expect(player.setPlaybackQualityRange).toHaveBeenCalledWith('hd2160', 'hd2160');
+  expect(api.qualities().requested).toBe('hd2160');
+  expect(api.status()).toMatchObject({quality: 'hd720', time: 42, playing: true});
+  player.getPlaybackQuality.mockReturnValue('hd2160');
+  expect(api.status().quality).toBe('hd2160');
+  expect(api.choose(english, 'auto')).toBe(true);
+  expect(player.setPlaybackQualityRange).toHaveBeenLastCalledWith('auto', 'auto');
+  expect(player.seekTo).not.toHaveBeenCalled();
+  expect(player.playVideo).not.toHaveBeenCalled();
+});
+
+test('language changes discard old choices and incomplete embeds offer no invented levels', () => {
+  const {api, player} = embed(tamil, ['hd720', 'auto']);
+  expect(api.choose(english, 'hd720')).toBe(false);
+  expect(api.choose(tamil, 'hd2160')).toBe(false);
+  expect(api.qualities().requested).toBe('auto');
+  player.setPlaybackQualityRange = undefined;
+  expect(api.qualities().levels).toEqual([]);
+  expect(api.choose(tamil, 'hd720')).toBe(false);
+  expect(api.status().time).toBe(42);
+  player.getVideoData = () => ({video_id: english});
+  expect(api.status()).toBeNull();
+});
+
+test('the cinema controls pause and seek the same playing trailer', () => {
+  const {api, player} = embed();
+  api.toggle();
+  api.seek(-10, true);
+  expect(player.pauseVideo).toHaveBeenCalled();
+  expect(player.seekTo).toHaveBeenCalledWith(32, true);
+  api.seek(60, false);
+  expect(player.seekTo).toHaveBeenLastCalledWith(60, true);
 });

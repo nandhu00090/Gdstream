@@ -46,12 +46,28 @@ class PlayerMediaSourceTest {
             verify(secondary).playbackParameters = PlaybackParameters(1.5f)
             verify(secondary).playWhenReady = true
             verify(primary).volume = 0f
-            `when`(secondary.playbackState).thenReturn(Player.STATE_READY)
-            `when`(secondary.currentPosition).thenReturn(8705L)
-            shadowOf(looper).idleFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            `when`(secondary.isPlaying).thenReturn(true)
+            `when`(secondary.currentPosition).thenReturn(8704L) // 46 ms of clock jitter
+            fun ticks(count: Int) = shadowOf(looper).idleFor(500L * count, java.util.concurrent.TimeUnit.MILLISECONDS)
+            ticks(12)
             verify(secondary, times(1)).seekTo(8750L)
-            `when`(secondary.currentPosition).thenReturn(8704L)
-            shadowOf(looper).idleFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            // A consistent 150 ms lag trims speed just once without flushing the audio decoder.
+            `when`(secondary.currentPosition).thenReturn(8600L)
+            ticks(4)
+            session.onPlaybackStateChanged(Player.STATE_READY)
+            verify(secondary, times(1)).playbackParameters = PlaybackParameters(1.5f * 1.03f)
+            verify(secondary, times(1)).seekTo(8750L)
+            `when`(secondary.currentPosition).thenReturn(8740L)
+            ticks(1)
+            verify(secondary, times(2)).playbackParameters = PlaybackParameters(1.5f)
+            // Only a sustained, large discrepancy warrants a hard correction.
+            `when`(secondary.currentPosition).thenReturn(7750L)
+            `when`(secondary.isPlaying).thenReturn(false)
+            ticks(4) // A buffering clock must not trigger a seek.
+            `when`(secondary.isPlaying).thenReturn(true)
+            ticks(2)
+            verify(secondary, times(1)).seekTo(8750L)
+            ticks(4)
             verify(secondary, times(2)).seekTo(8750L)
             session.select("external", """{"uri":"content://picker/file","syncMs":-500,"volume":0.6}""")
             verify(secondary).seekTo(8000L)

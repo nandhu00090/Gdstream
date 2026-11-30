@@ -2,12 +2,14 @@ package com.gdstream
 
 import android.net.Uri
 import android.os.Handler
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MediaSource
 import org.json.JSONObject
 import kotlin.math.abs
@@ -26,11 +28,17 @@ internal class PlayerExternalAudio(
     private var failedUri: String? = null
     private var syncMs = 0L
     private var readyLogged = false
+    private var driftDirection = 0
+    private var driftSamples = 0
+    private var largeDriftSamples = 0
+    private var speedTrim = 0
+    private var nextHardSeekMs = 0L
+    private var appliedParameters: PlaybackParameters? = null
     private val startAtZero = Runnable { synchronize() }
     private val driftCheck = object : Runnable {
         override fun run() {
             if (externalAudioPlayer == null) return
-            synchronize()
+            synchronize(sampleDrift = true)
             handler.postDelayed(this, 500)
         }
     }
@@ -87,6 +95,17 @@ internal class PlayerExternalAudio(
                     if (audio === externalAudioPlayer) fail(error.errorCodeName)
                 }
             })
+            audio.addAnalyticsListener(object : AnalyticsListener {
+                private var nextReportMs = 0L
+                override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                                             bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (audio === externalAudioPlayer && now >= nextReportMs) {
+                        DebugLogger.log("EXTERNAL_AUDIO_UNDERRUN", "posMs=${audio.currentPosition} bufferMs=$bufferSizeMs sinceFeedMs=$elapsedSinceLastFeedMs")
+                        nextReportMs = now + 10_000
+                    }
+                }
+            })
             audio.setMediaSource(createSource(uri))
             synchronize(seek = true)
             audio.prepare()
@@ -94,14 +113,40 @@ internal class PlayerExternalAudio(
         } catch (error: RuntimeException) { fail(error.toString()) }
     }
 
-    private fun synchronize(seek: Boolean = false) {
+    private fun resetDrift() {
+        driftDirection = 0
+        driftSamples = 0
+        largeDriftSamples = 0
+        speedTrim = 0
+    }
+
+    // Sample only running clocks. Small persistent differences can be removed without
+    // flushing the decoder. Hysteresis keeps the rate steady around the target.
+    private fun correctDrift(audio: ExoPlayer, targetMs: Long) {
+        val drift = targetMs - audio.currentPosition
+        val direction = drift.compareTo(0L)
+        val magnitude = abs(drift)
+        if (direction != driftDirection || magnitude <= 35) resetDrift()
+        if (magnitude <= 35) return
+        driftDirection = direction
+        driftSamples = if (magnitude >= 80) (driftSamples + 1).coerceAtMost(2) else 0
+        largeDriftSamples = if (magnitude >= 600) (largeDriftSamples + 1).coerceAtMost(3) else 0
+        val now = SystemClock.elapsedRealtime()
+        if (largeDriftSamples >= 3 && now >= nextHardSeekMs) {
+            DebugLogger.log("EXTERNAL_AUDIO_RESYNC", "driftMs=$drift targetMs=$targetMs")
+            nextHardSeekMs = now + 5_000
+            resetDrift()
+            audio.seekTo(targetMs)
+        } else if (driftSamples >= 2) {
+            speedTrim = direction
+        }
+    }
+
+    private fun synchronize(seek: Boolean = false, sampleDrift: Boolean = false) {
         val audio = externalAudioPlayer ?: return
         val target = primary.currentPosition + syncMs
         val pastEnd = audio.duration != C.TIME_UNSET && target >= audio.duration
         val position = target.coerceAtLeast(0L)
-        if (audio.playbackParameters != primary.playbackParameters) audio.playbackParameters = primary.playbackParameters
-        if (seek || !pastEnd && audio.playbackState == Player.STATE_READY && abs(audio.currentPosition - position) > 45L)
-            audio.seekTo(position)
         // Hold at zero for negative offsets, and hold the audio clock during primary rebuffering.
         val advancing = primary.playWhenReady && primary.playbackState == Player.STATE_READY &&
             primary.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
@@ -111,6 +156,21 @@ internal class PlayerExternalAudio(
             handler.postDelayed(startAtZero, waitMs.coerceAtLeast(1L))
         }
         val play = advancing && target >= 0 && !pastEnd
+        if (seek) {
+            resetDrift()
+            nextHardSeekMs = SystemClock.elapsedRealtime() + 5_000
+            audio.seekTo(position)
+        } else if (!play || !audio.isPlaying) {
+            resetDrift()
+        } else if (sampleDrift) {
+            correctDrift(audio, position)
+        }
+        val base = primary.playbackParameters
+        val desired = if (speedTrim == 0) base else base.withSpeed(base.speed * (1f + 0.03f * speedTrim))
+        if (desired != appliedParameters) {
+            appliedParameters = desired
+            audio.playbackParameters = desired
+        }
         if (audio.playWhenReady != play) audio.playWhenReady = play
     }
 
@@ -135,6 +195,8 @@ internal class PlayerExternalAudio(
         val wasSelected = selectedUri != null
         selectedUri = null
         readyLogged = false
+        appliedParameters = null
+        resetDrift()
         val audio = externalAudioPlayer
         externalAudioPlayer = null
         try {

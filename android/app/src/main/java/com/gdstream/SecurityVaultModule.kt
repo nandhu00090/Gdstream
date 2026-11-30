@@ -22,7 +22,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -33,6 +32,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import com.facebook.react.bridge.Arguments
@@ -3625,7 +3625,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 orientation = LinearLayout.VERTICAL
             }
             sheetCard.addView(sheetHeaderRow)
-            sheetCard.addView(sheetItemsList)
+            sheetCard.addView(ScrollView(activity).apply { addView(sheetItemsList) })
             sheetBackdrop.addView(sheetCard)
             root.addView(sheetBackdrop)
 
@@ -3819,14 +3819,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             // Place touchOverlay right above playerStage and below controlsScrim
             root.addView(touchOverlay, 1)
 
-            var closeProviderControls: (() -> Unit)? = null
             // TV D-Pad Remote Key Support
             dialog.setOnKeyListener { _, keyCode, event ->
-                closeProviderControls?.let { close ->
-                    if (keyCode != android.view.KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
-                    if (event.action == android.view.KeyEvent.ACTION_UP) close()
-                    return@setOnKeyListener true
-                }
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
                         if (sheetBackdrop.visibility == View.VISIBLE) {
@@ -4033,7 +4027,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 })
             } else {
-                // YouTube owns rendition selection for each language-specific video.
+                // GDStream owns the controls. The active embed supplies its actual renditions.
                 val webView = WebView(activity).apply {
                     setBackgroundColor(Color.BLACK)
                     isClickable = false
@@ -4055,13 +4049,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
                 var isSeeking = false
                 var totalDurationSec = 0
-                val qualityLabels = mapOf("highres" to "High resolution", "hd2160" to "2160p 4K",
+                val qualityLabels = mapOf("auto" to "Auto", "highres" to "High resolution",
+                    "hd4320" to "4320p 8K", "hd2160" to "2160p 4K",
                     "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
                     "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
 
                 fun updateBadgesUI() {
                     topQualityBadge.text = activeQualityLabel
-                    qualityPillBtn.text = "⚙ Quality"
+                    qualityPillBtn.text = "⚙ Quality: $activeQualityLabel ▾"
                     topLangBadge.text = activeLangLabel.uppercase(Locale.ROOT)
                     langPillBtn.text = if (info.languages.size > 1) {
                         "🌐 $activeLangLabel (${info.languages.size}) ▾"
@@ -4071,93 +4066,113 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
                 updateBadgesUI()
 
-                webView.addJavascriptInterface(object {
-                    @JavascriptInterface
-                    fun onReady() {
-                        uiHandler.post { spinner.visibility = View.GONE }
-                    }
+                var pageGeneration = 0
+                var sheetRequest = 0
+                fun loadTrailer(id: String) {
+                    pageGeneration++
+                    sheetRequest++
+                    totalDurationSec = 0
+                    seekBar.progress = 0
+                    val url = "https://www.youtube-nocookie.com/embed/${android.net.Uri.encode(id)}" +
+                        "?autoplay=1&controls=0&disablekb=1&playsinline=1&fs=0&rel=0"
+                    webView.loadUrl(url, mapOf("Referer" to "https://${activity.packageName}/"))
+                }
 
-                    @JavascriptInterface
-                    fun onQualityChanged(videoId: String, quality: String) {
-                        uiHandler.post {
-                            if (currentVideoId == videoId) {
-                                val label = qualityLabels[quality] ?: "Auto"
-                                if (label != activeQualityLabel) {
-                                    activeQualityLabel = label
-                                    appendDebugLog("TRAILER_QUALITY", "language=$activeLangLabel videoId=$videoId quality=$label")
-                                    updateBadgesUI()
+                val progressRunner = object : Runnable {
+                    override fun run() {
+                        if (activeWebView !== webView) return
+                        val generation = pageGeneration
+                        webView.evaluateJavascript("window.gdTrailer?.status()") { result ->
+                            if (generation == pageGeneration && activeWebView === webView) {
+                                val state = runCatching { JSONObject(result) }.getOrNull()
+                                if (state?.optString("videoId") == currentVideoId) {
+                                    val c = state.optInt("time").coerceAtLeast(0)
+                                    val d = state.optInt("duration").coerceAtLeast(0)
+                                    totalDurationSec = d
+                                    centerPlayBtn.text = if (state.optBoolean("playing")) "❚❚" else "▶"
+                                    if (d > 0 && !isSeeking) {
+                                        seekBar.progress = ((c.toLong() * 1000L) / d).toInt()
+                                        curTimeTv.text = formatTimeSec(c)
+                                        remTimeTv.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
+                                    }
+                                    val quality = qualityLabels[state.optString("quality")]
+                                    if (quality != null && quality != activeQualityLabel) {
+                                        activeQualityLabel = quality
+                                        appendDebugLog("TRAILER_QUALITY", "language=$activeLangLabel videoId=$currentVideoId quality=$quality")
+                                        updateBadgesUI()
+                                    }
                                 }
                             }
                         }
+                        uiHandler.postDelayed(this, 400)
                     }
+                }
+                onTogglePlay = { webView.evaluateJavascript("window.gdTrailer?.toggle()", null) }
+                onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
 
-                    @JavascriptInterface
-                    fun onTimeUpdate(curSec: Double, durSec: Double, playing: Boolean) {
-                        uiHandler.post {
-                            val c = curSec.toInt().coerceAtLeast(0)
-                            val d = durSec.toInt().coerceAtLeast(0)
-                            totalDurationSec = d
-                            if (playing) spinner.visibility = View.GONE
-                            centerPlayBtn.text = if (playing) "❚❚" else "▶"
-                            if (d > 0 && !isSeeking) {
-                                seekBar.progress = ((c.toLong() * 1000L) / d).toInt()
-                                curTimeTv.text = formatTimeSec(c)
-                                remTimeTv.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
+                fun qualityRow(label: String, selected: Boolean = false, action: (() -> Unit)? = null) {
+                    val normal = makeCinemaPillBg(if (selected) "#2AE50914" else "#1A1E29", if (selected) "#E50914" else "#283040", 8)
+                    sheetItemsList.addView(TextView(activity).apply {
+                        text = if (selected) "✓   $label" else label
+                        setTextColor(Color.WHITE)
+                        textSize = 14f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        background = normal
+                        if (action != null) {
+                            attachTvFocusHighlight(this, normal, pillFocusBg)
+                            setOnClickListener { action() }
+                        }
+                    })
+                }
+                fun openQualitySheet() {
+                    val id = currentVideoId
+                    val request = ++sheetRequest
+                    fun isOpen() = activeWebView === webView && request == sheetRequest &&
+                        sheetBackdrop.visibility == View.VISIBLE
+                    sheetTitleTv.text = "Select Video Quality"
+                    sheetItemsList.removeAllViews()
+                    qualityRow("Loading qualities…")
+                    sheetBackdrop.visibility = View.VISIBLE
+                    fun query(attempt: Int) {
+                        if (!isOpen()) return
+                        webView.evaluateJavascript("window.gdTrailer?.qualities()") { result ->
+                            if (!isOpen()) return@evaluateJavascript
+                            val menu = runCatching { JSONObject(result) }.getOrNull()
+                            val levels = menu?.takeIf { it.optString("videoId") == id }?.optJSONArray("levels")
+                            if (levels == null || levels.length() == 0) {
+                                if (attempt < 6) uiHandler.postDelayed({ query(attempt + 1) }, 300)
+                                else {
+                                    sheetItemsList.removeAllViews()
+                                    qualityRow("Qualities unavailable · Retry") { openQualitySheet() }
+                                }
+                                return@evaluateJavascript
                             }
+                            sheetItemsList.removeAllViews()
+                            for (i in 0 until levels.length()) {
+                                val key = levels.getString(i)
+                                qualityRow(qualityLabels[key] ?: key, key == menu.optString("requested")) {
+                                    val cmd = "window.gdTrailer?.choose(${JSONObject.quote(id)}, ${JSONObject.quote(key)})"
+                                    webView.evaluateJavascript(cmd) choose@{ applied ->
+                                        if (!isOpen()) return@choose
+                                        if (applied == "true") {
+                                            appendDebugLog("TRAILER_QUALITY_SELECT", "language=$activeLangLabel videoId=$id requested=$key")
+                                            sheetBackdrop.visibility = View.GONE
+                                            qualityPillBtn.requestFocus()
+                                            resetAutoHideTimer()
+                                        } else openQualitySheet()
+                                    }
+                                }
+                            }
+                            sheetItemsList.getChildAt(0)?.requestFocus()
                         }
                     }
-                }, "GDNativeBridge")
-
-                onTogglePlay = {
-                    webView.evaluateJavascript("window.togglePlay();", null)
+                    query(0)
                 }
-                onSeekDelta = { delta ->
-                    webView.evaluateJavascript("window.seekBySec($delta);", null)
-                }
-                // Let the user choose a real rendition in the playing iframe. Keep its clock and source intact.
-                val providerBar = LinearLayout(activity).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    setBackgroundColor(Color.BLACK)
-                    visibility = View.GONE
-                }
-                val done = TextView(activity).apply {
-                    text = "‹  Done"
-                    setTextColor(Color.WHITE)
-                    setPadding(dp(16), 0, dp(20), 0)
-                    attachTvFocusHighlight(this, pillNormalBg, pillFocusBg)
-                }
-                providerBar.addView(done)
-                providerBar.addView(TextView(activity).apply {
-                    text = "YouTube settings ⚙  →  Quality"
-                    setTextColor(Color.WHITE)
-                })
-                val barHeight = dp(40)
-                root.addView(providerBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barHeight, Gravity.TOP))
-                fun setProviderControls(open: Boolean) {
-                    val lp = playerStage.layoutParams as FrameLayout.LayoutParams
-                    lp.topMargin = if (open) barHeight else 0
-                    playerStage.layoutParams = lp
-                    val scale = if (!open && isZoomed) 1.28f else 1f
-                    playerStage.scaleX = scale
-                    playerStage.scaleY = scale
-                    providerBar.visibility = if (open) View.VISIBLE else View.GONE
-                    touchOverlay.visibility = if (open) View.GONE else View.VISIBLE
-                    webView.isFocusable = open
-                    webView.isFocusableInTouchMode = open
-                    webView.isClickable = open
-                    setControlsShown(!open)
-                    if (open) {
-                        webView.requestFocus()
-                        closeProviderControls = { setProviderControls(false) }
-                    } else {
-                        closeProviderControls = null
-                        qualityPillBtn.requestFocus()
-                    }
-                }
-                done.setOnClickListener { setProviderControls(false) }
-                onOpenQualitySheet = { setProviderControls(true) }
+                onOpenQualitySheet = ::openQualitySheet
 
                 onOpenLanguageSheet = {
+                    sheetRequest++
                     if (info.languages.isNotEmpty()) {
                         sheetTitleTv.text = "Select Trailer Language"
                         sheetItemsList.removeAllViews()
@@ -4181,10 +4196,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                         activeQualityLabel = "Auto"
                                         updateBadgesUI()
                                         spinner.visibility = View.VISIBLE
-                                        webView.evaluateJavascript(
-                                            "window.switchTrailerVideo('${opt.videoId}');",
-                                            null
-                                        )
+                                        loadTrailer(opt.videoId)
                                     }
                                     resetAutoHideTimer()
                                 }
@@ -4200,8 +4212,19 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     "/pagead/", "/api/stats/ads", "adservice.google"
                 )
 
+                val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
                 webView.webChromeClient = WebChromeClient()
                 webView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                        request.isForMainFrame && (request.url.scheme != "https" ||
+                            request.url.host != "www.youtube-nocookie.com" || request.url.path != "/embed/$currentVideoId")
+
+                    override fun onPageFinished(view: WebView, url: String) {
+                        if (activeWebView !== view || android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
+                        view.evaluateJavascript(controlsScript, null)
+                        spinner.visibility = View.GONE
+                    }
+
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         val u = request?.url?.toString()?.lowercase(Locale.ROOT) ?: ""
                         if (blockedAdHosts.any { u.contains(it) }) {
@@ -4211,16 +4234,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
 
-                val html = activity.assets.open("trailer-player.html").bufferedReader().use { it.readText() }
-                    .replace("__GDSTREAM_VIDEO_ID__", JSONObject.quote(currentVideoId))
-
-                webView.loadDataWithBaseURL(
-                    "https://www.youtube-nocookie.com",
-                    html,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                loadTrailer(currentVideoId)
+                uiHandler.post(progressRunner)
 
                 seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
@@ -4229,7 +4244,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         isSeeking = false
                         if (sb != null && totalDurationSec > 0) {
                             val targetSec = (sb.progress.toLong() * totalDurationSec) / 1000L
-                            webView.evaluateJavascript("window.seekToSec($targetSec);", null)
+                            webView.evaluateJavascript("window.gdTrailer?.seek($targetSec, false)", null)
                         }
                         resetAutoHideTimer()
                     }
