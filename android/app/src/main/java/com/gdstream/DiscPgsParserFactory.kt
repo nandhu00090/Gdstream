@@ -11,7 +11,12 @@ import androidx.media3.extractor.text.SubtitleParser
 /** The decoded bitmap alone cannot distinguish an ordinary object from a forced sign or a
  * composition of several objects. Carry eligibility through Media3's cue serialization.
  * Text alignment is unused on a bitmap and survives the CueEncoder/CueDecoder round trip. */
-internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory) : SubtitleParser.Factory by delegate {
+internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory,
+                                    private val buffered: BufferedPgsDialogues? = null) : SubtitleParser.Factory by delegate {
+    // PgsParser emits sample-relative groups with TIME_UNSET. sampleMetadata invokes parse
+    // synchronously on this extractor, with the adjusted display-set PTS supplied by its reader.
+    var sampleTimeUs = C.TIME_UNSET
+
     override fun create(format: Format): SubtitleParser {
         val parser = delegate.create(format)
         if (format.sampleMimeType != MimeTypes.APPLICATION_PGS || !isEnglish(format.language) ||
@@ -31,7 +36,12 @@ internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory
                     else {
                         // Keep the same authored image after trimming its transparent border.
                         // ALIGN_NORMAL marks one dialogue line and ALIGN_CENTER marks two.
-                        val trimmed = cue.buildUpon().setBitmap(dialogue.bitmap)
+                        // This replacement group contains exactly one object, so its z-index
+                        // has no visual effect. Use it to identify the exact sample after Media3
+                        // serializes the bitmap, even if a re-extraction reuses the same PTS.
+                        val token = format.id?.takeIf { sampleTimeUs != C.TIME_UNSET }
+                            ?.let { buffered?.buffer(it, sampleTimeUs, dialogue) }
+                        val trimmed = cue.buildUpon().setBitmap(dialogue.bitmap).setZIndex(token ?: cue.zIndex)
                             .setPosition(cue.position + dialogue.left * cue.size / original.width)
                             .setLine(cue.line + dialogue.top * cue.bitmapHeight / original.height, cue.lineType)
                             .setSize(dialogue.bitmap.width * cue.size / original.width)

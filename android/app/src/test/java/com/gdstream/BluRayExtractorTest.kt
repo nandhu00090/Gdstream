@@ -327,7 +327,10 @@ class BluRayExtractorTest {
         val capture = Capture()
         val output = androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput(capture,
             androidx.media3.extractor.text.DefaultSubtitleParserFactory())
-        val pes = androidx.media3.extractor.ts.PesReader(BluRayPgsReader(listOf(BluRayStream(pid, 0x90)), "eng"))
+        val preparationTimes = mutableListOf<Long>()
+        val pes = androidx.media3.extractor.ts.PesReader(BluRayPgsReader(listOf(BluRayStream(pid, 0x90)), "eng") {
+            preparationTimes.add(it)
+        })
         val clock = androidx.media3.common.util.TimestampAdjuster(0)
         clock.adjustTsTimestamp(90_000)
         pes.init(clock, output, TsPayloadReader.TrackIdGenerator(pid, 8192))
@@ -347,6 +350,7 @@ class BluRayExtractorTest {
         send(189_000, pcs.copyOfRange(1, pcs.size) + palette + objectData + byteArrayOf(0x80.toByte(), 0, 0))
         assertEquals("application/pgs", capture.formats.single().codecs)
         assertEquals(1_000_000L, capture.samples.single().time)
+        assertEquals(listOf(capture.samples.single().time), preparationTimes)
         val bytes = capture.data.toByteArray()
         val cue = androidx.media3.extractor.text.CueDecoder().decode(1_000_000L, bytes, 0, bytes.size).cues.single()
         assertEquals(2, cue.bitmap!!.width)

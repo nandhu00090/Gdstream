@@ -150,7 +150,8 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun archiveExtractors(url: String?): ExtractorsFactory {
             if (url == null || !SecurityVaultModule.isIsoStream(url)) return DefaultExtractorsFactory()
-            return isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv")
+            return isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv",
+                discSubtitles?.takeIf { it.url == url }?.bufferedPgs)
         }
 
         @androidx.annotation.Keep
@@ -709,9 +710,9 @@ internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(directRetr
     }
 }
 
-internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean): ExtractorsFactory = when (uri.videoExtension) {
+internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean, bufferedPgs: BufferedPgsDialogues? = null): ExtractorsFactory = when (uri.videoExtension) {
     "vob" -> PsExtractor.FACTORY
-    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv, DefaultSubtitleParserFactory())) }
+    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv, bufferedDialogues = bufferedPgs)) }
     else -> DefaultExtractorsFactory().setSubtitleParserFactory(DefaultSubtitleParserFactory())
 }
 

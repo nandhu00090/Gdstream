@@ -29,7 +29,10 @@ internal class BluRaySeekMap(private val profile: BluRayProfile) : SeekMap {
 
 /** Reads the 188-byte view of a registered Blu-ray or standalone BDAV source. */
 internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVision: Boolean = false,
-                                private val subtitleParser: SubtitleParser.Factory = DefaultSubtitleParserFactory()) : Extractor {
+                                private val subtitleParser: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
+                                bufferedDialogues: BufferedPgsDialogues? = null) : Extractor {
+    private val pgsParser = DiscPgsParserFactory(subtitleParser, bufferedDialogues)
+    private fun pgsReader(language: String?) = BluRayPgsReader(streams.values.toList(), language) { pgsParser.sampleTimeUs = it }
     private val dv = if (dolbyVision && profile?.streams?.any { it.pid == 0x1011 && it.type == 0x24 && it.height == 2160 } == true &&
         profile.streams.any { it.pid == 0x1015 && it.type == 0x24 }) BluRayDolbyVision() else null
     private val pcr = profile?.pcrIndex
@@ -54,7 +57,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     // Some discs omit quiet subtitle PIDs from the initial PMT. The MPLS still
     // identifies those streams before Media3 closes track discovery.
     private val playlistPgs = streams.values.filter { it.type == 0x90 }
-        .associate { it.pid to PesReader(BluRayPgsReader(streams.values.toList(), it.language)) }
+        .associate { it.pid to PesReader(pgsReader(it.language)) }
     private val payloads = object : TsPayloadReader.Factory {
         override fun createInitialPayloadReaders() = fallback.createInitialPayloadReaders().apply {
             playlistPgs.forEach { (pid, reader) -> put(pid, reader) }
@@ -74,7 +77,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
         private fun reader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? = when (streamType) {
             0x81, 0x84, 0xa1 -> PesReader(Ac3Reader(esInfo.language, 0, androidx.media3.common.MimeTypes.VIDEO_MP2T))
             0x83 -> PesReader(BluRayTrueHdReader(audioTracks.values.toList(), esInfo.language))
-            0x90 -> PesReader(BluRayPgsReader(streams.values.toList(), esInfo.language))
+            0x90 -> PesReader(pgsReader(esInfo.language))
             0x24 -> fallback.createPayloadReader(streamType, esInfo)!!.let {
                 EndOfInputPayloadReader(dv?.payload(it) ?: BaseLayerPayloadReader(it)).also(videoReaders::add)
             }
@@ -104,7 +107,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     override fun sniff(input: ExtractorInput) = delegate.sniff(input)
     override fun init(output: ExtractorOutput) {
         // Both pre-bound playlist PIDs and PMT-discovered PIDs use this one cue transcoder.
-        val transcoded = SubtitleTranscodingExtractorOutput(output, DiscPgsParserFactory(subtitleParser))
+        val transcoded = SubtitleTranscodingExtractorOutput(output, pgsParser)
         subtitles = transcoded
         playlistPgs.forEach { (pid, reader) ->
             reader.init(clock, transcoded, TsPayloadReader.TrackIdGenerator(pid, 8192))

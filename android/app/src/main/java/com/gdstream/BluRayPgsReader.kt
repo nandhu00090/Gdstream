@@ -11,7 +11,8 @@ import androidx.media3.extractor.ts.TsPayloadReader
 import java.io.ByteArrayOutputStream
 
 /** HDMV carries PGS segments without the SUP file's PG/timestamp prefix. */
-internal class BluRayPgsReader(private val tracks: List<BluRayStream>, private val language: String?) : ElementaryStreamReader {
+internal class BluRayPgsReader(private val tracks: List<BluRayStream>, private val language: String?,
+                               private val beforeSample: (Long) -> Unit = {}) : ElementaryStreamReader {
     private lateinit var output: TrackOutput
     private val display = ByteArrayOutputStream()
     private val header = ByteArray(3)
@@ -82,6 +83,7 @@ internal class BluRayPgsReader(private val tracks: List<BluRayStream>, private v
                 if (header[0] == 0x80.toByte() && displayTimeUs != C.TIME_UNSET) {
                     val sample = display.toByteArray()
                     output.sampleData(ParsableByteArray(sample), sample.size)
+                    beforeSample(displayTimeUs)
                     output.sampleMetadata(displayTimeUs, C.BUFFER_FLAG_KEY_FRAME, sample.size, 0, null)
                     display.reset()
                     displayTimeUs = C.TIME_UNSET
