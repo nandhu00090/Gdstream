@@ -36,21 +36,23 @@ internal class DiscSubtitlePresenter(
     private fun worker() = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, LinkedBlockingQueue())
     private val windowReader = worker()
     private val decode = worker()
-    private data class DvdFrame(val authored: Cue, val dialogue: DiscDialogue?)
+    private data class DvdFrame(val authored: Cue?, val dialogue: DiscDialogue?) {
+        fun recycle() { (dialogue?.bitmap ?: authored?.bitmap)?.recycle() }
+    }
     private fun <K : Any, F : Any> lookahead(limit: Int, format: String, time: () -> Long,
-                                                   keepFrame: Boolean = true, dialogue: (F) -> DiscDialogue?) =
+                                                   keepFrame: Boolean = true, releaseScratch: (F) -> Unit = {}, dialogue: (F) -> DiscDialogue?) =
         DiscCueLookahead<K, F>(limit, recognition, { main.post(it) }, time, { frame ->
             try { dialogue(frame)?.let(ocr::recognizeDialogue) } catch (error: Exception) {
                 DebugLogger.log("DISC_SUBTITLE_OCR", isoFailureDetails(error))
                 null
             }
-        }, keepFrame) { _, startUs, status ->
+        }, keepFrame, releaseScratch) { _, startUs, status ->
             if (!closed) decode.execute { DebugLogger.log("DISC_SUBTITLE_OCR", "format=$format timeUs=$startUs preparation=$status") }
         }
 
-    private val dvdPreparation = lookahead<DvdSpu.Source, DvdFrame>(4, "DVD", { clockUs }) { it.dialogue }
+    private val dvdPreparation = lookahead<DvdSpu.Source, DvdFrame>(4, "DVD", { clockUs }, releaseScratch = DvdFrame::recycle) { it.dialogue }
     val bufferedPgs = BufferedPgsDialogues(lookahead<BufferedPgsDialogues.Key, DiscDialogue>(
-        96, "PGS", { player.currentPosition * 1000 }, keepFrame = false) { it })
+        96, "PGS", { player.currentPosition * 1000 }, keepFrame = false, releaseScratch = { it.bitmap.recycle() }) { it })
     private var visiblePgs: BufferedPgsDialogues.Key? = null
     private var closed = false
     private var session = 0L
@@ -83,7 +85,7 @@ internal class DiscSubtitlePresenter(
     init {
         player.addListener(this)
         view.addOnLayoutChangeListener(layout)
-        bufferedPgs.select(selectedPgs?.id, player.currentPosition * 1000)
+        bufferedPgs.select(selectedPgs?.id?.substringAfterLast(':'), player.currentPosition * 1000)
     }
 
     private fun pgsFormat(tracks: Tracks): Format? {
@@ -118,7 +120,8 @@ internal class DiscSubtitlePresenter(
         windowReader.queue.clear()
         decode.queue.clear()
         dvdPreparation.clear()
-        if (!closed) bufferedPgs.select(selectedPgs?.id, player.currentPosition * 1000)
+        bufferedPgs.clear()
+        if (!closed) bufferedPgs.select(selectedPgs?.id?.substringAfterLast(':'), player.currentPosition * 1000)
         windows = emptyList()
         loading = false
         dvdSource = null
@@ -135,7 +138,8 @@ internal class DiscSubtitlePresenter(
     override fun onTracksChanged(tracks: Tracks) {
         val next = pgsFormat(tracks)
         if (dvdTrack < 0 && selectedPgs != next) retire(true)
-        if (selectedPgs != next) bufferedPgs.select(next?.id, player.currentPosition * 1000)
+        if (selectedPgs != null && selectedPgs != next) bufferedPgs.clear()
+        if (selectedPgs != next) bufferedPgs.select(next?.id?.substringAfterLast(':'), player.currentPosition * 1000)
         selectedPgs = next
     }
 
@@ -146,7 +150,7 @@ internal class DiscSubtitlePresenter(
             target.trackIndices.none { target.mediaTrackGroup.getFormat(it) == selectedPgs }) {
             retire(true)
             selectedPgs = null
-            bufferedPgs.select(null, player.currentPosition * 1000)
+            bufferedPgs.clear()
         }
     }
 
@@ -182,7 +186,7 @@ internal class DiscSubtitlePresenter(
             retire(false)
             return
         }
-        val key = BufferedPgsDialogues.Key(checkNotNull(track.id), cueGroup.presentationTimeUs, cue.zIndex)
+        val key = BufferedPgsDialogues.Key(checkNotNull(track.id).substringAfterLast(':'), cueGroup.presentationTimeUs, cue.zIndex)
         val lines = when (cue.textAlignment) {
             Layout.Alignment.ALIGN_NORMAL -> 1
             Layout.Alignment.ALIGN_CENTER -> 2
@@ -222,6 +226,7 @@ internal class DiscSubtitlePresenter(
                         val time = clockUs
                         if (revision == id && windows.find { time in it.startUs until it.endUs }
                                 ?.cueAt(dvdTrack, time)?.source === cue.source) showDvd(cue.source, frame, startUs, null)
+                        else frame.recycle()
                     }
                 }
             }
@@ -275,7 +280,9 @@ internal class DiscSubtitlePresenter(
             val authored = Cue.Builder().setBitmap(bitmap).setPosition(image.x / 720f).setPositionAnchor(Cue.ANCHOR_TYPE_START)
                 .setLine(image.y.toFloat() / source.canvasHeight, Cue.LINE_TYPE_FRACTION).setLineAnchor(Cue.ANCHOR_TYPE_START)
                 .setSize(image.width / 720f).setBitmapHeight(image.height.toFloat() / source.canvasHeight).build()
-            DvdFrame(authored, if (image.ordinary) DiscDialogue.from(authored) else null)
+            val dialogue = if (image.ordinary) DiscDialogue.from(authored) else null
+            if (dialogue != null && dialogue.bitmap !== bitmap) bitmap.recycle()
+            DvdFrame(authored.takeIf { dialogue == null }, dialogue)
         }
     } catch (error: Exception) {
         DebugLogger.log("DVD_SUBTITLE_BITMAP", isoFailureDetails(error))
@@ -284,9 +291,12 @@ internal class DiscSubtitlePresenter(
 
     private fun showDvd(source: DvdSpu.Source, frame: DvdFrame, startUs: Long, text: String?) {
         view.visibility = View.VISIBLE
-        val authored = frame.authored
-        if (frame.dialogue != null) present(frame.dialogue, 720f / source.canvasHeight, startUs, text, dvd = true)
+        if (frame.dialogue != null) {
+            if (text != null) frame.dialogue.bitmap.recycle()
+            present(frame.dialogue, 720f / source.canvasHeight, startUs, text, dvd = true)
+        }
         else {
+            val authored = checkNotNull(frame.authored)
             DebugLogger.log("DVD_SUBTITLE_RENDER", "path=authored track=$dvdTrack timeUs=$startUs")
             display {
                 val w = (view.width - view.paddingLeft - view.paddingRight).coerceAtLeast(1)
@@ -344,6 +354,12 @@ internal class DiscSubtitlePresenter(
                 }
             }
         }
+    }
+
+    fun trimMemory() {
+        dvdPreparation.clear()
+        bufferedPgs.clear()
+        bufferedPgs.select(selectedPgs?.id?.substringAfterLast(':'), player.currentPosition * 1000)
     }
 
     override fun close() {

@@ -1,39 +1,51 @@
 package com.gdstream
 
 /** The extractor can fill Media3's buffer before the user selects a track. Retain a small
- * number of its already-cropped English dialogue bitmaps. Only the selected PID runs OCR. */
+ * amount of compressed English dialogue for later selection. Only the selected PID runs OCR. */
 internal class BufferedPgsDialogues(private val preparation: DiscCueLookahead<Key, DiscDialogue>) {
     data class Key(val track: String, val timeUs: Long, val token: Int)
-    private val buffered = LinkedHashMap<Key, DiscDialogue>()
+    private class Sample(val size: Int, val decode: () -> DiscDialogue?)
+    private val buffered = LinkedHashMap<Key, Sample>()
     private var bytes = 0L
     private var selected: String? = null
     private var fromUs = 0L
     private var closed = false
+    private var beforeFirstSelection = true
 
-    @Synchronized fun buffer(track: String, timeUs: Long, dialogue: DiscDialogue): Int {
-        val size = dialogue.bitmap.byteCount
-        if (closed || size > MAX_BYTES) return 0
+    @Synchronized fun accepts(track: String, size: Int) =
+        !closed && (track == selected || beforeFirstSelection) && size <= MAX_BYTES
+
+    @Synchronized fun buffer(track: String, timeUs: Long, size: Int, decode: () -> DiscDialogue?): Int {
+        if (!accepts(track, size)) return 0
         val key = Key(track, timeUs, tokens.incrementAndGet())
-        buffered[key] = dialogue
+        buffered[key] = Sample(size, decode)
         bytes += size
         while (buffered.size > 16 || bytes > MAX_BYTES) {
             // Keep imminent selected samples ahead of distant work on a burst of extraction.
-            // A started job owns its input and its small text result can outlive this bitmap.
+            // A started job owns its input and its small text result can outlive this sample.
             val victim = buffered.keys.firstOrNull { it.track != selected } ?:
                 buffered.keys.firstOrNull { it != key && !preparation.isQueued(it) } ?:
                 buffered.keys.maxBy { it.timeUs }
             remove(victim)
         }
-        if (key in buffered && track == selected && timeUs > fromUs) preparation.offer(key, timeUs) { dialogue }
+        if (key in buffered && track == selected && timeUs > fromUs) offer(key)
         return key.token
+    }
+
+    private fun offer(key: Key) {
+        preparation.offer(key, key.timeUs) {
+            val sample = synchronized(this) { buffered.remove(key)?.also { bytes -= it.size } }
+            sample?.decode?.invoke()
+        }
     }
 
     @Synchronized fun select(track: String?, positionUs: Long) {
         preparation.clear()
         selected = track
+        if (track != null) beforeFirstSelection = false
         fromUs = positionUs
-        for ((key, dialogue) in buffered) {
-            if (key.track == track && key.timeUs > positionUs) preparation.offer(key, key.timeUs) { dialogue }
+        for (key in buffered.keys) {
+            if (key.track == track && key.timeUs > positionUs) offer(key)
         }
     }
 
@@ -41,11 +53,12 @@ internal class BufferedPgsDialogues(private val preparation: DiscCueLookahead<Ke
         fromUs = key.timeUs
         val text = preparation.take(key).text
         buffered.keys.filter { it == key || it.timeUs < key.timeUs }.forEach(::remove)
+        buffered.keys.filter { it.track == selected && it.timeUs > fromUs }.minByOrNull { it.timeUs }?.let(::offer)
         return text
     }
 
     private fun remove(key: Key) {
-        buffered.remove(key)?.let { bytes -= it.bitmap.byteCount }
+        buffered.remove(key)?.let { bytes -= it.size }
         preparation.discardQueued(key)
     }
 

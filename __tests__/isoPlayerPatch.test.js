@@ -1,7 +1,14 @@
 const { patchIsoPlayer } = require('../scripts/patch-iso-player');
 
 test('native ISO policy hooks are idempotent and fail loudly if upstream method signatures change', () => {
-  const source = `    private void initializePlayerSource(Source runningSource) {
+  const source = `    private class RNVLoadControl
+    public RNVLoadControl(DefaultAllocator allocator, BufferConfig config)
+                    -1,
+                    true,
+                source.getBufferConfig()
+        );
+    private void initializePlayerSource(Source runningSource) {
+        MediaSource mediaSource = Objects.requireNonNullElse(mediaSourceWithAds, videoSource);
     }
     private void releasePlayer() {
     }
@@ -37,6 +44,10 @@ new ProgressiveMediaSource.Factory(
   expect(patched.match(/getMethod\("attachDiscSubtitles"/g)).toHaveLength(1);
   expect(patched).toContain('player, exoPlayerView.getPlayerView().getSubtitleView()');
   expect(patched).toContain('gdDiscSubtitles.close();');
+  expect(patched).toContain('gdDiscBufferTarget(source.getUri())');
+  expect(patched).toContain('targetBytes == C.LENGTH_UNSET');
+  expect(patched).toContain('bindAudioSource');
+  expect(patched).toContain('releaseAudioSource');
   expect(patched).toContain(': 2000');
   expect(patched.match(/getMethod\("audioTrackCatalog"/g)).toHaveLength(2);
   expect(patched).toContain('getMethod("selectAudioTrackFromCatalog"');

@@ -1,5 +1,6 @@
 package com.gdstream
 
+import android.graphics.Bitmap
 import android.text.Layout
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -7,6 +8,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Consumer
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.extractor.text.pgs.PgsParser
 
 /** The decoded bitmap alone cannot distinguish an ordinary object from a forced sign or a
  * composition of several objects. Carry eligibility through Media3's cue serialization.
@@ -39,8 +41,12 @@ internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory
                         // This replacement group contains exactly one object, so its z-index
                         // has no visual effect. Use it to identify the exact sample after Media3
                         // serializes the bitmap, even if a re-extraction reuses the same PTS.
-                        val token = format.id?.takeIf { sampleTimeUs != C.TIME_UNSET }
-                            ?.let { buffered?.buffer(it, sampleTimeUs, dialogue) }
+                        val track = format.id
+                        val token = if (buffered != null && track != null && sampleTimeUs != C.TIME_UNSET &&
+                            buffered.accepts(track, length)) {
+                            val decode = ocrSample(data.copyOfRange(offset, offset + length), dialogue)
+                            buffered.buffer(track, sampleTimeUs, length, decode)
+                        } else null
                         val trimmed = cue.buildUpon().setBitmap(dialogue.bitmap).setZIndex(token ?: cue.zIndex)
                             .setPosition(cue.position + dialogue.left * cue.size / original.width)
                             .setLine(cue.line + dialogue.top * cue.bitmapHeight / original.height, cue.lineType)
@@ -48,10 +54,33 @@ internal class DiscPgsParserFactory(private val delegate: SubtitleParser.Factory
                             .setBitmapHeight(dialogue.bitmap.height * cue.bitmapHeight / original.height)
                             .setTextAlignment(if (dialogue.lines == 1) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER)
                             .build()
+                        if (original !== dialogue.bitmap) original.recycle()
                         output.accept(CuesWithTiming(listOf(trimmed), group.startTimeUs, group.durationUs))
                     }
                 }
             }
+        }
+    }
+
+    // Only the packet and crop geometry survive extraction. OCR owns its decoded pixels.
+    private fun ocrSample(packet: ByteArray, dialogue: DiscDialogue): () -> DiscDialogue? {
+        val x = dialogue.left
+        val y = dialogue.top
+        val width = dialogue.bitmap.width
+        val height = dialogue.bitmap.height
+        val lines = dialogue.lines
+        return {
+            var glyphs: DiscDialogue? = null
+            PgsParser().parse(packet, SubtitleParser.OutputOptions.allCues()) { group ->
+                group.cues.singleOrNull()?.bitmap?.let { image ->
+                    try {
+                        glyphs = DiscDialogue(Bitmap.createBitmap(image, x, y, width, height), lines)
+                    } finally {
+                        if (image !== glyphs?.bitmap) image.recycle()
+                    }
+                }
+            }
+            glyphs
         }
     }
 

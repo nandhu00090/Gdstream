@@ -201,7 +201,7 @@ class IsoUpstreamTest {
             assertTrue(abandoned.await(2, TimeUnit.SECONDS))
             assertTrue(active.await(2, TimeUnit.SECONDS))
             finish.countDown()
-            flights.forEach { assertEquals(block, it.get(3, TimeUnit.SECONDS).size.toLong()) }
+            flights.forEach { assertEquals(block, it.get(3, TimeUnit.SECONDS).toLong()) }
         } finally { finish.countDown(); client.cancel(); cache.clear() }
     }
 

@@ -23,11 +23,26 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    SecurityVaultModule.evictIsoChunks()
+    val heap = Runtime.getRuntime()
+    val pressure = level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+    if (pressure) {
+      SecurityVaultModule.evictIsoChunks()
+      VideoPlayerModule.trimSubtitleMemory()
+    }
+    DebugLogger.log("MEMORY_TRIM", "level=$level evicted=$pressure heapUsed=${heap.totalMemory() - heap.freeMemory()} heapMax=${heap.maxMemory()}")
   }
 
   override fun onCreate() {
     super.onCreate()
+    DebugLogger.initialize(this)
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+      try {
+        DebugLogger.crash(thread, error)
+      } finally {
+        previous?.uncaughtException(thread, error)
+      }
+    }
     loadReactNative(this)
   }
 }

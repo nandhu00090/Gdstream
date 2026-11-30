@@ -222,7 +222,7 @@ internal fun isoFailureDetails(error: Throwable): String = generateSequence(erro
 }
 
 internal object IsoRangeReader {
-    internal const val WINDOW_BYTES = 16 * 1024 * 1024
+    internal const val WINDOW_BYTES = 8 * 1024 * 1024
     internal const val MAX_CONCURRENT_READS = 2
     internal const val READ_STALL_MS = 25_000
     internal const val PLAYBACK_LANES = 6
@@ -312,7 +312,7 @@ internal object IsoRangeReader {
         sourceSlots: Semaphore?
     ): ByteArray {
         require(start >= 0 && end >= start && end - start < Int.MAX_VALUE)
-        val result = ByteArray((end - start + 1).toInt())
+        val result = session.blockBuffer((end - start + 1).toInt())
         var filled = 0
         var failures = 0
         var requests = 0

@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Cancellation owns sockets AND permits; Future.cancel alone cannot interrupt an Android HTTP read. */
 internal class IsoReadSession(val cancelOrphanedReads: Boolean = false, val publishPrefix: ((ByteArray, Int) -> Unit)? = null) {
+    var allocateBlock: ((Int) -> ByteArray)? = null
+    fun blockBuffer(size: Int) = allocateBlock?.invoke(size) ?: ByteArray(size)
+
     companion object {
         private val ids = AtomicLong()
         private val socketClosers = java.util.concurrent.Executors.newCachedThreadPool { task ->

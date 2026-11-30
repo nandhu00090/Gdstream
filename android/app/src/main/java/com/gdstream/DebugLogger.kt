@@ -44,6 +44,7 @@ internal object DebugLogger {
         Thread(task, "GDStreamDebugExport").apply { isDaemon = true }
     }
     private var store: DebugLogStore? = null
+    private var crashMarker: File? = null
     private var export: ((String, Boolean) -> Unit)? = null
     private var exportedStore: DebugLogStore? = null
     private var exportedGeneration = -1L
@@ -63,6 +64,7 @@ internal object DebugLogger {
         // The private log survives a denied/unavailable Downloads provider. MediaStore I/O never
         // runs on a proxy worker or while it owns an upstream semaphore permit.
         val directory = context.filesDir ?: return // Also permits plain JVM bridge mocks.
+        crashMarker = File(directory, "last_player_crash.txt")
         var target: Uri? = null
         attach(DebugLogStore(File(directory, "gdstream_debug.log.txt"))) { text, append ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -95,11 +97,22 @@ internal object DebugLogger {
         }
     }
 
+    fun crash(thread: Thread, error: Throwable) {
+        // Write the small marker first. An OOM may prevent log rotation or the deferred Downloads export.
+        val message = "${System.currentTimeMillis()} thread=${thread.name} ${error.javaClass.name} ${error.message.orEmpty().take(512)}"
+        crashMarker?.writeText(message)
+        log("APP_CRASH", message + " at " + error.stackTrace.take(8).joinToString(" <- "))
+    }
+
     @Synchronized fun log(tag: String, message: String) {
         if (tag == "ISO_UPSTREAM_PROGRESS") return // Ignore old bridge/plugin per-read progress calls too.
         val active = store ?: return
         try {
             active.append(tag, message)
+            if (tag == "APP_BOOT") crashMarker?.takeIf { it.isFile }?.let {
+                active.append("APP_CRASH", "previous process: ${it.readText()}")
+                it.delete()
+            }
             revision++
             if (!scheduled) scheduleExport()
         } catch (error: Exception) {

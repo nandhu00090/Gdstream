@@ -183,7 +183,7 @@ class DiscCuePresentationTest {
         try {
             val keys = (1..24).map {
                 val pts = it * 1_000_000L
-                val token = buffered.buffer("4768", pts, frame)
+                val token = buffered.buffer("4768", pts, frame.bitmap.byteCount) { frame }
                 recognition.submit {}.get(5, TimeUnit.SECONDS)
                 BufferedPgsDialogues.Key("4768", pts, token)
             }

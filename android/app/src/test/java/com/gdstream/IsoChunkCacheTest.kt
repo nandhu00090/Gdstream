@@ -35,7 +35,7 @@ class IsoChunkCacheTest {
         } finally { caches.clear() }
     }
 
-    @Test fun eachDiscKeepsSixteenSlotsAndTrimDuringAFetchPreventsReadmission() {
+    @Test fun allDiscsShareThirtyTwoDiskSlotsAndTrimDuringAFetchPreventsReadmission() {
         val caches = IsoChunkCaches()
         val session = IsoReadSession()
         val discs = listOf("a", "b").map { caches.acquire("https://origin/$it", session) }
@@ -51,6 +51,31 @@ class IsoChunkCacheTest {
             }
             assertEquals(0, discs.sumOf { it.cachedBytes() })
         } finally { session.cancel(); caches.clear() }
+    }
+
+    @Test fun reusingFetchBufferDoesNotOverwriteEarlierDiskBlocks() {
+        val cache = IsoChunkCache()
+        val session = IsoReadSession()
+        val size = block * 3
+        var previous: ByteArray? = null
+        try {
+            repeat(3) { i ->
+                val start = i * block
+                cache.prefetch(listOf(start until start + block), size, session) { _, _, owner ->
+                    owner.blockBuffer(block.toInt()).also { bytes ->
+                        previous?.let { assertSame(it, bytes) }
+                        bytes[0] = i.toByte()
+                        previous = bytes
+                    }
+                }.single().get(5, TimeUnit.SECONDS)
+            }
+            repeat(3) { i ->
+                val start = i * block
+                assertEquals(i.toByte(), cache.read(start, start, 0, size - 1, session) { _, _, _ ->
+                    error("Expected a disk hit")
+                }.single())
+            }
+        } finally { session.cancel(); cache.clear() }
     }
 
     @Test fun segmentReadAheadUsesTwoWorkersAndSharesAllThreeBlocksWithDemandReads() {
@@ -248,7 +273,7 @@ class IsoChunkCacheTest {
                 ByteArray((to - from + 1).toInt())
             }
             assertTrue(started.await(3, TimeUnit.SECONDS))
-            futures.drop(1).forEach { assertEquals(block, it.get(3, TimeUnit.SECONDS).size.toLong()) }
+            futures.drop(1).forEach { assertEquals(block, it.get(3, TimeUnit.SECONDS).toLong()) }
             assertFalse(futures.first().isDone)
         } finally {
             release.countDown()

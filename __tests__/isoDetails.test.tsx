@@ -21,6 +21,7 @@ jest.mock('react-native', () => {
     registerFolderSubtitles: jest.fn().mockResolvedValue(true),
   };
   rn.NativeModules.SecurityVault.prepareArchivePlayback = jest.fn().mockResolvedValue(true);
+  rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn() };
   rn.NativeModules.MediaInfoModule = { inspectMedia: jest.fn() };
   rn.NativeModules.VideoPlayerManager = {
     getAllWatchProgress: jest.fn().mockResolvedValue({ times: {}, durations: {} }),
@@ -152,6 +153,24 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   expect(player().props.source).toBe(source);
   expect(player().props.selectedTextTrack).toBe(selectedTextTrack);
   expect(player().props.subtitleStyle).toBe(subtitleStyle);
+});
+
+test('selecting SAF audio keeps one audible primary player and forwards the picked URI', async () => {
+  const url = 'http://127.0.0.1:99/zip/title/movie.m2ts';
+  const uri = 'content://documents/audio/123';
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'movie.m2ts', link: url }]));
+  NativeModules.SubtitleFileModule.pickAudioFile.mockResolvedValue({ name: 'English.m4a', uri });
+  await mount();
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
+  const primary = renderer.root.findByType('Video' as any);
+  await pressLabel('Audio');
+  await pressLabel('Load External Audio File 📂');
+  await pressLabel('System Picker');
+  expect(renderer.root.findAllByType('Video' as any)).toEqual([primary]);
+  expect(primary.props.muted).toBe(false);
+  expect(primary.props.selectedAudioTrack.type).toBe('external');
+  expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, delay: 0});
 });
 
 test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {

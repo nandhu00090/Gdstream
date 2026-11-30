@@ -36,9 +36,7 @@ internal class DvdSubtitleOcr : AutoCloseable {
      * the lower line into a separate text block. The caller owns timing and bitmap fallback. */
     fun recognizeDialogue(dialogue: DiscDialogue): String? {
         val glyphs = dialogue.bitmap
-        val pixels = IntArray(glyphs.width * glyphs.height)
-        glyphs.getPixels(pixels, 0, glyphs.width, 0, 0, glyphs.width, glyphs.height)
-        val page = ocrPage(glyphs, pixels)
+        val page = ocrPage(glyphs)
         try {
             val client = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
             val result = Tasks.await(client.process(InputImage.fromBitmap(page, 0)))
@@ -56,13 +54,17 @@ internal class DvdSubtitleOcr : AutoCloseable {
 
     private fun ocrBitmap(image: DvdSpu.Bitmap): Bitmap {
         val glyphs = Bitmap.createBitmap(image.argb, image.width, image.height, Bitmap.Config.ARGB_8888)
-        return try { ocrPage(glyphs, image.argb) } finally { glyphs.recycle() }
+        return try { ocrPage(glyphs) } finally { glyphs.recycle() }
     }
 
-    private fun ocrPage(glyphs: Bitmap, pixels: IntArray): Bitmap {
+    private fun ocrPage(glyphs: Bitmap): Bitmap {
         val scale = if (glyphs.height < 64) 2 else 1
         val page = Bitmap.createBitmap(glyphs.width * scale + 32, glyphs.height * scale + 32, Bitmap.Config.ARGB_8888)
-        val hasLightInk = pixels.any { Color.alpha(it) > 128 && Color.red(it) + Color.green(it) + Color.blue(it) > 384 }
+        val row = IntArray(glyphs.width)
+        val hasLightInk = (0 until glyphs.height).any { y ->
+            glyphs.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            row.any { Color.alpha(it) > 128 && Color.red(it) + Color.green(it) + Color.blue(it) > 384 }
+        }
         Canvas(page).apply {
             drawColor(if (hasLightInk) Color.BLACK else Color.WHITE)
             val box = android.graphics.Rect(16, 16, page.width - 16, page.height - 16)

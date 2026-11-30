@@ -765,6 +765,8 @@ const App = () => {
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [activeHdrMode, setActiveHdrMode] = useState<'dv' | 'hdr' | 'sdr'>('dv');
+  const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
+  const hdrResume = useRef<{ uri: string; time: number } | null>(null);
   const [showHdrChoiceModal, setShowHdrChoiceModal] = useState(false);
   const [playerInstanceKey, setPlayerInstanceKey] = useState(0);
 
@@ -1298,6 +1300,12 @@ const App = () => {
 
   const isExternalSubtitleSelected = selectedText?.type === 'external' && !!externalSubtitle;
   const isExternalAudioSelected = selectedAudio?.type === 'external' && !!externalAudio;
+  const separateAudioPlayer = isExternalAudioSelected && Platform.OS !== 'android';
+  const playerAudioTrack = useMemo(() => {
+    if (!isExternalAudioSelected || !externalAudio) return selectedAudio;
+    if (separateAudioPlayer) return DISABLED_TRACK;
+    return { type: 'external', value: JSON.stringify({ uri: externalAudio.uri, delay: audioDelay }) };
+  }, [isExternalAudioSelected, separateAudioPlayer, externalAudio, selectedAudio, audioDelay]);
   const dvdPlayerUrl = playMode === 'internal' && selectedFile?.archiveFormat === 'ISO' &&
     /\/(?:dvd\.m3u8|[^/?]+\.vob)(?:$|[?#])/i.test(playbackSource.uri) ? playbackSource.uri : '';
   const [dvdCatalog, setDvdCatalog] = useState<{url: string; tracks: string[]}>();
@@ -1575,13 +1583,13 @@ const App = () => {
   }, [playMode]);
 
   useEffect(() => {
-    if (isExternalAudioSelected && externalAudioRef.current) {
+    if (separateAudioPlayer && externalAudioRef.current) {
       const target = Math.max(0, currentTime - audioDelay);
       externalAudioRef.current.seek(target);
       externalAudioTimeRef.current = target;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [audioDelay, isExternalAudioSelected]);
+  }, [audioDelay, separateAudioPlayer]);
 
   const loadSavedTimesForFiles = useCallback(async (items: any[]) => {
     await restoreAllSavedWatchHistory();
@@ -2541,13 +2549,13 @@ const App = () => {
     if (selectedFile?.name && targetTime > 3) {
       persistPlaybackProgress(selectedFile.name, targetTime, durationRef.current);
     }
-    if (isExternalAudioSelected && externalAudioRef.current) {
+    if (separateAudioPlayer && externalAudioRef.current) {
       const audioTarget = Math.max(0, targetTime - audioDelay);
       externalAudioRef.current.seek(audioTarget);
       externalAudioTimeRef.current = audioTarget;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [isIsoPlayback, playbackSource.uri, isExternalAudioSelected, audioDelay, selectedFile, persistPlaybackProgress]);
+  }, [isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
 
   const seekbarPanResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -3194,6 +3202,8 @@ const App = () => {
     setIsLocked(false);
     setExternalSubtitle(null);
     setExternalAudio(null);
+    setHybridMkvUrl(null);
+    hdrResume.current = null;
     selectedFileRef.current = file;
     setSelectedFile(file);
   };
@@ -3245,13 +3255,16 @@ const App = () => {
   };
 
   const toggleLiveHdrModeInPlayer = async () => {
-    const nextMode = activeHdrMode === 'dv' ? 'hdr' : 'dv';
+    const nextMode = activeHdrMode === 'hdr' ? 'dv' : 'hdr';
+    const modePosition = currentTimeRef.current;
     if (currentTimeRef.current > 3 && selectedFile?.name) {
       persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
     }
+    try { await VideoPlayerManager?.setPreferredHdrMode?.(nextMode); } catch { return; }
+    if (selectedFileRef.current !== selectedFile) return;
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(nextMode);
-    try { await VideoPlayerManager?.setPreferredHdrMode?.(nextMode); } catch {}
+    hdrResume.current = { uri: playbackSource.uri, time: modePosition };
     setPlayerInstanceKey(k => k + 1);
   };
 
@@ -3390,6 +3403,17 @@ const App = () => {
       { text: 'Open in VLC', onPress: () => openInExternalPlayer(file, true) },
     ]);
   };
+
+  useEffect(() => {
+    if (playMode !== 'internal') return;
+    const sub = DeviceEventEmitter.addListener('MKV_HDR10_BASE_LAYER', (uri: string) => {
+      if (uri === playbackSource.uri) {
+        setHybridMkvUrl(uri);
+        setActiveHdrMode(mode => mode === 'sdr' ? 'dv' : mode);
+      }
+    });
+    return () => sub.remove();
+  }, [playMode, playbackSource.uri]);
 
   useEffect(() => {
     if (!isIsoPlayback || playMode !== 'internal') return;
@@ -3661,6 +3685,12 @@ const App = () => {
     if (Array.isArray(meta.textTracks) && meta.textTracks.length) setTextTracks(meta.textTracks);
     if (hasRestoredResumeRef.current) return;
     hasRestoredResumeRef.current = true;
+    const modeSeek = hdrResume.current;
+    hdrResume.current = null;
+    if (modeSeek && modeSeek.uri === playbackSource.uri) {
+      seekBothPlayers(modeSeek.time);
+      return;
+    }
     try {
       let savedTime = savedTimesRef.current[selectedFile?.name] || 0;
       if (savedTime <= 3 && selectedFile?.name) {
@@ -4054,7 +4084,7 @@ const App = () => {
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[selectedFile.name];
     const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
     const effectiveHasHDR = realMi ? realMi.hasHDR : playerInfo.hasHDR;
-    const canSwitchDvHdr = effectiveHasDV && effectiveHasHDR;
+    const canSwitchDvHdr = effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri;
 
     return (
       <FocusLayerContext.Provider value="player">
@@ -4082,8 +4112,8 @@ const App = () => {
           resizeMode={resizeMode}
           paused={isPaused}
           volume={Math.min(1.0, volumeLevel)}
-          muted={isExternalAudioSelected}
-          disableFocus={isExternalAudioSelected}
+          muted={separateAudioPlayer}
+          disableFocus={separateAudioPlayer}
           rate={playbackRate}
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
@@ -4113,7 +4143,7 @@ const App = () => {
               lastSavedSec.current = sec;
               persistPlaybackProgress(selectedFile?.name, p.currentTime, durationRef.current);
             }
-            if (isExternalAudioSelected && !isPaused && !isVideoBuffering && externalAudioRef.current) {
+            if (separateAudioPlayer && !isPaused && !isVideoBuffering && externalAudioRef.current) {
               const expectedAudioTime = Math.max(0, p.currentTime - audioDelay);
               const drift = Math.abs(expectedAudioTime - externalAudioTimeRef.current);
               const now = Date.now();
@@ -4135,7 +4165,7 @@ const App = () => {
               Alert.alert('Playback error', playbackErrorMessage(err, err?.error?.errorString || 'Could not play the stream. Please try again.'));
             }
           }}
-          selectedAudioTrack={isExternalAudioSelected ? DISABLED_TRACK : selectedAudio}
+          selectedAudioTrack={playerAudioTrack}
           subtitleStyle={subtitleStyle}
           selectedTextTrack={subtitlesActive ? selectedText : DISABLED_TRACK}
           viewType={0}
@@ -4144,7 +4174,7 @@ const App = () => {
         </Animated.View>
         </PlayerViewport>
 
-        {isExternalAudioSelected && !!externalAudio && (
+        {separateAudioPlayer && !!externalAudio && (
           <Video
             key={externalAudio.uri}
             ref={externalAudioRef}
@@ -4260,7 +4290,7 @@ const App = () => {
                       <Text style={styles.netflixMiniBadgeText}>{realMi?.resolution || playerInfo.resolution}</Text>
                     </View>
                   )}
-                  {(effectiveHasDV || effectiveHasHDR) && (
+                  {(effectiveHasDV || effectiveHasHDR || canSwitchDvHdr) && (
                     <TouchableOpacity
                       onPress={canSwitchDvHdr ? toggleLiveHdrModeInPlayer : undefined}
                       style={[styles.liveHdrStatusPill, activeHdrMode === 'dv' ? styles.liveDvPill : styles.liveHdr10Pill]}>

@@ -37,6 +37,19 @@ class DiscCueLookaheadTest {
         assertEquals(listOf("late", "unavailable"), status)
     }
 
+    @Test fun onlyNearestPendingOcrRunsAndTemporaryPixelsAreReleasedOnMiss() {
+        val released = mutableListOf<String>()
+        val queue = DiscCueLookahead<String, String>(8, Executor(work::addLast), publications::addLast,
+            { now }, { null }, keepDecodedFrame = false, releaseScratch = released::add) { _, _, _ -> }
+        queue.offer("far", 30_000) { error("dropped") }
+        queue.offer("near", 10_000) { "private pixels" }
+        queue.offer("later", 20_000) { error("dropped") }
+        work.single().run()
+        publications.single()()
+        assertEquals(listOf("private pixels"), released)
+        assertEquals(DiscCueLookahead.Choice<String>(null, null), queue.take("near"))
+    }
+
     @Test fun clearingDuringRecognitionCannotPublishToTheNextSessionEvenAtTheSamePts() {
         cues.offer("same", 10_000) { "old" }
         work.removeFirst().run()

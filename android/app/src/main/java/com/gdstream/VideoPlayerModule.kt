@@ -62,8 +62,33 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile
         private var instance: VideoPlayerModule? = null
 
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun discBufferTarget(url: String): Int {
+            if (!SecurityVaultModule.isIsoStream(url) || Uri.parse(url).videoExtension !in setOf("m2ts", "ts"))
+                return androidx.media3.common.C.LENGTH_UNSET
+            return (Runtime.getRuntime().maxMemory() / 6).coerceIn(16L shl 20, 48L shl 20).toInt()
+        }
+
+        private val audioSources = java.util.IdentityHashMap<androidx.media3.exoplayer.ExoPlayer, PlayerExternalAudio>()
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun bindAudioSource(rawPlayer: Any, rawSource: Any, context: android.content.Context, type: String?, value: String?): Any {
+            val player = rawPlayer as androidx.media3.exoplayer.ExoPlayer
+            releaseAudioSource(player)
+            val session = PlayerExternalAudio(context.applicationContext, player, rawSource as androidx.media3.exoplayer.source.MediaSource)
+            audioSources[player] = session
+            return session.initial(type, value)
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun releaseAudioSource(rawPlayer: Any?) { audioSources.remove(rawPlayer)?.close() }
+
         // Accessed on the player's application (main) looper, including React selection updates.
         private var discSubtitles: DiscSubtitlePresenter? = null
+        internal fun trimSubtitleMemory() { discSubtitles?.trimMemory() }
         private data class DvdSelection(val url: String, val track: Int, val delayUs: Long)
         private var dvdSelection: DvdSelection? = null
 
@@ -97,13 +122,16 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun audioTrackCatalog(rawPlayer: Any): java.util.ArrayList<com.brentvatne.common.api.Track> =
-            AudioTrackCatalog.list((rawPlayer as androidx.media3.exoplayer.ExoPlayer).currentTracks)
+        fun audioTrackCatalog(rawPlayer: Any): java.util.ArrayList<com.brentvatne.common.api.Track> {
+            val player = rawPlayer as androidx.media3.exoplayer.ExoPlayer
+            return AudioTrackCatalog.list(player.currentTracks, hideExternal = audioSources[player]?.merged == true)
+        }
 
         @androidx.annotation.Keep
         @JvmStatic
         fun selectAudioTrackFromCatalog(rawPlayer: Any, type: String?, value: String?, preserveDefault: Boolean): Boolean = try {
-            AudioTrackCatalog.select(rawPlayer as androidx.media3.exoplayer.ExoPlayer, type, value, preserveDefault)
+            audioSources[rawPlayer]?.select(type, value) == true ||
+                AudioTrackCatalog.select(rawPlayer as androidx.media3.exoplayer.ExoPlayer, type, value, preserveDefault)
         } catch (error: RuntimeException) {
             DebugLogger.log("ISO_AUDIO_SWITCH", "value=$value ${isoFailureDetails(error)}")
             true
@@ -149,7 +177,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @androidx.annotation.Keep
         @JvmStatic
         fun archiveExtractors(url: String?): ExtractorsFactory {
-            if (url == null || !SecurityVaultModule.isIsoStream(url)) return DefaultExtractorsFactory()
+            if (url == null) return DefaultExtractorsFactory()
+            if (!SecurityVaultModule.isIsoStream(url)) return HybridMatroskaExtractors(preferredHdrMode == "hdr") {
+                instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
+                    ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    ?.emit("MKV_HDR10_BASE_LAYER", url)
+            }
             return isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv",
                 discSubtitles?.takeIf { it.url == url }?.bufferedPgs)
         }

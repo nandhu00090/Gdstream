@@ -1,5 +1,6 @@
 // Keep native ISO policy on the app side of the dependency boundary. The library cannot import app classes.
 function patchIsoPlayer(content) {
+  content = patchExternalAudio(patchDiscBuffer(content));
   content = content.replace(': 1500 , // ISO fast startup;', ': 2000 , // ISO fast startup;');
   content = content.replace(': DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,', ': 15000,');
   content = content.replace(': DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,', ': 45000,');
@@ -186,4 +187,47 @@ ${close}
                     .invoke(null, player, exoPlayerView.getPlayerView().getSubtitleView(),
                             runningSource.getUri() == null ? null : runningSource.getUri().toString());
         } catch (Exception error) { DebugLog.e(TAG, "Subtitle attach: " + error); }`);
+}
+
+// Keep the primary MediaSource after all React Native source configuration, including ads.
+// The existing selectedAudioTrack prop also carries local URI and signed sync offset.
+function patchExternalAudio(content) {
+  if (content.includes('GD_EXTERNAL_AUDIO_SOURCE')) return content;
+  const base = 'MediaSource mediaSource = Objects.requireNonNullElse(mediaSourceWithAds, videoSource);';
+  const release = '    private void releasePlayer() {';
+  if (!content.includes(base) || !content.includes(release)) throw new Error('External audio source anchor missing');
+  return content.replace(base, base + `
+        // GD_EXTERNAL_AUDIO_SOURCE
+        try {
+            mediaSource = (MediaSource) Class.forName("com.gdstream.VideoPlayerModule")
+                    .getMethod("bindAudioSource", Object.class, Object.class, Context.class, String.class, String.class)
+                    .invoke(null, player, mediaSource, themedReactContext, audioTrackType, audioTrackValue);
+        } catch (Exception error) { DebugLog.e(TAG, "External audio source: " + error); }`)
+    .replace(release, release + `
+        try {
+            Class.forName("com.gdstream.VideoPlayerModule").getMethod("releaseAudioSource", Object.class).invoke(null, player);
+        } catch (Exception error) { DebugLog.e(TAG, "External audio detach: " + error); }`);
+}
+
+// A 25-second minimum at 100+ Mbps can consume another entire ART heap in Media3's allocator.
+function patchDiscBuffer(content) {
+  if (content.includes('gdDiscBufferTarget(')) return content;
+  const constructor = 'public RNVLoadControl(DefaultAllocator allocator, BufferConfig config)';
+  const policy = '                    -1,\n                    true,';
+  const config = '                source.getBufferConfig()\n        );';
+  if (![constructor, policy, config].every(anchor => content.includes(anchor))) {
+    throw new Error('Disc load control anchor missing');
+  }
+  return content.replace(constructor, 'public RNVLoadControl(DefaultAllocator allocator, BufferConfig config, int targetBytes)')
+    .replace(policy, '                    targetBytes,\n                    targetBytes == C.LENGTH_UNSET,')
+    .replace(config, '                source.getBufferConfig(), gdDiscBufferTarget(source.getUri())\n        );')
+    .replace('    private class RNVLoadControl', `    private int gdDiscBufferTarget(Uri uri) {
+        if (uri == null) return C.LENGTH_UNSET;
+        try {
+            return (Integer) Class.forName("com.gdstream.VideoPlayerModule")
+                    .getMethod("discBufferTarget", String.class).invoke(null, uri.toString());
+        } catch (Exception error) { return C.LENGTH_UNSET; }
+    }
+
+    private class RNVLoadControl`);
 }

@@ -242,6 +242,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     init {
+        reactContext.cacheDir?.let { isoChunkCaches.useDirectory(java.io.File(it, "iso_cache")) }
         DebugLogger.initialize(reactContext)
         archiveFormat = { id -> archiveEntryRegistry[id]?.archiveFormat }
         externalIsoUrl = { url, player ->
@@ -470,7 +471,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             return DvdProxy.rawSubtitleWindow(entry.dvdPlaylist, starts, index, entry.dvdHls.tracks, track,
                 if (height == 576 || height == 288) 576 else 480, previous) { start, length ->
                 file.readRaw(start, length) { from, to ->
-                    cache.read(from, to, 0, entry.sourceSize - 1, owner, borrowFullBlock = true) { a, b, session ->
+                    cache.read(from, to, 0, entry.sourceSize - 1, owner) { a, b, session ->
                         if (entry.standalone) readStandalone(entry.archiveUrl, a, b, session)
                         else fetchIsoByteRange(entry.archiveUrl, a, b, session)
                     }
@@ -1142,7 +1143,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         if (url.startsWith("file:")) return java.io.RandomAccessFile(java.io.File(requireNotNull(android.net.Uri.parse(url).path)), "r").use { file ->
             session.checkActive()
             file.seek(start)
-            ByteArray(Math.toIntExact(end - start + 1)).also(file::readFully)
+            session.blockBuffer(Math.toIntExact(end - start + 1)).also(file::readFully)
         }
         if (librarySource(url)) return fetchIsoByteRange(url, start, end, session, cancelWithPlayback)
         return IsoRangeReader.readFully(url, start, end, open = { from, to ->
@@ -1418,7 +1419,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
                     val extent = if (entry.sourceSize > 0) 0L to entry.sourceSize else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
                     return isoChunkCache.read(start, end, extent.first, extent.first + extent.second - 1, owner,
-                        borrowFullBlock = true, fetch = if (hlsPlayerGet && !entry.standalone) ::playbackFetch else ::upstream)
+                        fetch = if (hlsPlayerGet && !entry.standalone) ::playbackFetch else ::upstream)
                 }
                 fun fetch(start: Long, end: Long) = cachedFetch(start, end, session)
                 fun rawTs(start: Long, length: Int) = file.read(start, length, ::fetch) { _, _ -> }
