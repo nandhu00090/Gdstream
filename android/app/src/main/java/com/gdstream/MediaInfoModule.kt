@@ -978,6 +978,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 connectTimeout = 15000
                 readTimeout = 15000
                 instanceFollowRedirects = false
+                WorkerAccess.authorize(this)
                 setRequestProperty("User-Agent", MEDIA_PROBE_USER_AGENT)
                 setRequestProperty("Range", rangeHeader)
             }
@@ -1205,7 +1206,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                             val headers = mapOf(
                                 "User-Agent" to MEDIA_PROBE_USER_AGENT
                             )
-                            extractor.setDataSource(url, headers)
+                            extractor.setDataSource(SecurityVaultModule.protectedMediaUrl(url), headers)
                         }
                         for (i in 0 until extractor.trackCount) {
                             val format = extractor.getTrackFormat(i)
@@ -1811,7 +1812,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 val ext = MediaExtractor()
                 try {
                     if (url.startsWith("file://") || url.startsWith("/")) ext.setDataSource(url.removePrefix("file://"))
-                    else ext.setDataSource(url, mapOf("User-Agent" to MEDIA_PROBE_USER_AGENT))
+                    else ext.setDataSource(SecurityVaultModule.protectedMediaUrl(url), mapOf("User-Agent" to MEDIA_PROBE_USER_AGENT))
                     for (i in 0 until ext.trackCount) {
                         val fmt = ext.getTrackFormat(i)
                         val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue

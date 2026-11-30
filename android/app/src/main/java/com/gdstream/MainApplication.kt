@@ -43,6 +43,10 @@ class MainApplication : Application(), ReactApplication {
         previous?.uncaughtException(thread, error)
       }
     }
+    com.facebook.react.modules.network.OkHttpClientProvider.setOkHttpClientFactory {
+      com.facebook.react.modules.network.OkHttpClientProvider.createClientBuilder()
+          .addNetworkInterceptor(WorkerAccess.interceptor).build()
+    }
     loadReactNative(this)
   }
 }

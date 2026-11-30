@@ -59,7 +59,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         val chunks: MutableList<ChunkRange>
     ) {
         val stopRequested = AtomicBoolean(false)
-        val futures = mutableListOf<Future<*>>()
+        val futures = java.util.concurrent.CopyOnWriteArrayList<Future<*>>()
     }
 
     private val tasks = ConcurrentHashMap<String, DownloadTask>()
@@ -383,16 +383,27 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun pause(task: DownloadTask) {
+        task.stopRequested.set(true)
+        task.status = "paused"
+        task.speedBytesPerSec = 0L
+        task.futures.forEach { it.cancel(true) }
+    }
+
+    internal fun pauseForSignOut() {
+        val active = tasks.values.filter { it.status == "downloading" }
+        if (active.isEmpty()) return
+        active.forEach(::pause)
+        persistTasks()
+        syncForegroundService()
+        emitUpdate()
+    }
+
     @ReactMethod
     fun pauseDownload(id: String, promise: Promise) {
         val task = tasks[id]
         if (task != null) {
-            task.stopRequested.set(true)
-            task.status = "paused"
-            task.speedBytesPerSec = 0L
-            for (f in task.futures) {
-                f.cancel(true)
-            }
+            pause(task)
             persistTasks()
             syncForegroundService()
             emitUpdate()
@@ -453,6 +464,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 connectTimeout = 20000
                 readTimeout = 30000
                 instanceFollowRedirects = false
+                WorkerAccess.authorize(this)
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
                 setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("Connection", "keep-alive")

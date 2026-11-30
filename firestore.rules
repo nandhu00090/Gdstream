@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      function ownsAccount() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      allow get: if ownsAccount();
+      allow create: if ownsAccount()
+        && request.resource.data.keys().hasAll(['deviceId', 'deviceModel', 'username'])
+        && request.resource.data.keys().hasOnly(['deviceId', 'deviceModel', 'username'])
+        && request.resource.data.deviceId is string && request.resource.data.deviceId.size() > 0
+        && request.resource.data.deviceModel is string
+        && request.resource.data.username is string && request.resource.data.username.size() > 0;
+    }
+  }
+}

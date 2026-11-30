@@ -193,6 +193,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
     companion object {
         const val NAME = "SecurityVault"
+        private val deviceIdLock = Any()
+        @Volatile private var directFileUrl: ((String) -> String)? = null
+        internal fun protectedMediaUrl(url: String): String =
+            if (WorkerAccess.isWorker(url)) checkNotNull(directFileUrl)(url) else url
         private val isoChunkCaches = IsoChunkCaches()
         private val hlsSegments = BluRaySegmentCache()
         internal fun evictIsoChunks() = isoChunkCaches.evict()
@@ -237,6 +241,51 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private fun appendDebugLog(tag: String, msg: String) = DebugLogger.log(tag, msg)
 
     @ReactMethod
+    fun getDeviceId(promise: Promise) {
+        try {
+            val secure = android.provider.Settings.Secure
+                .getString(reactApplicationContext.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+            val id = secure?.takeIf { it.isNotBlank() } ?: synchronized(deviceIdLock) {
+                val prefs = reactContext.getSharedPreferences("gdstream_device", android.content.Context.MODE_PRIVATE)
+                prefs.getString("id", null)?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString().also {
+                    check(prefs.edit().putString("id", it).commit()) { "Could not save device ID" }
+                }
+            }
+            promise.resolve(id)
+        } catch (error: Exception) { promise.reject("E_DEVICE_ID", "Could not read this device's ID.", error) }
+    }
+
+    @ReactMethod
+    fun setAuthToken(token: String?, promise: Promise) {
+        try {
+            val wasAuthenticated = WorkerAccess.authenticated
+            if (token != null && !wasAuthenticated) {
+                val seed = verifyCertificateAndEnv()
+                if (seed == 0x5A3C9E71) WorkerAccess.trust(nSync(1, seed))
+            }
+            WorkerAccess.setToken(token)
+            if (wasAuthenticated && !WorkerAccess.authenticated) {
+                directoryReads.values.forEach { it.cancel() }
+                stopArchiveStreams("signed out")
+                offlineStreams.stopAll("signed out")
+                synchronized(archiveProxyLock) { archiveProxyServer?.close() }
+                synchronized(directFiles) {
+                    loginGeneration++
+                    directFiles.clear()
+                    archiveEntryRegistry.clear()
+                }
+                nativeSessionLoggedIn = false
+                sessionCookieHeader = ""
+                (reactContext.getNativeModule("DownloadEngine") as? DownloadEngineModule)?.pauseForSignOut()
+            } else if (!wasAuthenticated && WorkerAccess.authenticated) {
+                ArchiveProxyStreams.registry.resume()
+                offlineStreams.resume()
+            }
+            promise.resolve(null)
+        } catch (error: Exception) { promise.reject("E_AUTH_TOKEN", "Could not update the playback session.", error) }
+    }
+
+    @ReactMethod
     fun writeDebugLog(tag: String, msg: String) {
         appendDebugLog(tag, msg)
     }
@@ -244,10 +293,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     init {
         reactContext.cacheDir?.let { isoChunkCaches.useDirectory(java.io.File(it, "iso_cache")) }
         DebugLogger.initialize(reactContext)
+        directFileUrl = ::registerDirectFile
         archiveFormat = { id -> archiveEntryRegistry[id]?.archiveFormat }
         externalIsoUrl = { url, player ->
             val entry = ArchiveProxyStreams.streamId(url)?.let { archiveEntryRegistry[it] }
-            if (entry?.archiveFormat != "ISO") url else if (entry.fileName.endsWith(".vob", true)) {
+            if (entry?.archiveFormat != "ISO") protectedMediaUrl(url) else if (entry.fileName.endsWith(".vob", true)) {
                 val vlc = dvdVlcPlayer(player)
                 val avc = ((vlc || player == null) && !entry.standalone && entry.dvdEncoder != null) ||
                     (player != null && dvdPlayerNeedsAvc(player) { DvdProxy.canDecodeMpeg2(entry.resolvedInfo) })
@@ -747,16 +797,21 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         bodyBytes: ByteArray,
         contentType: String,
         shieldToken: String,
-        session: IsoReadSession? = null
+        session: IsoReadSession? = null,
+        method: String = "POST",
+        redirects: Int = 0
     ): String {
         session?.checkActive()
+        if (!WorkerAccess.isWorker(urlStr)) throw java.io.IOException("Invalid library origin")
         val url = URL(urlStr)
         val conn = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
             connectTimeout = if (session != null) 10000 else 12000
             readTimeout = if (session != null) 10000 else 15000
-            requestMethod = "POST"
+            requestMethod = method
+            instanceFollowRedirects = false
+            WorkerAccess.authorize(this)
             doInput = true
-            doOutput = true
+            doOutput = method == "POST"
             useCaches = session != null && contentType == "application/json"
             setRequestProperty("Content-Type", contentType)
             setRequestProperty("User-Agent", "GDStream-Native-Engine/3.0")
@@ -773,7 +828,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         try {
             session?.track(conn)
             session?.checkActive()
-            conn.outputStream.use { os ->
+            if (method == "POST") conn.outputStream.use { os ->
                 os.write(bodyBytes)
                 os.flush()
             }
@@ -787,6 +842,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location") ?: throw java.io.IOException("Missing library redirect")
+                if (redirects >= 5) throw java.io.IOException("Too many library redirects")
+                val next = URL(url, location).toExternalForm()
+                val nextMethod = if (code == 307 || code == 308) method else "GET"
+                return executePinnedPost(next, bodyBytes, contentType, shieldToken, session, nextMethod, redirects + 1)
+            }
             if (session != null && (code == 429 || code >= 500)) throw java.io.IOException("Directory HTTP $code")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             if (stream == null) return ""
@@ -990,6 +1052,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         RangeConnections(
             headers = { mapOf("User-Agent" to "GDStream-Native-Engine/3.0", "Cookie" to sessionCookieHeader, "X-GD-Shield" to cachedShieldToken) },
             configure = { conn ->
+                WorkerAccess.authorize(conn)
                 if (conn is HttpsURLConnection) {
                     conn.sslSocketFactory = pinnedTls.factory
                     conn.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
@@ -1167,6 +1230,31 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private val directFiles = LinkedHashMap<String, String>(16, 0.75f, true)
+    @Volatile private var loginGeneration = 0L
+
+    // External apps and platform extractors follow redirects themselves. Give them an
+    // opaque local range URL and let the existing proxy authenticate only its Worker hop.
+    private fun registerDirectFile(url: String): String {
+        fun local(id: String, name: String) =
+            "http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/${android.net.Uri.encode(name)}"
+        val name = android.net.Uri.parse(url).lastPathSegment.orEmpty().ifEmpty { "video" }
+        val generation = synchronized(directFiles) {
+            check(WorkerAccess.authenticated) { "Sign in to access the library" }
+            directFiles[url]?.let { return local(it, name) }
+            loginGeneration
+        }
+        val size = detectRemoteFileSize(url)
+        check(size > 0) { "Could not determine media length" }
+        synchronized(directFiles) {
+            check(WorkerAccess.authenticated && generation == loginGeneration) { "Session changed" }
+            val id = directFiles.getOrPut(url) { java.util.UUID.randomUUID().toString() }
+            archiveEntryRegistry[id] = ArchiveEntryTarget(id, url, name, "DIRECT", 0, size, size, 0, dataStartOffset = 0)
+            if (directFiles.size > 128) archiveEntryRegistry.remove(directFiles.remove(directFiles.keys.first()))
+            return local(id, name)
+        }
+    }
+
     private fun resolveEntryDataStartOffset(entry: ArchiveEntryTarget): Long {
         if (entry.dataStartOffset >= 0L) return entry.dataStartOffset
         try {
@@ -1208,7 +1296,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         ioExecutor.submit { handleArchiveProxyClient(client) }
                     }
                 } catch (error: Exception) {
-                    appendDebugLog("ARCHIVE_PROXY_SERVER_ERR", isoFailureDetails(error))
+                    if (!server.isClosed) appendDebugLog("ARCHIVE_PROXY_SERVER_ERR", isoFailureDetails(error))
                 } finally {
                     try { server.close() } catch (_: java.io.IOException) { }
                     synchronized(archiveProxyLock) {
@@ -1313,6 +1401,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             appendDebugLog("ARCHIVE_PROXY_REQUEST", "method=$method path=${path.substringBefore('?')} range=${rangeHeader ?: "full"} userAgent=$userAgent")
+            if (!WorkerAccess.authenticated) {
+                proxyOutput(socket).apply {
+                    write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    flush()
+                }
+                return
+            }
             val segments = path.substringBefore('?').split("/").filter { it.isNotEmpty() }
             if (segments.size >= 2 && segments[0] == "yt") {
                 registration = ArchiveProxyStreams.registry.register("yt:${segments[1]}", false) {

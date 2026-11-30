@@ -520,7 +520,10 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             } catch (e: Exception) { failed(e) }
         }
 
-        launch(if (chooserTitle == null) "org.videolan.vlc" else null)
+        val player = if (chooserTitle == null) "org.videolan.vlc" else null
+        // Registering a protected direct file can require a remote size probe.
+        if (WorkerAccess.isWorker(url)) java.util.concurrent.ForkJoinPool.commonPool().execute { launch(player) }
+        else launch(player)
     }
 
     @ReactMethod

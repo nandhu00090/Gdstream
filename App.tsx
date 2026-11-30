@@ -6,6 +6,7 @@ import {
   StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
+import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
@@ -714,7 +715,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   );
 });
 
-const App = () => {
+export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () => void }) => {
   const vaultRef = useRef<{ baseUrl: string; username: string; password: string; tmdbKey: string }>({
     baseUrl: '', username: '', password: '', tmdbKey: '',
   });
@@ -1417,6 +1418,7 @@ const App = () => {
     initVaultAndFetch();
     return () => {
       mounted = false;
+      selectedFileRef.current = null;
       archiveOpenRequestRef.current++;
       directoryRequest.current++;
       dlSub.remove();
@@ -2806,9 +2808,13 @@ const App = () => {
   const directoryKey = (path: string) =>
     JSON.stringify(['directory_v1', vaultRef.current.baseUrl, vaultRef.current.username, path]);
 
+  const catalogMounted = useRef(true);
+  useEffect(() => { catalogMounted.current = true; return () => { catalogMounted.current = false; }; }, []);
+
   const requestRawDirectory = (path: string, refreshAt?: number) => {
-    const key = directoryKey(path) + (refreshAt === undefined ? '' : '/refresh');
+    const key = uid + ':' + directoryKey(path) + (refreshAt === undefined ? '' : '/refresh');
     return catalogRequest<any[]>(key, async signal => {
+      if (!catalogMounted.current) throw new Error('Catalog closed');
       const id = String(++directoryAttempt);
       const abort = () => SecurityVault.cancelDirectoryRequest(id);
       signal.addEventListener('abort', abort);
@@ -5422,6 +5428,10 @@ const App = () => {
                     style={styles.devicePill} onPress={() => setDiagnostics('specsFromLogs')}>
                     <Text style={styles.devicePillText}>Device specs</Text>
                   </FocusableButton>}
+                  {diagnostics !== 'logs' && <FocusableButton focusId="account_logout" accessibilityLabel="Logout"
+                    style={styles.devicePill} onPress={() => Alert.alert('Log out of GDStream?', 'You can sign in again on this device.', [
+                      {text: 'Cancel', style: 'cancel'}, {text: 'Logout', style: 'destructive', onPress: onLogout},
+                    ])}><Text style={styles.devicePillText}>Logout</Text></FocusableButton>}
                   <FocusableButton focusId="diagnostics_close" hasTVPreferredFocus accessibilityLabel={diagnostics === 'specsFromLogs' ? 'Back to logs' : 'Close'}
                     style={styles.headerIconBtn} onPress={closeDiagnostics}>
                     <Icon name={diagnostics === 'specsFromLogs' ? 'arrow-back' : 'close'} size={21} color="white" />
@@ -5813,4 +5823,6 @@ const styles = StyleSheet.create({
   adjustValue: { color: 'white', fontSize: 14, fontWeight: 'bold', width: 68, textAlign: 'center' },
 });
 
-export default App;
+export default function App() {
+  return <LoginGate>{(session, logout) => <AuthenticatedApp key={session.uid} uid={session.uid} onLogout={logout} />}</LoginGate>;
+}

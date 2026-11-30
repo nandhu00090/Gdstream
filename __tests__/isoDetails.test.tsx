@@ -2,7 +2,7 @@ import React from 'react';
 import Renderer from 'react-test-renderer';
 import { BackHandler, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import App from '../App';
+import { AuthenticatedApp } from '../App';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
 jest.mock('react-native', () => {
@@ -67,7 +67,7 @@ async function pressLabel(label: string) {
 }
 
 async function mount() {
-  await Renderer.act(async () => { renderer = Renderer.create(<App />); });
+  await Renderer.act(async () => { renderer = Renderer.create(<AuthenticatedApp uid="test-user" onLogout={jest.fn()} />); });
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
 }
 beforeEach(async () => { jest.useFakeTimers(); await AsyncStorage.clear(); jest.clearAllMocks(); });
@@ -318,7 +318,7 @@ test('a warm homepage renders its last listing while the worker is still pending
   await Renderer.act(async () => renderer.unmount());
   let refresh!: (value: string) => void;
   NativeModules.SecurityVault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { refresh = resolve; }));
-  await Renderer.act(async () => { renderer = Renderer.create(<App />); });
+  await Renderer.act(async () => { renderer = Renderer.create(<AuthenticatedApp uid="test-user" onLogout={jest.fn()} />); });
   expect(renderer.root.findByProps({ focusId: 'card_0' })).toBeTruthy();
   await Renderer.act(async () => refresh(JSON.stringify({ data: { files: [] } })));
   expect(renderer.root.findAllByProps({ focusId: 'card_0' })).toHaveLength(0);

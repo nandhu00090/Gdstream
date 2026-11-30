@@ -1,0 +1,9 @@
+# GDStream account setup
+
+The Android and Fire TV apps use Firebase Email/Password Auth and the default Firestore database in `gdstream-auth`. Enable the Email/Password provider and provision accounts in Firebase Authentication. For a username such as `nandhu`, create the account as `nandhu@gdstream.app`. Provision-only installations should disable end-user account creation in the project's authentication settings.
+
+Deploy the `users/{uid}` rules from `firestore.rules` before distributing the app. The included `firebase.json` supports `firebase deploy --only firestore:rules --project gdstream-auth`. A rules deployment replaces the database ruleset. If the database already serves other collections, merge this match into its maintained ruleset and ensure broader allow clauses cannot grant writes to device locks.
+
+The first successful sign-in creates the account's device document. A client can read its own binding and cannot update or delete it under these rules. To authorize a replacement device, delete the account's document in Firestore as an administrator. The next successful sign-in claims it. To revoke access, disable the Firebase Auth account. The app checks the binding and refreshes the session at launch and every 45 minutes while active, including overdue checks on return from the background.
+
+The library Worker is deployed separately. Configure it to reject missing or invalid Firebase ID tokens on protected endpoints and validate the signature against Google's rotating keys, issuer `https://securetoken.google.com/gdstream-auth`, audience `gdstream-auth`, subject and expiration. Account disablement against an already-issued token requires a revocation check or token expiry. The application supplies the bearer only to the native vault's HTTPS Worker origin. The Android device ID check binds sign-in in the GDStream client. Firebase password-grant ID tokens do not attest a hardware ID to the Worker.
