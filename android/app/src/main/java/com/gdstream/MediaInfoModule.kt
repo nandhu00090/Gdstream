@@ -1124,6 +1124,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 var durationSec = parsed.durationSec
                 var hasDV = parsed.hasDoviRecord
                 var hasHDR10 = parsed.dvHasHdr10Base
+                var hasHLG = false
                 var dvProfile = parsed.dvProfile
                 var hasAtmos = false
 
@@ -1146,11 +1147,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                                 if (frameRate == 0.0 && t.defaultDurationNs > 0L) {
                                     frameRate = 1_000_000_000.0 / t.defaultDurationNs.toDouble()
                                 }
-                                if (t.colorTransfer == 16 || t.colorTransfer == 18) {
-                                    if (dvProfile != 5) {
-                                        hasHDR10 = true
-                                    }
-                                }
+                                if (t.colorTransfer == 16 && dvProfile != 5) hasHDR10 = true
+                                if (t.colorTransfer == 18) hasHLG = true
                             }
                             2 -> { // Audio Track (Pure Bitstream & Container Specs Only!)
                                 val rawLang = t.languageIetf.ifBlank { t.language }
@@ -1216,6 +1214,13 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                                 durationSec = format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
                             }
                             if (mime.startsWith("video/")) {
+                                if (mime == "video/dolby-vision") hasDV = true
+                                if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                                    when (format.getInteger(MediaFormat.KEY_COLOR_TRANSFER)) {
+                                        MediaFormat.COLOR_TRANSFER_ST2084 -> if (!hasDV) hasHDR10 = true
+                                        MediaFormat.COLOR_TRANSFER_HLG -> hasHLG = true
+                                    }
+                                }
                                 if (width == 0 && format.containsKey(MediaFormat.KEY_WIDTH)) {
                                     width = format.getInteger(MediaFormat.KEY_WIDTH)
                                 }
@@ -1322,7 +1327,9 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     putDouble("durationSec", durationSec)
                     putDouble("totalBytes", parsed.totalBytes.toDouble())
                     putBoolean("hasDV", hasDV)
-                    putBoolean("hasHDR", hasHDR10)
+                    putBoolean("hasHDR", hasHDR10 || hasHLG)
+                    putBoolean("hasHDR10", hasHDR10)
+                    putBoolean("hasHLG", hasHLG)
                     putInt("dvProfile", dvProfile)
                     putBoolean("hasAtmos", hasAtmos)
                     putArray("audioTracks", audioList)

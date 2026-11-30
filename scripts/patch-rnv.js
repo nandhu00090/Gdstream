@@ -52,7 +52,12 @@ const renderersReplacement = `        DefaultRenderersFactory renderersFactory =
                             Context context,
                             boolean enableFloatOutput,
                             boolean enableAudioTrackPlaybackParams) {
+                        try {
+                            gdAudioSync = (androidx.media3.common.audio.AudioProcessor) Class.forName("com.gdstream.VideoPlayerModule")
+                                    .getMethod("newExternalAudioSyncProcessor").invoke(null);
+                        } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
                         return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                                .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[] { gdAudioSync })
                                 .setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
                                 .setEnableFloatOutput(false)
                                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)

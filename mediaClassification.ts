@@ -11,6 +11,8 @@ export interface ParsedMediaInfo {
   badges: string[];
   hasDV: boolean;
   hasHDR: boolean;
+  hasHDR10Plus?: boolean;
+  hasHLG?: boolean;
   langCode: string;
   langName: string;
   isFolder: boolean;
@@ -94,8 +96,11 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   else if (/\b720p\b/i.test(normalized)) resolution = '720p';
   else if (/\b480p\b/i.test(normalized)) resolution = '480p';
 
-  const hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(normalized);
-  const hasHDR = /\b(hdr|hdr10|hdr10[+])\b/i.test(normalized);
+  const formatTags = withoutExt.replace(/[._]+/g, ' ');
+  const hasHDR10Plus = /\bHDR10(?:\+|\s*Plus\b)/i.test(formatTags);
+  const hasHLG = /\bHLG\b/i.test(formatTags);
+  const hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(formatTags);
+  const hasHDR = hasHDR10Plus || /\b(hdr|hdr10)\b/i.test(formatTags);
 
   let langCode = '';
   let langName = '';
@@ -166,7 +171,7 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   return {
     rawName: name, cleanTitle, searchTitle, year, yearExplicit, seasonEpisode,
     seasonNum, episodeNum, resolution, badges: badges.slice(0, 4),
-    hasDV, hasHDR, langCode, langName, isFolder,
+    hasDV, hasHDR, hasHDR10Plus, hasHLG, langCode, langName, isFolder,
   };
 };
 

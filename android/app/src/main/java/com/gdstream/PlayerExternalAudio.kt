@@ -4,27 +4,28 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Timeline
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import org.json.JSONObject
-import kotlin.math.roundToLong
 
 /** Owns the two children on the same ExoPlayer clock, including pauses, seeks and speed changes. */
 internal class PlayerExternalAudio(
-    private val context: Context, private val player: ExoPlayer, private val primary: MediaSource
+    private val context: Context, private val player: ExoPlayer, private val primary: MediaSource,
+    private val sync: ExternalAudioSyncProcessor, private val onFallback: (String) -> Unit
 ) : androidx.media3.common.Player.Listener {
-    private data class Selection(val uri: Uri, val delayUs: Long)
+    private data class Selection(val uri: Uri, val syncMs: Long)
     private var selection: Selection? = null
+    private var rejected: Uri? = null
     private var restore: Pair<String?, String?>? = null
     val merged get() = selection != null
 
@@ -35,29 +36,27 @@ internal class PlayerExternalAudio(
         val path = spec.getString("uri")
         val uri = if (path.startsWith('/')) Uri.fromFile(java.io.File(path)) else Uri.parse(path)
         require(uri.scheme in setOf("content", "file", "http", "https"))
-        return Selection(uri, (spec.getDouble("delay") * 1_000_000).roundToLong())
+        return Selection(uri, spec.getLong("syncMs"))
     }
 
     private fun source(audio: Selection): MediaSource {
-        val progressive = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context), DefaultExtractorsFactory())
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        val progressive = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context), extractors)
             .createMediaSource(MediaItem.fromUri(audio.uri))
-        val onlyAudio = FilteringMediaSource(progressive, C.TRACK_TYPE_AUDIO)
-        val timed = if (audio.delayUs == 0L) onlyAudio else object : WrappingMediaSource(onlyAudio) {
-            override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
-                refreshSourceInfo(object : ForwardingTimeline(newTimeline) {
-                    override fun getPeriod(periodIndex: Int, period: Timeline.Period, setIds: Boolean): Timeline.Period =
-                        super.getPeriod(periodIndex, period, setIds).also { it.positionInWindowUs += audio.delayUs }
-                })
-            }
-        }
-        // Media3 translates child sample times AND seeks by the difference in period origins.
-        return MergingMediaSource(true, false, primary, timed)
+        return MergingMediaSource(false, false, primary, FilteringMediaSource(progressive, C.TRACK_TYPE_AUDIO))
+    }
+
+    private fun setSelection(audio: Selection?) {
+        selection = audio
+        sync.external = audio != null
+        sync.syncMs = audio?.syncMs ?: 0L
+        DebugLogger.log("EXTERNAL_AUDIO_ATTACH", "uri=${audio?.uri ?: "embedded"} posMs=${player.currentPosition.coerceAtLeast(0)} syncMs=${sync.syncMs}")
     }
 
     fun initial(type: String?, value: String?): MediaSource {
         if (type != "external") return primary
         val audio = selection(value)
-        selection = audio
+        setSelection(audio)
         enableAudio()
         return source(audio)
     }
@@ -65,20 +64,22 @@ internal class PlayerExternalAudio(
     fun select(type: String?, value: String?): Boolean {
         if (type == "external") {
             val next = selection(value)
-            if (selection != next) {
-                val mergedSource = source(next)
-                selection = next
+            if (next.uri == rejected) return true // Ignore a stale prop until JS acknowledges fallback.
+            if (selection?.uri != next.uri) {
+                val media = source(next)
                 restore = null
-                enableAudio()
-                replace(mergedSource)
-            } else chooseExternal(player.currentTracks)
+                replace(media, next)
+            } else {
+                selection = next
+                sync.syncMs = next.syncMs
+                chooseExternal(player.currentTracks)
+            }
             return true
         }
+        rejected = null
         if (!merged) return false
-        selection = null
         restore = type to value
-        enableAudio()
-        replace(primary)
+        replace(primary, null)
         return true
     }
 
@@ -87,10 +88,43 @@ internal class PlayerExternalAudio(
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build()
     }
 
-    private fun replace(media: MediaSource) {
-        val position = player.currentPosition
-        player.setMediaSource(media, position)
+    private fun replace(media: MediaSource, next: Selection?) {
+        val resumePosMs = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        setSelection(next)
+        player.setMediaSource(media, false)
+        player.seekTo(resumePosMs)
+        enableAudio()
         player.prepare()
+        player.playWhenReady = wasPlaying
+    }
+
+    private fun fallback(reason: String): Boolean {
+        val uri = selection?.uri ?: return false
+        rejected = uri
+        DebugLogger.log("EXTERNAL_AUDIO_FALLBACK", "uri=$uri reason=$reason")
+        restore = null
+        replace(primary, null)
+        onFallback(uri.toString())
+        return true
+    }
+
+    fun recover(error: PlaybackException): Boolean {
+        if (!merged) return false
+        val exo = error as? ExoPlaybackException
+        val audioRenderer = exo?.type == ExoPlaybackException.TYPE_RENDERER &&
+            (exo.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
+                exo.rendererIndex in 0 until player.rendererCount && player.getRendererType(exo.rendererIndex) == C.TRACK_TYPE_AUDIO)
+        val sinkFailure = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+        val differentPositions = generateSequence<Throwable>(error) { it.cause }
+            .any { it is IllegalStateException && it.message == "Children enabled at different positions." }
+        return (audioRenderer || sinkFailure || exo?.type == ExoPlaybackException.TYPE_SOURCE || differentPositions) &&
+            fallback(error.errorCodeName)
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (merged && playbackState == Player.STATE_READY) chooseExternal(player.currentTracks)
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -114,7 +148,13 @@ internal class PlayerExternalAudio(
             }
             return
         }
+        if (player.playbackState == Player.STATE_READY && tracks.groups.any { it.mediaTrackGroup.id.startsWith("0:") })
+            fallback("No supported external audio track")
     }
 
-    fun close() = player.removeListener(this)
+    fun close() {
+        player.removeListener(this)
+        sync.external = false
+        sync.syncMs = 0
+    }
 }

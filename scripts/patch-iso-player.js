@@ -10,7 +10,7 @@ function patchIsoPlayer(content) {
     'if (e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
     'if (gdIsoPolicy == null && e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && e.getMessage()',
   );
-  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content)))));
+  if (content.includes('GD_ISO_PLAYER_POLICY_V1')) return patchExternalAudioRecovery(patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))))));
   const replace = (anchor, replacement) => {
     if (!content.includes(anchor)) throw new Error(`react-native-video ISO patch anchor missing: ${anchor}`);
     content = content.replace(anchor, replacement);
@@ -45,7 +45,7 @@ function patchIsoPlayer(content) {
   replace('    public void onPlayerError(@NonNull PlaybackException e) {', '    public void onPlayerError(@NonNull PlaybackException e) {\n        if (recoverIsoAudio(e)) return;');
   // RNVLoadControl subclasses DefaultLoadControl. Set its default as well as the stable JS source config.
   replace(': DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS ,', ': 2000 , // ISO fast startup; explicit source config still takes precedence');
-  return patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content)))));
+  return patchExternalAudioRecovery(patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content))))));
 }
 module.exports = { patchIsoPlayer };
 
@@ -230,4 +230,24 @@ function patchDiscBuffer(content) {
     }
 
     private class RNVLoadControl`);
+}
+
+function patchExternalAudioRecovery(content) {
+  if (content.includes('gdRecoverExternalAudio(')) return content;
+  const error = '    public void onPlayerError(@NonNull PlaybackException e) {';
+  const bind = '.getMethod("bindAudioSource", Object.class, Object.class, Context.class, String.class, String.class)';
+  if (!content.includes(error) || !content.includes(bind)) throw new Error('External audio recovery anchor missing');
+  // Insert the recovery before the RNV error callback, including ISO audio recovery.
+  return content.replace(bind, bind.replace('Context.class,', 'Context.class, Object.class,'))
+    .replace('player, mediaSource, themedReactContext, audioTrackType', 'player, mediaSource, themedReactContext, gdAudioSync, audioTrackType')
+    .replace(error, error + '\n        if (gdRecoverExternalAudio(e)) return;')
+    .replace('    private void releasePlayer() {', `    private androidx.media3.common.audio.AudioProcessor gdAudioSync;
+    private boolean gdRecoverExternalAudio(PlaybackException error) {
+        try {
+            return Boolean.TRUE.equals(Class.forName("com.gdstream.VideoPlayerModule")
+                    .getMethod("recoverExternalAudio", Object.class, PlaybackException.class).invoke(null, player, error));
+        } catch (Exception failure) { DebugLog.e(TAG, "External audio recovery: " + failure); return false; }
+    }
+
+    private void releasePlayer() {`);
 }

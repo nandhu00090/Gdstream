@@ -28,6 +28,8 @@ jest.mock('react-native', () => {
     playVideo: jest.fn().mockResolvedValue(true),
     resetWindowBrightness: jest.fn(),
     setDvdDialogue: jest.fn(),
+    getDeviceHdrCapabilities: jest.fn().mockResolvedValue({dv: true, hdr10: true, hdr10Plus: false, hlg: true}),
+    setPreferredHdrMode: jest.fn().mockResolvedValue(true),
     removeWatchProgress: jest.fn().mockResolvedValue(true),
   };
   return rn;
@@ -170,7 +172,29 @@ test('selecting SAF audio keeps one audible primary player and forwards the pick
   expect(renderer.root.findAllByType('Video' as any)).toEqual([primary]);
   expect(primary.props.muted).toBe(false);
   expect(primary.props.selectedAudioTrack.type).toBe('external');
-  expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, delay: 0});
+  expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, syncMs: 0});
+});
+
+test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabilities and keeps external playback available (%s)', async support => {
+  const manager = NativeModules.VideoPlayerManager;
+  manager.getDeviceHdrCapabilities.mockResolvedValueOnce({dv: support === 'both', hdr10: support !== 'neither', hdr10Plus: false, hlg: false});
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{
+    name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
+    mediaInfo: {hasDV: true, hasHDR: true, audioSpecs: [], subtitleSpecs: [], languages: []},
+  }]));
+  await mount();
+  expect(manager.getDeviceHdrCapabilities).toHaveBeenCalledTimes(1);
+  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
+  expect(renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.disabled).toBe(false);
+  expect(play.props.disabled).toBe(support === 'neither');
+  await Renderer.act(async () => play.props.onPress());
+  expect(renderer.root.findAllByProps({focusId: 'hdr_dv_btn'})).toHaveLength(support === 'both' ? 1 : 0);
+  if (support === 'HDR only') expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
+  if (support === 'neither') {
+    expect(renderedText(renderer.toJSON())).toContain('DV and HDR are not supported on your device');
+    expect(manager.setPreferredHdrMode).not.toHaveBeenCalled();
+  }
 });
 
 test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {

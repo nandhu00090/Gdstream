@@ -33,19 +33,30 @@ class PlayerMediaSourceTest {
         val context = RuntimeEnvironment.getApplication()
         val primary = mock(MediaSource::class.java)
         var params = TrackSelectionParameters.Builder(context).setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        var wasPlaying = false
         val player = mock(ExoPlayer::class.java) { call ->
             when (call.method.name) {
+                "getPlayWhenReady" -> wasPlaying
+                "getCurrentTracks" -> Tracks.EMPTY
                 "getCurrentPosition" -> 8750L
                 "getTrackSelectionParameters" -> params
                 "setTrackSelectionParameters" -> { params = call.getArgument(0); null }
                 else -> Answers.RETURNS_DEFAULTS.answer(call)
             }
         }
-        val session = PlayerExternalAudio(context, player, primary)
+        val sync = ExternalAudioSyncProcessor()
+        val failed = mutableListOf<String>()
+        val session = PlayerExternalAudio(context, player, primary, sync, failed::add)
         try {
             assertSame(primary, session.initial("disabled", null))
-            assertTrue(session.select("external", """{"uri":"content://picker/sound","delay":0.25}"""))
-            verify(player).setMediaSource(isA(MergingMediaSource::class.java), eq(8750L))
+            assertTrue(session.select("external", """{"uri":"content://picker/sound","syncMs":250}"""))
+            verify(player).setMediaSource(isA(MergingMediaSource::class.java), eq(false))
+            verify(player).seekTo(8750L)
+            verify(player).playWhenReady = false
+            assertEquals(250L, sync.syncMs)
+            session.select("external", """{"uri":"content://picker/sound","syncMs":-250}""")
+            verify(player, times(1)).prepare()
+            assertEquals(-250L, sync.syncMs)
             assertFalse(C.TRACK_TYPE_AUDIO in params.disabledTrackTypes)
             fun audio(id: String) = Tracks.Group(TrackGroup(id, Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build()),
                 false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(false))
@@ -53,9 +64,53 @@ class PlayerMediaSourceTest {
             val external = audio("1:audio")
             session.onTracksChanged(Tracks(listOf(embedded, external)))
             assertEquals(external.mediaTrackGroup, params.overrides.values.single().mediaTrackGroup)
+            wasPlaying = true
             session.select("index", "0")
-            verify(player).setMediaSource(primary, 8750L)
+            verify(player).setMediaSource(primary, false)
+            verify(player).playWhenReady = true
+            verify(player, times(2)).seekTo(8750L)
+            assertFalse(sync.external)
+            session.select("external", """{"uri":"content://picker/sound","syncMs":0}""")
+            val error = androidx.media3.exoplayer.ExoPlaybackException.createForUnexpected(
+                IllegalStateException("Children enabled at different positions."), androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK)
+            assertTrue(session.recover(error))
+            assertFalse(session.recover(error))
+            assertEquals(listOf("content://picker/sound"), failed)
+            verify(player, times(2)).setMediaSource(primary, false)
         } finally { session.close() }
+    }
+
+    @Test fun externalPcmSyncInsertsAndDropsFramesWithoutChangingTheMediaPeriod() {
+        val sync = ExternalAudioSyncProcessor()
+        sync.external = true
+        sync.syncMs = 2
+        sync.configure(androidx.media3.common.audio.AudioProcessor.AudioFormat(1000, 1, C.ENCODING_PCM_16BIT))
+        sync.flush()
+        val input = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        sync.queueInput(input)
+        assertEquals(0, input.position())
+        assertEquals(0, sync.output.int)
+        sync.queueInput(input)
+        assertEquals(8, sync.output.remaining())
+        sync.syncMs = -1
+        input.rewind()
+        sync.queueInput(input)
+        assertEquals(0x0708, java.lang.Short.toUnsignedInt(sync.output.order(java.nio.ByteOrder.BIG_ENDIAN).short))
+        sync.flush()
+        input.rewind()
+        sync.queueInput(input)
+        assertEquals(6, sync.output.remaining())
+    }
+
+    @Test fun hdrCapabilityRequiresMatchingPanelAndDecoderSupport() {
+        val dv = android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION
+        val hdr = android.view.Display.HdrCapabilities.HDR_TYPE_HDR10
+        val plus = android.view.Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS
+        val caps = DeviceHdrCapabilities(setOf(hdr, dv), mapOf("hevc" to setOf(hdr, plus)))
+        assertFalse(caps.dv)
+        assertTrue(caps.hdr10)
+        assertFalse(caps.hdr10Plus)
+        assertFalse(caps.hlg)
     }
 
     // A Matroska TrackEntry with a minimal hvcC and a Dolby Vision configuration record.

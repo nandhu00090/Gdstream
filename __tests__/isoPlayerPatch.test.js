@@ -47,6 +47,8 @@ new ProgressiveMediaSource.Factory(
   expect(patched).toContain('gdDiscBufferTarget(source.getUri())');
   expect(patched).toContain('targetBytes == C.LENGTH_UNSET');
   expect(patched).toContain('bindAudioSource');
+  expect(patched).toContain('if (gdRecoverExternalAudio(e)) return;\n        if (recoverIsoAudio(e)) return;');
+  expect(patched).toContain('themedReactContext, gdAudioSync, audioTrackType, audioTrackValue');
   expect(patched).toContain('releaseAudioSource');
   expect(patched).toContain(': 2000');
   expect(patched.match(/getMethod\("audioTrackCatalog"/g)).toHaveLength(2);

@@ -5,7 +5,6 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.media.MediaCodecList
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -13,7 +12,6 @@ import android.os.StrictMode
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Rational
-import android.view.Display
 import android.view.View
 import android.view.ViewGroup
 import androidx.media3.common.C
@@ -74,13 +72,26 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun bindAudioSource(rawPlayer: Any, rawSource: Any, context: android.content.Context, type: String?, value: String?): Any {
+        fun newExternalAudioSyncProcessor(): androidx.media3.common.audio.AudioProcessor = ExternalAudioSyncProcessor()
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun bindAudioSource(rawPlayer: Any, rawSource: Any, context: android.content.Context, rawSync: Any, type: String?, value: String?): Any {
             val player = rawPlayer as androidx.media3.exoplayer.ExoPlayer
             releaseAudioSource(player)
-            val session = PlayerExternalAudio(context.applicationContext, player, rawSource as androidx.media3.exoplayer.source.MediaSource)
+            val session = PlayerExternalAudio(context.applicationContext, player, rawSource as androidx.media3.exoplayer.source.MediaSource,
+                rawSync as ExternalAudioSyncProcessor) { uri ->
+                instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
+                    ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    ?.emit("EXTERNAL_AUDIO_FALLBACK", uri)
+            }
             audioSources[player] = session
             return session.initial(type, value)
         }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun recoverExternalAudio(player: Any?, error: PlaybackException) = audioSources[player]?.recover(error) == true
 
         @androidx.annotation.Keep
         @JvmStatic
@@ -95,6 +106,8 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmField
         @Volatile
         var preferredHdrMode: String = "hdr"
+
+        @Volatile private var hdrCapabilities: DeviceHdrCapabilities? = null
 
         @Volatile
         private var currentAudioSessionId: Int = 0
@@ -178,7 +191,9 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun archiveExtractors(url: String?): ExtractorsFactory {
             if (url == null) return DefaultExtractorsFactory()
-            if (!SecurityVaultModule.isIsoStream(url)) return HybridMatroskaExtractors(preferredHdrMode == "hdr") {
+            if (!SecurityVaultModule.isIsoStream(url)) return HybridMatroskaExtractors(
+                preferredHdrMode == "hdr" || preferredHdrMode in setOf("sdr", "auto") &&
+                    hdrCapabilities?.let { !it.dv && (it.hdr10 || it.hdr10Plus) } == true) {
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("MKV_HDR10_BASE_LAYER", url)
@@ -425,48 +440,9 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
     @ReactMethod
     fun getDeviceHdrCapabilities(promise: Promise) {
-        try {
-            var hasDvDecoder = false
-            var hasHevcHdrDecoder = false
-            val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
-            for (info in codecList.codecInfos) {
-                if (info.isEncoder) continue
-                for (type in info.supportedTypes) {
-                    if (type.equals("video/dolby-vision", ignoreCase = true)) hasDvDecoder = true
-                    if (type.equals("video/hevc", ignoreCase = true)) hasHevcHdrDecoder = true
-                }
-            }
-
-            var displaySupportsDv = false
-            var displaySupportsHdr10 = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val activity = reactApplicationContext.currentActivity
-                @Suppress("DEPRECATION")
-                val hdrTypes = activity?.windowManager?.defaultDisplay?.hdrCapabilities?.supportedHdrTypes
-                if (hdrTypes != null) {
-                    for (t in hdrTypes) {
-                        if (t == Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) displaySupportsDv = true
-                        if (t == Display.HdrCapabilities.HDR_TYPE_HDR10 || t == Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) {
-                            displaySupportsHdr10 = true
-                        }
-                    }
-                }
-            }
-
-            val map = Arguments.createMap().apply {
-                putBoolean("dolbyVision", hasDvDecoder || displaySupportsDv)
-                putBoolean("hdr10", hasHevcHdrDecoder || displaySupportsHdr10)
-                putString("preferredMode", preferredHdrMode)
-            }
-            promise.resolve(map)
-        } catch (e: Exception) {
-            val map = Arguments.createMap().apply {
-                putBoolean("dolbyVision", true)
-                putBoolean("hdr10", true)
-                putString("preferredMode", preferredHdrMode)
-            }
-            promise.resolve(map)
-        }
+        val capabilities = DeviceHdrCapabilities.probe(reactApplicationContext)
+        hdrCapabilities = capabilities
+        promise.resolve(capabilities.toMap())
     }
 
     private fun resolvePlayableUri(urlOrPath: String): Uri {

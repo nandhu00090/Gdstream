@@ -7,6 +7,7 @@ import {
 } from 'react-native';
 import Video from 'react-native-video';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
+import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
   ShimmerCardGrid,
@@ -102,7 +103,7 @@ interface MediaMetadata {
   cast?: string;
 }
 
-interface RealMediaInfo {
+interface RealMediaInfo extends StreamHdrFlags {
   width: number;
   height: number;
   resolution: string;
@@ -765,6 +766,18 @@ const App = () => {
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [activeHdrMode, setActiveHdrMode] = useState<'dv' | 'hdr' | 'sdr'>('dv');
+  const [hdrCaps, setHdrCaps] = useState<DeviceHdrCaps | null | undefined>(() =>
+    Platform.OS === 'android' && VideoPlayerManager?.getDeviceHdrCapabilities ? undefined : null);
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !VideoPlayerManager?.getDeviceHdrCapabilities) return;
+    let mounted = true;
+    VideoPlayerManager.getDeviceHdrCapabilities().then((caps: DeviceHdrCaps) => {
+      if (mounted) setHdrCaps(caps);
+    }).catch(() => {
+      if (mounted) setHdrCaps({dv: false, hdr10: false, hdr10Plus: false, hlg: false});
+    });
+    return () => { mounted = false; };
+  }, []);
   const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
   const [showHdrChoiceModal, setShowHdrChoiceModal] = useState(false);
@@ -1304,7 +1317,7 @@ const App = () => {
   const playerAudioTrack = useMemo(() => {
     if (!isExternalAudioSelected || !externalAudio) return selectedAudio;
     if (separateAudioPlayer) return DISABLED_TRACK;
-    return { type: 'external', value: JSON.stringify({ uri: externalAudio.uri, delay: audioDelay }) };
+    return { type: 'external', value: JSON.stringify({ uri: externalAudio.uri, syncMs: Math.round(audioDelay * 1000) }) };
   }, [isExternalAudioSelected, separateAudioPlayer, externalAudio, selectedAudio, audioDelay]);
   const dvdPlayerUrl = playMode === 'internal' && selectedFile?.archiveFormat === 'ISO' &&
     /\/(?:dvd\.m3u8|[^/?]+\.vob)(?:$|[?#])/i.test(playbackSource.uri) ? playbackSource.uri : '';
@@ -2651,6 +2664,12 @@ const App = () => {
   }, [seekBothPlayers]);
 
 
+  const selectedHdrRoute = useMemo(() => hdrPlaybackRoute(selectedFile?.mediaInfo ??
+    mediaInfoMap[selectedFile?.name] ?? (selectedFile ? parseMediaFilename(selectedFile.name) : {}), hdrCaps),
+    [selectedFile, mediaInfoMap, hdrCaps]);
+  const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
+  const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
+
   const currentActiveLayer = isTvSearchModalOpen
     ? 'searchModal'
     : showHdrChoiceModal
@@ -2723,13 +2742,13 @@ const App = () => {
     }
 
     if (currentActiveLayer === 'detail' && selectedFile) {
-      const screenKey = `detail:${selectedFile.name}`;
+      const screenKey = `detail:${selectedFile.name}:${detailFocusId}`;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
       lastFocusedScreenKeyRef.current = screenKey;
 
-      requestInitialScreenFocus('detail_play_btn');
+      requestInitialScreenFocus(detailFocusId);
       const t1 = setTimeout(() => {
-        if (pendingInitialFocusId === 'detail_play_btn') focusById('detail_play_btn');
+        if (pendingInitialFocusId === detailFocusId) focusById(detailFocusId);
       }, 70);
       return () => clearTimeout(t1);
     }
@@ -2758,7 +2777,8 @@ const App = () => {
     }
   }, [
     currentActiveLayer,
-     currentPath,
+    detailFocusId,
+    currentPath,
     loading,
     folderLoading,
     homeDisplayedFiles.length,
@@ -2896,7 +2916,7 @@ const App = () => {
         } else if (keyCode === 20 && (sourceId === 'detail_back_btn')) {
           setTimeout(() => {
             if (versionGroup.length > 1) focusById('detail_ver_0');
-            else focusById('detail_play_btn');
+            else focusById(detailFocusId);
           }, 5);
         } else if (keyCode === 20 && sourceId === 'detail_source_btn') {
           setTimeout(() => focusById('detail_source_btn'), 5);
@@ -2906,7 +2926,7 @@ const App = () => {
       // Anti-Disappear Watchdog: Only rescues focus if currentFocus became null!
       setTimeout(() => {
         const fallback = currentFocusedId || (
-          currentActiveLayer === 'detail' ? 'detail_play_btn' :
+          currentActiveLayer === 'detail' ? detailFocusId :
           currentActiveLayer === 'folder' ? (lastFolderCardIdRef.current || 'fcard_0') :
           currentActiveLayer === 'home' ? (lastHomeCardIdRef.current || 'card_0') : ''
         );
@@ -2918,6 +2938,7 @@ const App = () => {
     return () => sub.remove();
   }, [
     currentActiveLayer,
+    detailFocusId,
     viewMode,
     folderDisplayedFiles.length,
     homeDisplayedFiles.length,
@@ -3240,18 +3261,16 @@ const App = () => {
     setPlayMode('internal');
   };
 
-  const handlePlayInAppPress = (fileToPlay = selectedFile) => {
+  const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode) => {
     if (!fileToPlay || fileToPlay.isoPending) return;
     if (/\.iso$/i.test(fileToPlay.name || '') && !fileToPlay.isZipEntry) { void openZipArchiveFile(fileToPlay); return; }
     const info = parseMediaFilename(fileToPlay.name, false);
     const realMi: RealMediaInfo | undefined = fileToPlay.mediaInfo ?? mediaInfoMap[fileToPlay.name];
-    const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
-    const effectiveHasHDR = realMi ? realMi.hasHDR : info.hasHDR;
-
-    if (effectiveHasDV && effectiveHasHDR) setShowHdrChoiceModal(true);
-    else if (effectiveHasDV) startPlaybackWithMode('dv', fileToPlay);
-    else if (effectiveHasHDR) startPlaybackWithMode('hdr', fileToPlay);
-    else startPlaybackWithMode('sdr', fileToPlay);
+    const route = hdrPlaybackRoute(realMi ?? info, hdrCaps);
+    if (route.mode === 'choose') {
+      if (episodeMode === 'dv' || episodeMode === 'hdr') void startPlaybackWithMode(episodeMode, fileToPlay);
+      else setShowHdrChoiceModal(true);
+    } else if (route.mode !== 'blocked' && route.mode !== 'wait') void startPlaybackWithMode(route.mode, fileToPlay);
   };
 
   const toggleLiveHdrModeInPlayer = async () => {
@@ -3409,11 +3428,22 @@ const App = () => {
     const sub = DeviceEventEmitter.addListener('MKV_HDR10_BASE_LAYER', (uri: string) => {
       if (uri === playbackSource.uri) {
         setHybridMkvUrl(uri);
-        setActiveHdrMode(mode => mode === 'sdr' ? 'dv' : mode);
+        setActiveHdrMode(mode => mode === 'sdr' ? (hdrCaps && !hdrCaps.dv && (hdrCaps.hdr10 || hdrCaps.hdr10Plus) ? 'hdr' : 'dv') : mode);
       }
     });
     return () => sub.remove();
-  }, [playMode, playbackSource.uri]);
+  }, [playMode, playbackSource.uri, hdrCaps]);
+
+  useEffect(() => {
+    if (playMode !== 'internal' || !externalAudio) return;
+    const sub = DeviceEventEmitter.addListener('EXTERNAL_AUDIO_FALLBACK', (uri: string) => {
+      if (uri === externalAudio.uri) {
+        setExternalAudio(null);
+        setSelectedAudio((track: any) => track?.type === 'external' ? undefined : track);
+      }
+    });
+    return () => sub.remove();
+  }, [playMode, externalAudio]);
 
   useEffect(() => {
     if (!isIsoPlayback || playMode !== 'internal') return;
@@ -3718,7 +3748,7 @@ const App = () => {
   const playEpisode = (file: any) => {
     setPlayMode(null);
     openFile(file);
-    void startPlaybackWithMode(activeHdrMode, file);
+    handlePlayInAppPress(file, activeHdrMode);
   };
 
   const playNextEpisode = () => {
@@ -4083,8 +4113,9 @@ const App = () => {
     const playerInfo = parseMediaFilename(selectedFile.name, false);
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[selectedFile.name];
     const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
-    const effectiveHasHDR = realMi ? realMi.hasHDR : playerInfo.hasHDR;
-    const canSwitchDvHdr = effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri;
+    const effectiveHasHDR = hasHdr10Base(realMi ?? playerInfo);
+    const canSwitchDvHdr = (effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri) &&
+      hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     return (
       <FocusLayerContext.Provider value="player">
@@ -4450,12 +4481,14 @@ const App = () => {
 
     const effectiveResolution = realMi?.resolution || info.resolution;
     const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
-    const effectiveHasHDR = realMi ? realMi.hasHDR : info.hasHDR;
+    const effectiveHasHDR = hasHdr10Base(realMi ?? info);
+    const route = selectedHdrRoute;
 
     const topChips: string[] = [];
     if (realMi?.hasAtmos || info.badges.includes('Atmos')) topChips.push('Atmos');
     if (effectiveHasDV) topChips.push('DV');
-    if (effectiveHasHDR) topChips.push('HDR10');
+    if (effectiveHasHDR) topChips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
+    else if ((realMi ?? info).hasHLG) topChips.push('HLG');
     if (realMi?.videoCodec) topChips.push(realMi.videoCodec.includes('HEVC') ? 'HEVC' : realMi.videoCodec);
     else if (info.badges.includes('HEVC')) topChips.push('HEVC');
     info.badges.forEach(b => {
@@ -4648,9 +4681,10 @@ const App = () => {
                   Component={PlayHeroButton}
                   inspecting={openingIso}
                   pulseTrigger={selectedFile.name}
-                  hasTVPreferredFocus={true}
+                  hasTVPreferredFocus={detailFocusId === 'detail_play_btn'}
                   style={[
                     styles.primaryPlayButton,
+                    !isoInspectionError && hdrBlocked && { opacity: 0.45 },
                     openingIso && {
                       backgroundColor: '#121622',
                       borderColor: isDvdDisc ? '#F5C518' : '#38BDF8',
@@ -4658,7 +4692,7 @@ const App = () => {
                       paddingVertical: 11,
                     },
                   ]}
-                  disabled={openingIso}
+                  disabled={openingIso || (!isoInspectionError && hdrBlocked)}
                   onPress={() => isoInspectionError ? retryInspection.current?.() : handlePlayInAppPress(selectedFile)}
                   renderContent={(nudgeX: Animated.Value) =>
                     openingIso ? (
@@ -4676,9 +4710,12 @@ const App = () => {
               );
             })()}
 
+            {!openingIso && !isoInspectionError && route.mode === 'blocked' &&
+              <Text style={{color: '#FCA5A5', fontSize: 13}}>{route.notice}</Text>}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <FocusableButton
                 focusId="detail_ext_btn"
+                hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'}
                 Component={ExternalLaunchButton}
                 disabled={!!selectedFile.isoPending}
                 style={[styles.secondaryPlayButton, { flex: 1 }]}
@@ -4887,7 +4924,8 @@ const App = () => {
             {openingIso ? <DiscSpecsSkeleton /> : vMi ? (() => {
               const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
               const codecShort = vMi.videoCodec === 'AVC' ? 'AVC' : vMi.videoCodec || 'Video';
-              const dynamicRangeTag = vMi.hasDV && vMi.hasHDR ? 'DV + HDR10' : vMi.hasDV ? 'DV' : vMi.hasHDR ? 'HDR10' : 'SDR';
+              const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
+              const dynamicRangeTag = [vMi.hasDV && 'DV', hdrTag].filter(Boolean).join(' + ') || 'SDR';
               const preferredAudioIdx = Math.max(
                 0,
                 vMi.audioTracks ? vMi.audioTracks.findIndex(t => /tamil/i.test(t.language || t.summary || '')) : 0,
