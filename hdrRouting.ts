@@ -3,6 +3,12 @@ export interface DeviceHdrCaps {
   hdr10: boolean;
   hdr10Plus: boolean;
   hlg: boolean;
+  manufacturer?: string;
+  model?: string;
+  sdkInt?: number;
+  androidVersion?: string;
+  displayHdrTypes?: number[];
+  hardwareDecoders?: string[];
 }
 
 export interface StreamHdrFlags {
@@ -13,7 +19,7 @@ export interface StreamHdrFlags {
   hasHLG?: boolean;
 }
 
-type PlaybackRoute = {mode: 'dv' | 'hdr' | 'sdr' | 'choose' | 'wait'} | {mode: 'blocked'; notice: string};
+type PlaybackRoute = {mode: 'dv' | 'hdr' | 'sdr' | 'choose' | 'wait'; notice?: string} | {mode: 'blocked'; notice: string};
 
 export function hasHdr10Base(stream: StreamHdrFlags): boolean {
   return Boolean(stream.hasHDR10Plus || (stream.hasHDR10 ?? (stream.hasHDR && !stream.hasHLG)));
@@ -26,9 +32,11 @@ export function hdrPlaybackRoute(stream: StreamHdrFlags, caps: DeviceHdrCaps | n
   if (caps === undefined) return {mode: 'wait'};
   const canHdr = !caps || caps.hdr10 || caps.hdr10Plus;
   const canDv = !caps || caps.dv;
+  if (caps && !caps.dv && !canHdr && (hdr || stream.hasDV) && !(stream.hasHLG && caps.hlg))
+    return {mode: 'blocked', notice: 'DV and HDR are not supported on your device'};
   if (stream.hasDV && hdr) {
     if (canDv && canHdr) return {mode: 'choose'};
-    if (canHdr) return {mode: 'hdr'};
+    if (canHdr) return {mode: 'hdr', notice: 'Your display supports HDR10 — plays in HDR10'};
     if (canDv) return {mode: 'dv'};
     return {mode: 'blocked', notice: 'DV and HDR are not supported on your device'};
   }

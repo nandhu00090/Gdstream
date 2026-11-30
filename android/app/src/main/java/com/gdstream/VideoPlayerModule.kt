@@ -15,13 +15,18 @@ import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -68,30 +73,36 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             return (Runtime.getRuntime().maxMemory() / 6).coerceIn(16L shl 20, 48L shl 20).toInt()
         }
 
-        private val audioSources = java.util.IdentityHashMap<androidx.media3.exoplayer.ExoPlayer, PlayerExternalAudio>()
+        private val audioSources = java.util.IdentityHashMap<ExoPlayer, PlayerExternalAudio>()
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun newExternalAudioSyncProcessor(): androidx.media3.common.audio.AudioProcessor = ExternalAudioSyncProcessor()
-
-        @androidx.annotation.Keep
-        @JvmStatic
-        fun bindAudioSource(rawPlayer: Any, rawSource: Any, context: android.content.Context, rawSync: Any, type: String?, value: String?): Any {
-            val player = rawPlayer as androidx.media3.exoplayer.ExoPlayer
+        fun bindAudioPlayer(rawPlayer: Any, context: android.content.Context, type: String?, value: String?) {
+            val player = rawPlayer as ExoPlayer
             releaseAudioSource(player)
-            val session = PlayerExternalAudio(context.applicationContext, player, rawSource as androidx.media3.exoplayer.source.MediaSource,
-                rawSync as ExternalAudioSyncProcessor) { uri ->
+            val app = context.applicationContext
+            val session = PlayerExternalAudio(player, {
+                val renderers = DefaultRenderersFactory(app)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    .setEnableDecoderFallback(true)
+                ExoPlayer.Builder(app, renderers).setLooper(player.applicationLooper).build().apply {
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                }
+            }, { uri ->
+                ProgressiveMediaSource.Factory(
+                    DefaultDataSource.Factory(app), ExternalAudioExtractors())
+                    .createMediaSource(MediaItem.fromUri(uri))
+            }, ::attachAudioSession) { path ->
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                    ?.emit("EXTERNAL_AUDIO_FALLBACK", uri)
+                    ?.emit("EXTERNAL_AUDIO_FALLBACK", path)
             }
             audioSources[player] = session
-            return session.initial(type, value)
+            session.select(type, value)
         }
-
-        @androidx.annotation.Keep
-        @JvmStatic
-        fun recoverExternalAudio(player: Any?, error: PlaybackException) = audioSources[player]?.recover(error) == true
 
         @androidx.annotation.Keep
         @JvmStatic
@@ -137,7 +148,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun audioTrackCatalog(rawPlayer: Any): java.util.ArrayList<com.brentvatne.common.api.Track> {
             val player = rawPlayer as androidx.media3.exoplayer.ExoPlayer
-            return AudioTrackCatalog.list(player.currentTracks, hideExternal = audioSources[player]?.merged == true)
+            return AudioTrackCatalog.list(player.currentTracks)
         }
 
         @androidx.annotation.Keep
@@ -436,6 +447,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 promise.resolve(false)
             }
         }
+    }
+
+    @ReactMethod
+    fun getRecentDebugLog(promise: Promise) {
+        try { promise.resolve(DebugLogger.recent()) }
+        catch (error: java.io.IOException) { promise.reject("DEBUG_LOG_READ", error) }
     }
 
     @ReactMethod

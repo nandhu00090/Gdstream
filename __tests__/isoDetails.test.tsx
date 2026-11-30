@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { BackHandler, NativeModules, StyleSheet } from 'react-native';
+import { BackHandler, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import App from '../App';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
@@ -157,7 +157,7 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   expect(player().props.subtitleStyle).toBe(subtitleStyle);
 });
 
-test('selecting SAF audio keeps one audible primary player and forwards the picked URI', async () => {
+test('selecting SAF audio mutes the primary and forwards URI, offset and volume to native', async () => {
   const url = 'http://127.0.0.1:99/zip/title/movie.m2ts';
   const uri = 'content://documents/audio/123';
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'movie.m2ts', link: url }]));
@@ -170,9 +170,10 @@ test('selecting SAF audio keeps one audible primary player and forwards the pick
   await pressLabel('Load External Audio File 📂');
   await pressLabel('System Picker');
   expect(renderer.root.findAllByType('Video' as any)).toEqual([primary]);
-  expect(primary.props.muted).toBe(false);
+  expect(primary.props.muted).toBe(true);
+  expect(primary.props.volume).toBe(0);
   expect(primary.props.selectedAudioTrack.type).toBe('external');
-  expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, syncMs: 0});
+  expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, syncMs: 0, volume: 0.8});
 });
 
 test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabilities and keeps external playback available (%s)', async support => {
@@ -188,6 +189,7 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
   expect(renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.disabled).toBe(false);
   expect(play.props.disabled).toBe(support === 'neither');
+  expect(renderedText(renderer.toJSON()).includes('Your display supports HDR10 — plays in HDR10')).toBe(support === 'HDR only');
   await Renderer.act(async () => play.props.onPress());
   expect(renderer.root.findAllByProps({focusId: 'hdr_dv_btn'})).toHaveLength(support === 'both' ? 1 : 0);
   if (support === 'HDR only') expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
@@ -195,6 +197,55 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
     expect(renderedText(renderer.toJSON())).toContain('DV and HDR are not supported on your device');
     expect(manager.setPreferredHdrMode).not.toHaveBeenCalled();
   }
+});
+
+test('device pill and Debug Logs header open the same display report', async () => {
+  const manager = NativeModules.VideoPlayerManager;
+  manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
+    androidVersion: '15', dv: true, hdr10: true, hdr10Plus: false, hlg: false, displayHdrTypes: [1], hardwareDecoders: ['c2.qti.hevc.decoder']});
+  manager.getRecentDebugLog = jest.fn().mockResolvedValue('[DEVICE_HDR_CAPS] dv=true');
+  await mount();
+  expect(renderedText(renderer.toJSON())).toContain('DV • HDR10');
+  const press = async (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
+  await press('search_device');
+  expect(renderedText(renderer.toJSON())).toContain('Xiaomi Test panel');
+  expect(renderedText(renderer.toJSON())).toContain('c2.qti.hevc.decoder');
+  await press('diagnostics_close');
+  await press('search_logs');
+  expect(renderedText(renderer.toJSON())).toContain('[DEVICE_HDR_CAPS] dv=true');
+  await press('logs_device');
+  expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
+  await press('diagnostics_close');
+  expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+});
+
+test('zoomed gestures use the original touch zone even after crossing an edge', async () => {
+  const create = jest.spyOn(PanResponder, 'create');
+  const manager = NativeModules.VideoPlayerManager;
+  manager.setSystemBrightness = jest.fn();
+  manager.setSystemVolume = jest.fn();
+  try {
+    await mount();
+    const gestures = create.mock.calls.map(([config]) => config).find(c => c.onStartShouldSetPanResponderCapture)!;
+    const width = Dimensions.get('window').width;
+    const event = (...xs: number[]) => ({nativeEvent: {pageX: xs[0], touches: xs.map(x => ({pageX: x, pageY: 20}))}} as any);
+    const drag = {dx: 12, dy: -40} as any;
+    await Renderer.act(async () => {
+      gestures.onPanResponderGrant!(event(5, 45), drag);
+      gestures.onPanResponderMove!(event(5, 85), drag);
+      gestures.onPanResponderRelease!(event(), drag);
+      for (const start of [0.1, 0.9, 0.5]) {
+        gestures.onStartShouldSetPanResponderCapture!(event(width * start), drag);
+        const moved = event(width * (start < 0.5 ? 0.7 : 0.3));
+        expect(gestures.onMoveShouldSetPanResponder!(moved, drag)).toBe(true);
+        gestures.onPanResponderGrant!(moved, drag);
+        gestures.onPanResponderMove!(moved, drag);
+        gestures.onPanResponderRelease!(moved, drag);
+      }
+    });
+    expect(manager.setSystemBrightness).toHaveBeenCalledTimes(1);
+    expect(manager.setSystemVolume).toHaveBeenCalledTimes(1);
+  } finally { create.mockRestore(); }
 });
 
 test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {

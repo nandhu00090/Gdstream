@@ -3,12 +3,11 @@ package com.gdstream
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.TrackGroup
-import androidx.media3.common.TrackSelectionParameters
-import androidx.media3.common.Tracks
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
+import android.os.Looper
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.DiscardingTrackOutput
 import androidx.media3.extractor.Extractor
@@ -20,86 +19,88 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.mockito.Answers
 import org.mockito.Mockito.*
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class PlayerMediaSourceTest {
-    @Test fun selectingSafAudioAfterOffEnablesOnlyTheMergedChildAtTheCurrentPosition() {
-        val context = RuntimeEnvironment.getApplication()
-        val primary = mock(MediaSource::class.java)
-        var params = TrackSelectionParameters.Builder(context).setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
-        var wasPlaying = false
-        val player = mock(ExoPlayer::class.java) { call ->
-            when (call.method.name) {
-                "getPlayWhenReady" -> wasPlaying
-                "getCurrentTracks" -> Tracks.EMPTY
-                "getCurrentPosition" -> 8750L
-                "getTrackSelectionParameters" -> params
-                "setTrackSelectionParameters" -> { params = call.getArgument(0); null }
-                else -> Answers.RETURNS_DEFAULTS.answer(call)
-            }
-        }
-        val sync = ExternalAudioSyncProcessor()
-        val failed = mutableListOf<String>()
-        val session = PlayerExternalAudio(context, player, primary, sync, failed::add)
+    @Test fun externalAudioFollowsPrimaryClockWithoutReloadingVideo() {
+        val primary = mock(ExoPlayer::class.java)
+        val secondary = mock(ExoPlayer::class.java)
+        val source = mock(MediaSource::class.java)
+        val looper = Looper.getMainLooper()
+        `when`(primary.applicationLooper).thenReturn(looper)
+        `when`(primary.playWhenReady).thenReturn(true)
+        `when`(primary.playbackState).thenReturn(Player.STATE_READY)
+        `when`(primary.currentPosition).thenReturn(8500L)
+        `when`(primary.playbackParameters).thenReturn(PlaybackParameters(1.5f))
+        `when`(secondary.duration).thenReturn(C.TIME_UNSET)
+        val session = PlayerExternalAudio(primary, { secondary }, { source }, {}, { fail(it) })
         try {
-            assertSame(primary, session.initial("disabled", null))
-            assertTrue(session.select("external", """{"uri":"content://picker/sound","syncMs":250}"""))
-            verify(player).setMediaSource(isA(MergingMediaSource::class.java), eq(false))
-            verify(player).seekTo(8750L)
-            verify(player).playWhenReady = false
-            assertEquals(250L, sync.syncMs)
-            session.select("external", """{"uri":"content://picker/sound","syncMs":-250}""")
-            verify(player, times(1)).prepare()
-            assertEquals(-250L, sync.syncMs)
-            assertFalse(C.TRACK_TYPE_AUDIO in params.disabledTrackTypes)
-            fun audio(id: String) = Tracks.Group(TrackGroup(id, Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build()),
-                false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(false))
-            val embedded = audio("0:audio")
-            val external = audio("1:audio")
-            session.onTracksChanged(Tracks(listOf(embedded, external)))
-            assertEquals(external.mediaTrackGroup, params.overrides.values.single().mediaTrackGroup)
-            wasPlaying = true
-            session.select("index", "0")
-            verify(player).setMediaSource(primary, false)
-            verify(player).playWhenReady = true
-            verify(player, times(2)).seekTo(8750L)
-            assertFalse(sync.external)
-            session.select("external", """{"uri":"content://picker/sound","syncMs":0}""")
-            val error = androidx.media3.exoplayer.ExoPlaybackException.createForUnexpected(
-                IllegalStateException("Children enabled at different positions."), androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK)
-            assertTrue(session.recover(error))
-            assertFalse(session.recover(error))
-            assertEquals(listOf("content://picker/sound"), failed)
-            verify(player, times(2)).setMediaSource(primary, false)
+            session.select("external", """{"uri":"content://picker/file","syncMs":250,"volume":0.6}""")
+            verify(secondary).setMediaSource(source)
+            verify(secondary).seekTo(8750L)
+            verify(secondary).playbackParameters = PlaybackParameters(1.5f)
+            verify(secondary).playWhenReady = true
+            verify(primary).volume = 0f
+            `when`(secondary.playbackState).thenReturn(Player.STATE_READY)
+            `when`(secondary.currentPosition).thenReturn(8705L)
+            shadowOf(looper).idleFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            verify(secondary, times(1)).seekTo(8750L)
+            `when`(secondary.currentPosition).thenReturn(8704L)
+            shadowOf(looper).idleFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            verify(secondary, times(2)).seekTo(8750L)
+            session.select("external", """{"uri":"content://picker/file","syncMs":-500,"volume":0.6}""")
+            verify(secondary).seekTo(8000L)
+            `when`(primary.currentPosition).thenReturn(100L)
+            session.onPositionDiscontinuity(mock(Player.PositionInfo::class.java), mock(Player.PositionInfo::class.java),
+                Player.DISCONTINUITY_REASON_SEEK)
+            verify(secondary).seekTo(0L)
+            `when`(secondary.playWhenReady).thenReturn(true)
+            `when`(primary.playWhenReady).thenReturn(false)
+            session.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            verify(secondary).playWhenReady = false
+            assertFalse(session.select("index", "0"))
+            verify(primary).volume = 1f
+            verify(primary, never()).prepare()
+            verify(primary, never()).seekTo(anyLong())
+            verify(secondary).release()
         } finally { session.close() }
     }
 
-    @Test fun externalPcmSyncInsertsAndDropsFramesWithoutChangingTheMediaPeriod() {
-        val sync = ExternalAudioSyncProcessor()
-        sync.external = true
-        sync.syncMs = 2
-        sync.configure(androidx.media3.common.audio.AudioProcessor.AudioFormat(1000, 1, C.ENCODING_PCM_16BIT))
-        sync.flush()
-        val input = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
-        sync.queueInput(input)
-        assertEquals(0, input.position())
-        assertEquals(0, sync.output.int)
-        sync.queueInput(input)
-        assertEquals(8, sync.output.remaining())
-        sync.syncMs = -1
-        input.rewind()
-        sync.queueInput(input)
-        assertEquals(0x0708, java.lang.Short.toUnsignedInt(sync.output.order(java.nio.ByteOrder.BIG_ENDIAN).short))
-        sync.flush()
-        input.rewind()
-        sync.queueInput(input)
-        assertEquals(6, sync.output.remaining())
+    @Test fun rawDolbyIndexesFrameBoundariesAndSeeksWithSourceTimestamps() {
+        val frame = javaClass.getResourceAsStream("/dvd/silence-2.ac3")!!.use { it.readBytes() }
+        val bytes = ByteArray(frame.size * 256) { frame[it % frame.size] }
+        val extractor = IndexedDolbyAudio(androidx.media3.extractor.ts.Ac3Extractor())
+        lateinit var map: SeekMap
+        val times = mutableListOf<Long>()
+        extractor.init(object : ExtractorOutput {
+            override fun seekMap(seekMap: SeekMap) { map = seekMap }
+            override fun endTracks() {}
+            override fun track(id: Int, type: Int) = object : TrackOutput by DiscardingTrackOutput() {
+                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+                    times.add(timeUs)
+                }
+            }
+        })
+        fun read(from: Long) {
+            val stream = bytes.inputStream(from.toInt(), bytes.size - from.toInt())
+            val input = DefaultExtractorInput(stream::read, from, bytes.size.toLong())
+            while (extractor.read(input, PositionHolder()) != Extractor.RESULT_END_OF_INPUT) {}
+        }
+        extractor.seek(0, 2_100_000)
+        read(0)
+        assertTrue(times.first() in 2_000_000L..2_100_000L)
+        val point = map.getSeekPoints(1_024_000).first
+        assertEquals(1_024_000L, point.timeUs)
+        assertEquals(32L * frame.size, point.position)
+        times.clear()
+        extractor.seek(point.position, point.timeUs)
+        read(point.position)
+        assertEquals(point.timeUs, times.first())
     }
 
     @Test fun hdrCapabilityRequiresMatchingPanelAndDecoderSupport() {
@@ -111,6 +112,14 @@ class PlayerMediaSourceTest {
         assertTrue(caps.hdr10)
         assertFalse(caps.hdr10Plus)
         assertFalse(caps.hlg)
+        val hyperOs = DeviceHdrCapabilities(setOf(dv), mapOf("dolby" to setOf(dv)))
+        assertTrue(hyperOs.dv)
+        assertTrue(hyperOs.hdr10)
+        assertFalse(hyperOs.hdr10Plus)
+        assertFalse(hyperOs.hlg)
+        val qti = mapOf("c2.qti.hevc.decoder" to setOf(hdr))
+        assertTrue(DeviceHdrCapabilities(setOf(dv), qti).hdr10)
+        assertFalse(DeviceHdrCapabilities(emptySet(), qti).hdr10)
     }
 
     // A Matroska TrackEntry with a minimal hvcC and a Dolby Vision configuration record.

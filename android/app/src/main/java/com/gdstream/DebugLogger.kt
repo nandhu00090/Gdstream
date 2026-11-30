@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.BaseColumns
 import android.provider.MediaStore
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +36,17 @@ internal class DebugLogStore(private val file: File) {
         file.appendBytes(line)
     }
     @Synchronized fun snapshot(): String = if (file.exists()) file.readText() else ""
+    @Synchronized fun recent(): String {
+        if (!file.exists()) return ""
+        return RandomAccessFile(file, "r").use { log ->
+            val start = (log.length() - 16 * 1024).coerceAtLeast(0)
+            val bytes = ByteArray((log.length() - start).toInt())
+            log.seek(start)
+            log.readFully(bytes)
+            val text = bytes.toString(Charsets.UTF_8)
+            if (start == 0L) text else text.substringAfter('\n', text)
+        }
+    }
     @Synchronized fun capture(): Snapshot = Snapshot(snapshot(), generation)
 }
 
@@ -96,6 +108,8 @@ internal object DebugLogger {
             }
         }
     }
+
+    fun recent(): String = synchronized(this) { store }?.recent().orEmpty()
 
     fun crash(thread: Thread, error: Throwable) {
         // Write the small marker first. An OOM may prevent log rotation or the deferred Downloads export.

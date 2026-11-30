@@ -32,8 +32,8 @@ internal object AudioTrackCatalog {
         return listOf(name, codec, audioChannelLabel(format.channelCount)).filter { it.isNotEmpty() }.joinToString(" • ")
     }
 
-    fun list(tracks: Tracks, trackType: Int = C.TRACK_TYPE_AUDIO, hideExternal: Boolean = false): ArrayList<Track> =
-        ArrayList(entries(tracks, trackType).filterNot { hideExternal && it.group.mediaTrackGroup.id.startsWith("1:") }.mapIndexed { flatIndex, entry ->
+    fun list(tracks: Tracks, trackType: Int = C.TRACK_TYPE_AUDIO): ArrayList<Track> =
+        ArrayList(entries(tracks, trackType).mapIndexed { flatIndex, entry ->
         val format = entry.group.getTrackFormat(entry.index)
         Track().apply {
             index = flatIndex

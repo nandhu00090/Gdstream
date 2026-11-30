@@ -11,13 +11,13 @@ test.each([
   [{...none, hdr10Plus: true}, 'hdr'],
   [{...none, dv: true}, 'dv'],
 ] as const)('routes dual-format titles using supported outputs %j', (caps, mode) => {
-  expect(hdrPlaybackRoute(dual, caps)).toEqual({mode});
+  expect(hdrPlaybackRoute(dual, caps).mode).toBe(mode);
 });
 
 test('each unsupported format gets its own notice and SDR stays playable', () => {
   expect(hdrPlaybackRoute(dual, none)).toEqual({mode: 'blocked', notice: 'DV and HDR are not supported on your device'});
   expect(hdrPlaybackRoute({hasDV: true}, {...none, hdr10: true})).toEqual({mode: 'blocked', notice: 'Dolby Vision is not supported on your device'});
-  expect(hdrPlaybackRoute({hasHDR10Plus: true}, {...none, hlg: true})).toEqual({mode: 'blocked', notice: 'HDR10 / HDR10+ is not supported on your device'});
+  expect(hdrPlaybackRoute({hasHDR10Plus: true}, {...none, hlg: true})).toEqual({mode: 'blocked', notice: 'DV and HDR are not supported on your device'});
   expect(hdrPlaybackRoute({hasHDR: true}, {...none, hdr10: true})).toEqual({mode: 'hdr'});
   expect(hdrPlaybackRoute({hasHDR: true, hasHLG: true}, {...none, hlg: true})).toEqual({mode: 'sdr'});
   expect(hdrPlaybackRoute({}, none)).toEqual({mode: 'sdr'});

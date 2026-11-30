@@ -778,6 +778,17 @@ const App = () => {
     });
     return () => { mounted = false; };
   }, []);
+  const [diagnostics, setDiagnostics] = useState<'logs' | 'specs' | 'specsFromLogs' | null>(null);
+  const [logExcerpt, setLogExcerpt] = useState('');
+  useEffect(() => {
+    if (diagnostics !== 'logs') return;
+    let visible = true;
+    setLogExcerpt('Loading…');
+    Promise.resolve(VideoPlayerManager?.getRecentDebugLog?.()).then(text => {
+      if (visible) setLogExcerpt(text || 'No log entries available.');
+    }).catch(() => { if (visible) setLogExcerpt('Could not read the debug log.'); });
+    return () => { visible = false; };
+  }, [diagnostics]);
   const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
   const [showHdrChoiceModal, setShowHdrChoiceModal] = useState(false);
@@ -1317,8 +1328,8 @@ const App = () => {
   const playerAudioTrack = useMemo(() => {
     if (!isExternalAudioSelected || !externalAudio) return selectedAudio;
     if (separateAudioPlayer) return DISABLED_TRACK;
-    return { type: 'external', value: JSON.stringify({ uri: externalAudio.uri, syncMs: Math.round(audioDelay * 1000) }) };
-  }, [isExternalAudioSelected, separateAudioPlayer, externalAudio, selectedAudio, audioDelay]);
+    return { type: 'external', value: JSON.stringify({ uri: externalAudio.uri, syncMs: Math.round(audioDelay * 1000), volume: Math.min(1, volumeLevel) }) };
+  }, [isExternalAudioSelected, separateAudioPlayer, externalAudio, selectedAudio, audioDelay, volumeLevel]);
   const dvdPlayerUrl = playMode === 'internal' && selectedFile?.archiveFormat === 'ISO' &&
     /\/(?:dvd\.m3u8|[^/?]+\.vob)(?:$|[?#])/i.test(playbackSource.uri) ? playbackSource.uri : '';
   const [dvdCatalog, setDvdCatalog] = useState<{url: string; tracks: string[]}>();
@@ -2670,7 +2681,7 @@ const App = () => {
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const currentActiveLayer = isTvSearchModalOpen
+  const currentActiveLayer = diagnostics ? 'diagnostics' : isTvSearchModalOpen
     ? 'searchModal'
     : showHdrChoiceModal
     ? 'hdrModal'
@@ -2876,7 +2887,7 @@ const App = () => {
             setTimeout(() => focusById(sourceId), 5);
           } else if (!isFolder && sourceId && (sourceId.startsWith('chip_') || sourceId === 'hdr_sort')) {
             setTimeout(() => focusById('search_btn'), 5);
-          } else if (!isFolder && (sourceId === 'search_btn' || sourceId === 'search_clear')) {
+          } else if (!isFolder && sourceId?.startsWith('search_')) {
             setTimeout(() => focusById('hdr_dl'), 5);
           } else if (!isFolder && sourceId && sourceId.startsWith('hdr_')) {
             setTimeout(() => focusById(sourceId), 5);
@@ -2885,7 +2896,7 @@ const App = () => {
           // DOWN ARROW at header/CW boundaries only (Card-to-Card Down moves natively with zero flicker!):
           if (!isFolder && sourceId && sourceId.startsWith('hdr_') && sourceId !== 'hdr_sort') {
             setTimeout(() => focusById('search_btn'), 5);
-          } else if (!isFolder && (sourceId === 'search_btn' || sourceId === 'search_clear')) {
+          } else if (!isFolder && sourceId?.startsWith('search_')) {
             setTimeout(() => focusById('chip_all'), 5);
           } else if (!isFolder && sourceId && sourceId.startsWith('chip_')) {
             setTimeout(() => {
@@ -3529,6 +3540,12 @@ const App = () => {
   useEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
 
   const playerPanResponder = useMemo(() => {
+    // PanResponder sets x0 when it grants the responder, after movement can already have crossed an edge.
+    let touchStartX = 0;
+    const centerStart = () => {
+      const width = Dimensions.get('window').width;
+      return touchStartX >= width * 0.22 && touchStartX <= width * 0.78;
+    };
     const getPinchDistance = (touches: readonly any[]) => {
       const dx = (touches[0]?.pageX || 0) - (touches[1]?.pageX || 0);
       const dy = (touches[0]?.pageY || 0) - (touches[1]?.pageY || 0);
@@ -3559,12 +3576,15 @@ const App = () => {
 
     return PanResponder.create({
       onStartShouldSetPanResponder: () => false,
-      onStartShouldSetPanResponderCapture: () => false,
+      onStartShouldSetPanResponderCapture: evt => {
+        if (evt.nativeEvent.touches.length === 1) touchStartX = evt.nativeEvent.touches[0].pageX;
+        return false;
+      },
       onMoveShouldSetPanResponder: (evt, gestureState) => {
         if (isLockedRef.current) return false;
         const touchCount = evt.nativeEvent.touches?.length || 0;
         if (touchCount >= 2) return true;
-        if (zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
+        if (touchCount === 1 && centerStart() && zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
           return true;
         }
         return touchCount === 1 && Math.abs(gestureState.dy) > 10 &&
@@ -3581,7 +3601,7 @@ const App = () => {
           return;
         }
         pinchActiveRef.current = false;
-        const side = evt.nativeEvent.pageX < Dimensions.get('window').width / 2 ? 'left' : 'right';
+        const side = touchStartX < Dimensions.get('window').width / 2 ? 'left' : 'right';
         clearTimeout(singleTapTimer.current);
         clearTimeout(multiTapTimer.current);
         panStartRef.current = { x: panXRef.current, y: panYRef.current };
@@ -3589,7 +3609,7 @@ const App = () => {
           side,
           startVal: side === 'left' ? brightnessRef.current : volumeRef.current,
           isSwiping: false,
-          isPanning: zoomPctRef.current > 0,
+          isPanning: zoomPctRef.current > 0 && centerStart(),
         };
       },
       onPanResponderMove: (evt, gestureState) => {
@@ -3631,11 +3651,7 @@ const App = () => {
         if (pinchActiveRef.current) return;
         const { dy, dx } = gestureState;
 
-        if (zoomPctRef.current > 0 && (gestureStartRef.current.isPanning || Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
-          if (!gestureStartRef.current.isPanning) {
-            gestureStartRef.current.isPanning = true;
-            clearTimeout(singleTapTimer.current);
-          }
+        if (touches.length === 1 && gestureStartRef.current.isPanning) {
           const clamped = clampPan(
             zoomPctRef.current,
             panStartRef.current.x + dx,
@@ -4142,8 +4158,8 @@ const App = () => {
           style={styles.videoPlayer}
           resizeMode={resizeMode}
           paused={isPaused}
-          volume={Math.min(1.0, volumeLevel)}
-          muted={separateAudioPlayer}
+          volume={isExternalAudioSelected ? 0 : Math.min(1.0, volumeLevel)}
+          muted={isExternalAudioSelected}
           disableFocus={separateAudioPlayer}
           rate={playbackRate}
           focusable={false}
@@ -4710,8 +4726,8 @@ const App = () => {
               );
             })()}
 
-            {!openingIso && !isoInspectionError && route.mode === 'blocked' &&
-              <Text style={{color: '#FCA5A5', fontSize: 13}}>{route.notice}</Text>}
+            {!openingIso && !isoInspectionError && !!route.notice &&
+              <Text style={{color: hdrBlocked ? '#FCA5A5' : '#B5BECA', fontSize: 13}}>{route.notice}</Text>}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <FocusableButton
                 focusId="detail_ext_btn"
@@ -5358,6 +5374,9 @@ const App = () => {
 
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} /></View>;
 
+  const hdrTier = !hdrCaps ? 'Display' : hdrCaps.dv && hdrCaps.hdr10 ? 'DV • HDR10' :
+    hdrCaps.hdr10Plus ? 'HDR10+' : hdrCaps.hdr10 ? 'HDR10' : hdrCaps.dv ? 'DV' : 'SDR';
+  const closeDiagnostics = () => setDiagnostics(diagnostics === 'specsFromLogs' ? 'logs' : null);
   const isCatalogCovered = !!selectedFile || playMode === 'internal' || activeTab === 'downloads';
 
   return (
@@ -5428,6 +5447,16 @@ const App = () => {
               <Icon name="close" size={18} color="#AAA" />
             </FocusableButton>
           )}
+          {Platform.OS === 'android' && <>
+            <FocusableButton focusId="search_device" isHeaderControl accessibilityLabel="Device and display specs"
+              style={styles.devicePill} onPress={() => setDiagnostics('specs')}>
+              <Text style={styles.devicePillText}>{hdrTier}</Text>
+            </FocusableButton>
+            <FocusableButton focusId="search_logs" isHeaderControl accessibilityLabel="Debug logs"
+              style={styles.headerIconBtn} onPress={() => setDiagnostics('logs')}>
+              <Icon name="receipt-long" size={19} color="#B5BECA" />
+            </FocusableButton>
+          </>}
         </View>
 
         <View style={{ marginBottom: 10 }}>
@@ -5562,6 +5591,43 @@ const App = () => {
       {renderPlayerOverlay()}
       {renderSeasonModal()}
       {renderHdrChoiceModal()}
+      {diagnostics && (
+        <Modal visible transparent animationType="fade" onRequestClose={closeDiagnostics}>
+          <FocusLayerContext.Provider value="diagnostics">
+            <View style={styles.diagnosticBackdrop}>
+              <View style={styles.diagnosticCard}>
+                <View style={styles.diagnosticHeader}>
+                  <Text accessibilityRole="header" style={styles.diagnosticTitle}>{diagnostics === 'logs' ? 'Debug Logs' : 'Device & Display Specs'}</Text>
+                  {diagnostics === 'logs' && <FocusableButton focusId="logs_device" accessibilityLabel="Device and display specs"
+                    style={styles.devicePill} onPress={() => setDiagnostics('specsFromLogs')}>
+                    <Text style={styles.devicePillText}>Device specs</Text>
+                  </FocusableButton>}
+                  <FocusableButton focusId="diagnostics_close" hasTVPreferredFocus accessibilityLabel={diagnostics === 'specsFromLogs' ? 'Back to logs' : 'Close'}
+                    style={styles.headerIconBtn} onPress={closeDiagnostics}>
+                    <Icon name={diagnostics === 'specsFromLogs' ? 'arrow-back' : 'close'} size={21} color="white" />
+                  </FocusableButton>
+                </View>
+                <ScrollView key={diagnostics} contentContainerStyle={{gap: 10}} style={{flexShrink: 1}}>
+                  {diagnostics === 'logs' ? <Text selectable style={styles.diagnosticRaw}>{logExcerpt}</Text> : !hdrCaps ?
+                    <Text style={styles.diagnosticLabel}>{hdrCaps === undefined ? 'Checking display…' : 'Device information unavailable.'}</Text> : <>
+                    <Text style={styles.diagnosticModel}>{[hdrCaps.manufacturer, hdrCaps.model].filter(Boolean).join(' ')}</Text>
+                    <Text style={styles.diagnosticLabel}>Android {hdrCaps.androidVersion} • SDK {hdrCaps.sdkInt}</Text>
+                    {([['Dolby Vision', hdrCaps.dv], ['HDR10', hdrCaps.hdr10], ['HDR10+', hdrCaps.hdr10Plus], ['HLG', hdrCaps.hlg]] as const)
+                      .map(([name, supported]) => <View key={name} style={styles.diagnosticRow}>
+                        <Text style={styles.diagnosticLabel}>{name}</Text>
+                        <Text style={[styles.supportBadge, supported && styles.supportedBadge]}>{supported ? 'Supported' : 'Not Supported'}</Text>
+                      </View>)}
+                    <Text style={styles.diagnosticLabel}>Reported display HDR types</Text>
+                    <Text selectable style={styles.diagnosticRaw}>{JSON.stringify(hdrCaps.displayHdrTypes ?? [])}</Text>
+                    <Text style={styles.diagnosticLabel}>Hardware video decoders</Text>
+                    <Text selectable style={styles.diagnosticRaw}>{hdrCaps.hardwareDecoders?.join('\n') || 'None reported'}</Text>
+                  </>}
+                </ScrollView>
+              </View>
+            </View>
+          </FocusLayerContext.Provider>
+        </Modal>
+      )}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
           visible={true}
@@ -5652,6 +5718,18 @@ const styles = StyleSheet.create({
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
   securityAlertSub: { color: '#99A3B3', fontSize: 13, textAlign: 'center', lineHeight: 20, marginTop: 8 },
   topHeaderBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 12 },
+  devicePill: {paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14, backgroundColor: '#25313D', alignItems: 'center'},
+  devicePillText: {fontSize: 11, fontWeight: '700', color: '#CBE6FB'},
+  diagnosticBackdrop: {flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.76)', padding: 16},
+  diagnosticCard: {backgroundColor: '#171C24', padding: 16, borderRadius: 16, width: '100%', maxWidth: 540, maxHeight: '92%'},
+  diagnosticHeader: {flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12},
+  diagnosticTitle: {flex: 1, color: 'white', fontSize: 19, fontWeight: '700'},
+  diagnosticModel: {color: 'white', fontSize: 16, fontWeight: '600'},
+  diagnosticRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  diagnosticLabel: {color: '#C9D2DF', fontSize: 14},
+  diagnosticRaw: {fontFamily: 'monospace', color: '#DDE6EE', fontSize: 12},
+  supportBadge: {color: '#D4D7DB', backgroundColor: '#353A40', borderRadius: 6, paddingVertical: 3, paddingHorizontal: 8, fontSize: 12},
+  supportedBadge: {color: '#ADF0C0', backgroundColor: '#213E30'},
   logoMark: { width: 30, height: 30, borderRadius: 7, backgroundColor: '#E50914', alignItems: 'center', justifyContent: 'center', marginRight: 9 },
   logoMarkText: { color: 'white', fontSize: 15, fontWeight: '900' },
   headerTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', letterSpacing: 0.4 },

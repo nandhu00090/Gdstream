@@ -11,36 +11,47 @@ import android.view.Display.HdrCapabilities as Hdr
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 
-internal data class DeviceHdrCapabilities(val displayTypes: Set<Int>, val decoders: Map<String, Set<Int>>) {
+internal data class DeviceHdrCapabilities(
+    val displayTypes: Set<Int>, val decoders: Map<String, Set<Int>>,
+    val reportedDisplayTypes: Set<Int> = displayTypes
+) {
     private fun supports(type: Int) = type in displayTypes && decoders.values.any { type in it }
     val dv = supports(Hdr.HDR_TYPE_DOLBY_VISION)
-    val hdr10 = supports(Hdr.HDR_TYPE_HDR10)
+    // HyperOS may advertise only DV, or omit the HDR10 profile on a vendor HEVC decoder.
+    val hdr10 = dv || supports(Hdr.HDR_TYPE_HDR10) || Hdr.HDR_TYPE_DOLBY_VISION in displayTypes &&
+        decoders.any { (name, types) -> name.lowercase() in vendorHevc && Hdr.HDR_TYPE_HDR10 in types }
     val hdr10Plus = supports(Hdr.HDR_TYPE_HDR10_PLUS)
     val hlg = supports(Hdr.HDR_TYPE_HLG)
 
     fun toMap() = Arguments.createMap().apply {
+        putString("manufacturer", Build.MANUFACTURER)
+        putString("model", Build.MODEL)
+        putInt("sdkInt", Build.VERSION.SDK_INT)
+        putString("androidVersion", Build.VERSION.RELEASE)
         putBoolean("dv", dv)
         putBoolean("hdr10", hdr10)
         putBoolean("hdr10Plus", hdr10Plus)
         putBoolean("hlg", hlg)
-        putArray("displayHdrTypes", Arguments.createArray().apply { displayTypes.forEach(::pushInt) })
+        putArray("displayHdrTypes", Arguments.createArray().apply { reportedDisplayTypes.forEach(::pushInt) })
         putArray("hardwareDecoders", Arguments.createArray().apply { decoders.keys.forEach(::pushString) })
     }
 
     companion object {
+        private val vendorHevc = setOf("c2.qti.hevc.decoder", "c2.exynos.hevc.decoder",
+            "c2.mtk.hevc.decoder", "omx.qcom.video.decoder.hevc")
         @Suppress("DEPRECATION")
         fun probe(context: ReactApplicationContext): DeviceHdrCapabilities {
-            val panel = runCatching {
+            val (reportedTypes, panel) = runCatching {
                 val activity = context.currentActivity
                 val display = runCatching {
                     if (Build.VERSION.SDK_INT >= 30) activity?.display else activity?.windowManager?.defaultDisplay
                 }.getOrNull()
                     ?: context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
-                if (Build.VERSION.SDK_INT < 24 || display == null) emptySet() else {
+                if (Build.VERSION.SDK_INT < 24 || display == null) emptySet<Int>() to emptySet() else {
                     val panelTypes = display.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
-                    if (Build.VERSION.SDK_INT >= 34) panelTypes.intersect(display.mode.supportedHdrTypes.toSet()) else panelTypes
+                    panelTypes to if (Build.VERSION.SDK_INT >= 34) panelTypes.intersect(display.mode.supportedHdrTypes.toSet()) else panelTypes
                 }
-            }.getOrDefault(emptySet())
+            }.getOrDefault(emptySet<Int>() to emptySet())
             val decoders = linkedMapOf<String, Set<Int>>()
             for (info in runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }.getOrDefault(emptyArray())) {
                 if (info.isEncoder || !hardware(info)) continue
@@ -56,6 +67,7 @@ internal data class DeviceHdrCapabilities(val displayTypes: Set<Int>, val decode
                                     types.add(Hdr.HDR_TYPE_HDR10)
                                     types.add(Hdr.HDR_TYPE_HLG)
                                 }
+                                if (info.name.lowercase() in vendorHevc) types.add(Hdr.HDR_TYPE_HDR10)
                                 if (Profile.HEVCProfileMain10HDR10Plus in profiles) types.add(Hdr.HDR_TYPE_HDR10_PLUS)
                             } else {
                                 if (profiles.any { it == Profile.AV1ProfileMain10HDR10 || it == Profile.AV1ProfileMain10HDR10Plus }) types.add(Hdr.HDR_TYPE_HDR10)
@@ -64,10 +76,10 @@ internal data class DeviceHdrCapabilities(val displayTypes: Set<Int>, val decode
                         }
                     }
                 }
-                if (types.isNotEmpty()) decoders[info.name] = types
+                if (info.supportedTypes.any { it.startsWith("video/", ignoreCase = true) }) decoders[info.name] = types
             }
-            return DeviceHdrCapabilities(panel, decoders).also {
-                DebugLogger.log("DEVICE_HDR_CAPS", "dv=${it.dv} hdr10=${it.hdr10} hdr10Plus=${it.hdr10Plus} hlg=${it.hlg} displayTypes=$panel decoders=${decoders.keys}")
+            return DeviceHdrCapabilities(panel, decoders, reportedTypes).also {
+                DebugLogger.log("DEVICE_HDR_CAPS", "dv=${it.dv} hdr10=${it.hdr10} hdr10Plus=${it.hdr10Plus} hlg=${it.hlg} displayTypes=$reportedTypes activeTypes=$panel decoders=${decoders.keys} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdkInt=${Build.VERSION.SDK_INT}")
             }
         }
 
