@@ -9,6 +9,9 @@ import Video from 'react-native-video';
 import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
+import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
+import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
+import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {CinemaWordmark} from './src/components/AuthScreens';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -50,7 +53,7 @@ import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
+import { usePlaybackSource } from './playbackSession';
 import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -987,6 +990,18 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const videoPanYAnim = useRef(new Animated.Value(0)).current;
   const [showControls, setShowControls] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
+  const [lockHintVisible, setLockHintVisible] = useState(false);
+  const lockHint = useMemo(() => lockHintTimer(setLockHintVisible), []);
+  useEffect(() => {
+    if (isLocked) lockHint.reveal();
+    else setLockHintVisible(false);
+    return lockHint.cancel;
+  }, [isLocked, lockHint]);
+  useEffect(() => {
+    if (!IS_TV || !isLocked || !lockHintVisible) return;
+    const timer = setTimeout(() => focusById('player_unlock'), 30);
+    return () => clearTimeout(timer);
+  }, [isLocked, lockHintVisible]);
   const [isPaused, setIsPaused] = useState(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(IS_TV);
@@ -1030,28 +1045,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const isScrubbingRef = useRef(false);
   const [scrubTime, setScrubTime] = useState(0);
   const scrubTimeRef = useRef(0);
-  const [previewFrameUri, setPreviewFrameUri] = useState<string | null>(null);
-  const previewCacheRef = useRef<Record<number, string>>({});
-  const prewarmedUrlRef = useRef<string>('');
-  const lastPreviewBucketRef = useRef<number>(-1);
   const lastScrubPageXRef = useRef<number>(-1);
-
-  const findNearestCachedPreview = useCallback((sec: number): string | null => {
-    const cache = previewCacheRef.current;
-    const targetBucket = Math.floor(sec / 4);
-    if (cache[targetBucket]) return cache[targetBucket];
-    let bestUri: string | null = null;
-    let bestDist = Infinity;
-    for (const k of Object.keys(cache)) {
-      const b = Number(k);
-      const dist = Math.abs(b - targetBucket);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestUri = cache[b];
-      }
-    }
-    return bestUri;
-  }, []);
 
   const getStreamUrl = useCallback((file: any) => {
     if (!file) return '';
@@ -1069,33 +1063,28 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO');
 
-  const requestPreviewAtTime = useCallback((sec: number) => {
-    const active = selectedFileRef.current;
-    if (!active) return;
-    const bucket = Math.floor(sec / 4);
-    const instantUri = findNearestCachedPreview(sec);
-    if (instantUri) {
-      setPreviewFrameUri(instantUri);
-    }
-    if (bucket === lastPreviewBucketRef.current) return;
-    lastPreviewBucketRef.current = bucket;
-    if (previewCacheRef.current[bucket]) {
-      setPreviewFrameUri(previewCacheRef.current[bucket]);
-      return;
-    }
-    const streamUrl = getStreamUrl(active);
-    if (!streamUrl || isArchiveProxyUrl(streamUrl) || !MediaInfoModule?.extractPreviewFrame) return;
-    MediaInfoModule.extractPreviewFrame(streamUrl, sec * 1000)
-      .then((uri: string | null) => {
-        if (uri) {
-          previewCacheRef.current[bucket] = uri;
-          if (isScrubbingRef.current && lastPreviewBucketRef.current === bucket) {
-            setPreviewFrameUri(uri);
-          }
-        }
-      })
-      .catch(() => {});
-  }, [getStreamUrl, findNearestCachedPreview]);
+  const appInForeground = useIsAppActive();
+  const [playbackStill, setPlaybackStill] = useState<{id: string; uri: string}>();
+  const capturedPlayer = useRef<string | null>(null);
+  useEffect(() => {
+    capturedPlayer.current = null;
+    setPlaybackStill(undefined);
+    return () => { capturedPlayer.current = null; };
+  }, [playbackIdentity]);
+  const capturePlaybackStill = () => {
+    if (!playbackIdentity || capturedPlayer.current === playbackIdentity || !MediaInfoModule?.captureSeekPlaceholder) return;
+    capturedPlayer.current = playbackIdentity;
+    MediaInfoModule.captureSeekPlaceholder('player_picture_' + playbackIdentity).then((uri: string | null) => {
+      if (uri && capturedPlayer.current === playbackIdentity) setPlaybackStill({id: playbackIdentity, uri});
+    }).catch(() => {});
+  };
+  const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
+  const previewKey = playbackIdentity && selectedFile ? JSON.stringify([uid,
+    historyKey(selectedFile, currentPath) || selectedFile.link || selectedFile.name, selectedFile.name,
+    selectedFile.size, selectedFile.playlistId, selectedFile.selectedTitleId, selectedFile.vobGroup]) : '';
+  const {uri: previewFrameUri, request: requestPreviewAtTime, cancel: cancelPreview, beginSeek, observePosition, interruptWarm} =
+    useSeekPreviews(previewKey, playbackSource.uri, duration,
+      appInForeground && loadedPlayer === playbackIdentity && !isPaused && !isVideoBuffering && !isScrubbing, currentTimeRef);
 
   const videoRef = useRef<any>(null);
   const externalAudioRef = useRef<any>(null);
@@ -1112,6 +1101,21 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const [selectedAudio, setSelectedAudio] = useState<any>(undefined);
   const [selectedText, setSelectedText] = useState<any>({ type: 'disabled' });
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
+  const [closingPanel, setClosingPanel] = useState(false);
+  const menuOpener = useRef('');
+  const openPanel = (menu: string) => {
+    clearTimeout(singleTapTimer.current);
+    menuOpener.current = 'player_menu_' + menu;
+    setClosingPanel(false);
+    setActiveMenu(menu);
+  };
+  const dismissPanel = useCallback(() => setClosingPanel(true), []);
+  const finishPanel = useCallback(() => { setActiveMenu(null); setClosingPanel(false); }, []);
+  useEffect(() => {
+    if (!activeMenu || !IS_TV) return;
+    const timer = setTimeout(() => focusById('player_panel_close'), 35);
+    return () => clearTimeout(timer);
+  }, [activeMenu]);
 
   const [subtitleSize, setSubtitleSize] = useState(20);
   const [subtitleDelay, setSubtitleDelay] = useState(0);
@@ -1528,10 +1532,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     setIsLocked(false);
     isScrubbingRef.current = false;
     setIsScrubbing(false);
-    setPreviewFrameUri(null);
-    previewCacheRef.current = {};
-    prewarmedUrlRef.current = '';
-    try { MediaInfoModule?.releasePreviewExtractor?.(); } catch {}
+    cancelPreview();
+    menuOpener.current = '';
+    setClosingPanel(false);
     setActiveMenu(null);
     setIsVideoBuffering(false);
     setPlayMode(null);
@@ -1540,7 +1543,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       selectedFileRef.current = null;
       setSelectedFile(null);
     }
-  }, [selectedFile, persistPlaybackProgress, playbackSource.uri]);
+  }, [selectedFile, persistPlaybackProgress, playbackSource.uri, cancelPreview]);
 
   const isoProgressAtRef = useRef(0);
   const isIsoPlayback = selectedFile?.archiveFormat === 'ISO';
@@ -1574,8 +1577,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       if (showHdrChoiceModal) { setShowHdrChoiceModal(false); return true; }
       if (playMode === 'internal') {
         if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return true; }
-        if (isLocked) { setShowControls(true); return true; }
-        if (activeMenu) { setActiveMenu(null); return true; }
+        if (isLocked) { lockHint.reveal(); return true; }
+        if (activeMenu) { dismissPanel(); return true; }
         closeInternalPlayer();
         return true;
       } else if (selectedFile) {
@@ -1592,7 +1595,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, showAudioBrowserModal, isLocked, activeTab, closeInternalPlayer]);
+  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer]);
 
   const searchTmdbTv = useCallback(async (
     key: string,
@@ -2425,6 +2428,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
+    beginSeek(targetTime);
     videoRef.current?.seek(targetTime);
     setCurrentTime(targetTime);
     currentTimeRef.current = targetTime;
@@ -2437,7 +2441,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       externalAudioTimeRef.current = audioTarget;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
+  }, [beginSeek, isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
 
   const seekbarPanResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -2449,7 +2453,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       lastPlayerActivityRef.current = Date.now();
       isScrubbingRef.current = true;
       setIsScrubbing(true);
-      lastPreviewBucketRef.current = -1;
+      cancelPreview();
       const calcAndApply = (px: number, barX: number, barW: number) => {
         if (barW <= 0) return;
         const ratio = Math.max(0, Math.min(1, (px - barX) / barW));
@@ -2460,13 +2464,12 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       };
       const pageX = evt.nativeEvent.pageX;
       lastScrubPageXRef.current = pageX;
+      calcAndApply(pageX, progressBarMetrics.current.pageX, progressBarMetrics.current.width);
       if (progressBarRef.current?.measureInWindow) {
         progressBarRef.current.measureInWindow((x: number, _y: number, w: number) => {
           if (w > 0) progressBarMetrics.current = { pageX: x, width: w };
-          calcAndApply(pageX, progressBarMetrics.current.pageX, progressBarMetrics.current.width);
+          if (isScrubbingRef.current) calcAndApply(lastScrubPageXRef.current, x, w);
         });
-      } else {
-        calcAndApply(pageX, progressBarMetrics.current.pageX, progressBarMetrics.current.width);
       }
     },
     onPanResponderMove: evt => {
@@ -2489,18 +2492,16 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       }
       isScrubbingRef.current = false;
       setIsScrubbing(false);
-      setPreviewFrameUri(null);
-      lastPreviewBucketRef.current = -1;
+      cancelPreview();
       lastScrubPageXRef.current = -1;
       lastPlayerActivityRef.current = Date.now();
     },
     onPanResponderTerminate: () => {
       isScrubbingRef.current = false;
       setIsScrubbing(false);
-      setPreviewFrameUri(null);
-      lastPreviewBucketRef.current = -1;
+      cancelPreview();
     },
-  }), [requestPreviewAtTime, seekBothPlayers]);
+  }), [requestPreviewAtTime, cancelPreview, seekBothPlayers]);
 
   const triggerStepSeek = useCallback((isForward: boolean) => {
     clearTimeout(multiTapTimer.current);
@@ -2689,7 +2690,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   useEffect(() => {
     if (playMode === 'internal' && showControls && !activeMenu && !isLocked) {
       lastPlayerActivityRef.current = Date.now();
-      const t = setTimeout(() => focusById('player_play_btn'), 45);
+      const returnTo = menuOpener.current || 'player_play_btn';
+      menuOpener.current = '';
+      const t = setTimeout(() => focusById(returnTo), 45);
       return () => clearTimeout(t);
     }
   }, [playMode, showControls, activeMenu, isLocked]);
@@ -2768,6 +2771,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       if (keyCode === 85 || keyCode === 126 || keyCode === 127) { setIsPaused(p => !p); return; }
       if (keyCode === 89) { triggerStepSeek(false); return; }
       if (keyCode === 90) { triggerStepSeek(true); return; }
+      if (isLocked) { lockHint.reveal(); return; }
       if (activeMenu) return;
       if (!showControls) {
         if (keyCode === 21) triggerStepSeek(false);
@@ -2776,7 +2780,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       }
     });
     return () => sub.remove();
-  }, [playMode, showControls, activeMenu, triggerStepSeek]);
+  }, [playMode, showControls, activeMenu, triggerStepSeek, isLocked, lockHint]);
 
   const directoryKey = (path: string) =>
     JSON.stringify(['directory_v1', vaultRef.current.baseUrl, vaultRef.current.username, path]);
@@ -3328,7 +3332,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 
   const handleSelectTextTrack = (track: any) => {
     setSelectedText(track);
-    setActiveMenu(null);
+    dismissPanel();
   };
 
   const handlePickSubtitleFile = async () => {
@@ -3339,7 +3343,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       if (!cues.length) { Alert.alert('Error', 'Could not read any subtitles from that file!'); return; }
       setExternalSubtitle({ name: res.name, content: res.content });
       setSelectedText({ type: 'external', value: res.name });
-      setActiveMenu(null);
+      dismissPanel();
     } catch {
       Alert.alert('Error', 'Could not load subtitle file!');
     }
@@ -3358,7 +3362,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   };
 
   const handleZoneTap = useCallback((isForward: boolean) => {
-    if (isLocked) { setShowControls(prev => !prev); return; }
+    if (isLocked) { lockHint.reveal(); return; }
     const now = Date.now();
     const DOUBLE_PRESS_DELAY = 280;
     if (now - lastTapTime.current < DOUBLE_PRESS_DELAY && (lastTapDirection.current === null || lastTapDirection.current === isForward)) {
@@ -3373,7 +3377,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       }, DOUBLE_PRESS_DELAY);
     }
     lastTapTime.current = now;
-  }, [isLocked, triggerStepSeek]);
+  }, [isLocked, lockHint, triggerStepSeek]);
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
   const handleZoneTapRef = useRef(handleZoneTap);
@@ -3538,28 +3542,6 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     if (loadedDur > 0) {
       setDuration(loadedDur);
       durationRef.current = loadedDur;
-      if (!isIsoPlayback && selectedFile && MediaInfoModule?.prewarmTimelinePreviews) {
-        const sUrl = getStreamUrl(selectedFile);
-        if (sUrl && !isArchiveProxyUrl(sUrl) && prewarmedUrlRef.current !== sUrl) {
-          prewarmedUrlRef.current = sUrl;
-          previewCacheRef.current = {};
-          setTimeout(() => {
-            if (prewarmedUrlRef.current === sUrl) {
-              MediaInfoModule.prewarmTimelinePreviews(sUrl, loadedDur)
-                .then((items: Array<{ bucket: number; uri: string }>) => {
-                  if (Array.isArray(items) && prewarmedUrlRef.current === sUrl) {
-                    for (const it of items) {
-                      if (it && typeof it.bucket === 'number' && it.uri) {
-                        previewCacheRef.current[it.bucket] = it.uri;
-                      }
-                    }
-                  }
-                })
-                .catch(() => {});
-            }
-          }, 1200);
-        }
-      }
       if (selectedFile?.name) {
         savedDurationsRef.current[selectedFile.name] = loadedDur;
         setSavedDurationsMap({ ...savedDurationsRef.current });
@@ -3594,6 +3576,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       if (selectedFileRef.current !== selectedFile) return;
       if (savedTime > 0 && (explicit || progressPercent(savedTime, loadedDur) < 95)) {
         if (isIsoPlayback) SecurityVault.seekIsoPlayback?.(playbackSource.uri, savedTime);
+        beginSeek(savedTime);
         videoRef.current?.seek(savedTime);
         setCurrentTime(savedTime);
         currentTimeRef.current = savedTime;
@@ -3777,11 +3760,10 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     if (activeMenu === 'episodes' && playableFolderEpisodes.length > 1) {
       return (
         <FocusLayerContext.Provider value="playerMenu">
-        <View style={styles.netflixSheetOverlay}>
-          <SlideUpSheet style={[styles.floatingMenu, { width: 400 }]}>
+        <PlayerPanel wide closing={closingPanel} dismiss={dismissPanel} onClosed={finishPanel}>
             <View style={styles.floatingMenuHeader}>
               <Text style={styles.floatingMenuTitle}>Episodes ({playableFolderEpisodes.length})</Text>
-              <FocusableButton style={styles.menuCloseBtn} onPress={() => setActiveMenu(null)}>
+              <FocusableButton focusId="player_panel_close" accessibilityLabel="Close panel" style={styles.menuCloseBtn} onPress={dismissPanel}>
                 <Icon name="close" size={20} color="white" />
               </FocusableButton>
             </View>
@@ -3793,9 +3775,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                   <FocusableButton
                     key={ep.id || ep.name || idx}
                     hasTVPreferredFocus={isCurrent}
-                    style={[styles.menuItem, isCurrent && { backgroundColor: 'rgba(229,9,20,0.18)' }]}
+                    style={[styles.menuItem, isCurrent && styles.trackActive]}
                     onPress={() => {
-                      setActiveMenu(null);
+                      dismissPanel();
                       if (!isCurrent) {
                         if (selectedFile?.name && currentTimeRef.current > 0) {
                           persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
@@ -3803,19 +3785,19 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                         playEpisode(ep);
                       }
                     }}>
-                    <Icon name={isCurrent ? 'play-circle-fill' : 'play-circle-outline'} size={22} color={isCurrent ? '#E50914' : '#AAA'} />
+                    {isCurrent ? <MiniEqualizerPulse active={!isPaused} color="#FF5368" /> : <Icon name="play-circle-outline" size={20} color="#A8AFBF" />}
                     <View style={{ flex: 1, marginLeft: 10 }}>
                       <Text style={[styles.menuItemText, { marginLeft: 0 }, isCurrent && { color: '#E50914', fontWeight: '800' }]} numberOfLines={1}>
-                        {epInfo.seasonEpisode ? `${epInfo.seasonEpisode} • ${epInfo.cleanTitle}` : ep.name}
+                        {episodeDisplayTitle(ep.name, episodeCardsMetaMap[ep.name]?.epTitle, activeSeason?.seasonNum, idx + 1)}
                       </Text>
-                      <Text style={{ color: '#7D8799', fontSize: 11 }} numberOfLines={1}>{ep.name}</Text>
                     </View>
+                    {(!!epInfo.resolution || Number(ep.size) > 0) &&
+                      <MicroPill label={[epInfo.resolution, Number(ep.size) > 0 && formatBytes(Number(ep.size))].filter(Boolean).join(' • ')} />}
                   </FocusableButton>
                 );
               })}
             </ScrollView>
-          </SlideUpSheet>
-        </View>
+        </PlayerPanel>
         </FocusLayerContext.Provider>
       );
     }
@@ -3827,106 +3809,115 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 
     return (
       <FocusLayerContext.Provider value="playerMenu">
-      <View style={styles.netflixSheetOverlay}>
-        <SlideUpSheet style={styles.floatingMenu}>
+      <PlayerPanel closing={closingPanel} dismiss={dismissPanel} onClosed={finishPanel}>
           <View style={styles.floatingMenuHeader}>
             <Text style={styles.floatingMenuTitle}>{isAudio ? 'Audio & Sound Boost' : 'Subtitles & Captions'}</Text>
-            <FocusableButton style={styles.menuCloseBtn} onPress={() => setActiveMenu(null)}>
+            <FocusableButton focusId="player_panel_close" accessibilityLabel="Close panel" style={styles.menuCloseBtn} onPress={dismissPanel}>
               <Icon name="close" size={20} color="white" />
             </FocusableButton>
           </View>
           <ScrollView style={{ maxHeight: 270 }}>
             {!isAudio && pgsHint}
             {!isAudio && (
-              <FocusableButton hasTVPreferredFocus={true} style={styles.menuItem} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
+              <FocusableButton hasTVPreferredFocus={true} style={[styles.menuItem, isSubtitleDisabled && styles.trackActive]} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
                 <Icon name="check" size={20} color="#E50914" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
                 <Text style={styles.menuItemText}>Off (Disable Subtitles)</Text>
               </FocusableButton>
             )}
             {!isAudio && (
-              <FocusableButton style={styles.menuItem} onPress={handlePickSubtitleFile}>
+              <FocusableButton style={[styles.menuItem, isExternalSubtitleSelected && styles.trackActive]} onPress={handlePickSubtitleFile}>
                 <Icon name="folder-open" size={20} color={isExternalSubtitleSelected ? '#E50914' : 'white'} />
                 <Text style={styles.menuItemText} numberOfLines={1}>
-                  {externalSubtitle ? `File: ${externalSubtitle.name}` : 'Load External Subtitle (.srt / .vtt) 📂'}
+                  {externalSubtitle ? `File: ${externalSubtitle.name}` : 'Load External Subtitle (.srt / .vtt)'}
                 </Text>
               </FocusableButton>
             )}
             {isAudio && (
               <FocusableButton
                 hasTVPreferredFocus={true}
-                style={styles.menuItem}
+                style={[styles.menuItem, isExternalAudioSelected && styles.trackActive]}
                 onPress={() => {
                   setActiveMenu(null);
                   setShowAudioBrowserModal(true);
                 }}>
-                <Icon name="folder-open" size={20} color={isExternalAudioSelected ? '#E50914' : 'white'} />
+                <Icon name={isExternalAudioSelected ? "check" : "folder-open"} size={20} color={isExternalAudioSelected ? '#E50914' : 'white'} />
                 <Text style={styles.menuItemText} numberOfLines={1}>
-                  {externalAudio ? `File: ${externalAudio.name}` : 'Load External Audio File 📂'}
+                  {externalAudio ? `File: ${externalAudio.name}` : 'Load External Audio File'}
                 </Text>
               </FocusableButton>
             )}
             {!isAudio && (
               <View style={styles.adjustRow}>
                 <Text style={styles.adjustLabel}>Font Size</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleSize(s => Math.max(10, s - 2))}><Icon name="remove" size={20} color="white" /></FocusableButton>
-                <Text style={styles.adjustValue}>{subtitleSize}sp</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleSize(s => Math.min(40, s + 2))}><Icon name="add" size={20} color="white" /></FocusableButton>
+                <View style={styles.stepper}>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleSize(s => Math.max(10, s - 2))}><Icon name="remove" size={20} color="white" /></FocusableButton>
+                  <Text style={styles.adjustValue}>{subtitleSize}sp</Text>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleSize(s => Math.min(40, s + 2))}><Icon name="add" size={20} color="white" /></FocusableButton>
+                </View>
               </View>
             )}
             {!isAudio && (
               <View style={styles.adjustRow}>
                 <Text style={styles.adjustLabel}>Sync Delay</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleDelay(d => Math.round((d - 0.5) * 10) / 10)}><Icon name="remove" size={20} color="white" /></FocusableButton>
-                <Text style={styles.adjustValue}>{subtitleDelay >= 0 ? `+${subtitleDelay.toFixed(1)}s` : `${subtitleDelay.toFixed(1)}s`}</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleDelay(d => Math.round((d + 0.5) * 10) / 10)}><Icon name="add" size={20} color="white" /></FocusableButton>
+                <View style={styles.stepper}>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleDelay(d => Math.round((d - 0.5) * 10) / 10)}><Icon name="remove" size={20} color="white" /></FocusableButton>
+                  <Text style={styles.adjustValue}>{subtitleDelay >= 0 ? `+${subtitleDelay.toFixed(1)}s` : `${subtitleDelay.toFixed(1)}s`}</Text>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setSubtitleDelay(d => Math.round((d + 0.5) * 10) / 10)}><Icon name="add" size={20} color="white" /></FocusableButton>
+                </View>
               </View>
             )}
             {isAudio && (
               <View style={styles.adjustRow}>
                 <Text style={styles.adjustLabel}>Sound Boost</Text>
-                <FocusableButton
-                  style={styles.adjustBtn}
-                  onPress={() => {
-                    const next = Math.max(0, Math.round((volumeLevel - 0.2) * 10) / 10);
-                    volumeRef.current = next;
-                    setVolumeLevel(next);
-                    VideoPlayerManager?.setSystemVolume?.(next);
-                  }}>
-                  <Icon name="remove" size={20} color="white" />
-                </FocusableButton>
-                <Text style={[styles.adjustValue, volumeLevel > 1.0 && { color: '#F5C518' }]}>
-                  {Math.round(volumeLevel * 100)}%
-                </Text>
-                <FocusableButton
-                  style={styles.adjustBtn}
-                  onPress={() => {
-                    const next = Math.min(2.0, Math.round((volumeLevel + 0.2) * 10) / 10);
-                    volumeRef.current = next;
-                    setVolumeLevel(next);
-                    VideoPlayerManager?.setSystemVolume?.(next);
-                  }}>
-                  <Icon name="add" size={20} color="white" />
-                </FocusableButton>
+                <View style={styles.stepper}>
+                  <FocusableButton
+                    style={styles.adjustBtn}
+                    onPress={() => {
+                      const next = Math.max(0, Math.round((volumeLevel - 0.2) * 10) / 10);
+                      volumeRef.current = next;
+                      setVolumeLevel(next);
+                      VideoPlayerManager?.setSystemVolume?.(next);
+                    }}>
+                    <Icon name="remove" size={20} color="white" />
+                  </FocusableButton>
+                  <Text style={[styles.adjustValue, volumeLevel > 1.0 && { color: '#F5C518' }]}>
+                    {Math.round(volumeLevel * 100)}%
+                  </Text>
+                  <FocusableButton
+                    style={styles.adjustBtn}
+                    onPress={() => {
+                      const next = Math.min(2.0, Math.round((volumeLevel + 0.2) * 10) / 10);
+                      volumeRef.current = next;
+                      setVolumeLevel(next);
+                      VideoPlayerManager?.setSystemVolume?.(next);
+                    }}>
+                    <Icon name="add" size={20} color="white" />
+                  </FocusableButton>
+                </View>
               </View>
             )}
             {isAudio && (
               <View style={styles.adjustRow}>
                 <Text style={styles.adjustLabel}>Audio Sync</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setAudioDelay(d => Math.round((d - 0.25) * 100) / 100)}><Icon name="remove" size={20} color="white" /></FocusableButton>
-                <Text style={styles.adjustValue}>{audioDelay >= 0 ? `+${audioDelay.toFixed(2)}s` : `${audioDelay.toFixed(2)}s`}</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setAudioDelay(d => Math.round((d + 0.25) * 100) / 100)}><Icon name="add" size={20} color="white" /></FocusableButton>
+                <View style={styles.stepper}>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setAudioDelay(d => Math.round((d - 0.25) * 100) / 100)}><Icon name="remove" size={20} color="white" /></FocusableButton>
+                  <Text style={styles.adjustValue}>{audioDelay >= 0 ? `+${audioDelay.toFixed(2)}s` : `${audioDelay.toFixed(2)}s`}</Text>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setAudioDelay(d => Math.round((d + 0.25) * 100) / 100)}><Icon name="add" size={20} color="white" /></FocusableButton>
+                </View>
               </View>
             )}
             {isAudio && (
               <View style={styles.adjustRow}>
                 <Text style={styles.adjustLabel}>Speed</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setPlaybackRate(r => Math.max(0.5, Math.round((r - 0.25) * 100) / 100))}><Icon name="remove" size={20} color="white" /></FocusableButton>
-                <Text style={styles.adjustValue}>{playbackRate.toFixed(2)}x</Text>
-                <FocusableButton style={styles.adjustBtn} onPress={() => setPlaybackRate(r => Math.min(2.0, Math.round((r + 0.25) * 100) / 100))}><Icon name="add" size={20} color="white" /></FocusableButton>
+                <View style={styles.stepper}>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setPlaybackRate(r => Math.max(0.5, Math.round((r - 0.25) * 100) / 100))}><Icon name="remove" size={20} color="white" /></FocusableButton>
+                  <Text style={styles.adjustValue}>{playbackRate.toFixed(2)}x</Text>
+                  <FocusableButton style={styles.adjustBtn} onPress={() => setPlaybackRate(r => Math.min(2.0, Math.round((r + 0.25) * 100) / 100))}><Icon name="add" size={20} color="white" /></FocusableButton>
+                </View>
               </View>
             )}
             {!isAudio && dvdTracks.map((label, index) => (
-              <FocusableButton key={`dvd-${index}`} style={styles.menuItem}
+              <FocusableButton key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
                 onPress={() => handleSelectTextTrack({ type: 'dvd', value: index })}>
                 <Icon name="check" size={20} color="#E50914" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
                 <Text style={styles.menuItemText}>{label} • DVD {index + 1}</Text>
@@ -3946,9 +3937,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 <FocusableButton
                   key={index}
                   hasTVPreferredFocus={isAudio && isSelected}
-                  style={styles.menuItem}
+                  style={[styles.menuItem, isSelected && styles.trackActive]}
                   onPress={() => {
-                    if (isAudio) { setSelectedAudio({ type: 'index', value: indexStr }); setActiveMenu(null); }
+                    if (isAudio) { setSelectedAudio({ type: 'index', value: indexStr }); dismissPanel(); }
                     else handleSelectTextTrack({ type: 'index', value: indexStr });
                   }}>
                   <Icon name="check" size={20} color="#E50914" style={{ opacity: isSelected ? 1 : 0 }} />
@@ -3960,8 +3951,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
               );
             })}
           </ScrollView>
-        </SlideUpSheet>
-      </View>
+      </PlayerPanel>
       </FocusLayerContext.Provider>
     );
   };
@@ -3975,6 +3965,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     const effectiveDisplayTime = isScrubbing ? scrubTime : currentTime;
     const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100)) : 0;
     const remainingTime = Math.max(0, duration - effectiveDisplayTime);
+    const art = selectedFile.metadata || metadataMap[selectedFile.outerName || selectedFile.name];
+    const previewImage = previewFrameUri || (playbackStill?.id === playbackIdentity && playbackStill.uri) || art?.backdrop || art?.poster;
     const previewBoxWidth = 160;
     const safeBarWidth = progressWidth > 0 ? progressWidth : 300;
     const thumbPixelX = (progressPercent / 100) * safeBarWidth;
@@ -3993,6 +3985,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         <StatusBar hidden={true} />
         <PlayerViewport style={styles.videoPlayer}>
         <Animated.View
+          nativeID={'player_picture_' + playbackIdentity} collapsable={false}
           pointerEvents="none"
           style={[
             styles.videoPlayer,
@@ -4017,8 +4010,13 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
           rate={playbackRate}
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
-          onLoad={handleVideoLoad}
-          onBuffer={(b: any) => setIsVideoBuffering(!!b?.isBuffering)}
+          onLoad={meta => { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); }}
+          onReadyForDisplay={capturePlaybackStill}
+          onSeek={event => observePosition(event.seekTime)}
+          onBuffer={(b: any) => {
+            if (b?.isBuffering) interruptWarm();
+            setIsVideoBuffering(!!b?.isBuffering);
+          }}
           onAudioTracks={(data: any) => {
             const list = Array.isArray(data) ? data : data?.audioTracks;
             if (list && list.length) setAudioTracks(list);
@@ -4028,6 +4026,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             if (Array.isArray(list)) setTextTracks(list);
           }}
           onProgress={(p: any) => {
+            observePosition(p.currentTime);
             if (p.currentTime !== currentTimeRef.current) isoProgressAtRef.current = Date.now();
             currentTimeRef.current = p.currentTime;
             if (showControls || isExternalSubtitleSelected) {
@@ -4157,20 +4156,19 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
           burstKey={seekOverlay.burstKey}
         />
 
-        {isVideoBuffering && !showControls && (
+        {isVideoBuffering && !showControls && !isLocked && (
           <View style={styles.playerBufferingOverlay} pointerEvents="none">
             <CinemaArcLoader size="large" statusText="Buffering stream..." />
           </View>
         )}
 
-        {showControls && isLocked && (
-          <View style={styles.lockedOverlay} pointerEvents="box-none">
-            <FocusableButton style={styles.unlockPillBtn} onPress={() => setIsLocked(false)}>
-              <Icon name="lock" size={20} color="#E50914" />
-              <Text style={styles.unlockPillText}>Tap to Unlock Screen</Text>
-            </FocusableButton>
-          </View>
-        )}
+        <LockHint visible={isLocked && lockHintVisible}>
+          <FocusableButton disabled={!isLocked || !lockHintVisible} focusId="player_unlock" style={styles.unlockPillBtn}
+            onPress={() => { setIsLocked(false); setShowControls(true); lastPlayerActivityRef.current = Date.now(); }}>
+            <View style={styles.lockIcon}><Icon name="lock" size={17} color="#FF5466" /></View>
+            <Text style={styles.unlockPillText}>Tap to Unlock</Text>
+          </FocusableButton>
+        </LockHint>
 
         {showControls && !isLocked && (
           <View style={styles.controlsOverlay} pointerEvents="box-none">
@@ -4215,7 +4213,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                   <FocusableButton
                     style={styles.netflixCircleBtn}
                     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    onPress={() => { setIsLocked(true); setActiveMenu(null); }}>
+                    onPress={() => { clearTimeout(singleTapTimer.current); setIsLocked(true); setShowControls(false); setActiveMenu(null); }}>
                     <Icon name="lock-open" size={20} color="white" />
                   </FocusableButton>
                 )}
@@ -4251,17 +4249,12 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                     });
                   }}
                   {...seekbarPanResponder.panHandlers}>
-                  {isScrubbing && duration > 0 && (
-                    <View style={[styles.ytPreviewCard, { left: previewLeftPx }]} pointerEvents="none">
-                      <View style={styles.ytPreviewFrameBox}>
-                        {previewFrameUri ? (
-                          <Image source={{ uri: previewFrameUri }} style={styles.ytPreviewImage} resizeMode="cover" />
-                        ) : (
-                          <View style={styles.ytPreviewPlaceholder}>
-                            <Icon name="movie" size={24} color="#E50914" />
-                          </View>
-                        )}
-                      </View>
+                  {duration > 0 && (
+                    <View style={[styles.ytPreviewCard, {left: previewLeftPx, opacity: isScrubbing ? 1 : 0}]} pointerEvents="none"
+                      importantForAccessibility="no-hide-descendants">
+                      {!!previewImage && <View style={styles.ytPreviewFrameBox}>
+                        <PreviewArtwork key={previewKey} uri={previewImage} />
+                      </View>}
                       <View style={styles.ytPreviewTimePill}>
                         <Text style={styles.ytPreviewTimeText}>
                           {formatTime(scrubTime)} / {formatTime(duration)}
@@ -4284,18 +4277,18 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
               </View>
 
               <View style={styles.netflixActionRow}>
-                <FocusableButton style={[styles.netflixActionPill, activeMenu === 'audio' && styles.netflixActionPillActive]} onPress={() => setActiveMenu(activeMenu === 'audio' ? null : 'audio')}>
+                <FocusableButton focusId="player_menu_audio" style={[styles.netflixActionPill, activeMenu === 'audio' && styles.netflixActionPillActive]} onPress={() => openPanel('audio')}>
                   <Icon name="audiotrack" size={20} color={activeMenu === 'audio' ? '#E50914' : volumeLevel > 1.0 ? '#F5C518' : 'white'} />
                   <Text style={styles.netflixActionText}>
                     {volumeLevel > 1.0 ? `Audio (${Math.round(volumeLevel * 100)}%)` : 'Audio'}
                   </Text>
                 </FocusableButton>
-                <FocusableButton style={[styles.netflixActionPill, activeMenu === 'subtitle' && styles.netflixActionPillActive]} onPress={() => setActiveMenu(activeMenu === 'subtitle' ? null : 'subtitle')}>
+                <FocusableButton focusId="player_menu_subtitle" style={[styles.netflixActionPill, activeMenu === 'subtitle' && styles.netflixActionPillActive]} onPress={() => openPanel('subtitle')}>
                   <Icon name="subtitles" size={20} color={activeMenu === 'subtitle' ? '#E50914' : 'white'} />
                   <Text style={styles.netflixActionText}>Subtitles</Text>
                 </FocusableButton>
                 {playableFolderEpisodes.length > 1 && (
-                  <FocusableButton style={[styles.netflixActionPill, activeMenu === 'episodes' && styles.netflixActionPillActive]} onPress={() => setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')}>
+                  <FocusableButton focusId="player_menu_episodes" style={[styles.netflixActionPill, activeMenu === 'episodes' && styles.netflixActionPillActive]} onPress={() => openPanel('episodes')}>
                     <Icon name="video-library" size={19} color={activeMenu === 'episodes' ? '#E50914' : 'white'} />
                     <Text style={styles.netflixActionText}>Episodes</Text>
                   </FocusableButton>
@@ -5808,8 +5801,8 @@ const styles = StyleSheet.create({
   gestureBarFill: { width: '100%', backgroundColor: '#E50914', borderRadius: 4 },
   gestureHudText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   controlsOverlay: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0, backgroundColor: 'rgba(0, 0, 0, 0.48)', justifyContent: 'space-between' },
-  lockedOverlay: { position: 'absolute', bottom: 32, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' },
-  unlockPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(15, 17, 23, 0.9)', paddingVertical: 11, paddingHorizontal: 22, borderRadius: 999, borderWidth: 1.5, borderColor: '#E50914' },
+  lockIcon: {width: 29, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(237,45,68,0.17)'},
+  unlockPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(16,18,26,0.88)', paddingVertical: 7, paddingLeft: 8, paddingRight: 18, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,124,137,0.36)' },
   unlockPillText: { color: 'white', fontSize: 14, fontWeight: '700' },
   seekOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center', paddingHorizontal: 60 },
   netflixSeekBubble: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.55)', width: 92, height: 92, borderRadius: 46 },
@@ -5839,10 +5832,8 @@ const styles = StyleSheet.create({
   netflixProgressThumb: { position: 'absolute', width: 14, height: 14, borderRadius: 7, backgroundColor: '#E50914', top: 7, marginLeft: -7, borderWidth: 2, borderColor: '#FFFFFF' },
   netflixProgressThumbActive: { width: 22, height: 22, borderRadius: 11, top: 3, marginLeft: -11, borderWidth: 2.5, borderColor: '#FFFFFF', elevation: 6 },
   ytPreviewCard: { position: 'absolute', bottom: 30, width: 160, alignItems: 'center', zIndex: 110 },
-  ytPreviewFrameBox: { width: 160, height: 90, borderRadius: 8, overflow: 'hidden', backgroundColor: '#0F1117', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.4)', elevation: 8 },
-  ytPreviewImage: { width: '100%', height: '100%' },
-  ytPreviewPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#161922' },
-  ytPreviewTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 5, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
+  ytPreviewFrameBox: { width: 160, height: 90, borderRadius: 8, overflow: 'hidden', backgroundColor: 'rgba(30,33,45,0.20)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.48)', shadowOpacity: 0.25, shadowRadius: 5 },
+  ytPreviewTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
   ytPreviewTimeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   netflixActionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', flexWrap: 'wrap', gap: 8 },
   netflixActionPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingHorizontal: 13, borderRadius: 999, backgroundColor: 'rgba(22, 25, 34, 0.78)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
@@ -5850,16 +5841,16 @@ const styles = StyleSheet.create({
   netflixActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   netflixNextEpPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#FFFFFF' },
   netflixNextEpText: { color: '#000000', fontSize: 12, fontWeight: '900' },
-  netflixSheetOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center', zIndex: 100 },
-  floatingMenu: { width: 340, maxWidth: '90%', backgroundColor: '#14171F', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#2B3242' },
   floatingMenuHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#262C3A', paddingBottom: 10, marginBottom: 10 },
   floatingMenuTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   menuCloseBtn: { padding: 4, borderRadius: 6 },
-  menuItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 8, borderRadius: 8 },
+  trackActive: {backgroundColor: 'rgba(198,38,62,0.24)', borderColor: 'rgba(255,84,109,0.55)'},
+  stepper: {flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.11)', borderRadius: 99},
+  menuItem: {marginBottom: 4, backgroundColor: 'rgba(255,255,255,0.035)', borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 8, borderRadius: 8 },
   menuItemText: { color: 'white', fontSize: 14, marginLeft: 10, flex: 1 },
   adjustRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
-  adjustLabel: { color: '#AAA', fontSize: 13, width: 95, fontWeight: '600' },
-  adjustBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#232936', justifyContent: 'center', alignItems: 'center' },
+  adjustLabel: { color: '#AAA', fontSize: 13, flex: 1, fontWeight: '600' },
+  adjustBtn: { width: 34, height: 34, borderRadius: 17, justifyContent: 'center', alignItems: 'center' },
   adjustValue: { color: 'white', fontSize: 14, fontWeight: 'bold', width: 68, textAlign: 'center' },
 });
 

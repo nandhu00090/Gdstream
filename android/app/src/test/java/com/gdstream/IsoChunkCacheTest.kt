@@ -17,6 +17,33 @@ class IsoChunkCacheTest {
         assertEquals(count, cache.activeReaders())
     }
 
+    @Test fun thumbnailsPeekAcrossLateDiscBlocksWithoutStartingAnUpstreamRead() {
+        val caches = IsoChunkCaches()
+        val owner = IsoReadSession()
+        val url = "https://example.org/disc.iso"
+        val size = 100L * 1024 * 1024 * 1024
+        val boundary = size - block
+        val cache = caches.acquire(url, owner, size)
+        val reads = AtomicInteger()
+        fun load(start: Long) = cache.read(start, start, 0, size - 1, owner) { from, to, flight ->
+            reads.incrementAndGet()
+            flight.blockBuffer((to - from + 1).toInt()).apply {
+                this[0] = 12
+                this[lastIndex] = 34
+            }
+        }
+        try {
+            assertNull(caches.peek(url, size, boundary - 1, boundary))
+            load(boundary - 1)
+            assertNull(caches.peek(url, size, boundary - 1, boundary))
+            assertEquals(1, reads.get())
+            load(boundary)
+            assertArrayEquals(byteArrayOf(34, 12), caches.peek(url, size, boundary - 1, boundary))
+            assertNull(caches.peek(url + "?other-title", size, boundary, boundary))
+            assertEquals(2, reads.get())
+        } finally { owner.cancel(); caches.clear() }
+    }
+
     @Test fun eachActiveDiscKeepsItsOwnCacheAndTheCurrentDiscSurvivesBetweenRequests() {
         val caches = IsoChunkCaches()
         val a = IsoReadSession()

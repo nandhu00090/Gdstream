@@ -31,6 +31,22 @@ internal class IsoChunkCaches {
         return disc.chunks
     }
 
+    /** Speculative thumbnails may only copy committed bytes. A miss starts no flight or lookahead. */
+    fun peek(url: String, size: Long, from: Long, to: Long): ByteArray? {
+        val owner = synchronized(this) { discs[Source(canonicalIsoSourceUrl(url), size)]?.chunks } ?: return null
+        val bytes = ByteArray(Math.toIntExact(to - from + 1))
+        var pos = from
+        while (pos <= to) {
+            val start = pos / IsoChunkCache.BLOCK_BYTES * IsoChunkCache.BLOCK_BYTES
+            val end = minOf(size, start + IsoChunkCache.BLOCK_BYTES) - 1
+            if (end < pos) return null
+            val count = (minOf(to, end) - pos + 1).toInt()
+            if (!store.copy(IsoBlockKey(owner, start, end), (pos - start).toInt(), bytes, (pos - from).toInt(), count)) return null
+            pos += count
+        }
+        return bytes
+    }
+
     private fun trimIdle() {
         val idle = discs.entries.filter { it.key != latest && it.value.readers == 0 }
         idle.dropLast(2).forEach { discs.remove(it.key)?.chunks?.clear() }

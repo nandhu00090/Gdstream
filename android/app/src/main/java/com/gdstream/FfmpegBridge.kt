@@ -21,6 +21,18 @@ internal object FfmpegBridge {
         "-f", "mpegts", output.absolutePath
     )
 
+    fun previewFrame(input: File, owner: IsoReadSession, out: File): Boolean {
+        val decode = FFmpegSession.create(arrayOf("-hide_banner", "-loglevel", "error", "-y", "-threads", "1",
+            "-skip_frame", "nokey", "-i", input.path, "-map", "0:v:0", "-frames:v", "1", "-an", "-sn",
+            "-vf", "scale=240:135:force_original_aspect_ratio=decrease", "-threads", "1", "-c:v", "mjpeg", "-f", "image2", out.path))
+        val cancellation = owner.onCancel { FFmpegKit.cancel(decode.sessionId) }
+        try {
+            owner.checkActive()
+            FFmpegKitConfig.ffmpegExecute(decode)
+            return ReturnCode.isSuccess(decode.returnCode)
+        } finally { cancellation.close() }
+    }
+
     fun ac3(source: ByteArray, prefix: ByteArray, pid: Int, dir: File, owner: IsoReadSession): ByteArray {
         val input = File.createTempFile("bdav-dts-", ".ts", dir)
         try {

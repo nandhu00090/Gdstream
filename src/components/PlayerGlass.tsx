@@ -1,0 +1,68 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, Pressable, StyleSheet, View} from 'react-native';
+
+export function PlayerPanel({children, closing, dismiss, onClosed, wide = false}: React.PropsWithChildren<{
+  closing: boolean; dismiss: () => void; onClosed: () => void; wide?: boolean;
+}>) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const motion = closing
+      ? Animated.timing(phase, {toValue: 0, duration: 145, useNativeDriver: true})
+      : Animated.spring(phase, {toValue: 1, damping: 20, stiffness: 245, mass: 0.8, useNativeDriver: true});
+    motion.start(({finished}) => { if (finished && closing) onClosed(); });
+    return () => motion.stop();
+  }, [closing, onClosed, phase]);
+  return <View style={styles.layer}>
+    <Animated.View style={[styles.backdrop, {opacity: phase}]} pointerEvents="none" />
+    <Pressable focusable={false} accessible={false} onPress={dismiss} style={StyleSheet.absoluteFill} />
+    <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[styles.panel, wide && {width: 408}, {opacity: phase, transform: [
+      {translateY: phase.interpolate({inputRange: [0, 1], outputRange: [14, 0]})},
+      {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
+    ]}]}>{children}</Animated.View>
+  </View>;
+}
+
+export function LockHint({visible, children}: React.PropsWithChildren<{visible: boolean}>) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const motion = Animated.timing(phase, {toValue: visible ? 1 : 0, duration: visible ? 180 : 135, useNativeDriver: true});
+    motion.start();
+    return () => motion.stop();
+  }, [phase, visible]);
+  return <Animated.View pointerEvents={visible ? 'box-none' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+    style={[styles.hint, {opacity: phase, transform: [
+      {translateY: phase.interpolate({inputRange: [0, 1], outputRange: [8, 0]})},
+      {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
+    ]}]}>{children}</Animated.View>;
+}
+
+// Keep the last fully loaded image mounted beneath its keyed successor until the fade finishes.
+export function PreviewArtwork({uri}: {uri?: string | null}) {
+  const [shown, setShown] = useState<string | null>(null);
+  const fade = useRef(new Animated.Value(0)).current;
+  const latest = useRef(uri);
+  latest.current = uri;
+  React.useLayoutEffect(() => {
+    fade.setValue(0);
+    return () => fade.stopAnimation();
+  }, [uri, fade]);
+  const incoming = uri && uri !== shown ? uri : null;
+  return <>{[shown, incoming].map((image, index) => image && <Animated.Image key={image}
+    source={{uri: image}} fadeDuration={0} resizeMode="cover"
+    style={[StyleSheet.absoluteFill, {width: '100%', height: '100%', opacity: index === 0 ? 1 : fade}]}
+    onLoad={index === 0 ? undefined : () => {
+      if (latest.current !== image) return;
+      if (!shown) { setShown(image); return; }
+      Animated.timing(fade, {toValue: 1, duration: 100, useNativeDriver: true}).start(({finished}) => {
+        if (finished && latest.current === image) setShown(image);
+      });
+    }} />)}</>;
+}
+
+const styles = StyleSheet.create({
+  layer: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', zIndex: 150},
+  backdrop: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.58)'},
+  panel: {width: 358, maxWidth: '92%', maxHeight: '94%', padding: 16, borderRadius: 20, borderWidth: 1,
+    backgroundColor: 'rgba(16,18,26,0.92)', borderColor: 'rgba(255,255,255,0.10)'},
+  hint: {position: 'absolute', bottom: 32, left: 0, right: 0, alignItems: 'center'},
+});
