@@ -37,7 +37,7 @@ internal data class DeviceHdrCapabilities(val displayTypes: Set<Int>, val decode
                 }.getOrNull()
                     ?: context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
                 if (Build.VERSION.SDK_INT < 24 || display == null) emptySet() else {
-                    val panelTypes = display.hdrCapabilities.supportedHdrTypes.toSet()
+                    val panelTypes = display.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
                     if (Build.VERSION.SDK_INT >= 34) panelTypes.intersect(display.mode.supportedHdrTypes.toSet()) else panelTypes
                 }
             }.getOrDefault(emptySet())
