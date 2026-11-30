@@ -1,28 +1,19 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {AppState, NativeModules, Platform, View} from 'react-native';
+import {CinemaSplash, LoginScreen, WelcomeOverlay} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
 
 const REFRESH_MS = 45 * 60_000;
-type Gate = {status: 'checking' | 'login'; error?: string; retry?: boolean} |
+type Gate = {status: 'checking'} | {status: 'login'; error?: string; retry?: boolean} |
   {status: 'authenticated'; session: Session};
-
-function Button({label, onPress, disabled, primary}: {label: string; onPress: () => void; disabled?: boolean; primary?: boolean}) {
-  const [focused, setFocused] = useState(false);
-  return <Pressable accessibilityRole="button" focusable disabled={disabled} accessibilityState={{disabled}}
-    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPress={onPress}
-    style={[s.button, primary && s.primary, focused && s.focused, disabled && s.disabled]}>
-    <Text style={s.buttonText}>{label}</Text>
-  </Pressable>;
-}
 
 export function LoginGate({children}: {children: (session: Session, logout: () => void) => ReactNode}) {
   const [gate, setGate] = useState<Gate>({status: 'checking'});
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
-  const [visible, setVisible] = useState(false);
+  const [welcome, setWelcome] = useState<'reopen' | 'signIn' | null>(null);
+  const finishWelcome = useCallback(() => setWelcome(null), []);
   const [busy, setBusy] = useState(false);
-  const [focus, setFocus] = useState('');
-  const passwordField = useRef<React.ComponentRef<typeof TextInput>>(null);
   const operation = useRef(0);
   const working = useRef(false);
   const session = useRef<Session | null>(null);
@@ -42,7 +33,9 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       if (version !== operation.current) return;
       const verified = await verifyAndRefreshSession(device);
       if (version !== operation.current) return;
+      const reopening = !session.current;
       session.current = verified;
+      if (verified && reopening) setWelcome('reopen');
       if (verified) {
         due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
         setGate({status: 'authenticated', session: verified});
@@ -88,7 +81,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       session.current = verified;
       due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
       setPassword('');
-      setVisible(false);
+      setWelcome('signIn');
       setGate({status: 'authenticated', session: verified});
       if (active.current) timer.current = setTimeout(verify, Math.max(1000, due.current - Date.now()));
     } catch (error) {
@@ -103,36 +96,20 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     clearTimeout(timer.current);
     working.current = true;
     session.current = null;
+    setWelcome(null);
     setGate({status: 'checking'});
     try { await signOut(); if (operation.current === version) setGate({status: 'login'}); }
     catch (error) { if (operation.current === version) setGate({status: 'login', error: message(error)}); }
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 
-  if (gate.status === 'authenticated') return <>{children(gate.session, logout)}</>;
-  return <ScrollView keyboardShouldPersistTaps="handled" style={s.background} contentContainerStyle={s.screen}>
-    <View style={s.card}>
-      <Text style={s.brand}>GDStream</Text>
-      {gate.status === 'checking' ? <ActivityIndicator accessibilityLabel="Verifying session" color="#ff5059" /> : <>
-        <Text accessibilityRole="header" style={s.title}>Sign in</Text>
-        <TextInput accessibilityLabel="Username" placeholder="Username or email" placeholderTextColor="#989ba5"
-          autoCapitalize="none" autoCorrect={false} autoComplete="username" value={name} onChangeText={setName}
-          onFocus={() => setFocus('name')} onBlur={() => setFocus('')} style={[s.input, focus === 'name' && s.focused]}
-          returnKeyType="next" onSubmitEditing={() => passwordField.current?.focus()} />
-        <View style={s.row}>
-          <TextInput ref={passwordField} accessibilityLabel="Password" placeholder="Password" placeholderTextColor="#989ba5"
-            autoCapitalize="none" autoCorrect={false} autoComplete="current-password" secureTextEntry={!visible}
-            value={password} onChangeText={setPassword} onFocus={() => setFocus('password')} onBlur={() => setFocus('')}
-            style={[s.input, s.flex, focus === 'password' && s.focused]} onSubmitEditing={login} returnKeyType="go" />
-          <Button label={visible ? 'Hide' : 'Show'} onPress={() => setVisible(!visible)} />
-        </View>
-        {!!gate.error && <Text accessibilityLiveRegion="polite" style={s.error}>{gate.error}</Text>}
-        <Button label="Sign In" primary disabled={busy} onPress={login} />
-        {busy && <ActivityIndicator color="#ff5059" />}
-        {gate.retry && <Button label="Retry verification" disabled={busy} onPress={verify} />}
-      </>}
-    </View>
-  </ScrollView>;
+  if (gate.status === 'checking') return <CinemaSplash />;
+  if (gate.status === 'login') return <LoginScreen username={name} setUsername={setName} password={password}
+    setPassword={setPassword} busy={busy} attempt={operation.current} error={gate.error} onSignIn={login} onRetry={gate.retry ? verify : undefined} />;
+  return <View style={{flex: 1, backgroundColor: '#07070B'}}>
+    {children(gate.session, logout)}
+    {welcome && <WelcomeOverlay username={gate.session.username} returning={welcome === 'reopen'} onDone={finishWelcome} />}
+  </View>;
 }
 async function getDeviceId(): Promise<string> {
   const id = await NativeModules.SecurityVault?.getDeviceId?.();
@@ -140,16 +117,3 @@ async function getDeviceId(): Promise<string> {
   return id;
 }
 function message(error: unknown) { return error instanceof Error ? error.message : 'Could not verify this device.'; }
-const s = StyleSheet.create({
-  background: {backgroundColor: '#0c0e13'},
-  screen: {flexGrow: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0c0e13', padding: 16},
-  card: {width: '100%', maxWidth: 400, gap: 10, padding: 20, backgroundColor: '#171a22', borderRadius: 16},
-  brand: {color: '#ff5059', fontSize: 24, fontWeight: '900'}, title: {color: 'white', fontSize: 20, fontWeight: '600'},
-  input: {color: 'white', backgroundColor: '#222632', borderRadius: 8, borderWidth: 2,
-    borderColor: 'transparent', minHeight: 45, paddingHorizontal: 12},
-  row: {flexDirection: 'row', gap: 8}, flex: {flex: 1},
-  button: {paddingHorizontal: 14, minHeight: 44, justifyContent: 'center', alignItems: 'center',
-    borderRadius: 8, borderWidth: 2, borderColor: 'transparent', backgroundColor: '#333846'},
-  primary: {backgroundColor: '#ba2233'}, focused: {borderColor: '#fff'}, disabled: {opacity: 0.6},
-  buttonText: {color: 'white', fontSize: 16, fontWeight: '600'}, error: {color: '#ffa6ab'},
-});

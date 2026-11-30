@@ -70,115 +70,27 @@ const useAnimationsEnabled = (localActive = true): boolean => {
 };
 
 // ---------------------------------------------------------------------------
-// 1a. ShimmerCardGrid — Metallic Shimmer Skeleton (2-col / TV 5-col grid)
-// ---------------------------------------------------------------------------
-interface ShimmerCardGridProps {
-  columns?: number;
-  count?: number;
-  style?: StyleProp<ViewStyle>;
-}
-
-const ShimmerSkeletonCard: React.FC<{
-  index: number;
-  columns: number;
-  shimmerProgress: Animated.Value;
-}> = ({ index, columns, shimmerProgress }) => {
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: 240,
-      delay: index * 45,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [fadeAnim, index]);
-
-  const sweepTranslateX = shimmerProgress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-180, 260],
-  });
-
-  const cardWidthStyle: ViewStyle =
-    columns >= 5 ? { width: '18.6%', margin: '0.7%' } : { width: '47%', margin: '1.5%' };
-
-  return (
-    <Animated.View style={[styles.skeletonCard, cardWidthStyle, { opacity: fadeAnim }]}>
-      <View style={styles.skeletonPoster}>
-        <View style={styles.skeletonTopRow}>
-          <View style={styles.skeletonPillLeft} />
-          <View style={styles.skeletonPillRight} />
-        </View>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.shimmerSweep,
-            { transform: [{ translateX: sweepTranslateX }, { skewX: '-18deg' }] },
-          ]}>
-          <View style={styles.shimmerEdge} />
-          <View style={styles.shimmerCore} />
-          <View style={styles.shimmerEdge} />
-        </Animated.View>
-      </View>
-
-      <View style={styles.skeletonFooter}>
-        <View style={styles.skeletonTitleBar}>
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.shimmerSweepSmall,
-              { transform: [{ translateX: sweepTranslateX }] },
-            ]}
-          />
-        </View>
-        <View style={styles.skeletonMetaRow}>
-          <View style={styles.skeletonYearBar} />
-          <View style={styles.skeletonTagBar} />
-        </View>
-      </View>
-    </Animated.View>
-  );
-};
-
-export const ShimmerCardGrid: React.FC<ShimmerCardGridProps> = React.memo(({
-  columns = 2,
-  count = 6,
-  style,
+// Loading posters share one native opacity animation.
+export const ShimmerCardGrid = React.memo(({columns = 3, count = 6, style}: {
+  columns?: number; count?: number; style?: StyleProp<ViewStyle>;
 }) => {
-  const shimmerProgress = useRef(new Animated.Value(0)).current;
-  const animationsEnabled = useAnimationsEnabled(true);
-
+  const phase = useRef(new Animated.Value(0)).current;
+  const active = useAnimationsEnabled();
   useEffect(() => {
-    if (!animationsEnabled) {
-      shimmerProgress.stopAnimation();
-      return;
-    }
-    shimmerProgress.setValue(0);
-    const loop = Animated.loop(
-      Animated.timing(shimmerProgress, {
-        toValue: 1,
-        duration: 1350,
-        easing: Easing.inOut(Easing.ease),
-        useNativeDriver: true,
-      }),
-    );
+    if (!active) return;
+    const loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 2000,
+      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
     loop.start();
     return () => loop.stop();
-  }, [shimmerProgress, animationsEnabled]);
-
-  return (
-    <View style={[styles.shimmerGrid, style]} accessibilityLabel="Loading catalog">
-      {Array.from({ length: count }).map((_, idx) => (
-        <ShimmerSkeletonCard
-          key={idx}
-          index={idx}
-          columns={columns}
-          shimmerProgress={shimmerProgress}
-        />
-      ))}
-    </View>
-  );
+  }, [phase, active]);
+  return <Animated.View accessibilityLabel="Loading catalog" style={[styles.shimmerGrid, style,
+    {opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.68, 1, 0.68]})}]}>
+    {Array.from({length: count}, (_, index) => <View key={index}
+      style={[styles.skeletonCard, {width: `${100 / columns - 2.4}%`, margin: '1.2%'}]}>
+      <View style={columns === 1 ? {height: 76} : styles.skeletonPoster} />
+      <View style={styles.skeletonFooter}><View style={styles.skeletonTitleBar} /><View style={styles.skeletonYearBar} /></View>
+    </View>)}
+  </Animated.View>;
 });
 
 // ---------------------------------------------------------------------------
@@ -667,6 +579,7 @@ export interface TactileSpringPressableProps extends Omit<PressableProps, 'style
   style?: StyleProp<ViewStyle> | ((state: { pressed: boolean }) => StyleProp<ViewStyle>);
   innerRef?: React.Ref<any>;
   activeScale?: number;
+  focusScale?: number;
   glowColor?: string;
   glowBorderRadius?: number;
   highlighted?: boolean;
@@ -678,6 +591,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   style,
   innerRef,
   activeScale = 0.96,
+  focusScale = 1,
   glowColor = 'rgba(229, 9, 20, 0.72)',
   glowBorderRadius = 12,
   highlighted = false,
@@ -689,6 +603,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   ...rest
 }) => {
   const scale = useRef(new Animated.Value(1)).current;
+  const pressed = useRef(false);
   const glowOpacity = useRef(new Animated.Value(highlighted ? 1 : 0)).current;
   const rimOpacity = useRef(new Animated.Value(0)).current;
   const sheenProgress = useRef(new Animated.Value(0)).current;
@@ -702,7 +617,16 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
     }).start();
   }, [highlighted, glowOpacity]);
 
+  useEffect(() => {
+    if (focusScale === 1 || pressed.current) return;
+    const motion = Animated.spring(scale, {toValue: highlighted ? focusScale : 1, speed: 32, bounciness: 2,
+      useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [scale, highlighted, focusScale]);
+
   const handlePressIn: PressableProps['onPressIn'] = (e) => {
+    pressed.current = true;
     const anims: Animated.CompositeAnimation[] = [
       Animated.spring(scale, {
         toValue: activeScale,
@@ -746,9 +670,10 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   };
 
   const handlePressOut: PressableProps['onPressOut'] = (e) => {
+    pressed.current = false;
     const anims: Animated.CompositeAnimation[] = [
       Animated.spring(scale, {
-        toValue: 1,
+        toValue: highlighted ? focusScale : 1,
         speed: 28,
         bounciness: 7,
         useNativeDriver: true,
@@ -1133,46 +1058,19 @@ export const WaveCascadeCard: React.FC<{
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }> = React.memo(({ index, transitionKey, style, children }) => {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(0.94)).current;
-  const translateY = useRef(new Animated.Value(10)).current;
-
+  const progress = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    opacity.setValue(0);
-    scale.setValue(0.94);
-    translateY.setValue(10);
-    const delay = Math.min(index, 14) * 35;
+    progress.setValue(0);
+    const motion = Animated.timing(progress, {toValue: 1, duration: 260, delay: Math.min(index, 8) * 35,
+      easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [progress, transitionKey, index]);
 
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 240,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(scale, {
-        toValue: 1,
-        duration: 260,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateY, {
-        toValue: 0,
-        duration: 260,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [transitionKey, index, opacity, scale, translateY]);
-
-  return (
-    <Animated.View style={[style, { opacity, transform: [{ scale }, { translateY }] }]}>
-      {children}
-    </Animated.View>
-  );
+  return <Animated.View style={[style, {opacity: progress, transform: [
+    {scale: progress.interpolate({inputRange: [0, 1], outputRange: [0.97, 1]})},
+    {translateY: progress.interpolate({inputRange: [0, 1], outputRange: [8, 0]})},
+  ]}]}>{children}</Animated.View>;
 });
 
 // ---------------------------------------------------------------------------
@@ -2456,8 +2354,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#14171F',
     borderRadius: 12,
     overflow: 'hidden',
-    borderWidth: 2,
-    borderColor: '#1F2430',
   },
   skeletonPoster: {
     width: '100%',
@@ -2465,48 +2361,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#141418',
     overflow: 'hidden',
     position: 'relative',
-  },
-  skeletonTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    padding: 8,
-  },
-  skeletonPillLeft: {
-    width: 38,
-    height: 18,
-    borderRadius: 5,
-    backgroundColor: '#222430',
-  },
-  skeletonPillRight: {
-    width: 42,
-    height: 18,
-    borderRadius: 5,
-    backgroundColor: '#222430',
-  },
-  shimmerSweep: {
-    position: 'absolute',
-    top: -20,
-    bottom: -20,
-    width: 110,
-    flexDirection: 'row',
-  },
-  shimmerEdge: {
-    flex: 1,
-    backgroundColor: '#1E1E28',
-    opacity: 0.45,
-  },
-  shimmerCore: {
-    flex: 1.4,
-    backgroundColor: '#262632',
-    opacity: 0.85,
-  },
-  shimmerSweepSmall: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 70,
-    backgroundColor: '#262632',
-    opacity: 0.75,
   },
   skeletonFooter: {
     padding: 9,
@@ -2519,19 +2373,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#1C1E28',
     overflow: 'hidden',
   },
-  skeletonMetaRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
   skeletonYearBar: {
     height: 10,
     width: '28%',
-    borderRadius: 4,
-    backgroundColor: '#181A24',
-  },
-  skeletonTagBar: {
-    height: 10,
-    width: '36%',
     borderRadius: 4,
     backgroundColor: '#181A24',
   },

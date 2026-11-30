@@ -3,11 +3,14 @@ import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, ScrollView, BackHandler, Animated,
   Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions,
-  StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
+  LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
 import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
+import {catalogFocusTarget} from './src/components/catalogFocus';
+import {CinemaWordmark} from './src/components/AuthScreens';
+import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
@@ -22,14 +25,11 @@ import {
   TactileSpringPressable,
   StaggeredSection,
   SlideUpSheet,
-  TierRimGlowCard,
   CardGlowTier,
-  GlintBadge,
   WaveCascadeCard,
   KenBurnsBackdrop,
   SeekBurstOverlay,
   DownloadPulseBadge,
-  ProgressGlowTip,
   BitrateMeterBar,
   MiniEqualizerPulse,
   CopySpecPill,
@@ -38,7 +38,6 @@ import {
   MyListHeartButton,
   DownloadActionButton,
   TrailerGlowButton,
-  SeriesCycleBadge,
   VersionOptionCard,
   AnimationActiveProvider,
   useIsAppActive,
@@ -149,11 +148,11 @@ interface SeasonFolderItem {
 
 const FILTER_CATEGORIES = [
   { id: 'all', label: 'All' },
-  { id: 'movies', label: 'Movies 🎬' },
-  { id: 'series', label: 'Series 📁' },
+  { id: 'movies', label: 'Movies' },
+  { id: 'series', label: 'Series' },
   { id: '4k', label: '4K UHD' },
   { id: 'dv', label: 'Dolby Vision' },
-  { id: 'watchlist', label: 'My List ❤️' },
+  { id: 'watchlist', label: 'My List' },
 ];
 
 const formatBytes = (bytes: number) => {
@@ -327,6 +326,7 @@ const FocusableButton = ({
   disabled = false,
   focusId,
   isHeaderControl = false,
+  catalog = false,
   enableSheen = false,
   Component,
   ...rest
@@ -381,7 +381,8 @@ const FocusableButton = ({
       accessible={isLayerActive}
       highlighted={showFocus}
       enableSheen={enableSheen}
-      glowColor={showFocus ? '#FFD700' : 'rgba(229, 9, 20, 0.72)'}
+      glowColor={catalog ? '#FFFFFF' : showFocus ? '#FFD700' : 'rgba(229, 9, 20, 0.72)'}
+      {...(catalog && IS_TV ? {focusScale: 1.05} : {})}
       onPress={(e: any) => {
         if (onGlobalTvActivity) onGlobalTvActivity();
         if (onPress) onPress(e);
@@ -405,7 +406,7 @@ const FocusableButton = ({
       }}
       style={[
         style,
-        showFocus && styles.tvFocused,
+        showFocus && (catalog ? styles.catalogFocused : styles.tvFocused),
         showFocus && focusedStyle,
       ]}
       {...rest}>
@@ -505,8 +506,9 @@ interface CatalogCardItemProps {
   versionCount: number;
   catalogTransitionKey: string;
   seriesBadgeSeasonText: string;
-  seriesBadgeRating: number | null;
+  tmdbRating: number | null;
   onCardPress: (item: any) => void;
+  onPlay: (item: any) => void;
   onRecordFocus: (isFolderCard: boolean, focusId: string) => void;
 }
 
@@ -527,8 +529,9 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   versionCount,
   catalogTransitionKey,
   seriesBadgeSeasonText,
-  seriesBadgeRating,
+  tmdbRating,
   onCardPress,
+  onPlay,
   onRecordFocus,
 }) => {
   const isFolder = isSeriesContainerItem(item, classified);
@@ -561,160 +564,70 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
     onCardPress(item);
   }, [onRecordFocus, isFolderCard, cardFocusId, onCardPress, item]);
 
-  const has4kOrHdr = Boolean(
-    cardRes === '4K' ||
-    cardRes === '2160p' ||
-    realMi?.hasDV ||
-    realMi?.hasHDR ||
-    info.hasDV ||
-    info.hasHDR,
-  );
-  const is1080Card = Boolean(
-    cardRes === '1080p' ||
-    cardRes === 'FHD' ||
-    /\b(1080p|fhd|full\s*hd)\b/i.test(item.name || ''),
-  );
-  const isSdCard = Boolean(
-    cardRes === '720p' ||
-    cardRes === '480i' ||
-    cardRes === '576i' ||
-    cardRes === 'SD' ||
-    cardRes === 'DVD' ||
-    /\b(720p|480p|480i|576i|dvd|dvd5|dvd9|dvdrip|vob)\b/i.test(`${cardRes} ${item.name || ''}`),
-  );
-  const cardGlowTier: CardGlowTier = versionCount > 1 ? 'multi' : has4kOrHdr ? '4k' : is1080Card ? '1080p' : isSdCard ? 'sd' : 'none';
-  const isDvCard = Boolean(realMi?.hasDV || info.hasDV);
-  const ratingNumeric = parseFloat(String(meta?.rating || '0'));
-  const hasHighRatingGlint = Number.isFinite(ratingNumeric) && ratingNumeric >= 7.5;
+  const isEpisode = !isFolder && info.episodeNum > 0;
+  const title = catalogTitle(isEpisode ? epCardMeta?.epTitle || meta?.title : meta?.title, info.cleanTitle);
+  const episode = isEpisode ? info.seasonEpisode || 'E' + String(info.episodeNum).padStart(2, '0') : '';
+  const season = showSeriesBadge ? seriesBadgeSeasonText : episode;
+  const hasDV = realMi?.hasDV ?? info.hasDV;
+  const year = meta?.year || info.year;
+  const canPlay = canPlayFromCatalog(item);
+  const imageUri = isEpisode ? epCardMeta?.stillUrl || meta?.backdrop || meta?.poster : meta?.poster || meta?.backdrop;
+  const badges = <>
+    {!!season && <MicroPill label={season} />}
+    {!!cardRes && <MicroPill label={cardRes} />}
+    {hasDV && <MicroPill label="Dolby Vision" />}
+  </>;
+  const rating = tmdbRating ? '★ ' + tmdbRating.toFixed(1) : '';
+  const fallbackIcon = isPhysicalFolder && !isMovieFolder ? 'folder-open' : 'local-movies';
 
   if (viewMode === 'list') {
-    return (
-      <WaveCascadeCard index={index} transitionKey={catalogTransitionKey}>
-        <FocusableButton
-          focusId={cardFocusId}
-          enableSheen={true}
-          style={styles.listCard}
-          onFocus={handleFocus}
-          onPress={handlePressCard}>
-          <View style={styles.listPosterFallback}>
-            <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder' : 'movie'} size={26} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
-            {!!meta?.poster && (
-              <FadeInPoster source={{ uri: meta.poster }} style={[styles.listPosterThumb, StyleSheet.absoluteFill]} resizeMode="cover" />
-            )}
-          </View>
-          <View style={styles.listCardBody}>
-            <Text style={styles.listCardTitle} numberOfLines={1}>
-              {!isFolder && info.episodeNum > 0 ? `E${info.episodeNum < 10 ? `0${info.episodeNum}` : info.episodeNum} • ${info.cleanTitle}` : info.cleanTitle}
-            </Text>
-            <View style={styles.listCardMetaRow}>
-              {!!(meta?.year || info.year) && <Text style={styles.cardSubText}>{meta?.year || info.year}</Text>}
-              {!!(seriesBadgeSeasonText || info.seasonEpisode) && <Text style={styles.cardSeasonTag}>{seriesBadgeSeasonText || info.seasonEpisode}</Text>}
-              {!!cardRes && <Text style={styles.cardQualityTag}>{cardRes}</Text>}
-              {versionCount > 1 && <Text style={styles.cardSeasonTag}>{versionCount} Versions</Text>}
-              {savedSec > 3 && <Text style={styles.cardResumeTag}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
-            </View>
-          </View>
+    const tint = meta?.backdrop || imageUri;
+    return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.listCard}>
+      {!!tint && <View pointerEvents="none" style={styles.listTint}><FadeInPoster source={{uri: tint}} style={styles.fillArt} /></View>}
+      <FocusableButton catalog focusId={cardFocusId} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
+        <View style={styles.listPosterFallback}><Icon name={fallbackIcon} size={20} color="#AA92A1" />
+          {!!imageUri && <FadeInPoster source={{uri: imageUri}} style={styles.fillArt} />}
+        </View>
+        <View style={styles.listCardBody}>
+          <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
+          <View style={styles.listCardMetaRow}>{!!year && <Text style={styles.cardSubText}>{year}</Text>}{badges}</View>
+          {(savedSec > 3 || versionCount > 1) && <Text style={styles.posterYear} numberOfLines={1}>
+            {savedSec > 3 ? formatRemainingLabel(savedSec, totalDur) : versionCount + ' versions'}</Text>}
+        </View>
+      </FocusableButton>
+      <View style={styles.listEnd}>
+        {!!rating && <MicroPill label={rating} />}
+        <FocusableButton catalog focusId={cardFocusId + '_action'} accessibilityRole="button"
+          accessibilityLabel={(canPlay ? 'Play ' : 'Open ') + title} style={styles.listPlay}
+          onFocus={handleFocus} onPress={() => canPlay ? onPlay(item) : handlePressCard()}>
+          <Icon name={canPlay ? 'play-arrow' : 'chevron-right'} size={17} color="#191820" />
         </FocusableButton>
-      </WaveCascadeCard>
-    );
+      </View>
+    </WaveCascadeCard>;
   }
 
-  const isEpisodeStillCard = Boolean(isFolderCard && !isFolder && (info.episodeNum > 0 || !!info.seasonEpisode || !!epCardMeta));
-  const cardImageUri = isEpisodeStillCard
-    ? (epCardMeta?.stillUrl || meta?.backdrop || meta?.poster)
-    : meta?.poster;
-
-  return (
-    <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.posterGridSlot}>
-      <TierRimGlowCard tier={cardGlowTier} isDv={isDvCard} borderRadius={12}>
-        <FocusableButton
-          focusId={cardFocusId}
-          enableSheen={true}
-          style={[styles.posterCard, { maxWidth: '100%', margin: 0 }]}
-          onFocus={handleFocus}
-          onPress={handlePressCard}>
-          <View style={[styles.posterImageContainer, isEpisodeStillCard && { aspectRatio: 16 / 9 }]}>
-            <View style={styles.posterFallback}>
-              <Icon name={!isMovieFolder && isPhysicalFolder ? 'folder-special' : 'local-movies'} size={isEpisodeStillCard ? 30 : 38} color={!isMovieFolder && isPhysicalFolder ? '#F5C518' : '#E50914'} />
-              <Text style={styles.posterFallbackTitle} numberOfLines={2}>{epCardMeta?.epTitle || info.cleanTitle}</Text>
-            </View>
-            {!!cardImageUri && (
-              <FadeInPoster source={{ uri: cardImageUri }} style={[styles.posterImage, StyleSheet.absoluteFill]} resizeMode="cover" />
-            )}
-
-            <View style={styles.posterTopBadges}>
-              {showSeriesBadge ? (
-                <SeriesCycleBadge
-                  seasonText={seriesBadgeSeasonText}
-                  rating={seriesBadgeRating}
-                />
-              ) : info.seasonEpisode ? (
-                <View style={styles.folderPill}><Text style={styles.folderPillText}>{info.seasonEpisode}</Text></View>
-              ) : meta?.rating ? (
-                <GlintBadge
-                  active={hasHighRatingGlint}
-                  tintColor="rgba(253, 230, 138, 0.52)"
-                  style={styles.ratingPill}>
-                  <Text style={styles.ratingPillText}>★ {meta.rating}</Text>
-                </GlintBadge>
-              ) : <View />}
-
-              {!!cardRes && (
-                <GlintBadge
-                  active={cardRes === '4K' || cardRes === '2160p' || cardRes === '1080p' || cardRes === 'FHD'}
-                  tintColor={cardRes === '1080p' || cardRes === 'FHD' ? 'rgba(56, 189, 248, 0.45)' : undefined}
-                  style={[styles.resPill, cardRes === '4K' && styles.resPill4K]}>
-                  <Text style={styles.resPillText}>{cardRes}</Text>
-                </GlintBadge>
-              )}
-            </View>
-
-            {versionCount > 1 && (
-              <GlintBadge
-                active={true}
-                pulse={true}
-                tintColor="rgba(56, 189, 248, 0.55)"
-                style={[styles.multiVersionBadge, { borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.65)' }]}>
-                <Text style={styles.multiVersionBadgeText}>{versionCount} VERSIONS</Text>
-              </GlintBadge>
-            )}
-
-            {isFav && (
-              <View style={styles.posterFavBadge}><Icon name="favorite" size={13} color="#E50914" /></View>
-            )}
-
-            {savedSec > 3 && (
-              <View style={styles.resumeBarBg}>
-                <View style={[styles.resumeBarFill, { width: `${resumePct}%` }]}>
-                  <ProgressGlowTip />
-                </View>
-              </View>
-            )}
-          </View>
-
-          <View style={styles.posterCardFooter}>
-            <Text style={styles.posterTitle} numberOfLines={1}>
-              {!isFolder && info.episodeNum > 0
-                ? (epCardMeta?.epTitle ? `E${String(info.episodeNum).padStart(2, '0')} • ${epCardMeta.epTitle}` : `Episode ${info.episodeNum} • ${info.cleanTitle}`)
-                : info.cleanTitle}
-            </Text>
-            <View style={styles.posterSubRow}>
-              {savedSec > 3 ? (
-                <Text style={styles.posterResumeText}>▶ {formatRemainingLabel(savedSec, totalDur)}</Text>
-              ) : (
-                <>
-                  <Text style={styles.posterYear}>{meta?.year || info.year || (isFolder ? 'Series' : 'Movie')}</Text>
-                  {(realMi?.languages?.length ? realMi.languages.slice(0, 2) : info.badges.slice(0, 2)).map((b, idx) => (
-                    <Text key={idx} style={styles.posterMiniTag}>• {b}</Text>
-                  ))}
-                </>
-              )}
-            </View>
-          </View>
-        </FocusableButton>
-      </TierRimGlowCard>
-    </WaveCascadeCard>
-  );
+  return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.posterGridSlot}>
+    <FocusableButton catalog focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
+      <View style={[styles.posterImageContainer, isFolderCard && isEpisode && {aspectRatio: 16 / 9}]}>
+        <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>
+        {!!imageUri && <FadeInPoster source={{uri: imageUri}} style={styles.fillArt} resizeMode="cover" />}
+        <ArtShade subtle />
+        <View style={styles.posterTopBadges}>{badges}</View>
+        <View style={styles.posterBottomRow}>
+          {!!rating && <MicroPill label={rating} />}
+          {isFav && <Icon name="favorite" size={14} color="#FF758B" />}
+        </View>
+        {savedSec > 3 && <View style={styles.resumeBarBg}>
+          <View style={[styles.resumeBarFill, {width: `${resumePct}%`}]} /></View>}
+      </View>
+      <View style={styles.posterCardFooter}>
+        <Text style={styles.posterTitle} numberOfLines={2}>{title}</Text>
+        <Text style={styles.posterYear} numberOfLines={1}>{savedSec > 3 ? formatRemainingLabel(savedSec, totalDur) :
+          [year || (isFolder ? 'Series' : ''), versionCount > 1 ? versionCount + ' versions' :
+            (realMi?.languages?.[0] || info.badges[0])].filter(Boolean).join(' • ')}</Text>
+      </View>
+    </FocusableButton>
+  </WaveCascadeCard>;
 });
 
 type AccountProps = {uid: string; idToken?: string; onLogout: () => void};
@@ -780,7 +693,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const [currentPath, setCurrentPath] = useState('/0:/');
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<any>(null);
-  const lastHomeCardIdRef = useRef<string>('card_0');
+  const lastHomeCardIdRef = useRef<string>('featured_play');
   const lastFolderCardIdRef = useRef<string>('fcard_0');
   const lastPlayerActivityRef = useRef<number>(Date.now());
   const [headerFocusUnlocked, setHeaderFocusUnlocked] = useState(!IS_TV);
@@ -1844,6 +1757,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       if (match && match.i?.imageUrl) {
         const rawImg: string = match.i.imageUrl;
         const meta: MediaMetadata = {
+          title: match.l,
           mediaType: isTvQuery ? 'tv' : 'movie',
           poster: rawImg.replace(/\._V1_.*\.jpg$/i, '._V1_QL75_UX500_.jpg'),
           backdrop: rawImg.replace(/\._V1_.*\.jpg$/i, '._V1_QL75_UX1000_.jpg'),
@@ -2226,6 +2140,14 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   }, [searchQuery, activeCategory, sortBy, mediaInfoMap, watchlist, folderClassifications]);
 
   const homeDisplayedFiles = useMemo(() => buildProcessedList(homeFiles, false, '/0:/'), [homeFiles, buildProcessedList]);
+  const numColumns = viewMode === 'grid' ? 3 : 1;
+  const featured = useMemo(() => {
+    if (isInsideFolder || searchQuery || activeCategory !== 'all') return undefined;
+    // A folder/archive requires a title choice. Feature a playable library entry when possible.
+    return homeDisplayedFiles.find(canPlayFromCatalog)
+      ?? homeDisplayedFiles[0];
+  }, [isInsideFolder, searchQuery, activeCategory, homeDisplayedFiles]);
+  const hasFeatured = !!featured;
   const folderDisplayedFiles = useMemo(() => {
     const isEp = seasonFolders.length > 0 || (folderFiles.length > 1 && folderFiles.every(f => parseMediaFilename(f.name, false).episodeNum > 0));
     return buildProcessedList(folderFiles, isEp, currentPath);
@@ -2303,7 +2225,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     setVersionGroup([]);
   };
 
-  const openZipArchiveFile = async (zipItem: any, basePathOverride?: string) => {
+  const openZipArchiveFile = async (zipItem: any, basePathOverride?: string, playOnOpen = false) => {
     directoryRequest.current++;
     const requestId = ++archiveOpenRequestRef.current;
     lastFolderCardIdRef.current = 'fcard_0';
@@ -2328,7 +2250,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       setOpeningIso(isIso);
       setIsoInspectionError(null);
       if (isIso) {
-        retryInspection.current = () => { void openZipArchiveFile(zipItem, effectiveBasePath); };
+        retryInspection.current = () => { void openZipArchiveFile(zipItem, effectiveBasePath, playOnOpen); };
         const pending = { ...zipItem, archiveFormat: 'ISO', isoPending: true };
         setVersionGroup([pending]);
         openFile(pending); // No await: render the card's artwork and metadata immediately.
@@ -2375,7 +2297,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             persistPlaybackProgress(movie.name, savedTimesRef.current[previousName], movie.durationSec || savedDurationsRef.current[previousName] || 0);
           }
           setVersionGroup([movie]);
+          selectedFileRef.current = movie;
           setSelectedFile(movie);
+          if (playOnOpen) handlePlayInAppPress(movie);
           return;
         }
         if (entries.length > 0 && !isIso) {
@@ -2637,17 +2561,18 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 
     if (currentActiveLayer === 'home') {
       if (loading || homeDisplayedFiles.length === 0) {
-        setHeaderFocusUnlocked(false);
+        setHeaderFocusUnlocked(!loading || continueWatchingItems.length > 0);
         return;
       }
       const screenKey = 'home';
-      if (lastFocusedScreenKeyRef.current === screenKey) return;
+      if (lastFocusedScreenKeyRef.current === screenKey) { setHeaderFocusUnlocked(true); return; }
       lastFocusedScreenKeyRef.current = screenKey;
 
       setHeaderFocusUnlocked(false);
       const rawTarget = lastHomeCardIdRef.current || 'card_0';
       const targetIdx = parseInt(rawTarget.replace('card_', ''), 10);
-      const validId = (!isNaN(targetIdx) && targetIdx < homeDisplayedFiles.length) ? rawTarget : 'card_0';
+      const validId = rawTarget === 'featured_play' && hasFeatured ? rawTarget :
+        (!isNaN(targetIdx) && targetIdx < homeDisplayedFiles.length) ? rawTarget : 'card_0';
 
       requestInitialScreenFocus(validId);
       const t1 = setTimeout(() => focusById(validId), 60);
@@ -2726,6 +2651,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     currentPath,
     loading,
     folderLoading,
+    hasFeatured,
+    continueWatchingItems.length,
     homeDisplayedFiles.length,
     folderDisplayedFiles.length,
     selectedFile,
@@ -2767,9 +2694,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     }
   }, [playMode, showControls, activeMenu, isLocked]);
 
-  // Flicker-Free Boundary Router:
-  // ONLY routes across row boundaries (Search <-> All <-> CW Remove <-> CW Play <-> Row 0 Cards, and Ceiling/Floor stops).
-  // Normal card-to-card and Detail button-to-button movement uses native Android focus with ZERO double-focus flicker!
+  // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
     if (!IS_TV) return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
@@ -2783,74 +2708,14 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       const sourceId = justChanged ? previousFocusedId : currentFocusedId;
 
       if (currentActiveLayer === 'home' || currentActiveLayer === 'folder') {
-        const isFolder = currentActiveLayer === 'folder';
-        const prefix = isFolder ? 'f' : '';
-        const cols = viewMode === 'grid' ? 5 : 1;
-        const listLen = isFolder ? folderDisplayedFiles.length : homeDisplayedFiles.length;
-        const hasCW = !searchQuery && activeCategory === 'all' && continueWatchingItems.length > 0;
-        const hasSeasons = isFolder && seasonFolders.length > 0 && !!activeSeason;
-
-        if (keyCode === 19) {
-          // UP ARROW at top boundaries only:
-          if (sourceId && sourceId.startsWith(`${prefix}card_`)) {
-            const idx = parseInt(sourceId.replace(`${prefix}card_`, ''), 10);
-            // ONLY intercept Row 0 (idx < cols) so 4th/5th column never jumps into empty space!
-            // Row 1+ (idx >= cols) moves UP natively with zero flicker!
-            if (!isNaN(idx) && idx < cols) {
-              setTimeout(() => {
-                if (hasCW) {
-                  const cwIdx = Math.min(idx, continueWatchingItems.length - 1);
-                  focusById(`${prefix}cw_play_${cwIdx}`);
-                } else if (isFolder) {
-                  if (hasSeasons && idx >= 3) focusById('f_season');
-                  else focusById('f_back');
-                } else {
-                  focusById(`chip_${activeCategory}`);
-                }
-              }, 5);
-            }
-          } else if (sourceId && sourceId.startsWith(`${prefix}cw_play_`)) {
-            const cwIdx = sourceId.replace(`${prefix}cw_play_`, '');
-            setTimeout(() => focusById(`${prefix}cw_remove_${cwIdx}`), 5);
-          } else if (sourceId && sourceId.startsWith(`${prefix}cw_remove_`)) {
-            setTimeout(() => {
-              if (isFolder) focusById('f_back');
-              else focusById(`chip_${activeCategory}`);
-            }, 5);
-          } else if (isFolder && (sourceId === 'f_back' || sourceId === 'f_season')) {
-            setTimeout(() => focusById(sourceId), 5);
-          } else if (!isFolder && sourceId && (sourceId.startsWith('chip_') || sourceId === 'hdr_sort')) {
-            setTimeout(() => focusById('search_btn'), 5);
-          } else if (!isFolder && sourceId?.startsWith('search_')) {
-            setTimeout(() => focusById('hdr_dl'), 5);
-          } else if (!isFolder && sourceId && sourceId.startsWith('hdr_')) {
-            setTimeout(() => focusById(sourceId), 5);
-          }
-        } else if (keyCode === 20) {
-          // DOWN ARROW at header/CW boundaries only (Card-to-Card Down moves natively with zero flicker!):
-          if (!isFolder && sourceId && sourceId.startsWith('hdr_') && sourceId !== 'hdr_sort') {
-            setTimeout(() => focusById('search_btn'), 5);
-          } else if (!isFolder && sourceId?.startsWith('search_')) {
-            setTimeout(() => focusById('chip_all'), 5);
-          } else if (!isFolder && sourceId && sourceId.startsWith('chip_')) {
-            setTimeout(() => {
-              if (hasCW) focusById('cw_remove_0');
-              else if (listLen > 0) focusById('card_0');
-            }, 5);
-          } else if (isFolder && (sourceId === 'f_back' || sourceId === 'f_season')) {
-            setTimeout(() => {
-              if (hasCW) focusById('fcw_remove_0');
-              else if (listLen > 0) focusById('fcard_0');
-            }, 5);
-          } else if (sourceId && sourceId.startsWith(`${prefix}cw_remove_`)) {
-            const cwIdx = sourceId.replace(`${prefix}cw_remove_`, '');
-            setTimeout(() => focusById(`${prefix}cw_play_${cwIdx}`), 5);
-          } else if (sourceId && sourceId.startsWith(`${prefix}cw_play_`)) {
-            setTimeout(() => {
-              if (listLen > 0) focusById(`${prefix}card_0`);
-            }, 5);
-          }
-        }
+        const folder = currentActiveLayer === 'folder';
+        const target = catalogFocusTarget(sourceId, keyCode, {
+          folder, hasFeatured, category: activeCategory, columns: numColumns,
+          hasSeasons: folder && seasonFolders.length > 0 && !!activeSeason,
+          recentCount: !searchQuery && activeCategory === 'all' ? continueWatchingItems.length : 0,
+          cardCount: folder ? folderDisplayedFiles.length : homeDisplayedFiles.length,
+        });
+        if (target) setTimeout(() => focusById(target), 5);
       }
 
       // Details Page: Let native ScrollView D-Pad move smoothly between Play in App -> External Player -> Download -> Trailer -> Source!
@@ -2884,7 +2749,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   }, [
     currentActiveLayer,
     detailFocusId,
-    viewMode,
+    numColumns,
+    hasFeatured,
     folderDisplayedFiles.length,
     homeDisplayedFiles.length,
     searchQuery,
@@ -5198,12 +5064,27 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   };
 
   // 🔥 4. POSTER CATALOG HOME + SERIES OVERLAY SCREEN 🔥
-  const numColumns = viewMode === 'grid' ? (IS_TV ? 5 : 2) : 1;
   const activeDownloadsCount = downloads.filter(d => d.status === 'downloading').length;
 
   const handlePressRef = useRef<(it: any) => void>(() => {});
   handlePressRef.current = handlePress;
   const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
+  const playCatalogItem = (item: any) => {
+    const versions = item._versions?.length ? item._versions : [item];
+    const file = versions.find((v: any) => progressFor(v).seconds > 0) || versions[0];
+    if (!canPlayFromCatalog(file)) {
+      handlePress(item);
+    } else if (/\.iso$/i.test(file.name) && !file.isZipEntry) {
+      void openZipArchiveFile(file, file._parentPath, true);
+    } else {
+      setVersionGroup(versions);
+      openFile(file);
+      handlePlayInAppPress(file);
+    }
+  };
+  const playFromCard = useRef(playCatalogItem);
+  playFromCard.current = playCatalogItem;
+  const onPlayCatalogCard = useCallback((item: any) => playFromCard.current(item), []);
   const onRecordCatalogFocus = useCallback((isFolderCard: boolean, cardFocusId: string) => {
     if (isFolderCard) lastFolderCardIdRef.current = cardFocusId;
     else lastHomeCardIdRef.current = cardFocusId;
@@ -5254,11 +5135,41 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         versionCount={versionCount}
         catalogTransitionKey={catalogTransitionKey}
         seriesBadgeSeasonText={seasonText}
-        seriesBadgeRating={Number.isFinite(rating) && rating > 0 ? rating : null}
+        tmdbRating={Number.isFinite(rating) && rating > 0 ? rating : null}
+        onPlay={onPlayCatalogCard}
         onCardPress={onCatalogCardPress}
         onRecordFocus={onRecordCatalogFocus}
       />
     );
+  };
+
+  const renderFeatured = () => {
+    if (!featured) return null;
+    const meta = metadataMap[featured.name] || metadataMap[featured._folderName];
+    const info = parseMediaFilename(featured.name, !!featured.mimeType?.includes('folder'));
+    const mi = featured.mediaInfo || mediaInfoMap[featured.name];
+    const title = catalogTitle(meta?.title, info.cleanTitle);
+    const image = meta?.backdrop || meta?.poster;
+    const choose = !canPlayFromCatalog(featured);
+    const resolution = highestResolutionLabel(featured, mediaInfoMap) || mi?.resolution || info.resolution;
+    return <View style={styles.feature}>
+      {!!image && <FadeInPoster source={{uri: image}} resizeMode="cover" style={styles.fillArt} />}
+      <ArtShade />
+      <View style={styles.featureContent}>
+        <View style={styles.featureMeta}>
+          {!!(meta?.year || info.year) && <Text style={styles.featureYear}>{meta?.year || info.year}</Text>}
+          <MicroPill label={resolution} />{(mi?.hasDV ?? info.hasDV) && <MicroPill label="Dolby Vision" />}
+        </View>
+        <Text accessibilityRole="header" style={styles.featureTitle} numberOfLines={2}>{title}</Text>
+        <FocusableButton catalog focusId="featured_play" accessibilityRole="button" disabled={!vaultReady}
+          onFocus={() => { lastHomeCardIdRef.current = 'featured_play'; }}
+          accessibilityLabel={(choose ? 'Browse ' : 'Play ') + title} style={styles.featurePlay}
+          onPress={() => onPlayCatalogCard(featured)}>
+          <Icon name={choose ? 'video-library' : 'play-arrow'} size={19} color="#151319" />
+          <Text style={styles.featurePlayText}>{choose ? 'Browse' : 'Play'}</Text>
+        </FocusableButton>
+      </View>
+    </View>;
   };
 
   const renderContinueWatchingHeader = () => {
@@ -5266,9 +5177,11 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     const prefix = isInsideFolder ? 'f' : '';
     return (
       <View style={styles.cwSection}>
-        <Text style={styles.cwSectionTitle}>Continue Watching ⏯️</Text>
-        <ScrollView focusable={false} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 6 }}>
-          {continueWatchingItems.map((cwItem, idx) => {
+        <Text style={styles.cwSectionTitle}>Continue Watching</Text>
+        <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false}
+          data={continueWatchingItems} keyExtractor={item => item.id} initialNumToRender={4} maxToRenderPerBatch={4}
+          windowSize={5} contentContainerStyle={{gap: 10, paddingHorizontal: 6}}
+          renderItem={({item: cwItem, index: idx}) => {
             const cwInfo = parseMediaFilename(cwItem.name, false);
             const cwMeta = metadataMap[cwItem.name];
             const row = cwItem._history;
@@ -5276,25 +5189,14 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             const cwDur = row.durationMs / 1000;
             const cwPct = cwDur > 0 ? Math.min(98, Math.max(5, (cwSec / cwDur) * 100)) : 45;
             const imgUri = row.backdropUrl || cwMeta?.backdrop || row.posterUrl || cwMeta?.poster;
+            const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
             return (
-              <View key={cwItem.id || cwItem.name || idx} style={styles.cwCard}>
+              <WaveCascadeCard index={idx} transitionKey={row.mediaKey} style={styles.cwCard}>
                 {IS_TV && (
                   <FocusableButton
                     focusId={`${prefix}cw_remove_${idx}`}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: '#1B202C',
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderBottomWidth: 1,
-                      borderBottomColor: '#262D3D',
-                      borderTopLeftRadius: 8,
-                      borderTopRightRadius: 8,
-                      borderWidth: 2,
-                      borderColor: 'transparent',
-                    }}
+                    catalog style={styles.cwTvRemove}
+                    accessibilityLabel={`Remove ${title} from Continue Watching`}
                     onPress={() => removeContinueWatchingItem(cwItem)}>
                     <Text style={{ color: '#9BA6B8', fontSize: 10, fontWeight: '800' }} numberOfLines={1}>
                       Remove
@@ -5305,7 +5207,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 {!IS_TV && (
                   <TouchableOpacity
                     style={styles.cwRemoveBtn}
-                    accessibilityLabel={`Remove ${cwInfo.cleanTitle} from Continue Watching`}
+                    accessibilityLabel={`Remove ${title} from Continue Watching`}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     onPress={() => removeContinueWatchingItem(cwItem)}>
                     <Icon name="close" size={15} color="#FFFFFF" />
@@ -5313,33 +5215,29 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 )}
                 <FocusableButton
                   focusId={`${prefix}cw_play_${idx}`}
-                  style={{ borderWidth: 2, borderColor: 'transparent', borderBottomLeftRadius: 8, borderBottomRightRadius: 8 }}
+                  catalog style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
                   disabled={!vaultReady}
                   onPress={() => { void resumeFromHistory(row); }}>
                   <View style={styles.cwImageWrap}>
                     {imgUri ? (
                       <FadeInPoster source={{ uri: imgUri }} style={styles.cwImage} resizeMode="cover" />
                     ) : (
-                      <View style={styles.cwFallback}><Icon name="play-circle-outline" size={32} color="#E50914" /></View>
+                      <View style={styles.cwFallback} />
                     )}
-                    <View style={styles.cwPlayBadge}><Icon name="play-arrow" size={18} color="white" /></View>
-                    <View style={styles.resumeBarBg}>
-                      <View style={[styles.resumeBarFill, { width: `${cwPct}%` }]}>
-                        <ProgressGlowTip />
-                      </View>
+                    <ArtShade />
+                    <View style={styles.cwBadgeWrap}><View style={styles.cwPlayBadge}><Icon name="play-arrow" size={20} color="white" /></View></View>
+                    <View style={styles.cwFooter}>
+                      <Text style={styles.cwTitle} numberOfLines={1}>{title}</Text>
+                      <Text style={styles.cwTimeText} numberOfLines={1}>
+                        {[row.episodeLabel, formatRemainingLabel(cwSec, cwDur)].filter(Boolean).join(' • ')}
+                      </Text>
                     </View>
-                  </View>
-                  <View style={styles.cwFooter}>
-                    <Text style={styles.cwTitle} numberOfLines={1}>
-                      {row.episodeLabel ? `${row.episodeLabel} • ${row.title}` : row.title}
-                    </Text>
-                    <Text style={styles.cwTimeText}>Resume • {formatRemainingLabel(cwSec, cwDur)}</Text>
+                    <View style={styles.resumeBarBg}><View style={[styles.resumeBarFill, {width: `${cwPct}%`}]}/></View>
                   </View>
                 </FocusableButton>
-              </View>
+              </WaveCascadeCard>
             );
-          })}
-        </ScrollView>
+          }} />
       </View>
     );
   };
@@ -5356,7 +5254,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
     );
   }
 
-  if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} /></View>;
+  if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
   const closeDiagnostics = () => setDiagnostics(diagnostics === 'specsFromLogs' ? 'logs' : null);
   const isCatalogCovered = !!selectedFile || playMode === 'internal' || activeTab === 'downloads';
@@ -5373,14 +5271,13 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
-          <FocusableButton focusId="hdr_brand" isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="GDStream, open debug logs"
+          <FocusableButton focusId="hdr_brand" catalog isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="GDStream, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
-            <View style={styles.logoMark}><Text style={styles.logoMarkText}>▶</Text></View>
-            <Text style={styles.headerTitle}>GDStream</Text>
+            <CinemaWordmark small />
           </FocusableButton>
 
           <View style={styles.homeHeaderActions}>
-            <FocusableButton focusId="hdr_dl" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
+            <FocusableButton focusId="hdr_dl" catalog glowBorderRadius={20} accessibilityLabel="Downloads" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
               <DownloadPulseBadge active={activeDownloadsCount > 0}>
                 <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
                 {downloads.length > 0 && (
@@ -5388,10 +5285,13 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 )}
               </DownloadPulseBadge>
             </FocusableButton>
-            <FocusableButton focusId="hdr_refresh" accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={handleRefresh}>
+            <FocusableButton focusId="hdr_refresh" catalog glowBorderRadius={20} accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={handleRefresh}>
               <Icon name="refresh" size={21} color="white" />
             </FocusableButton>
-            <FocusableButton focusId="hdr_view" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setViewMode(prev => (prev === 'grid' ? 'list' : 'grid'))}>
+            <FocusableButton focusId="hdr_view" catalog glowBorderRadius={20} accessibilityLabel="Switch catalog view" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              setViewMode(prev => prev === 'grid' ? 'list' : 'grid');
+            }}>
               <Icon name={viewMode === 'grid' ? 'view-list' : 'grid-view'} size={22} color="white" />
             </FocusableButton>
           </View>
@@ -5435,7 +5335,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         <View style={{ marginBottom: 10 }}>
           <ScrollView focusable={false} horizontal scrollEventThrottle={16} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}>
             <FocusableButton
-              focusId="hdr_sort" isHeaderControl={true}
+              focusId="hdr_sort" catalog isHeaderControl={true}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={[styles.sortToggleBtn, { paddingVertical: 7, paddingHorizontal: 11 }]}
               onPress={() => setSortBy(prev => (prev === 'newest' ? 'az' : 'newest'))}>
@@ -5450,7 +5350,10 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                   focusId={`chip_${cat.id}`} isHeaderControl={true}
                   hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                   style={[styles.filterChip, isSelected && styles.filterChipActive]}
-                  onPress={() => setActiveCategory(cat.id)}>
+                  catalog glowBorderRadius={18} accessibilityRole="button" accessibilityState={{selected: isSelected}}
+                  onPress={() => {
+                    if (!isSelected) { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setActiveCategory(cat.id); }
+                  }}>
                   <Text style={[styles.filterChipText, isSelected && styles.filterChipTextActive]}>{cat.label}</Text>
                 </FocusableButton>
               );
@@ -5467,7 +5370,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
             pointerEvents={isInsideFolder ? 'none' : 'auto'}>
             {loading && !continueWatchingItems.length ? (
-              <ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} />
+              <ShimmerCardGrid columns={numColumns} count={6} />
             ) : (
               <FlatList
                 focusable={false}
@@ -5480,7 +5383,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
                 removeClippedSubviews={true}
-                ListHeaderComponent={!isInsideFolder ? renderContinueWatchingHeader() ?? undefined : undefined}
+                ListHeaderComponent={!isInsideFolder ? <>{renderFeatured()}{renderContinueWatchingHeader()}</> : undefined}
                 refreshControl={
                   !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder} onRefresh={handleRefresh} tintColor="#E50914" colors={['#E50914']} progressBackgroundColor="#181C24" /> : undefined
                 }
@@ -5530,7 +5433,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
               <TopSyncProgressBar visible={refreshing && isInsideFolder} />
 
               {folderLoading ? (
-                <ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} />
+                <ShimmerCardGrid columns={numColumns} count={6} />
               ) : (
                 <FlatList
                   focusable={false}
@@ -5689,7 +5592,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0B0C10', paddingTop: 38 },
+  container: { flex: 1, backgroundColor: '#07070B', paddingTop: IS_TV ? 16 : (StatusBar.currentHeight || 30) + 6 },
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
@@ -5708,20 +5611,18 @@ const styles = StyleSheet.create({
   diagnosticRaw: {fontFamily: 'monospace', color: '#DDE6EE', fontSize: 12},
   supportBadge: {color: '#D4D7DB', backgroundColor: '#353A40', borderRadius: 6, paddingVertical: 3, paddingHorizontal: 8, fontSize: 12},
   supportedBadge: {color: '#ADF0C0', backgroundColor: '#213E30'},
-  logoMark: { width: 30, height: 30, borderRadius: 7, backgroundColor: '#E50914', alignItems: 'center', justifyContent: 'center', marginRight: 9 },
-  logoMarkText: { color: 'white', fontSize: 15, fontWeight: '900' },
   headerTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', letterSpacing: 0.4 },
   sortToggleBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: '#1A1D24', borderWidth: 1, borderColor: '#2E3646' },
   sortToggleText: { color: '#F2F5F8', fontSize: 12, fontWeight: '800' },
-  headerIconBtn: { padding: 8, borderRadius: 8, backgroundColor: '#1A1D24', borderWidth: 2, borderColor: 'transparent', position: 'relative' },
+  headerIconBtn: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.055)' },
   dlBadgeDot: { position: 'absolute', top: -4, right: -4, backgroundColor: '#E50914', minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   dlBadgeDotText: { color: 'white', fontSize: 9, fontWeight: '900' },
   searchRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#161920', marginHorizontal: 14, marginBottom: 10, borderRadius: 10, borderWidth: 1, borderColor: '#262B36' },
   searchBarInput: { flex: 1, color: 'white', paddingVertical: 11, paddingHorizontal: 10, fontSize: 15 },
-  filterChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: '#151821', borderWidth: 1, borderColor: '#262C3A' },
-  filterChipActive: { backgroundColor: '#E50914', borderColor: '#FF4B55' },
+  filterChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.055)', borderWidth: 1, borderColor: '#262C3A' },
+  filterChipActive: { backgroundColor: '#FAF8FB', borderColor: '#FAF8FB' },
   filterChipText: { color: '#B0BAC9', fontSize: 12, fontWeight: '700' },
-  filterChipTextActive: { color: '#FFFFFF', fontWeight: '800' },
+  filterChipTextActive: { color: '#16141A', fontWeight: '800' },
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },
   backFolderText: { color: '#DDD', fontSize: 13, fontWeight: '600', flex: 1 },
@@ -5731,52 +5632,44 @@ const styles = StyleSheet.create({
   seasonOptionItemActive: { borderColor: '#E50914', backgroundColor: 'rgba(229,9,20,0.12)' },
   seasonNumberCircle: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#252B3B', alignItems: 'center', justifyContent: 'center' },
   seasonNumberText: { color: '#F5C518', fontSize: 12, fontWeight: '900' },
-  cwSection: { marginBottom: 14 },
-  cwSectionTitle: { color: '#F2F5F8', fontSize: 15, fontWeight: '800', marginLeft: 6, marginBottom: 8 },
-  cwCard: { width: 190, backgroundColor: '#14171F', borderRadius: 10, overflow: 'hidden', borderWidth: 1.5, borderColor: '#222836', position: 'relative' },
-  cwImageWrap: { width: '100%', height: 106, backgroundColor: '#191D26', position: 'relative' },
-  cwImage: { width: '100%', height: '100%' },
-  cwFallback: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  cwRemoveBtn: { position: 'absolute', top: 6, right: 6, width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.78)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)', alignItems: 'center', justifyContent: 'center', zIndex: 10 },
-  cwPlayBadge: { position: 'absolute', right: 8, bottom: 10, width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(229,9,20,0.92)', alignItems: 'center', justifyContent: 'center' },
-  cwFooter: { paddingHorizontal: 9, paddingVertical: 7 },
-  cwTitle: { color: 'white', fontSize: 13, fontWeight: '700' },
-  cwTimeText: { color: '#E50914', fontSize: 11, fontWeight: '700', marginTop: 2 },
-  posterGridSlot: { flex: 1, maxWidth: IS_TV ? '18.6%' : '47%', margin: '1.5%' },
-  posterCard: { flex: 1, maxWidth: IS_TV ? '18.6%' : '47%', margin: '1.5%', backgroundColor: '#14171F', borderRadius: 12, overflow: 'hidden', borderWidth: 2, borderColor: '#1F2430' },
-  posterImageContainer: { width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191D26', position: 'relative' },
-  posterImage: { width: '100%', height: '100%' },
-  posterFallback: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 14, backgroundColor: '#171B24' },
-  posterFallbackTitle: { color: '#D5DCE6', fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 10 },
-  posterTopBadges: { position: 'absolute', top: 8, left: 8, right: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  multiVersionBadge: { position: 'absolute', bottom: 8, left: 8, backgroundColor: 'rgba(229, 9, 20, 0.92)', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5 },
-  multiVersionBadgeText: { color: '#FFF', fontSize: 9, fontWeight: '900', letterSpacing: 0.4 },
-  posterFavBadge: { position: 'absolute', bottom: 8, right: 8, width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(11,12,16,0.82)', alignItems: 'center', justifyContent: 'center' },
-  folderPill: { backgroundColor: 'rgba(245, 197, 24, 0.92)', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5 },
-  folderPillText: { color: '#000', fontSize: 10, fontWeight: '900' },
-  ratingPill: { backgroundColor: 'rgba(0, 0, 0, 0.78)', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5, borderWidth: 1, borderColor: 'rgba(245, 197, 24, 0.45)' },
-  ratingPillText: { color: '#F5C518', fontSize: 10, fontWeight: '800' },
-  resPill: { backgroundColor: 'rgba(15, 20, 28, 0.85)', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 5, borderWidth: 1, borderColor: '#3A4454' },
-  resPill4K: { backgroundColor: '#E50914', borderColor: '#FF4B55' },
-  resPillText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
-  resumeBarBg: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 4, backgroundColor: 'rgba(255,255,255,0.25)' },
-  resumeBarFill: { width: '45%', height: '100%', backgroundColor: '#E50914' },
-  posterCardFooter: { paddingHorizontal: 10, paddingVertical: 9 },
-  posterTitle: { color: '#F2F5F8', fontSize: 14, fontWeight: '700' },
-  posterSubRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 3, gap: 4 },
-  posterYear: { color: '#8A94A6', fontSize: 11, fontWeight: '600' },
-  posterMiniTag: { color: '#A5B0C2', fontSize: 11 },
-  posterResumeText: { color: '#E50914', fontSize: 11, fontWeight: '800' },
-  listCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#14171F', marginHorizontal: 6, marginVertical: 5, padding: 10, borderRadius: 10, borderWidth: 2, borderColor: '#1F2430' },
-  listPosterThumb: { width: 52, height: 76, borderRadius: 6, backgroundColor: '#1E222B' },
-  listPosterFallback: { width: 52, height: 76, borderRadius: 6, backgroundColor: '#1E222B', alignItems: 'center', justifyContent: 'center' },
-  listCardBody: { flex: 1, marginLeft: 12 },
-  listCardTitle: { color: '#FFF', fontSize: 16, fontWeight: '700' },
-  listCardMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 6 },
-  cardSubText: { color: '#99A3B3', fontSize: 12, fontWeight: '600' },
-  cardSeasonTag: { backgroundColor: '#293242', color: '#FFD166', fontSize: 11, fontWeight: '700', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  cardQualityTag: { backgroundColor: '#E50914', color: '#FFF', fontSize: 11, fontWeight: '800', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  cardResumeTag: { backgroundColor: 'rgba(229,9,20,0.18)', color: '#FF6B72', fontSize: 11, fontWeight: '800', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  catalogFocused: {zIndex: 2, boxShadow: '0 0 8px rgba(255,255,255,0.35)'},
+  fillArt: {position: 'absolute', width: '100%', height: '100%', left: 0, top: 0},
+  feature: {height: IS_TV ? 204 : 218, marginHorizontal: 5, marginBottom: 17, borderRadius: 18, overflow: 'hidden',
+    justifyContent: 'flex-end', backgroundColor: '#241923', backgroundImage: 'linear-gradient(115deg, #381927, #211D30, #121219)'},
+  featureContent: {paddingHorizontal: 20, paddingBottom: 15, alignItems: 'flex-start', gap: 6},
+  featureMeta: {flexDirection: 'row', alignItems: 'center', gap: 7}, featureYear: {color: '#E6DFE5', fontSize: 12, fontWeight: '600'},
+  featureTitle: {color: '#FFFFFF', fontSize: IS_TV ? 35 : 30, fontWeight: '800', letterSpacing: -1},
+  featurePlay: {borderRadius: 22, minHeight: 40, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#F8F5F8'},
+  featurePlayText: {color: '#17151B', fontSize: 15, fontWeight: '800'},
+  cwSection: {marginBottom: 15}, cwSectionTitle: {color: '#F6F4F7', fontSize: 19, fontWeight: '700', letterSpacing: -0.4, marginLeft: 6, marginBottom: 8},
+  cwCard: {width: IS_TV ? 238 : 210, marginVertical: 5, position: 'relative'},
+  cwAction: {borderRadius: 12, overflow: 'hidden'},
+  cwImageWrap: {width: '100%', aspectRatio: 16 / 9, backgroundColor: '#211C28'},
+  cwImage: {width: '100%', height: '100%'}, cwFallback: {flex: 1, backgroundImage: 'linear-gradient(120deg, #3A2237, #252438)'},
+  cwTvRemove: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 7, paddingVertical: 4, paddingHorizontal: 9},
+  cwRemoveBtn: {position: 'absolute', top: 5, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(8,8,14,0.78)', alignItems: 'center', justifyContent: 'center', zIndex: 10},
+  cwBadgeWrap: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center'},
+  cwPlayBadge: {width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(224,222,236,0.22)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.48)', alignItems: 'center', justifyContent: 'center'},
+  cwFooter: {position: 'absolute', bottom: 8, left: 11, right: 8},
+  cwTitle: {color: 'white', fontSize: 14, fontWeight: '700'}, cwTimeText: {color: '#D8D3DB', fontSize: 10, fontWeight: '500'},
+  resumeBarBg: {position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.21)'},
+  resumeBarFill: {height: '100%', backgroundColor: '#F73860', boxShadow: '0 0 5px rgba(254,52,96,0.75)'},
+  posterGridSlot: {width: '30.92%', marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
+  posterCard: {borderRadius: 10}, posterImageContainer: {width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191820', borderRadius: 10, overflow: 'hidden'},
+  posterFallback: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1B1821'},
+  posterTopBadges: {position: 'absolute', left: 5, right: 5, top: 5, flexDirection: 'row', flexWrap: 'wrap', gap: 3},
+  posterBottomRow: {position: 'absolute', bottom: 6, left: 6, right: 6, alignItems: 'center', justifyContent: 'space-between', flexDirection: 'row'},
+  posterCardFooter: {paddingHorizontal: 2, paddingTop: 6, gap: 3},
+  posterTitle: {color: '#F4F2F5', fontSize: IS_TV ? 15 : 13, fontWeight: '700'},
+  posterYear: {color: '#B2AAB8', fontSize: 11},
+  listCard: {flexDirection: 'row', alignItems: 'center', backgroundColor: '#17161E', marginHorizontal: 6, marginVertical: 5, padding: 5, borderRadius: 12},
+  listTint: {...StyleSheet.absoluteFill, opacity: 0.17, overflow: 'hidden', borderRadius: 12},
+  listAction: {flex: 1, flexDirection: 'row', alignItems: 'center', padding: 3, borderRadius: 9},
+  listPosterFallback: {width: 48, height: 72, borderRadius: 6, overflow: 'hidden', backgroundColor: '#211F2A', alignItems: 'center', justifyContent: 'center'},
+  listCardBody: {flex: 1, marginHorizontal: 10, gap: 4}, listCardTitle: {color: '#FFF', fontSize: 16, fontWeight: '700'},
+  listCardMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5},
+  cardSubText: {color: '#C1B9C6', fontSize: 12}, listEnd: {alignItems: 'flex-end', gap: 6, paddingRight: 6},
+  listPlay: {width: 43, height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F2EEF4'},
   tvFocused: { borderColor: '#FFD700', borderWidth: 2, backgroundColor: 'rgba(255, 215, 0, 0.22)' },
   detailScreen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 50, backgroundColor: '#0B0C10' },
   detailStickyBar: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 60 },

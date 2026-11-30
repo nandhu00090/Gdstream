@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { BackHandler, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
+import { BackHandler, FlatList, Text, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
@@ -40,7 +40,7 @@ jest.mock('react-native-video', () => 'Video');
 jest.mock('axios', () => ({ get: jest.fn().mockRejectedValue(new Error('offline')) }));
 jest.mock('@react-native-async-storage/async-storage', () => {
   const values: Record<string, string> = {};
-  const meta = JSON.stringify({ title: 'TMDB Movie Title', year: '2009', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' });
+  const meta = JSON.stringify({ title: 'TMDB Movie Title', year: '2009', rating: '7.8', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' });
   const get = (key: string) => values[key] ?? (key.startsWith('meta_v8_') ? meta : null);
   return {
     getItem: jest.fn(async (key: string) => get(key)),
@@ -109,7 +109,7 @@ test('X removes outer and persisted inner progress and remains removed after rem
   await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({ times, durations: {} }));
   await AsyncStorage.setItem(`time_${inner}`, '120');
   await mount();
-  await Renderer.act(async () => renderer.root.findAllByProps({ accessibilityLabel: 'Remove Example from Continue Watching' })[0].props.onPress());
+  await Renderer.act(async () => renderer.root.findAllByProps({ accessibilityLabel: 'Remove TMDB Movie Title from Continue Watching' })[0].props.onPress());
   const saved = JSON.parse((await AsyncStorage.getItem('gdstream_cw_history_v2'))!);
   expect(saved.times).toEqual({});
   expect(saved.removed).toEqual(expect.arrayContaining(Object.keys(times)));
@@ -117,7 +117,7 @@ test('X removes outer and persisted inner progress and remains removed after rem
   expect(NativeModules.VideoPlayerManager.removeWatchProgress).toHaveBeenCalledWith(inner);
   await Renderer.act(async () => renderer.unmount());
   await mount();
-  expect(renderer.root.findAllByProps({ accessibilityLabel: 'Remove Example from Continue Watching' })).toHaveLength(0);
+  expect(renderer.root.findAllByProps({ accessibilityLabel: 'Remove TMDB Movie Title from Continue Watching' })).toHaveLength(0);
   // Resolving the ISO after removal must not migrate the stale inner position back to the outer name.
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: inner, link: 'http://127.0.0.1:99/zip/inner/movie.m2ts' }]));
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
@@ -433,4 +433,29 @@ test('a cloud-only DVD card stays in the player during a cold scan and seeks the
     const local = JSON.parse((await AsyncStorage.getItem('gdstream.userData.restored.watchHistory'))!);
     expect(local[0]).toMatchObject({mediaKey: 'dvd', positionMs: 42000, durationMs: 60000});
   } finally { delete vault.listSavedIsoTitle; globalThis.fetch = oldFetch; }
+});
+
+test('Home uses the TMDB title on its featured banner, three-column posters and rated list rows', async () => {
+  await mount();
+  const byId = (focusId: string) => renderer.root.findByProps({focusId});
+  expect(byId('featured_play').props.accessibilityLabel).toBe('Play TMDB Movie Title');
+  expect(renderedText(byId('card_0').findAllByType(Text).map(node => node.props.children))).toContain('TMDB Movie Title');
+  expect(renderer.root.findAllByType(FlatList)[0].props.numColumns).toBe(3);
+  await Renderer.act(async () => byId('hdr_view').props.onPress());
+  expect(renderer.root.findAllByType(FlatList)[0].props.numColumns).toBe(1);
+  expect(byId('card_0_action').props.accessibilityLabel).toBe('Play TMDB Movie Title');
+  expect(renderedText(renderer.toJSON())).toContain('★ 7.8');
+  await Renderer.act(async () => byId('chip_watchlist').props.onPress());
+  expect(renderer.root.findAllByProps({focusId: 'featured_play'})).toHaveLength(0);
+});
+
+test('featured ISO Play uses the existing disc preparation path exactly once', async () => {
+  const vault = NativeModules.SecurityVault;
+  const url = 'http://127.0.0.1:77/zip/main/Main.m2ts';
+  vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{name: 'Main.m2ts', isZipEntry: true,
+    link: url, archiveFormat: 'ISO', durationSec: 600}]));
+  await mount();
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'featured_play'}).props.onPress());
+  expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+  expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(url);
 });
