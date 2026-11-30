@@ -4071,6 +4071,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 fun loadTrailer(id: String) {
                     pageGeneration++
                     sheetRequest++
+                    webView.visibility = View.INVISIBLE
+                    spinner.visibility = View.VISIBLE
                     totalDurationSec = 0
                     seekBar.progress = 0
                     val url = "https://www.youtube-nocookie.com/embed/${android.net.Uri.encode(id)}" +
@@ -4219,11 +4221,28 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         request.isForMainFrame && (request.url.scheme != "https" ||
                             request.url.host != "www.youtube-nocookie.com" || request.url.path != "/embed/$currentVideoId")
 
-                    override fun onPageFinished(view: WebView, url: String) {
-                        if (activeWebView !== view || android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
-                        view.evaluateJavascript(controlsScript, null)
-                        spinner.visibility = View.GONE
+                    private fun presentEmbed(view: WebView, url: String, finished: Boolean) {
+                        if (view !== activeWebView || view.visibility == View.VISIBLE ||
+                            android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
+                        val generation = pageGeneration
+                        val expected = JSONObject.quote(currentVideoId)
+                        view.evaluateJavascript(controlsScript) { installed ->
+                            if (generation != pageGeneration || activeWebView !== view) return@evaluateJavascript
+                            // A completed error page must also be visible if the embed could not initialize.
+                            if (installed != expected && !finished) return@evaluateJavascript
+                            view.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (generation == pageGeneration && activeWebView === view) {
+                                        view.visibility = View.VISIBLE
+                                        spinner.visibility = View.GONE
+                                    }
+                                }
+                            })
+                        }
                     }
+
+                    override fun onPageCommitVisible(view: WebView, url: String) = presentEmbed(view, url, false)
+                    override fun onPageFinished(view: WebView, url: String) = presentEmbed(view, url, true)
 
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         val u = request?.url?.toString()?.lowercase(Locale.ROOT) ?: ""

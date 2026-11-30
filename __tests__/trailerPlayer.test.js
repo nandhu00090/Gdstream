@@ -18,9 +18,10 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto']) {
     seekTo: jest.fn(), pauseVideo: jest.fn(), playVideo: jest.fn(),
   };
   const context = {window: {}, location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
-    document: {getElementById: () => player}};
-  vm.runInNewContext(script, context);
-  return {api: context.window.gdTrailer, player};
+    document: {getElementById: () => player, createElement: () => ({}), head: {appendChild: jest.fn()}}};
+  const install = () => vm.runInNewContext(script, context);
+  const installedId = install();
+  return {api: context.window.gdTrailer, player, installedId, install, head: context.document.head};
 }
 
 test('the native sheet lists the active trailer renditions and requests a range in place', () => {
@@ -59,4 +60,14 @@ test('the cinema controls pause and seek the same playing trailer', () => {
   expect(player.seekTo).toHaveBeenCalledWith(32, true);
   api.seek(60, false);
   expect(player.seekTo).toHaveBeenLastCalledWith(60, true);
+});
+
+test('startup identifies the styled document before revealing it, including on language change', () => {
+  for (const id of [english, tamil]) {
+    const {installedId, install, head} = embed(id);
+    expect(installedId).toBe(id);
+    expect(install()).toBe(id);
+    expect(head.appendChild).toHaveBeenCalledTimes(1);
+    expect(head.appendChild.mock.calls[0][0].textContent).toContain('ytm-watch-player-controls');
+  }
 });

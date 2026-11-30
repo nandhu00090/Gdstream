@@ -3,7 +3,19 @@
 (() => {
   const videoId = location.pathname.split('/')[2];
   if (location.origin !== 'https://www.youtube-nocookie.com' ||
-      !/^\/embed\/[\w-]{11}$/.test(location.pathname) || window.gdTrailer) return;
+      !/^\/embed\/[\w-]{11}$/.test(location.pathname)) return;
+  if (window.gdTrailer) return videoId;
+
+  // The embed can mount a second set of controls before and after the first frame.
+  // Keep GDStream's native transport controls and leave the video and captions at full size.
+  const style = document.createElement('style');
+  style.textContent = `
+    ytm-watch-player-controls,
+    #movie_player .ytp-chrome-top, #movie_player .ytp-chrome-bottom,
+    #movie_player .ytp-gradient-top, #movie_player .ytp-gradient-bottom,
+    #movie_player .ytp-impression-link { display: none !important; }
+  `;
+  document.head.appendChild(style);
 
   function player() {
     const current = document.getElementById('movie_player');
@@ -44,4 +56,5 @@
       if (current) current.seekTo(Math.max(0, seconds + (relative ? current.getCurrentTime() : 0)), true);
     }
   };
+  return videoId;
 })();
