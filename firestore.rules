@@ -12,6 +12,20 @@ service cloud.firestore {
         && request.resource.data.deviceId is string && request.resource.data.deviceId.size() > 0
         && request.resource.data.deviceModel is string
         && request.resource.data.username is string && request.resource.data.username.size() > 0;
+      allow update, delete: if false;
+
+      match /userData/{docId} {
+        function ownsData() {
+          return ownsAccount() && docId in ['watchHistory', 'myList']
+            && exists(/databases/$(database)/documents/users/$(uid));
+        }
+        allow get: if ownsData();
+        allow create, update: if ownsData()
+          && request.resource.data.keys().hasOnly(['payloadJson', 'updatedAt'])
+          && request.resource.data.payloadJson is string
+          && request.resource.data.payloadJson.size() <= 1000000
+          && request.resource.data.updatedAt is timestamp;
+      }
     }
   }
 }

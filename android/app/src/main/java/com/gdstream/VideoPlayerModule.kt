@@ -364,7 +364,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     fun saveWatchProgress(fileName: String, positionSec: Double, durationSec: Double, promise: Promise) {
         try {
             val root = readHistoryJson()
-            if (positionSec <= 3.0 || (durationSec > 0.0 && durationSec - positionSec < 90.0)) {
+            if (positionSec <= 3.0 || (durationSec > 0.0 && positionSec >= durationSec * 0.95)) {
                 root.remove(fileName)
             } else {
                 val existing = root.optJSONObject(fileName) ?: JSONObject()

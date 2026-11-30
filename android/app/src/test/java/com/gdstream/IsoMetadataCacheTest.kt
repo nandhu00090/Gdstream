@@ -75,6 +75,19 @@ class IsoMetadataCacheTest {
         assertNull(cache.get(url, size+1))
     }
 
+    @Test fun reopeningOneSavedPlaylistKeepsTheDefaultDiscIndexAndOtherPlaylistsSeparate() {
+        val dir = folder.newFolder()
+        val url = "https://library/multiple-titles.iso"
+        val size = 45_000_000_000L
+        val cache = IsoIndexDiskCache(dir)
+        cache.put(url, size, "default")
+        cache.put(url, size, "alternate", "00800.MPLS//")
+        val reopened = IsoIndexDiskCache(dir)
+        assertEquals("default", reopened.get(url, size))
+        assertEquals("alternate", reopened.get(url, size, "00800.MPLS//"))
+        assertNull(reopened.get(url, size, "00801.MPLS//"))
+    }
+
     @Test fun emptyOrOversizedDiskEntryIsACacheMiss() {
         val dir = folder.newFolder()
         val file = java.io.File(dir, IsoIndexDiskCache.key("https://library/a.iso", 100))

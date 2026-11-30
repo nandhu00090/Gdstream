@@ -139,7 +139,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val sourceSize: Long = 0L,
         val standalone: Boolean = false,
         val dvdSegments: List<DvdProxy.Segment> = emptyList(),
-        internal val dvdEncoderOverride: DvdProxy.Encoder? = null
+        internal val dvdEncoderOverride: DvdProxy.Encoder? = null,
+        val indexVariant: String = ""
     ) {
         // Accessed only under the DVD encoder lock.
         internal var dvdSequenceHeader: ByteArray? = null
@@ -362,7 +363,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             archiveEntryRegistry[id]?.takeIf { it.archiveFormat == "ISO" && !it.standalone }?.let { entry ->
                 try {
                     val json = JSONObject(info.toHashMap())
-                    isoDiskCache.rememberInfo(entry.archiveUrl, entry.sourceSize, entry.fileName, json)
+                    isoDiskCache.rememberInfo(entry.archiveUrl, entry.sourceSize, entry.fileName, json, entry.indexVariant)
                     archiveEntryRegistry.replace(id, entry, entry.copy(resolvedInfo = discInfoMap(json)))
                 } catch (error: Exception) { appendDebugLog("ISO_CACHE_WRITE", isoFailureDetails(error)) }
             }
@@ -1981,6 +1982,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         items.add(JSONObject().apply {
                             put("id", entryId)
                             put("name", baseName)
+                            put("archiveEntryPath", fullEntryName)
+                            put("archiveFormat", "RAR")
                             put("size", unpackedSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")
                             put("link", streamUrl)
@@ -2067,6 +2070,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         items.add(JSONObject().apply {
                             put("id", entryId)
                             put("name", baseName)
+                            put("archiveEntryPath", rawNameStr)
+                            put("archiveFormat", "RAR")
                             put("size", unpSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")
                             put("link", streamUrl)
@@ -2207,6 +2212,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val entry = ArchiveEntryTarget(
                     id = id,
                     dvdSegments = dvdSegments,
+                    indexVariant = root.optString("indexVariant"),
                     archiveUrl = freshUrl,
                     sourceSize = root.optLong("sourceSize"),
                     fileName = o.optString("fileName", ""),
@@ -2231,6 +2237,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             for (i in 0 until items.length()) {
                 val item = items.getJSONObject(i)
                 val target = restoredTargets[item.getString("id")] ?: return null
+                // Earlier indexes kept only display names. Re-index once to recover durable member/title IDs.
+                if (!item.has("archiveEntryPath") && !item.has("playlistId") && !item.has("vobGroup")) return null
                 val safeName = URLEncoder.encode(target.fileName, "UTF-8").replace("+", "%20")
                 if (target.archiveFormat == "ISO") item.optJSONObject("mediaInfo")?.let { info ->
                     restoredTargets[target.id] = target.copy(resolvedInfo = discInfoMap(info))
@@ -2247,7 +2255,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun persistArchiveToDisk(cacheKey: String, rawJson: String, sourceUrl: String, sourceSize: Long) {
+    private fun persistArchiveToDisk(cacheKey: String, rawJson: String, sourceUrl: String, sourceSize: Long, variant: String) {
         try {
             val arr = JSONArray(rawJson)
             if (arr.length() == 0) return
@@ -2256,6 +2264,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val item = arr.optJSONObject(i) ?: continue
                 val id = item.optString("id", "")
                 val t = archiveEntryRegistry[id] ?: continue
+                if (variant.isNotEmpty()) archiveEntryRegistry.replace(id, t, t.copy(indexVariant = variant))
                 targetsArr.put(JSONObject().apply {
                     put("id", t.id)
                     put("fileName", t.fileName)
@@ -2288,9 +2297,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     put("rawJson", rawJson)
                     put("targets", targetsArr)
                     put("isoIndexVersion", IsoIndexDiskCache.VERSION)
+                    if (variant.isNotEmpty()) put("indexVariant", variant)
                 }
                 if ((0 until targetsArr.length()).any { targetsArr.getJSONObject(it).optString("archiveFormat") == "ISO" }) {
-                    isoDiskCache.put(sourceUrl, sourceSize, root.toString())
+                    isoDiskCache.put(sourceUrl, sourceSize, root.toString(), variant)
                 } else {
                     zipDiskCache[cacheKey] = root.toString()
                     saveZipDiskCacheAsync()
@@ -2299,8 +2309,33 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Throwable) {}
     }
 
+    private data class DiscSelection(val playlist: String, val vobGroup: String, val title: Int?) {
+        val variant = "$playlist/$vobGroup/${title ?: ""}"
+        fun matches(blob: String): Boolean = runCatching {
+            val rows = JSONArray(JSONObject(blob).getString("rawJson"))
+            val row = rows.getJSONObject(0)
+            (playlist.isEmpty() || playlist.equals(row.optString("playlistId"), true)) &&
+                (vobGroup.isEmpty() || vobGroup == row.optString("vobGroup")) &&
+                (title == null || title == row.optInt("selectedTitleId"))
+        }.getOrDefault(false)
+    }
+
     @ReactMethod
-    fun listZipMediaEntries(zipUrl: String, fileSizeHint: Double, promise: Promise) {
+    fun listSavedIsoTitle(url: String, size: Double, playlist: String, vobGroup: String, title: String, promise: Promise) {
+        val number = title.toIntOrNull()
+        if (title.isNotEmpty() && (number == null || number <= 0) || playlist.isNotEmpty() && vobGroup.isNotEmpty()) {
+            promise.reject("E_ISO_TITLE", "Invalid saved disc title")
+            return
+        }
+        val selection = DiscSelection(playlist, vobGroup, number)
+        listArchive(url, size, selection, promise)
+    }
+
+    @ReactMethod
+    fun listZipMediaEntries(zipUrl: String, fileSizeHint: Double, promise: Promise) =
+        listArchive(zipUrl, fileSizeHint, null, promise)
+
+    private fun listArchive(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise) {
         ArchiveProxyStreams.registry.resume()
         ioExecutor.submit {
             ensureZipDiskCacheLoaded()
@@ -2312,8 +2347,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 promise.reject("E_ISO_SIZE", error.message, error)
                 return@submit
             }
-            val cacheKey = if (iso) IsoIndexDiskCache.key(zipUrl, sourceSize) else extractArchiveCacheKey(zipUrl, fileSizeHint)
-            val cachedBlob = if (iso) isoDiskCache.get(zipUrl, sourceSize) else zipDiskCache[cacheKey]
+            val variant = selection?.variant.orEmpty()
+            val cacheKey = if (iso) IsoIndexDiskCache.key(zipUrl, sourceSize, variant) else extractArchiveCacheKey(zipUrl, fileSizeHint)
+            val cachedBlob = if (!iso) zipDiskCache[cacheKey] else isoDiskCache.get(zipUrl, sourceSize, variant)
+                ?: selection?.let { wanted -> isoDiskCache.get(zipUrl, sourceSize)?.takeIf(wanted::matches) }
             if (!cachedBlob.isNullOrEmpty()) {
                 val restoredJson = restoreArchiveFromDisk(cachedBlob, zipUrl)
                 if (!restoredJson.isNullOrEmpty()) {
@@ -2338,7 +2375,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 override fun resolve(value: Any?) {
                     val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
                     if (value is String && value.startsWith("[") && value.length > 2) {
-                        persistArchiveToDisk(cacheKey, value, zipUrl, sourceSize)
+                        persistArchiveToDisk(cacheKey, value, zipUrl, sourceSize, variant)
                     }
                     for (p in list) p.resolve(value)
                 }
@@ -2385,11 +2422,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
             }
 
-            scanZipMediaEntriesUncached(zipUrl, sourceSize.toDouble(), proxyPromise)
+            scanZipMediaEntriesUncached(zipUrl, sourceSize.toDouble(), selection, proxyPromise)
         }
     }
 
-    private fun scanZipMediaEntriesUncached(zipUrl: String, fileSizeHint: Double, promise: Promise) {
+    private fun scanZipMediaEntriesUncached(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise) {
         run {
             try {
                 val seed = verifyCertificateAndEnv()
@@ -2467,7 +2504,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
                 if (looksLikeIso) {
-                    val isoOutcome = parseIsoDiscEntries(zipUrl, totalArchiveSize, port, volDescProbe)
+                    val isoOutcome = parseIsoDiscEntries(zipUrl, totalArchiveSize, port, volDescProbe, selection)
                     if (isoOutcome.first.isNotEmpty()) {
                         val outIso = JSONArray()
                         for (item in isoOutcome.first) outIso.put(item)
@@ -2635,6 +2672,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val itemObj = JSONObject().apply {
                             put("id", entryId)
                             put("name", baseName)
+                            put("archiveEntryPath", fullEntryName)
+                            put("archiveFormat", "ZIP")
                             put("size", uncompSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")
                             put("link", streamUrl)
@@ -4436,7 +4475,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         isoUrl: String,
         totalIsoSize: Long,
         port: Int,
-        volDescProbe: ByteArray?
+        volDescProbe: ByteArray?,
+        selection: DiscSelection? = null
     ): Pair<List<JSONObject>, String> {
         val t0 = System.currentTimeMillis()
         appendDebugLog("ISO_START", "Opening ISO size=$totalIsoSize url=${safeStreamUrl(isoUrl)}")
@@ -4446,11 +4486,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val metadata = IsoMetadataReadAhead(totalIsoSize, cache, session, ioExecutor) { from, to, owner ->
                 fetchIsoByteRange(isoUrl, from, to, owner)
             }
-            return scanDisc(isoUrl, totalIsoSize, port, volDescProbe, t0, metadata::read)
+            return scanDisc(isoUrl, totalIsoSize, port, volDescProbe, t0, selection, metadata::read)
         } finally { session.cancel() }
     }
 
-    private fun scanDisc(isoUrl: String, totalIsoSize: Long, port: Int, volDescProbe: ByteArray?, t0: Long,
+    private fun scanDisc(isoUrl: String, totalIsoSize: Long, port: Int, volDescProbe: ByteArray?, t0: Long, selection: DiscSelection?,
                          read: (Long, Long) -> ByteArray): Pair<List<JSONObject>, String> {
         fun metadataBytes(entry: IsoFileEntry, maxBytes: Int) =
             IsoVirtualFile(entry.extents, false).readRaw(0, minOf(entry.size, maxBytes.toLong()).toInt(), read)
@@ -4516,7 +4556,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
         appendDebugLog("ISO_BDMV_SCAN", "m2tsCount=${m2tsMap.size}, mplsCount=${mplsList.size}, clpiCount=${clpiMap.size}")
 
-        if (m2tsMap.isNotEmpty()) {
+        if (m2tsMap.isNotEmpty() && selection?.vobGroup.isNullOrEmpty()) {
             val sidecars = allFiles.filter { !it.isDir && it.size in 1..8L * 1024 * 1024 &&
                 it.extents.isNotEmpty() && (it.name.endsWith(".srt", true) || it.name.endsWith(".vtt", true)) }
                 .map { BluRaySidecar(it.name, it.extents) }
@@ -4534,7 +4574,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val seenSignatures = HashSet<String>()
 
             // Inspect every playlist, with bounded concurrency; file size is not feature size.
-            for (batch in mplsList.sortedBy { it.name }.chunked(6)) {
+            val candidates = mplsList.filter { selection?.playlist.isNullOrEmpty() || it.name.equals(selection?.playlist, true) }
+            for (batch in candidates.sortedBy { it.name }.chunked(6)) {
                 val mplsFutures = batch.map { mpls ->
                     ioExecutor.submit<Pair<IsoFileEntry, ByteArray>> {
                         try {
@@ -4636,11 +4677,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (playlists.isNotEmpty()) {
                 val main = BluRayPlaylist.largest(playlists) { it.totalBytes }!!
                 val label = "$discTitle [Main Movie - ${formatIsoDurationLabel(main.durationSec)}].m2ts"
-                outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, main.totalBytes, main.segments, port, "video/mp2t", main.durationSec, profile(main).copy(sidecars = sidecars)))
+                outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, main.totalBytes, main.segments, port, "video/mp2t", main.durationSec, profile(main).copy(sidecars = sidecars)).put("playlistId", main.mplsName))
                 appendDebugLog("ISO_MAIN_ONLY", "selected=${main.mplsName} bytes=${main.totalBytes} candidates=${playlists.size}")
                 return Pair(outItems, "")
             }
 
+            if (!selection?.playlist.isNullOrEmpty()) return Pair(emptyList(), "Saved Blu-ray playlist unavailable")
             val largeM2ts = m2tsMap.values.filter { it.size >= 100L * 1024L * 1024L }.sortedByDescending { it.size }
             if (largeM2ts.isNotEmpty()) {
                 val f = largeM2ts.first()
@@ -4655,7 +4697,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val metadata = (profile ?: BluRayProfile(0, emptyList(), emptyList())).copy(discLabel = discLabel, sidecars = sidecars, streams = inspectAudio(sample, profile?.streams.orEmpty()))
                 val label = "$discTitle [Main Stream - ${f.name}].m2ts"
                 outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, label, f.size, f.extents, port, "video/mp2t",
-                    (metadata.durationUs / 1_000_000).toInt(), metadata))
+                    (metadata.durationUs / 1_000_000).toInt(), metadata).put("archiveEntryPath", f.path))
                 appendDebugLog("ISO_DONE_M2TS", "Resolved ${outItems.size} raw M2TS clips in ${System.currentTimeMillis() - t0}ms")
                 return Pair(outItems, "")
             }
@@ -4669,10 +4711,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 vobGroups.getOrPut(m.groupValues[1]) { ArrayList() }.add(f)
             }
         }
-        if (vobGroups.isNotEmpty()) {
+        if (vobGroups.isNotEmpty() && selection?.playlist.isNullOrEmpty()) {
             data class DvdTitle(val titleSet: String, val totalBytes: Long, val segs: List<Pair<Long, Long>>)
             val titles = ArrayList<DvdTitle>()
             for ((ts, parts) in vobGroups) {
+                if (!selection?.vobGroup.isNullOrEmpty() && ts != selection?.vobGroup) continue
                 val segs = ArrayList<Pair<Long, Long>>()
                 var sumBytes = 0L
                 for (p in parts.sortedBy { it.name.uppercase(Locale.ROOT) }) {
@@ -4690,21 +4733,23 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val parsed = runCatching {
                         val ifo = allFiles.first { it.name.equals("VTS_${tSet}_0.IFO", true) }
                         val specs = DvdTitleInfo.parse(metadataBytes(ifo, 8 * 1024 * 1024))
-                        val title = specs.main()
+                        val title = specs.main(selection?.title)
                         val ranges = DvdTitleInfo.extents(title.cells, dt.segs)
                         val movie = IsoVirtualFile(ranges, false)
                         val sample = movie.readRaw(0, minOf(movie.size, 2L * 1024 * 1024).toInt(), read)
                         val info = specs.info(title, sample, movie.size, discTitle)
                         registerIsoStreamTarget(isoUrl, totalIsoSize, label, movie.size, ranges, port, "video/mpeg",
-                            title.duration.toInt(), dvdInfo = info, dvdSegments = specs.segments(title))
+                            title.duration.toInt(), dvdInfo = info, dvdSegments = specs.segments(title)).put("selectedTitleId", title.number)
                     }.onFailure { appendDebugLog("DVD_IFO", isoFailureDetails(it)) }.getOrNull()
-                    outItems.add(parsed ?: registerIsoStreamTarget(isoUrl, totalIsoSize, label, dt.totalBytes, dt.segs, port, "video/mpeg"))
+                    if (parsed == null && selection?.title != null) return Pair(emptyList(), "Saved DVD title unavailable")
+                    outItems.add((parsed ?: registerIsoStreamTarget(isoUrl, totalIsoSize, label, dt.totalBytes, dt.segs, port, "video/mpeg")).put("vobGroup", tSet))
                 }
                 appendDebugLog("ISO_DONE_DVD", "Resolved ${outItems.size} DVD VOB titles in ${System.currentTimeMillis() - t0}ms")
                 return Pair(outItems, "")
             }
         }
 
+        if (selection != null) return Pair(emptyList(), "Saved disc title unavailable")
         val directExts = listOf(".mkv", ".mp4", ".avi", ".mov", ".m4v", ".m2ts", ".ts")
         for (v in allFiles.filter {
             !it.isDir && it.size > 10L * 1024L * 1024L && it.extents.isNotEmpty() &&
@@ -4716,7 +4761,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 lower.endsWith(".m2ts") || lower.endsWith(".ts") -> "video/mp2t"
                 else -> "video/x-matroska"
             }
-            outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, v.name, v.size, v.extents, port, mime))
+            outItems.add(registerIsoStreamTarget(isoUrl, totalIsoSize, v.name, v.size, v.extents, port, mime).put("archiveEntryPath", v.path))
         }
 
         val errMsg = if (outItems.isEmpty()) "Found " + allFiles.size + " files in ISO but no >50MB video streams" else ""

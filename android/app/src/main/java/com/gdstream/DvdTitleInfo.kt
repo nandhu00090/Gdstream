@@ -22,7 +22,7 @@ internal class DvdTitleInfo private constructor(private val ifo: ByteArray) {
     }
 
     data class Cell(val ranges: List<LongRange>, val durationUs: Long, val discontinuity: Boolean, val pgc: Int)
-    data class Title(val duration: Double, val playback: List<Cell>, val programChains: List<Int>) {
+    data class Title(val duration: Double, val playback: List<Cell>, val programChains: List<Int>, val number: Int = 1) {
         val cells get() = playback.flatMap { it.ranges }
     }
 
@@ -43,10 +43,10 @@ internal class DvdTitleInfo private constructor(private val ifo: ByteArray) {
         ).orEmpty()
     }
 
-    fun main(): Title {
+    fun main(number: Int? = null): Title {
         val parts = table(0xc8)
         val chains = table(0xcc)
-        return (0 until word(parts))
+        return (0 until word(parts)).filter { number == null || it + 1 == number }
             .map { title ->
                 val first = parts + Math.toIntExact(long(parts + 8 + title * 4))
                 val end =
@@ -97,7 +97,7 @@ internal class DvdTitleInfo private constructor(private val ifo: ByteArray) {
                         duration += seconds
                     }
                 }
-                Title(duration, cells, chapters.map { it.first }.distinct())
+                Title(duration, cells, chapters.map { it.first }.distinct(), title + 1)
             }
             .maxByOrNull { it.duration } ?: error("Empty DVD title table")
     }

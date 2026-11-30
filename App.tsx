@@ -6,6 +6,8 @@ import {
   StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
+import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
+import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
@@ -715,7 +717,48 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   );
 });
 
-export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () => void }) => {
+type AccountProps = {uid: string; idToken?: string; onLogout: () => void};
+
+// Pre-cloud progress on this installation belongs to the first verified account that imports it.
+let claimingLegacy = Promise.resolve('');
+function legacyOwner(uid: string) {
+  claimingLegacy = claimingLegacy.then(async () => {
+    const key = 'gdstream.legacyHistoryOwner';
+    const owner = await AsyncStorage.getItem(key);
+    if (!owner) await AsyncStorage.setItem(key, uid);
+    return owner || uid;
+  }).catch(() => '');
+  return claimingLegacy;
+}
+export const AuthenticatedApp = (props: AccountProps) => {
+  const [owner, setOwner] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    void legacyOwner(props.uid).then(id => { if (live) setOwner(id); });
+    return () => { live = false; };
+  }, [props.uid]);
+  return owner === undefined ? null : <AccountLibrary key={props.uid} {...props} legacy={owner === props.uid} />;
+};
+
+const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy: boolean}) => {
+  const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
+  const snapshotKey = scope + CW_STORAGE_KEY;
+  const token = useRef(idToken);
+  token.current = idToken;
+  const [historyRows, setHistoryRows] = useState<WatchEntry[]>([]);
+  const [listRows, setListRows] = useState<MyListEntry[]>([]);
+  const history = useMemo(() => new CloudDocument<WatchEntry>(uid, 'watchHistory', () => token.current, setHistoryRows), [uid]);
+  const myList = useMemo(() => new CloudDocument<MyListEntry>(uid, 'myList', () => token.current, setListRows), [uid]);
+  const watchlist = useMemo(() => Object.fromEntries(listRows.filter(row => !row.deleted).map(row => [row.mediaKey, true])), [listRows]);
+  useEffect(() => {
+    history.open(); myList.open();
+    if (legacy) void AsyncStorage.getItem('gdstream_watchlist_v1').then(raw => {
+      if (raw) myList.update(Object.entries(JSON.parse(raw)).filter(([, on]) => on)
+        .map(([mediaKey]) => ({mediaKey, updatedAt: 1, deleted: false})));
+    }).catch(() => {});
+    return () => { history.close(); myList.close(); };
+  }, [history, myList, legacy]);
+  useEffect(() => { void history.refresh(); void myList.refresh(); }, [idToken, history, myList]);
   const vaultRef = useRef<{ baseUrl: string; username: string; password: string; tmdbKey: string }>({
     baseUrl: '', username: '', password: '', tmdbKey: '',
   });
@@ -756,7 +799,6 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
   const [showSeasonModal, setShowSeasonModal] = useState(false);
 
-  const [watchlist, setWatchlist] = useState<Record<string, boolean>>({});
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
   const mediaInspection = useRef<AbortController | null>(null);
@@ -1010,7 +1052,11 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   const selectedFileRef = useRef<any>(null);
   useEffect(() => { selectedFileRef.current = selectedFile; }, [selectedFile]);
   const [versionGroup, setVersionGroup] = useState<any[]>([]);
+  const resumePosition = useRef<number | null>(null);
+  const fromContinueWatching = useRef(false);
   const [playMode, setPlayMode] = useState<string | null>(null);
+  const playing = useRef(false);
+  playing.current = playMode === 'internal';
   useEffect(() => {
     if (!selectedFile && playMode === 'external') setPlayMode(null);
   }, [selectedFile, playMode]);
@@ -1096,9 +1142,10 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
 
   const getStreamUrl = useCallback((file: any) => {
     if (!file) return '';
-    if (file.isZipEntry && file.archiveFormat === 'ISO' && file.link) return file.link;
+    if (file.link && file.isZipEntry && (file._historyKey || file.archiveFormat === 'ISO')) return file.link;
     if (file.localPath) return file.localPath.startsWith('file://') ? file.localPath : `file://${file.localPath}`;
-    const completedDl = downloads.find(d => d.fileName === file.name && d.status === 'completed' && d.filePath);
+    const completedDl = downloads.find(d => d.fileName === file.name && d.status === 'completed' && d.filePath &&
+      (!file._historyKey || d.url === file.link));
     if (completedDl) return `file://${completedDl.filePath}`;
     const baseUrl = vaultRef.current.baseUrl;
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
@@ -1223,20 +1270,38 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     });
     return pending;
   }, []);
-  const writeHistorySnapshot = useCallback(() => AsyncStorage.setItem(CW_STORAGE_KEY, JSON.stringify({
+  const writeHistorySnapshot = useCallback(() => AsyncStorage.setItem(snapshotKey, JSON.stringify({
     times: savedTimesRef.current, durations: savedDurationsRef.current,
     aliases: historyAliasesRef.current, removed: [...removedHistoryRef.current],
-  })), []);
+  })), [snapshotKey]);
+
+  const recordContext = useRef({parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode});
+  recordContext.current = {parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode};
+  const recordFor = useCallback((file: any, sec: number, dur: number, stamp = Date.now()) => {
+    const ctx = recordContext.current;
+    return watchRecord(file, ctx.parent, vaultRef.current.baseUrl,
+      ctx.metadata[file?.name] || ctx.metadata[file?._folderName] || file?.metadata, sec, dur, stamp, ctx.mode,
+      file?.mediaInfo || ctx.info[file?.name] || file?._historyHdrFlags);
+  }, []);
 
   // Serialize native + JS writes so an older progress update cannot overtake removal.
-  const persistPlaybackProgress = useCallback((fileName: string | undefined, sec: number, dur: number) => {
-    if (!fileName || sec <= 3 || removedHistoryRef.current.has(fileName)) return;
-    if (dur > 0 && dur - sec < 90) {
+  const persistPlaybackProgress = useCallback((fileName: string | undefined, sec: number, dur: number, immediate = false) => {
+    if (!fileName || sec <= 0 || removedHistoryRef.current.has(fileName)) {
+      if (immediate) void history.flush();
+      return;
+    }
+    const active = selectedFileRef.current;
+    if (active?.name === fileName && !active.isoPending && hasRestoredResumeRef.current) {
+      const row = recordFor(active, sec, dur);
+      if (row) history.update([row], immediate);
+    }
+    if (sec <= 3) return; // Legacy name-only records start at three seconds.
+    if (progressPercent(sec, dur) >= 95) {
       delete savedTimesRef.current[fileName];
       setSavedTimesMap({ ...savedTimesRef.current });
       void queueHistoryWrite(async () => {
-        await VideoPlayerManager?.removeWatchProgress?.(fileName);
-        await AsyncStorage.removeItem(`time_${fileName}`);
+        if (legacy) await VideoPlayerManager?.removeWatchProgress?.(fileName);
+        await AsyncStorage.removeItem(`${scope}time_${fileName}`);
         await writeHistorySnapshot();
       }).catch(() => {});
       return;
@@ -1249,15 +1314,17 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     }
     void queueHistoryWrite(async () => {
       if (removedHistoryRef.current.has(fileName)) return;
-      await VideoPlayerManager?.saveWatchProgress?.(fileName, sec, dur);
-      await AsyncStorage.setItem(`time_${fileName}`, sec.toString());
-      if (dur > 0) await AsyncStorage.setItem(`dur_${fileName}`, dur.toString());
+      if (legacy) await VideoPlayerManager?.saveWatchProgress?.(fileName, sec, dur);
+      await AsyncStorage.setItem(`${scope}time_${fileName}`, sec.toString());
+      if (dur > 0) await AsyncStorage.setItem(`${scope}dur_${fileName}`, dur.toString());
       await writeHistorySnapshot();
     }).catch(() => {});
-  }, [queueHistoryWrite, writeHistorySnapshot]);
+  }, [queueHistoryWrite, writeHistorySnapshot, history, recordFor, legacy, scope]);
 
   const removeContinueWatchingItem = useCallback((fileToRemove: any) => {
     const item = { ...fileToRemove, metadata: metadataMap[fileToRemove.name] };
+    const row: WatchEntry | undefined = fileToRemove._history ?? recordFor(fileToRemove, 0, 0);
+    if (row) history.update([{...row, deleted: true, updatedAt: Date.now()}], true);
     const purge = (keys: string[]) => {
       for (const key of keys) {
         removedHistoryRef.current.add(key);
@@ -1269,10 +1336,12 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     };
     purge(linkedWatchKeys(item, Object.keys(savedTimesRef.current), historyAliasesRef.current));
     void queueHistoryWrite(async () => {
-      const source = archiveSourceUrl(item.name || '', vaultRef.current.baseUrl, currentPath, item.link || item.url || '');
+      const base = vaultRef.current.baseUrl;
+      const source = row && /^\/\d+:\//.test(row.filePath) ? getPlayableUrl(base, '', '', row.filePath)
+        : archiveSourceUrl(item.name || '', base, item._parentPath || currentPath, item.link || item.url || '');
       const [stored, native, storageKeys, nativeAliases] = await Promise.all([
-        AsyncStorage.getItem(CW_STORAGE_KEY), VideoPlayerManager?.getAllWatchProgress?.(), AsyncStorage.getAllKeys(),
-        /\.iso$/i.test(item.name || '') ? SecurityVault?.getArchiveWatchAliases?.(source, Number(item.size || 0)) : [],
+        AsyncStorage.getItem(snapshotKey), legacy ? VideoPlayerManager?.getAllWatchProgress?.() : null, AsyncStorage.getAllKeys(),
+        /\.iso$/i.test(item.name || '') ? SecurityVault?.getArchiveWatchAliases?.(source, Number(row?.sourceSize || item.size || 0)) : [],
       ]);
       item.historyAliases = [...(item.historyAliases || []), ...(nativeAliases || [])];
       let old: any = {};
@@ -1280,15 +1349,15 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       historyAliasesRef.current = { ...old.aliases, ...historyAliasesRef.current };
       const known = [...Object.keys(old.times || {}), ...Object.keys(old.durations || {}),
         ...Object.keys(native?.times || {}), ...Object.keys(native?.durations || {}),
-        ...storageKeys.filter(key => /^(time_|dur_)/.test(key)).map(key => key.replace(/^(time_|dur_)/, ''))];
+        ...storageKeys.filter(key => key.startsWith(scope)).map(key => key.slice(scope.length)).filter(key => /^(time_|dur_)/.test(key)).map(key => key.replace(/^(time_|dur_)/, ''))];
       const keys = linkedWatchKeys(item, known, historyAliasesRef.current);
       purge(keys);
       // Commit tombstones before deleting legacy stores; interrupted cleanup cannot resurrect them.
       await writeHistorySnapshot();
-      for (const key of keys) await VideoPlayerManager?.removeWatchProgress?.(key);
-      await AsyncStorage.removeMany(keys.flatMap(key => [`time_${key}`, `dur_${key}`]));
+      if (legacy) for (const key of keys) await VideoPlayerManager?.removeWatchProgress?.(key);
+      await AsyncStorage.removeMany(keys.flatMap(key => [`${scope}time_${key}`, `${scope}dur_${key}`]));
     }).catch(error => Alert.alert('Watch history', `Could not finish clearing saved progress: ${String(error)}`));
-  }, [metadataMap, currentPath, queueHistoryWrite, writeHistorySnapshot]);
+  }, [metadataMap, currentPath, queueHistoryWrite, writeHistorySnapshot, history, recordFor, scope, legacy, snapshotKey]);
 
   // Load Watch Progress from Native Disk + AsyncStorage on startup
   const restoreAllSavedWatchHistory = useCallback(async () => {
@@ -1297,7 +1366,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       const mergedTimes: Record<string, number> = { ...savedTimesRef.current };
       const mergedDurs: Record<string, number> = { ...savedDurationsRef.current };
 
-      const cwRaw = await AsyncStorage.getItem(CW_STORAGE_KEY);
+      const cwRaw = await AsyncStorage.getItem(snapshotKey);
       if (cwRaw) {
         try {
           const parsed = JSON.parse(cwRaw);
@@ -1308,7 +1377,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
         } catch {}
       }
 
-      if (VideoPlayerManager?.getAllWatchProgress) {
+      if (legacy && VideoPlayerManager?.getAllWatchProgress) {
         try {
           const nativeRes = await VideoPlayerManager.getAllWatchProgress();
           if (nativeRes?.times) Object.assign(mergedTimes, nativeRes.times);
@@ -1327,7 +1396,6 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   useEffect(() => {
     if (IS_TV) Orientation.lockToLandscape();
     restoreAllSavedWatchHistory();
-    AsyncStorage.getItem('gdstream_watchlist_v1').then(s => { if (s) setWatchlist(JSON.parse(s)); }).catch(() => {});
     if (VideoPlayerManager?.getSystemLevels) {
       VideoPlayerManager.getSystemLevels().then((res: any) => {
         if (typeof res?.brightness === 'number') { setBrightnessLevel(res.brightness); brightnessRef.current = res.brightness; }
@@ -1345,9 +1413,10 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       if (nextState === 'active' || nextState === 'background') {
         VideoPlayerManager?.setArchiveBridgeAppForeground?.(nextState === 'active');
       }
+      if (nextState === 'active') { void history.refresh(); void myList.refresh(); }
       const activeFile = selectedFileRef.current;
-      if ((nextState === 'background' || nextState === 'inactive') && activeFile?.name && currentTimeRef.current > 3) {
-        persistPlaybackProgress(activeFile.name, currentTimeRef.current, durationRef.current);
+      if ((nextState === 'background' || nextState === 'inactive') && playing.current && activeFile?.name && currentTimeRef.current > 0) {
+        persistPlaybackProgress(activeFile.name, currentTimeRef.current, durationRef.current, true);
       }
     });
 
@@ -1428,14 +1497,10 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   }, []);
 
   const toggleWatchlist = useCallback((fileName: string) => {
-    setWatchlist(prev => {
-      const next = { ...prev };
-      if (next[fileName]) delete next[fileName];
-      else next[fileName] = true;
-      AsyncStorage.setItem('gdstream_watchlist_v1', JSON.stringify(next)).catch(() => {});
-      return next;
-    });
-  }, []);
+    const previous = myList.rows.find(row => row.mediaKey === fileName);
+    myList.update([{mediaKey: fileName, deleted: !!previous && !previous.deleted,
+      updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1)}], true);
+  }, [myList]);
 
   useEffect(() => {
     if (playMode === 'internal') {
@@ -1457,8 +1522,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     await restoreAllSavedWatchHistory();
     if (!items.length) return;
     try {
-      const timeKeys = items.map(f => `time_${f.name}`);
-      const durKeys = items.map(f => `dur_${f.name}`);
+      const timeKeys = items.map(f => `${scope}time_${f.name}`);
+      const durKeys = items.map(f => `${scope}dur_${f.name}`);
       const miKeys = items.filter(f => !standaloneProbeCandidate(f)).map(f => `mediainfo_v8_${f.name}`);
       const [timePairs, durPairs, miPairs] = await Promise.all([
         readStoragePairs(timeKeys),
@@ -1469,7 +1534,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       timePairs.forEach(([k, val]) => {
         if (val) {
           const parsed = parseFloat(val);
-          const fName = k.replace(/^time_/, '');
+          const fName = k.slice(scope.length + 5);
           if (parsed > 3 && !removedHistoryRef.current.has(fName) && !savedTimesRef.current[fName]) {
             savedTimesRef.current[fName] = parsed;
             changedTimes = true;
@@ -1482,7 +1547,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       durPairs.forEach(([k, val]) => {
         if (val) {
           const parsed = parseFloat(val);
-          const fName = k.replace(/^dur_/, '');
+          const fName = k.slice(scope.length + 4);
           if (parsed > 0 && !removedHistoryRef.current.has(fName) && !savedDurationsRef.current[fName]) {
             savedDurationsRef.current[fName] = parsed;
             changedDurs = true;
@@ -1526,6 +1591,11 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     if (playerVisible) return () => VideoPlayerManager?.resetWindowBrightness?.();
   }, [playerVisible]);
 
+  useEffect(() => {
+    if (isPaused && playerVisible && selectedFile?.name)
+      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
+  }, [isPaused, playerVisible, selectedFile, persistPlaybackProgress]);
+
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
     setIsPaused(true);
     // clearSrc stops ExoPlayer and clears its media items before the view drops.
@@ -1533,8 +1603,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     externalAudioRef.current?.setSource?.();
     VideoPlayerManager?.releasePlaybackAudioSession?.();
     if (cancelProxy !== false) SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
-    if (selectedFile?.name && currentTimeRef.current > 3) {
-      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
+    if (selectedFile?.name && currentTimeRef.current > 0) {
+      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
     }
     if (!IS_TV) {
       Orientation.lockToPortrait();
@@ -1552,6 +1622,11 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     setActiveMenu(null);
     setIsVideoBuffering(false);
     setPlayMode(null);
+    if (fromContinueWatching.current) {
+      fromContinueWatching.current = false;
+      selectedFileRef.current = null;
+      setSelectedFile(null);
+    }
   }, [selectedFile, persistPlaybackProgress, playbackSource.uri]);
 
   const isoProgressAtRef = useRef(0);
@@ -1576,6 +1651,12 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
 
   useEffect(() => {
     const backAction = () => {
+      if (playMode === 'resuming') {
+        closeDetails();
+        setPlayMode(null);
+        fromContinueWatching.current = false;
+        return true;
+      }
       if (showSeasonModal) { setShowSeasonModal(false); return true; }
       if (showHdrChoiceModal) { setShowHdrChoiceModal(false); return true; }
       if (playMode === 'internal') {
@@ -2153,11 +2234,35 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
 
   const continueWatchingItems = useMemo(() => {
-    const sourcePool = isInsideFolder ? folderFiles : homeFiles;
-    return sourcePool.filter(f => !f.mimeType?.includes('folder') && (savedTimesMap[f.name] || 0) > 3);
-  }, [isInsideFolder, folderFiles, homeFiles, savedTimesMap]);
+    return historyRows.filter(isContinuable)
+      .map(row => ({name: row.fileName, id: row.mediaKey, _history: row}));
+  }, [historyRows]);
 
-  const playableFolderEpisodes = useMemo(() => sameShowEpisodes(selectedFile, displayedFiles, parseMediaFilename),
+  const byMediaKey = useMemo(() => new Map(historyRows.map(row => [row.mediaKey, row])), [historyRows]);
+  const progressFor = (file: any) => {
+    const row = byMediaKey.get(historyKey(file, currentPath) || '');
+    return row ? {seconds: row.deleted || row.progressPct >= 95 ? 0 : row.positionMs / 1000, duration: row.durationMs / 1000}
+      : {seconds: savedTimesMap[file.name] || 0, duration: savedDurationsMap[file.name] || 0};
+  };
+
+  // Migrate old name-only progress as soon as the directory supplies a reconstructible path.
+  useEffect(() => {
+    if (!vaultReady) return;
+    const migrated: WatchEntry[] = [];
+    for (const [files, parent] of [[homeFiles, '/0:/'], [folderFiles, currentPath]] as const) {
+      for (const file of files) {
+        const sec = savedTimesMap[file.name];
+        if (!(sec > 3) || file.mimeType?.includes('folder') || removedHistoryRef.current.has(file.name)) continue;
+        if (history.rows.some(existing => existing.fileName === file.name)) continue;
+        const row = watchRecord(file, parent, vaultRef.current.baseUrl, metadataMap[file.name],
+          sec, savedDurationsMap[file.name] || 0, 1);
+        if (row && !history.rows.some(existing => existing.mediaKey === row.mediaKey)) migrated.push(row);
+      }
+    }
+    history.update(migrated);
+  }, [vaultReady, homeFiles, folderFiles, currentPath, savedTimesMap, savedDurationsMap, history, metadataMap]);
+
+  const playableFolderEpisodes = useMemo(() => sameShowEpisodes(selectedFile, selectedFile?._archiveSiblings || displayedFiles, parseMediaFilename),
     [displayedFiles, selectedFile]);
 
 
@@ -2191,6 +2296,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     setOpeningIso(false);
     setIsoInspectionError(null);
     detailScrollY.setValue(0);
+    selectedFileRef.current = null;
     setSelectedFile(null);
     if (archiveListing.current) setLoading(false);
     retryInspection.current = null;
@@ -2251,7 +2357,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
                 : ent
             )
           : [];
-        const movie = isoMovieDetails({ ...zipItem, _parentPath: effectiveBasePath, outerUrl: zipUrl, outerSize: sizeHint, metadata: metadataMap[zipItem.name] }, entries);
+        const registered = archiveRows(entries, zipItem, effectiveBasePath, zipUrl);
+        const movie = isoMovieDetails({ ...zipItem, _parentPath: effectiveBasePath, outerUrl: zipUrl, outerSize: sizeHint, metadata: metadataMap[zipItem.name] }, registered);
         if (movie) {
           if (movie.mediaInfo) {
             setMediaInfoMap(prev => ({ ...prev, [movie.name]: movie.mediaInfo }));
@@ -2273,7 +2380,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
         }
         if (entries.length > 0 && !isIso) {
           archiveListing.current = { path: virtualZipPath, url: zipUrl, size: sizeHint };
-          setFolderFiles(entries);
+          setFolderFiles(registered);
           setFolderLoading(false);
           return;
         }
@@ -2372,7 +2479,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
             if (res.durationSec > 0) {
               savedDurationsRef.current[fName] = res.durationSec;
               setSavedDurationsMap({ ...savedDurationsRef.current });
-              AsyncStorage.setItem(`dur_${fName}`, res.durationSec.toString()).catch(() => {});
+              AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
             }
             if (res.totalBytes > 0 && res.audioTracks && res.audioTracks.length > 0) {
               await AsyncStorage.setItem(cacheKey, JSON.stringify(res));
@@ -2514,7 +2621,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     ? 'hdrModal'
     : showSeasonModal
     ? 'seasonModal'
-    : playMode === 'internal'
+    : playMode === 'internal' || playMode === 'resuming'
     ? (activeMenu ? 'playerMenu' : 'player')
     : selectedFile
     ? 'detail'
@@ -2823,7 +2930,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
         const raw = await SecurityVault.securePostDirectory(url, 0, id);
         const files = JSON.parse(raw)?.data?.files;
         if (!Array.isArray(files)) throw new Error('Invalid folder listing');
-        return files;
+        return files.map(file => ({...file, _parentPath: path}));
       } finally {
         signal.removeEventListener('abort', abort);
       }
@@ -2997,7 +3104,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
               archiveListing.current = { path, url: namedArchiveUrl, size: Number(archItem.size || 0) };
               remember(incomingFiles); // Archive proxy URLs are scoped to the running process.
               setSeriesParentTitle(parseMediaFilename(rawFolderTitle, true).cleanTitle);
-              setFolderFiles(entries);
+              setFolderFiles(archiveRows(entries, archItem, path, namedArchiveUrl));
               setCurrentPath(path);
               if (!isPullRefresh) setSearchQuery('');
               return;
@@ -3046,6 +3153,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   };
 
   const openFile = (file: any) => {
+    resumePosition.current = null;
     switchingEpisode.current = false;
     lastSavedSec.current = -1;
     hasRestoredResumeRef.current = false;
@@ -3088,6 +3196,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       mediaInspection.current?.abort();
       setPreparedUrl(url);
     } catch (error) {
+      if (selectedFileRef.current !== file) return;
       if ((error as any)?.code === 'DVD_MPEG2_UNSUPPORTED') { showDvdFallback(file); return; }
       Alert.alert('Playback error', playbackErrorMessage(error, error instanceof Error ? error.message : 'Could not open the stream.'));
       return;
@@ -3103,6 +3212,40 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     setIsPaused(false);
     setIsVideoBuffering(true);
     setPlayMode('internal');
+    return true;
+  };
+
+  const resumeFromHistory = async (row: WatchEntry) => {
+    const request = ++archiveOpenRequestRef.current;
+    fromContinueWatching.current = true;
+    setPlayMode('resuming');
+    openFile({name: row.fileName, isoPending: true});
+    try {
+      const file = await resolveContinueWatching(row, vaultRef.current.baseUrl, (url, size) =>
+        withArchiveTimeout((row.playlistId || row.vobGroup || row.selectedTitleId) && SecurityVault.listSavedIsoTitle
+          ? SecurityVault.listSavedIsoTitle(url, size, row.playlistId || '', row.vobGroup || '', String(row.selectedTitleId || ''))
+          : SecurityVault.listZipMediaEntries(url, size)));
+      if (request !== archiveOpenRequestRef.current) return;
+      file._historyHdrFlags = row.hdrFlags;
+      file.metadata = {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl};
+      setVersionGroup([file]);
+      openFile(file);
+      resumePosition.current = row.positionMs / 1000;
+      const caps = hdrCaps === undefined ? await VideoPlayerManager?.getDeviceHdrCapabilities?.() ?? null : hdrCaps;
+      if (request !== archiveOpenRequestRef.current) return;
+      const route = hdrPlaybackRoute(file.mediaInfo ?? row.hdrFlags ?? mediaInfoMap[file.name] ?? parseMediaFilename(file.name), caps);
+      if (route.mode === 'blocked' || route.mode === 'wait') throw new Error(route.notice || 'Display capabilities unavailable.');
+      const mode = route.mode === 'choose' ? (row.hdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
+      if (await startPlaybackWithMode(mode, file)) return;
+    } catch (err) {
+      if (request === archiveOpenRequestRef.current)
+        Alert.alert('Continue Watching', playbackErrorMessage(err, err instanceof Error ? err.message : 'Could not reopen this title.'));
+    }
+    if (request === archiveOpenRequestRef.current) {
+      fromContinueWatching.current = false;
+      closeDetails();
+      setPlayMode(null);
+    }
   };
 
   const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode) => {
@@ -3120,8 +3263,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   const toggleLiveHdrModeInPlayer = async () => {
     const nextMode = activeHdrMode === 'hdr' ? 'dv' : 'hdr';
     const modePosition = currentTimeRef.current;
-    if (currentTimeRef.current > 3 && selectedFile?.name) {
-      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
+    if (currentTimeRef.current > 0 && selectedFile?.name) {
+      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
     }
     try { await VideoPlayerManager?.setPreferredHdrMode?.(nextMode); } catch { return; }
     if (selectedFileRef.current !== selectedFile) return;
@@ -3168,7 +3311,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
         return;
       }
       setVersionGroup(vers);
-      const resumedVer = vers.find((v: any) => (savedTimesMap[v.name] || 0) > 3) || vers[0];
+      const resumedVer = vers.find((v: any) => progressFor(v).seconds > 3) || vers[0];
       openFile(resumedVer);
       return;
     }
@@ -3195,7 +3338,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     } else {
       const vers = item._versions && item._versions.length > 1 ? item._versions : [item];
       setVersionGroup(vers);
-      const resumedVer = vers.find((v: any) => (savedTimesMap[v.name] || 0) > 3) || vers[0];
+      const resumedVer = vers.find((v: any) => progressFor(v).seconds > 3) || vers[0];
       openFile(resumedVer);
     }
   };
@@ -3522,7 +3665,10 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
 
   const handleVideoLoad = async (meta: any) => {
     if (dvdPlayerUrl && meta?.naturalSize?.height > 0) setDvdAspect(meta.naturalSize.width / meta.naturalSize.height);
-    const loadedDur = playbackDuration(selectedFile, Number(meta?.duration), savedDurationsRef.current[selectedFile?.name] || 0);
+    const key = historyKey(selectedFile, currentPath);
+    const record = history.rows.find(row => row.mediaKey === key);
+    const knownDuration = (record?.durationMs || 0) / 1000 || savedDurationsRef.current[selectedFile?.name] || 0;
+    const loadedDur = playbackDuration(selectedFile, Number(meta?.duration), knownDuration);
     if (loadedDur > 0) {
       setDuration(loadedDur);
       durationRef.current = loadedDur;
@@ -3551,7 +3697,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       if (selectedFile?.name) {
         savedDurationsRef.current[selectedFile.name] = loadedDur;
         setSavedDurationsMap({ ...savedDurationsRef.current });
-        AsyncStorage.setItem(`dur_${selectedFile.name}`, loadedDur.toString()).catch(() => {});
+        AsyncStorage.setItem(`${scope}dur_${selectedFile.name}`, loadedDur.toString()).catch(() => {});
       }
     }
     if (meta.audioTracks) {
@@ -3571,13 +3717,17 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
       return;
     }
     try {
-      let savedTime = savedTimesRef.current[selectedFile?.name] || 0;
-      if (savedTime <= 3 && selectedFile?.name) {
-        const savedTimeStr = await AsyncStorage.getItem(`time_${selectedFile.name}`);
+      let savedTime = resumePosition.current ?? (record ? (record.deleted || record.progressPct >= 95 ? 0 : record.positionMs / 1000)
+        : savedTimesRef.current[selectedFile?.name] || 0);
+      const explicit = resumePosition.current !== null;
+      resumePosition.current = null;
+      if (!explicit && !record && savedTime <= 3 && selectedFile?.name) {
+        const savedTimeStr = await AsyncStorage.getItem(`${scope}time_${selectedFile.name}`);
         if (savedTimeStr) savedTime = parseFloat(savedTimeStr);
       }
-      if (savedTime > 3 && (loadedDur <= 0 || loadedDur - savedTime > 90)) {
-        if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, savedTime);
+      if (selectedFileRef.current !== selectedFile) return;
+      if (savedTime > 0 && (explicit || progressPercent(savedTime, loadedDur) < 95)) {
+        if (isIsoPlayback) SecurityVault.seekIsoPlayback?.(playbackSource.uri, savedTime);
         videoRef.current?.seek(savedTime);
         setCurrentTime(savedTime);
         currentTimeRef.current = savedTime;
@@ -3595,6 +3745,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
   }, [selectedFile, playableFolderEpisodes]);
 
   const playEpisode = (file: any) => {
+    if (selectedFile?._archiveSiblings) file = {...file, _archiveSiblings: selectedFile._archiveSiblings};
     setPlayMode(null);
     openFile(file);
     handlePlayInAppPress(file, activeHdrMode);
@@ -3602,8 +3753,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
 
   const playNextEpisode = () => {
     if (!nextEpisodeFile) return;
-    if (selectedFile?.name && currentTimeRef.current > 3) {
-      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
+    if (selectedFile?.name && currentTimeRef.current > 0) {
+      persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
     }
     playEpisode(nextEpisodeFile);
   };
@@ -3780,8 +3931,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
                     onPress={() => {
                       setActiveMenu(null);
                       if (!isCurrent) {
-                        if (selectedFile?.name && currentTimeRef.current > 3) {
-                          persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
+                        if (selectedFile?.name && currentTimeRef.current > 0) {
+                          persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
                         }
                         playEpisode(ep);
                       }
@@ -3951,6 +4102,9 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
 
   // 🔥 1. INTERNAL VIDEO PLAYER OVERLAY (Keeps Home & Series FlatLists mounted underneath!) 🔥
   const renderPlayerOverlay = () => {
+    if (playMode === 'resuming') return <View style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}]}>
+      <StatusBar hidden /><CinemaArcLoader compact variant="onCrimson" /><Text style={{color: '#fff'}}>Resuming playback…</Text>
+    </View>;
     if (!selectedFile || playMode !== 'internal') return null;
     const effectiveDisplayTime = isScrubbing ? scrubTime : currentTime;
     const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100)) : 0;
@@ -4019,7 +4173,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
               setDuration(effectiveDuration);
             }
             const sec = Math.floor(p.currentTime);
-            if (hasRestoredResumeRef.current && sec > 3 && sec % 2 === 0 && lastSavedSec.current !== sec) {
+            if (hasRestoredResumeRef.current && sec > 0 && sec % 2 === 0 && lastSavedSec.current !== sec) {
               lastSavedSec.current = sec;
               persistPlaybackProgress(selectedFile?.name, p.currentTime, durationRef.current);
             }
@@ -4209,9 +4363,6 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
               <FocusableButton focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
-                if (nextPaused && selectedFile?.name && currentTimeRef.current > 3) {
-                  persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current);
-                }
               }} style={styles.netflixMainPlayBtn}>
                 {isVideoBuffering ? <CinemaArcLoader size="medium" compact variant="onCrimson" /> : <Icon name={isPaused ? 'play-arrow' : 'pause'} size={54} color="white" />}
               </FocusableButton>
@@ -4321,8 +4472,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     const meta = metadataMap[selectedFile.name] || (selectedFile._folderName ? metadataMap[selectedFile._folderName] : undefined);
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[selectedFile.name];
-    const savedSec = savedTimesMap[selectedFile.name] || 0;
-    const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, savedDurationsMap[selectedFile.name]);
+    const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
+    const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resumePct = totalDur > 0 && savedSec > 0 ? Math.min(98, Math.max(3, (savedSec / totalDur) * 100)) : 45;
     const bannerImage = meta?.backdrop || meta?.poster;
     const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
@@ -5067,9 +5218,9 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
     const rawInfo = parseMediaFilename(item.name, isFolder);
     const meta = metadataMap[item.name] || (item._folderName ? metadataMap[item._folderName] : undefined);
     const realMi: RealMediaInfo | undefined = item.mediaInfo ?? mediaInfoMap[item.name];
-    const activeVerForCard = item._versions?.find((v: any) => (savedTimesMap[v.name] || 0) > 3) || item._versions?.[0] || item;
-    const savedSec = savedTimesMap[activeVerForCard.name] || 0;
-    const totalDur = savedDurationsMap[activeVerForCard.name] || mediaInfoMap[activeVerForCard.name]?.durationSec || 0;
+    const activeVerForCard = item._versions?.find((v: any) => progressFor(v).seconds > 3) || item._versions?.[0] || item;
+    const {seconds: savedSec, duration: knownDuration} = progressFor(activeVerForCard);
+    const totalDur = knownDuration || mediaInfoMap[activeVerForCard.name]?.durationSec || 0;
     const cardRes = highestResolutionLabel(item, mediaInfoMap) || realMi?.resolution || rawInfo.resolution || '';
     const isFav = Boolean(
       watchlist[item.name] ||
@@ -5120,10 +5271,11 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
           {continueWatchingItems.map((cwItem, idx) => {
             const cwInfo = parseMediaFilename(cwItem.name, false);
             const cwMeta = metadataMap[cwItem.name];
-            const cwSec = savedTimesMap[cwItem.name] || 0;
-            const cwDur = savedDurationsMap[cwItem.name] || mediaInfoMap[cwItem.name]?.durationSec || 0;
+            const row = cwItem._history;
+            const cwSec = row.positionMs / 1000;
+            const cwDur = row.durationMs / 1000;
             const cwPct = cwDur > 0 ? Math.min(98, Math.max(5, (cwSec / cwDur) * 100)) : 45;
-            const imgUri = cwMeta?.backdrop || cwMeta?.poster;
+            const imgUri = row.backdropUrl || cwMeta?.backdrop || row.posterUrl || cwMeta?.poster;
             return (
               <View key={cwItem.id || cwItem.name || idx} style={styles.cwCard}>
                 {IS_TV && (
@@ -5162,13 +5314,8 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
                 <FocusableButton
                   focusId={`${prefix}cw_play_${idx}`}
                   style={{ borderWidth: 2, borderColor: 'transparent', borderBottomLeftRadius: 8, borderBottomRightRadius: 8 }}
-                  onPress={() => {
-                    if (/\.iso$/i.test(cwItem.name || '') && !cwItem.isZipEntry) { void openZipArchiveFile(cwItem); return; }
-                    const parentGroup = displayedFiles.find((df: any) => df._versions?.some((v: any) => v.name === cwItem.name));
-                    setVersionGroup(parentGroup?._versions || [cwItem]);
-                    openFile(cwItem);
-                    handlePlayInAppPress(cwItem);
-                  }}>
+                  disabled={!vaultReady}
+                  onPress={() => { void resumeFromHistory(row); }}>
                   <View style={styles.cwImageWrap}>
                     {imgUri ? (
                       <FadeInPoster source={{ uri: imgUri }} style={styles.cwImage} resizeMode="cover" />
@@ -5184,7 +5331,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
                   </View>
                   <View style={styles.cwFooter}>
                     <Text style={styles.cwTitle} numberOfLines={1}>
-                      {cwInfo.seasonEpisode ? `${cwInfo.seasonEpisode} • ${cwInfo.cleanTitle}` : cwInfo.cleanTitle}
+                      {row.episodeLabel ? `${row.episodeLabel} • ${row.title}` : row.title}
                     </Text>
                     <Text style={styles.cwTimeText}>Resume • {formatRemainingLabel(cwSec, cwDur)}</Text>
                   </View>
@@ -5319,7 +5466,7 @@ export const AuthenticatedApp = ({ uid, onLogout }: { uid: string; onLogout: () 
             style={{ flex: 1 }}
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
             pointerEvents={isInsideFolder ? 'none' : 'auto'}>
-            {loading ? (
+            {loading && !continueWatchingItems.length ? (
               <ShimmerCardGrid columns={numColumns} count={numColumns >= 5 ? 10 : 6} />
             ) : (
               <FlatList
@@ -5824,5 +5971,5 @@ const styles = StyleSheet.create({
 });
 
 export default function App() {
-  return <LoginGate>{(session, logout) => <AuthenticatedApp key={session.uid} uid={session.uid} onLogout={logout} />}</LoginGate>;
+  return <LoginGate>{(session, logout) => <AuthenticatedApp key={session.uid} uid={session.uid} idToken={session.idToken} onLogout={logout} />}</LoginGate>;
 }

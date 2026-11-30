@@ -399,3 +399,38 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   expect(select.mock.calls.slice(-2)).toEqual([[url, 0, 0], [url, -1, 0]]);
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
 });
+
+test('a cloud-only DVD card stays in the player during a cold scan and seeks the recovered title', async () => {
+  const oldFetch = globalThis.fetch;
+  const vault = NativeModules.SecurityVault;
+  const row = {mediaKey: 'dvd', updatedAt: 10, fileName: 'Osthe.iso', title: 'Osthe',
+    filePath: '/0:/Tamil/Osthe.iso', mediaType: 'dvd_iso', sourceSize: 1000, vobGroup: '01',
+    selectedTitleId: '2', positionMs: 41250, durationMs: 60000, progressPct: 68.75};
+  globalThis.fetch = jest.fn(async (url: any) => ({
+    ok: true, status: 200, json: async () => ({updateTime: 'v1',
+      fields: {payloadJson: {stringValue: JSON.stringify(String(url).endsWith('watchHistory') ? [row] : [])}}}),
+  })) as any;
+  const url = 'http://127.0.0.1:77/zip/new/Osthe.vob';
+  let finish!: (value: string) => void;
+  vault.listSavedIsoTitle = jest.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+  vault.dvdPlaybackUrl.mockResolvedValueOnce(url);
+  vault.seekIsoPlayback = jest.fn();
+  try {
+    await Renderer.act(async () => {
+      renderer = Renderer.create(<AuthenticatedApp uid="restored" idToken="verified" onLogout={jest.fn()} />);
+    });
+    await Renderer.act(async () => { renderer.root.findByProps({focusId: 'cw_play_0'}).props.onPress(); });
+    expect(vault.listSavedIsoTitle).toHaveBeenCalledWith('https://library/0:/Tamil/Osthe.iso#name=Osthe.iso', 1000, '', '01', '2');
+    expect(renderedText(renderer.toJSON())).toContain('Resuming playback');
+    expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+    await Renderer.act(async () => finish(JSON.stringify([{name: 'Osthe [DVD Main].vob',
+      isZipEntry: true, selectedTitleId: 2, vobGroup: '01', link: url}])));
+    const player = renderer.root.findByType('Video' as any);
+    expect(player.props.source.uri).toBe(url);
+    await Renderer.act(async () => player.props.onLoad({duration: 0}));
+    expect(vault.seekIsoPlayback).toHaveBeenCalledWith(url, 41.25);
+    await Renderer.act(async () => player.props.onProgress({currentTime: 42}));
+    const local = JSON.parse((await AsyncStorage.getItem('gdstream.userData.restored.watchHistory'))!);
+    expect(local[0]).toMatchObject({mediaKey: 'dvd', positionMs: 42000, durationMs: 60000});
+  } finally { delete vault.listSavedIsoTitle; globalThis.fetch = oldFetch; }
+});
