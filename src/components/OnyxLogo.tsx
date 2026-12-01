@@ -1,5 +1,5 @@
-import React, {useEffect, useRef} from 'react';
-import {Animated, Easing, Image, Platform, StyleSheet, Text, View} from 'react-native';
+import React, {useState} from 'react';
+import {Animated, Image, Platform, StyleSheet, Text, View} from 'react-native';
 
 // Android's launcher foreground is the transparent cutout of the master gemstone.
 const stone = require('../../android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png');
@@ -13,12 +13,12 @@ export function tween(clock: Animated.Value, inputRange: number[], outputRange: 
   return clock.interpolate({inputRange, outputRange, extrapolate: 'clamp'});
 }
 
-function Gemstone({size}: {size: number}) {
+export function Gemstone({size, tintColor}: {size: number; tintColor?: string}) {
   // The emblem occupies the central 248 units of the 432-unit adaptive icon canvas.
   const canvas = size * 432 / 248;
   return <View style={{width: size, height: size}}>
     <Image accessible={false} fadeDuration={0} source={stone}
-      style={{position: 'absolute', width: canvas, height: canvas, left: (size - canvas) / 2, top: (size - canvas) / 2}} />
+      style={{tintColor, position: 'absolute', width: canvas, height: canvas, left: (size - canvas) / 2, top: (size - canvas) / 2}} />
   </View>;
 }
 
@@ -30,82 +30,58 @@ export function OnyxLogo({size, wordmark = true}: {size: number; wordmark?: bool
 }
 
 export function LaunchLockup({clock, dissolve}: {clock: Animated.Value; dissolve: Animated.Value}) {
-  // Fixed optical slots keep the gemstone centered alone and the finished lockup centered as a unit.
-  const lettersWidth = 144;
-  return <Animated.View accessible accessibilityRole="image" accessibilityLabel="Onyx" style={[s.lockup, {
-    opacity: tween(dissolve, [0, 1], [1, 0]), transform: [{scale: tween(dissolve, [0, 1], [1, 1.03])}],
-  }]}>
-    <Animated.View style={{transform: [{translateX: tween(clock, [400, 470, 760, 950], [lettersWidth / 2, 68, 9, 0])},
-      {scale: tween(clock, [0, 270, 400], [0.82, 0.99, 1])}], opacity: tween(clock, [0, 230], [0, 1])}}>
-      <Animated.View style={[s.halo, {opacity: tween(clock, [0, 235, 400, 950], [0, 0.84, 0.57, 0.38])}]} />
-      <Gemstone size={63} />
-    </Animated.View>
-    <View style={[s.letters, {width: lettersWidth}]}>
-      {Array.from('NYX', (letter, i) => {
-        const start = 435 + 84 * i;
-        return <Animated.Text key={letter} allowFontScaling={false} style={[s.launchLetter, brandType.bold, {
-          opacity: tween(clock, [start, start + 245], [0, 1]),
-          transform: [{translateX: tween(clock, [start, start + 290], [13, 0])}],
-        }]}>{letter}</Animated.Text>;
-      })}
+  const [width, setWidth] = useState(207);
+  const origin = (width - 63) / 2;
+  const impact = 230;
+  return <Animated.View accessible accessibilityRole="image" accessibilityLabel="Onyx"
+    onLayout={e => setWidth(e.nativeEvent.layout.width)} style={[s.lockup, {
+      opacity: tween(dissolve, [0, 1], [1, 0]), transform: [{scale: tween(dissolve, [0, 1], [1, 1.03])}],
+    }]}>
+    <View style={s.stoneSlot}>
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, {transform: [{translateX: origin}]}]}>
+        <Animated.View testID="impact-ring" style={[s.ring, {
+          opacity: tween(clock, [impact - 14, impact, 510], [0, 0.7, 0]),
+          transform: [{scale: tween(clock, [impact, 510], [0.6, 2.1])}],
+        }]} />
+        {Array.from({length: 7}, (_, i) => {
+          const angle = i * 2 * Math.PI / 7 - 0.85;
+          const radius = 42 + i % 3 * 6;
+          return <Animated.View key={i} style={[s.spark, {backgroundColor: i % 2 ? '#EB697F' : '#EFBA86',
+            opacity: tween(clock, [impact - 1, impact + 12, 420 + i * 12], [0, 0.92, 0]),
+            transform: [{translateX: tween(clock, [impact, 488], [16 * Math.cos(angle), radius * Math.cos(angle)])},
+              {translateY: tween(clock, [impact, 488], [16 * Math.sin(angle), radius * Math.sin(angle)])},
+              {rotate: `${angle}rad`}],
+          }]} />;
+        })}
+      </View>
+      <Animated.View testID="impact-stone" style={{opacity: tween(clock, [0, 140], [0, 1]),
+        transform: [{translateX: tween(clock, [330, 420, 720, 880], [origin, origin * 0.95, origin * 0.09, 0])},
+          {translateY: tween(clock, [0, impact, 355], [-16, 1, 0])},
+          {scale: tween(clock, [0, impact, 355], [1.35, 0.96, 1])},
+          {rotate: clock.interpolate({inputRange: [0, impact, 355], outputRange: ['-8deg', '2deg', '0deg'], extrapolate: 'clamp'})}]}}>
+        <Gemstone size={63} />
+      </Animated.View>
     </View>
+    {Array.from('NYX', (letter, i) => {
+      const start = 395 + 95 * i;
+      return <Animated.View key={letter} style={{opacity: tween(clock, [start, start + 190], [0, 1]),
+        transform: [{translateX: tween(clock, [start, start + 255], [12, 0])}]}}>
+        <Text allowFontScaling={false} style={[s.launchLetter, brandType.bold]}>{letter}</Text>
+        <Animated.Text accessible={false} allowFontScaling={false} style={[StyleSheet.absoluteFill, s.launchLetter, brandType.bold, s.ignite,
+          {opacity: tween(clock, [start, start + 75, start + 335], [0, 1, 0])}]}>{letter}</Animated.Text>
+      </Animated.View>;
+    })}
   </Animated.View>;
 }
 
-export const HeaderWordmark = React.memo(function HeaderWordmark({loading, visible}: {loading: boolean; visible: boolean}) {
-  const wave = useRef(new Animated.Value(0)).current;
-  const heat = useRef(new Animated.Value(0)).current;
-  const loop = useRef<Animated.CompositeAnimation | null>(null);
-  useEffect(() => {
-    const stop = () => { loop.current?.stop(); loop.current = null; };
-    if (!visible) { stop(); heat.setValue(0); return; }
-    if (loading && !loop.current) {
-      wave.setValue(0);
-      loop.current = Animated.loop(Animated.timing(wave, {toValue: 1, duration: 1750, easing: Easing.linear,
-        useNativeDriver: true, isInteraction: false}));
-      loop.current.start();
-    }
-    if (!loading && !loop.current) return;
-    const fade = Animated.timing(heat, {toValue: loading ? 1 : 0, duration: loading ? 220 : 400,
-      useNativeDriver: true, isInteraction: false});
-    fade.start(({finished}) => { if (finished && !loading) stop(); });
-    return () => fade.stop();
-  }, [loading, visible, heat, wave]);
-  useEffect(() => () => { loop.current?.stop(); loop.current = null; }, []);
-  return <View accessible accessibilityRole="image" accessibilityLabel="Onyx" style={s.row}>
-    <View>
-      <Animated.View pointerEvents="none" style={[s.halo, {opacity: heat}]}>
-        <Animated.View style={[StyleSheet.absoluteFill, s.ember, {opacity: tween(wave, [0, 0.42, 1], [0.45, 1, 0.45])}]} />
-      </Animated.View>
-      <Gemstone size={28} />
-    </View>
-    <View style={s.letters}>
-      {Array.from('Onyx', (letter, i) => {
-        const peak = 0.18 + i * 0.18;
-        return <View key={letter}>
-          <Text style={[s.word, brandType.bold]}>{letter}</Text>
-          <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, {opacity: heat}]}>
-            <Animated.Text style={[s.word, brandType.bold, s.ruby, {
-              opacity: tween(wave, [peak - 0.17, peak, peak + 0.25], [0, 0.98, 0]),
-            }]}>{letter}</Animated.Text>
-            <Animated.Text style={[StyleSheet.absoluteFill, s.word, brandType.bold, s.amber, {
-              opacity: tween(wave, [peak - 0.07, peak + 0.06, peak + 0.18], [0, 1, 0]),
-            }]}>{letter}</Animated.Text>
-          </Animated.View>
-        </View>;
-      })}
-    </View>
-  </View>;
-});
-
 const s = StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', gap: 8},
-  letters: {flexDirection: 'row', alignItems: 'center'},
-  word: {fontSize: 23, letterSpacing: -0.7, includeFontPadding: false, color: '#FAF7F8'},
-  lockup: {flexDirection: 'row', alignItems: 'center'},
-  launchLetter: {width: 48, textAlign: 'right', fontSize: 47, letterSpacing: 2, includeFontPadding: false, color: '#FBF9FA'},
-  halo: {position: 'absolute', top: '-70%', left: '-70%', width: '240%', height: '240%',
-    backgroundImage: 'radial-gradient(ellipse at center, rgba(180,21,54,0.50), transparent 70%)'},
-  ember: {backgroundImage: 'radial-gradient(ellipse at center, rgba(244,84,55,0.48), transparent 63%)'},
-  ruby: {color: '#E95670'}, amber: {color: '#FFC38C'},
+  word: {letterSpacing: -0.7, includeFontPadding: false, color: '#FAF7F8'},
+  lockup: {flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 15, paddingVertical: 32},
+  stoneSlot: {width: 63, height: 63},
+  ring: {position: 'absolute', left: 4, top: 4, width: 55, height: 55, borderRadius: 28,
+    borderWidth: 1, borderColor: '#CB627F', borderTopColor: '#FAD2BC', borderLeftColor: '#EF9BAE'},
+  spark: {position: 'absolute', left: 29, top: 30, height: 2, width: 5, borderRadius: 1},
+  launchLetter: {fontSize: 47, includeFontPadding: false, color: '#FBF9FA'},
+  ignite: {color: '#FBD5A5', textShadowColor: '#A74853', textShadowRadius: 2},
 });

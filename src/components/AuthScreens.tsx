@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {brandType, LaunchLockup, OnyxLogo, tween} from './OnyxLogo';
+import {TheatreBackdrop} from './TheatreBackdrop';
 import {TactileSpringPressable} from '../../LoadingAnimations';
 
 export function displayName(username: string) {
@@ -30,7 +31,7 @@ export function CinemaSplash({intro, verificationComplete, homeReady, welcome, o
 
   useEffect(() => {
     if (!intro) return;
-    const motion = Animated.timing(formation, {toValue: 950, duration: 950, easing: Easing.linear,
+    const motion = Animated.timing(formation, {toValue: 1050, duration: 1050, easing: Easing.linear,
       useNativeDriver: true, isInteraction: false});
     motion.start(({finished}) => { if (finished) setFormed(true); });
     return () => motion.stop();
@@ -64,6 +65,7 @@ export function CinemaSplash({intro, verificationComplete, homeReady, welcome, o
       opacity: tween(exit, [0, 1], [1, 0]), transform: [{scale: tween(exit, [0, 1], [1, 1.03])}],
     }]}>
     <StatusBar barStyle="light-content" />
+    <TheatreBackdrop />
     {intro ? <LaunchLockup clock={formation} dissolve={dissolve} />
       : welcome ? <WelcomeOverlay {...welcome} phase={greeting} /> : <OnyxLogo size={46} />}
   </Animated.View>;
@@ -164,8 +166,7 @@ const s = StyleSheet.create({
   submitText: {color: 'white', fontSize: 16, fontWeight: '800'}, disabled: {opacity: 0.65},
   error: {color: '#FFABB9', marginTop: 12}, retry: {alignItems: 'center', justifyContent: 'center', minHeight: 44,
     marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: 'transparent'},
-  welcome: {backgroundColor: '#090A0E', paddingHorizontal: 28, zIndex: 100,
-    backgroundImage: 'radial-gradient(ellipse at 50% 48%, rgba(103,22,44,0.27), transparent 61%)'},
+  welcome: {backgroundColor: '#060608', paddingHorizontal: 28, zIndex: 100},
   greeting: {color: '#C3BCC7', fontSize: 14, letterSpacing: 2.6, textAlign: 'center'},
   name: {fontSize: 53, letterSpacing: -0.5, color: '#FFFCFE', textAlign: 'center', marginTop: 5},
   horizon: {width: 112, height: 2, borderRadius: 1, overflow: 'hidden', marginTop: 16,

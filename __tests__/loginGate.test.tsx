@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import { Animated, AppState, NativeModules, Text } from 'react-native';
-import {HeaderWordmark, LaunchLockup} from '../src/components/OnyxLogo';
+import {LaunchLockup} from '../src/components/OnyxLogo';
 import {displayName, WelcomeOverlay} from '../src/components/AuthScreens';
 import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
@@ -37,7 +37,7 @@ beforeEach(() => {
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
     const duration = config.duration ?? 0;
-    if (![950, 200, 720, 230].includes(duration) || config.isInteraction !== false) return animation;
+    if (![1050, 200, 720, 230].includes(duration) || config.isInteraction !== false) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => {
       stages.set(duration, () => { stages.delete(duration); callback?.({finished: true}); });
@@ -57,7 +57,7 @@ test('the library never mounts while verifying, after rejection, or while signed
   expect(tree.root.findByProps({accessibilityLabel: 'Verifying session'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
   await act(async () => finish(null));
-  await finishStage(950);
+  await finishStage(1050);
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ test('the library never mounts while verifying, after rejection, or while signed
 test('refresh keeps playback mounted, background suspends the timer, overdue resume checks the device', async () => {
   verify.mockImplementation(async () => fresh());
   await mount();
-  await finishStage(950);
+  await finishStage(1050);
   await finishStage(200);
   await act(async () => markHomeReady('uid'));
   await finishStage(720);
@@ -111,14 +111,15 @@ test.each([true, false])('cold intro runs once and welcome exits into a mounted 
   verify.mockImplementationOnce(() => new Promise(resolve => { verified = resolve; }));
   await mount();
   const lockup = tree.root.findByType(LaunchLockup);
+  const stage = tree.root.findByProps({testID: 'theatre-backdrop'});
   if (returning) {
     await act(async () => verified(fresh()));
     expect(entered).toHaveBeenCalledTimes(1);
     expect(tree.root.findByType(LaunchLockup)).toBe(lockup);
     expect(stages.has(200)).toBe(false);
-    await finishStage(950);
+    await finishStage(1050);
   } else {
-    await finishStage(950);
+    await finishStage(1050);
     expect(stages.has(200)).toBe(false);
     expect(entered).not.toHaveBeenCalled();
     await act(async () => verified(null));
@@ -129,7 +130,8 @@ test.each([true, false])('cold intro runs once and welcome exits into a mounted 
     await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onSubmitEditing());
   }
   expect(tree.root.findAllByType(LaunchLockup)).toHaveLength(0);
-  expect(stages.has(950)).toBe(false);
+  expect(stages.has(1050)).toBe(false);
+  if (returning) expect(tree.root.findByProps({testID: 'theatre-backdrop'})).toBe(stage);
   const overlay = tree.root.findByType(WelcomeOverlay);
   expect(overlay.findByProps({children: returning ? 'WELCOME BACK' : 'WELCOME TO ONYX'})).toBeDefined();
   expect(overlay.findByProps({children: 'User'})).toBeDefined();
@@ -139,30 +141,4 @@ test.each([true, false])('cold intro runs once and welcome exits into a mounted 
   await finishStage(230);
   expect(tree.root.findAllByType(WelcomeOverlay)).toHaveLength(0);
   expect(entered).toHaveBeenCalledTimes(1);
-});
-
-test('header wave cools for 400 ms and a refresh during cooldown keeps the same loop', async () => {
-  const stop = jest.fn();
-  const start = jest.fn();
-  const loop = jest.spyOn(Animated, 'loop').mockImplementation(motion => ({...motion, start, stop}));
-  let cool!: (state: {finished: boolean}) => void;
-  const mockTiming = jest.mocked(Animated.timing);
-  const previousTiming = mockTiming.getMockImplementation()!;
-  mockTiming.mockImplementation((value, config) => {
-    const motion = previousTiming(value, config);
-    if (config.duration !== 400) return motion;
-    expect(config.useNativeDriver).toBe(true);
-    return {...motion, start: cb => { cool = cb!; }, stop: () => cool?.({finished: false})};
-  });
-  const header = (loading: boolean) => <HeaderWordmark loading={loading} visible />;
-  await act(async () => { tree = Renderer.create(header(true)); });
-  expect(start).toHaveBeenCalledTimes(1);
-  await act(async () => tree.update(header(false)));
-  expect(mockTiming).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 400, toValue: 0}));
-  expect(stop).not.toHaveBeenCalled();
-  await act(async () => tree.update(header(true)));
-  expect(loop).toHaveBeenCalledTimes(1);
-  await act(async () => tree.update(header(false)));
-  await act(async () => cool({finished: true}));
-  expect(stop).toHaveBeenCalledTimes(1);
 });

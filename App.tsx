@@ -16,7 +16,7 @@ import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
-import {HeaderWordmark} from './src/components/OnyxLogo';
+import {OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -5059,7 +5059,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
         <View style={styles.topHeaderBar}>
           <FocusableButton focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
-            <HeaderWordmark loading={headerLoading}
+            <OnyxHeaderBrand loading={headerLoading}
               visible={appInForeground && !isCatalogCovered && !diagnostics && !isTvSearchModalOpen && !updateModalOpen} />
           </FocusableButton>
 
