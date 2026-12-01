@@ -354,7 +354,7 @@ export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = React.memo(({
 
 // ---------------------------------------------------------------------------
 // A native transform moves the highlight across the measured width of its host.
-const MetallicSweep = React.memo(() => {
+export const MetallicSweep = React.memo(({continuous = false}: {continuous?: boolean}) => {
   const phase = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
   const enabled = useAnimationsEnabled();
@@ -369,7 +369,7 @@ const MetallicSweep = React.memo(() => {
   const band = Math.max(28, width * 0.3);
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
     {enabled && width > 0 && <Animated.View style={[styles.metallicBand, {width: band,
-      transform: [{translateX: phase.interpolate({inputRange: [0, 0.7, 1], outputRange: [-band, width, width]})}]}]} />}
+      transform: [{translateX: phase.interpolate({inputRange: [0, continuous ? 1 : 0.7], outputRange: [-band, width], extrapolate: 'clamp'})}]}]} />}
   </View>;
 });
 
@@ -412,52 +412,6 @@ export const DownloadProgress = React.memo(({percent, running}: {percent: number
     </Animated.View>
   </View>;
 });
-
-// ---------------------------------------------------------------------------
-// 2c. CascadeSpecPill — 35ms Staggered Spring Pop-in for MediaInfo Pills
-// ---------------------------------------------------------------------------
-export const CascadeSpecPill: React.FC<{
-  index?: number;
-  style?: StyleProp<ViewStyle>;
-  children: React.ReactNode;
-}> = ({ index = 0, style, children }) => {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(0.86)).current;
-  const translateY = useRef(new Animated.Value(6)).current;
-
-  useEffect(() => {
-    const delay = Math.min(index, 12) * 35;
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 210,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(scale, {
-        toValue: 1,
-        delay,
-        speed: 24,
-        bounciness: 6,
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateY, {
-        toValue: 0,
-        duration: 220,
-        delay,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [index, opacity, scale, translateY]);
-
-  return (
-    <Animated.View style={[style, { opacity, transform: [{ scale }, { translateY }] }]}>
-      {children}
-    </Animated.View>
-  );
-};
 
 // ---------------------------------------------------------------------------
 // 3. TopSyncProgressBar — Sleek 2.5px Crimson Progress Line Under Header
@@ -1255,46 +1209,19 @@ export const ProgressGlowTip: React.FC = React.memo(() => {
 // 12. Infuse Pro MediaInfo Telemetry Components
 // ---------------------------------------------------------------------------
 export const BitrateMeterBar: React.FC<{
-  bitrateMbps?: number;
-  maxMbps?: number;
-  color?: string;
-}> = ({ bitrateMbps = 0, maxMbps = 85, color = '#38BDF8' }) => {
-  const fillAnim = useRef(new Animated.Value(0)).current;
-  const [trackWidth, setTrackWidth] = React.useState(130);
-
-  const ratio = Math.max(0, Math.min(1, bitrateMbps / maxMbps));
-
+  bitrateMbps: number; maxMbps: number; delayMs: number;
+}> = ({bitrateMbps, maxMbps, delayMs}) => {
+  const fill = useRef(new Animated.Value(0)).current;
+  const fraction = Math.max(0, Math.min(1, bitrateMbps / maxMbps));
   useEffect(() => {
-    fillAnim.setValue(0);
-    Animated.timing(fillAnim, {
-      toValue: 1,
-      duration: 620,
-      delay: 140,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [bitrateMbps, ratio, fillAnim]);
-
-  const translateX = fillAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-trackWidth, -trackWidth * (1 - ratio)],
-  });
-
-  return (
-    <View
-      onLayout={e => {
-        const w = e.nativeEvent.layout.width;
-        if (w > 0 && Math.abs(w - trackWidth) > 2) setTrackWidth(w);
-      }}
-      style={styles.bitrateTrack}>
-      <Animated.View
-        style={[
-          styles.bitrateFill,
-          { width: trackWidth, backgroundColor: color, transform: [{ translateX }] },
-        ]}
-      />
-    </View>
-  );
+    const motion = Animated.timing(fill, {toValue: fraction, duration: 440, delay: delayMs,
+      easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [fill, fraction, delayMs]);
+  return <View style={styles.bitrateTrack}>
+    <Animated.View style={[styles.bitrateFill, {transform: [{scaleX: fill}]}]} />
+  </View>;
 };
 
 export const MiniEqualizerPulse: React.FC<{
@@ -2339,7 +2266,8 @@ const styles = StyleSheet.create({
     marginTop: 7,
   },
   bitrateFill: {
-    height: '100%',
+    width: '100%', height: '100%', transformOrigin: 'left center', backgroundColor: '#AC415C',
+    backgroundImage: 'linear-gradient(90deg, #93344D, #C9637B, #D4C5CB)',
     borderRadius: 3,
   },
   miniEqRow: {

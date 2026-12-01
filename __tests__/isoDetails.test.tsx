@@ -4,6 +4,7 @@ import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, T
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {ChoiceModal} from '../src/components/ChoiceModal';
+import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
 import {BitrateMeterBar} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
@@ -97,6 +98,8 @@ test('uncached ISO opens details before inspection resolves; back rejects late c
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(true);
   expect(renderedText(renderer.toJSON())).toContain('Inspecting Blu-ray disc...');
+  expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('scanning');
+  expect(renderedText(renderer.toJSON())).toContain('Scanning streams...');
   expect(renderedText(renderer.toJSON())).toContain('TMDB Movie Title');
   expect(renderedText(renderer.toJSON())).toContain('Card overview');
   expect(renderedText(renderer.toJSON())).not.toContain('Opening disc');
@@ -140,6 +143,7 @@ test('inspection completion enables playback and failures keep details with retr
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
   expect(renderedText(renderer.toJSON())).toContain('Retry disc inspection');
+  expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(false);
   expect(renderedText(renderer.toJSON())).not.toContain('Retry disc inspection');
@@ -147,6 +151,43 @@ test('inspection completion enables playback and failures keep details with retr
   expect(renderedText(renderer.toJSON())).toContain('27.8 Mbps');
   expect(renderer.root.findByType(BitrateMeterBar).props.bitrateMbps).toBe(27.8);
 });
+
+test('a direct stream scan reveals the bento before its tracks and cached Details use the fast cadence', async () => {
+  const name = 'Example.2009.mkv';
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name, size: '3000000000', id: 'example', mimeType: 'video/x-matroska'},
+  ]}}));
+  const info = {width: 1920, height: 1080, durationSec: 9660, totalBytes: 3000000000,
+    videoCodec: 'AVC @ 72.98 Mbps', frameRate: 23.976,
+    audioTracks: [{language: 'Tamil', codec: 'AC-3'}, {language: 'English', codec: 'AAC'}],
+    subtitleTracks: [{language: 'English', format: 'SRT'}], languages: []};
+  let finish!: (data: typeof info) => void;
+  const inspect = NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const press = (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
+  const reveals = () => renderer.root.findAllByType(SpecReveal);
+  await mount();
+  await press('card_0');
+  await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+  const card = renderer.root.findByType(MediaSpecsCard);
+  expect(card.props.status).toBe('scanning');
+  expect(React.Children.count(card.findByProps({style: specStyles.grid}).props.children)).toBe(4);
+  expect(reveals()).toHaveLength(0);
+  const copy = renderer.root.findByProps({focusId: 'detail_source_btn'});
+  const layout = jest.spyOn(LayoutAnimation, 'configureNext');
+  try {
+    await Renderer.act(async () => finish(info));
+    expect(layout).toHaveBeenCalledWith(LayoutAnimation.Presets.easeInEaseOut);
+    expect(card.props.status).toBe('ready');
+    expect(renderer.root.findByProps({focusId: 'detail_source_btn'})).toBe(copy);
+    expect(reveals().map(n => n.props.delayMs)).toEqual([0, 60, 120, 180, 400, 435, 470]);
+    expect(renderer.root.findByType(BitrateMeterBar).props).toMatchObject({bitrateMbps: 72.98, delayMs: 280});
+    await press('detail_back_btn');
+    await press('card_0');
+    expect(reveals().filter(n => n.props.tile).map(n => n.props.delayMs)).toEqual([0, 30, 60, 90]);
+    expect(renderedText(renderer.toJSON())).not.toContain('Scanning streams...');
+    expect(inspect).toHaveBeenCalledTimes(1);
+  } finally { layout.mockRestore(); }
+}, 20000);
 
 test('X removes outer and persisted inner progress and remains removed after remount with stale native history', async () => {
   const inner = 'Example.2009 [Main Movie - 2h].m2ts';

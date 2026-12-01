@@ -17,6 +17,7 @@ import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxLogo} from './src/components/OnyxLogo';
+import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -29,7 +30,6 @@ import {
   CinemaArcLoader,
   DiscInspectLoader,
   DownloadProgress,
-  CascadeSpecPill,
   TopSyncProgressBar,
   TactileSpringPressable,
   StaggeredSection,
@@ -442,26 +442,6 @@ function DetailSynopsis({text}: {text: string}) {
   </View>;
 }
 
-const DiscSpecsSkeleton = React.memo(({discType}: {discType: 'dvd' | 'bluray'}) => {
-  const phase = useRef(new Animated.Value(0)).current;
-  const appActive = useIsAppActive();
-  useEffect(() => {
-    if (!appActive) {
-      phase.stopAnimation();
-      return;
-    }
-    phase.setValue(0);
-    const loop = Animated.loop(Animated.timing(phase, { toValue: 1, duration: 2200, useNativeDriver: true, isInteraction: false }));
-    loop.start();
-    return () => loop.stop();
-  }, [phase, appActive]);
-  return <Animated.View accessibilityLabel={`Inspecting ${discType === 'dvd' ? 'DVD' : 'Blu-ray'} media specifications`} style={{gap: 14, marginTop: 16,
-    opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.55, 0.92, 0.55]})}}>
-    {[0.95, 0.8, 0.9, 0.65].map(width => <View key={width} style={{height: 16, width: `${width * 100}%`,
-      backgroundColor: '#34313C', borderRadius: 8}} />)}
-  </Animated.View>;
-});
-
 const parseCueTime = (ts: string) => {
   const m = ts.trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
   if (!m) return -1;
@@ -754,7 +734,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
   const mediaInspection = useRef<AbortController | null>(null);
-  const [scanningMediaInfo, setScanningMediaInfo] = useState(false);
+  const [specProbe, setSpecProbe] = useState<{file: object; phase: 'scanning' | 'finished'} | null>(null);
   const [savedTimesMap, setSavedTimesMap] = useState<Record<string, number>>({});
   const [savedDurationsMap, setSavedDurationsMap] = useState<Record<string, number>>({});
   const savedTimesRef = useRef<Record<string, number>>({});
@@ -2444,8 +2424,11 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         } catch {}
 
         if (signal.aborted) break; // The chooser handoff may have happened during the cache lookup.
-        if (!MediaInfoModule?.inspectMedia) continue;
-        if (fName === selectedFile.name) setScanningMediaInfo(true);
+        if (!MediaInfoModule?.inspectMedia) {
+          if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
+          continue;
+        }
+        if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'scanning'});
         try {
           const streamUrl = await resolvePlaybackUrl(fileObj);
           if (signal.aborted) break;
@@ -2463,7 +2446,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
             }
           }
         } catch {} finally {
-          if (!signal.aborted && fName === selectedFile.name) setScanningMediaInfo(false);
+          if (!signal.aborted && fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
         }
       }
     };
@@ -2472,7 +2455,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
       inspection.abort();
       mediaInspection.current = null;
       clearTimeout(miTimer);
-      setScanningMediaInfo(false);
+      setSpecProbe(null);
     };
   }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl]);
 
@@ -4386,6 +4369,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     const vItem = selectedFile;
     const vMi = realMi;
     const vRes = effectiveResolution;
+    const probePhase = specProbe?.file === selectedFile ? specProbe?.phase : undefined;
+    const specStatus = vMi ? 'ready' : isoInspectionError ? 'unavailable'
+      : openingIso || probePhase === 'scanning' ? 'scanning' : vItem.isoPending || probePhase === 'finished' ? 'unavailable' : 'lookup';
     const stickyBgOpacity = detailScrollY.interpolate({
       inputRange: [heroHeight * 0.42, heroHeight * 0.8],
       outputRange: [0, 1],
@@ -4595,165 +4581,148 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
           </StaggeredSection>}
-          <StaggeredSection delayMs={160} style={styles.mediaInfoCard}>
-            <View pointerEvents="none" style={styles.mediaInfoTopHighlight} />
-            <View style={styles.mediaInfoHeaderRow}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
-                <Icon name="tune" size={18} color="#D2C9D2" />
-                <Text style={[styles.mediaInfoHeaderTitle, { color: '#F1F5F9' }]}>
-                  {versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
-                </Text>
-              </View>
-              {scanningMediaInfo && !vMi && (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <CinemaArcLoader size="small" compact />
-                  <Text style={styles.scanningText}>Scanning...</Text>
-                </View>
-              )}
-            </View>
+          <View style={styles.mediaInfoCard}>
+            <MediaSpecsCard key={vItem.name} filename={vItem.name}
+              title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
+              status={specStatus}
+              footer={<CopySpecPill Button={SourceCopyButton} label="SOURCE FILE" text={vItem.name} onCopy={copyTextSafely}
+                renderIcon={(copied: boolean) => (
+                  <Icon name={copied ? 'check' : 'content-copy'} size={13} color={copied ? '#46D369' : '#94A3B8'} />
+                )} />}>
+              {({tileStep, duration, trackStep}) => {
+                if (!vMi) return null;
+                const tracksStart = 3 * tileStep + duration;
+                const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
+                const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
+                const dynamicRangeTag = [vMi.hasDV && 'DV', hdrTag].filter(Boolean).join(' + ') || 'SDR';
+                const preferredAudioIdx = Math.max(
+                  0,
+                  vMi.audioTracks ? vMi.audioTracks.findIndex(t => /tamil/i.test(t.language || t.summary || '')) : 0,
+                );
+                const lowerName = String(vItem.name || '').toLowerCase();
+                const isDvdContainer = vItem?.videoExtension === 'vob' || /\b(dvd|video_ts|vob)\b/.test(lowerName);
+                const isIsoContainer = vItem?.archiveFormat === 'ISO' || /\.iso$|m2ts$/.test(lowerName);
+                const containerLabel = isDvdContainer
+                  ? 'DVD • VIDEO_TS'
+                  : isIsoContainer
+                  ? 'BDMV • ISO'
+                  : /\.mkv$/.test(lowerName)
+                  ? 'MKV • Matroska'
+                  : /\.mp4$|\.m4v$/.test(lowerName)
+                  ? 'MP4 • MPEG-4'
+                  : 'Digital Stream';
+                const fpsClean = vMi.frameRate > 0 ? vMi.frameRate.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') : '';
+                return (
+                  <View style={{ gap: 12, marginTop: 10 }}>
+                    <View style={specStyles.grid}>
+                      <SpecReveal tile delayMs={0} durationMs={duration}>
+                        <Text style={specStyles.label}>RESOLUTION & CODEC</Text>
+                        <View style={styles.miTileBadgesRow}>
+                          <MicroPill label={resDisplay} amber={resDisplay === '4K UHD'} />
+                          {!!metrics.codec && <MicroPill label={metrics.codec} />}
+                          <MicroPill label={dynamicRangeTag} amber={vMi.hasDV} />
+                        </View>
+                        <Text style={specStyles.secondary}>
+                          {vMi.width > 0 ? `${vMi.width}×${vMi.height}` : containerLabel}
+                        </Text>
+                      </SpecReveal>
 
-            {openingIso ? <DiscSpecsSkeleton discType={discKind} /> : vMi ? (() => {
-              const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
-              const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
-              const dynamicRangeTag = [vMi.hasDV && 'DV', hdrTag].filter(Boolean).join(' + ') || 'SDR';
-              const preferredAudioIdx = Math.max(
-                0,
-                vMi.audioTracks ? vMi.audioTracks.findIndex(t => /tamil/i.test(t.language || t.summary || '')) : 0,
-              );
-              const lowerName = String(vItem.name || '').toLowerCase();
-              const isDvdContainer = vItem?.videoExtension === 'vob' || /\b(dvd|video_ts|vob)\b/.test(lowerName);
-              const isIsoContainer = vItem?.archiveFormat === 'ISO' || /\.iso$|m2ts$/.test(lowerName);
-              const containerLabel = isDvdContainer
-                ? 'DVD • VIDEO_TS'
-                : isIsoContainer
-                ? 'BDMV • ISO'
-                : /\.mkv$/.test(lowerName)
-                ? 'MKV • Matroska'
-                : /\.mp4$|\.m4v$/.test(lowerName)
-                ? 'MP4 • MPEG-4'
-                : 'Digital Stream';
-              const fpsClean = vMi.frameRate > 0 ? vMi.frameRate.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') : '';
-              return (
-                <View style={{ gap: 12, marginTop: 10 }}>
-                  <View style={styles.miTelemetryGrid}>
-                    <View style={styles.miTelemetryTile}>
-                      <Text style={styles.miTileLabel}>RESOLUTION & CODEC</Text>
-                      <View style={styles.miTileBadgesRow}>
-                        <MicroPill label={resDisplay} amber={resDisplay === '4K UHD'} />
-                        {!!metrics.codec && <MicroPill label={metrics.codec} />}
-                        <MicroPill label={dynamicRangeTag} amber={vMi.hasDV} />
-                      </View>
-                      <Text style={styles.miTileSub}>
-                        {vMi.width > 0 ? `${vMi.width}×${vMi.height}` : containerLabel}
-                      </Text>
+                      <SpecReveal tile delayMs={tileStep} durationMs={duration}>
+                        <Text style={specStyles.label}>BITRATE & FPS</Text>
+                        <Text style={specStyles.value}>{metrics.label}</Text>
+                        {!!fpsClean && <Text style={specStyles.secondary}>{fpsClean} fps</Text>}
+                        {metrics.mbps > 0 && <BitrateMeterBar bitrateMbps={metrics.mbps} maxMbps={120} delayMs={tileStep + duration} />}
+                      </SpecReveal>
+
+                      <SpecReveal tile delayMs={2 * tileStep} durationMs={duration}>
+                        <Text style={specStyles.label}>FILE SIZE</Text>
+                        <Text style={specStyles.value}>
+                          {vMi.totalBytes > 0 ? formatBytes(vMi.totalBytes) : '—'}
+                        </Text>
+                        <Text style={specStyles.secondary}>Total stream size</Text>
+                      </SpecReveal>
+
+                      <SpecReveal tile delayMs={3 * tileStep} durationMs={duration}>
+                        <Text style={specStyles.label}>RUNTIME</Text>
+                        <Text style={specStyles.value}>
+                          {vMi.durationSec > 0 ? formatRuntime(vMi.durationSec) : '—'}
+                        </Text>
+                        <Text style={specStyles.secondary}>
+                          {fpsClean ? `${containerLabel} • ${fpsClean} fps` : containerLabel}
+                        </Text>
+                      </SpecReveal>
                     </View>
 
-                    <View style={styles.miTelemetryTile}>
-                      <Text style={styles.miTileLabel}>BITRATE & FPS</Text>
-                      <Text style={styles.miTileValue}>{metrics.label}</Text>
-                      {!!fpsClean && <Text style={styles.miTileSub}>{fpsClean} fps</Text>}
-                      {metrics.mbps > 0 && <BitrateMeterBar bitrateMbps={metrics.mbps} maxMbps={120} color="#D099A7" />}
-                    </View>
-
-                    <View style={styles.miTelemetryTile}>
-                      <Text style={styles.miTileLabel}>FILE SIZE</Text>
-                      <Text style={styles.miTileValue}>
-                        {vMi.totalBytes > 0 ? formatBytes(vMi.totalBytes) : '—'}
-                      </Text>
-                      <Text style={styles.miTileSub}>Total stream size</Text>
-                    </View>
-
-                    <View style={styles.miTelemetryTile}>
-                      <Text style={styles.miTileLabel}>RUNTIME</Text>
-                      <Text style={styles.miTileValue}>
-                        {vMi.durationSec > 0 ? formatRuntime(vMi.durationSec) : '—'}
-                      </Text>
-                      <Text style={styles.miTileSub}>
-                        {fpsClean ? `${containerLabel} • ${fpsClean} fps` : containerLabel}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {vMi.audioTracks && vMi.audioTracks.length > 0 && (
-                    <View style={styles.miSpecRow}>
-                      <Text style={styles.miSpecLabel}>AUDIO ({vMi.audioTracks.length})</Text>
-                      <View style={styles.miTrackPillWrap}>
-                        {vMi.audioTracks.map((at, idx) => {
-                          const isPreferred = idx === preferredAudioIdx;
-                          return (
-                            <CascadeSpecPill
-                              key={idx}
-                              index={idx}
-                              style={[styles.miAudioPill, isPreferred && styles.miAudioPillPreferred]}>
-                              <View style={styles.miAudioRowInner}>
-                                {isPreferred && <MiniEqualizerPulse active={true} color="#F5C518" />}
-                                <Text style={[styles.miAudioPillText, isPreferred && { color: '#FFF', fontWeight: '800' }]}>
-                                  {formatCompactAudioLabel(at, vMi.hasAtmos)}
-                                </Text>
-                              </View>
-                            </CascadeSpecPill>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  )}
-
-                  {vMi.subtitleTracks && vMi.subtitleTracks.length > 0 && (() => {
-                    const groupedSubs: Array<{ label: string; count: number }> = [];
-                    const subIdxMap = new Map<string, number>();
-                    for (const st of vMi.subtitleTracks) {
-                      const lbl = `${st.language} • ${st.format}`;
-                      const existingIdx = subIdxMap.get(lbl);
-                      if (existingIdx !== undefined) {
-                        groupedSubs[existingIdx].count += 1;
-                      } else {
-                        subIdxMap.set(lbl, groupedSubs.length);
-                        groupedSubs.push({ label: lbl, count: 1 });
-                      }
-                    }
-                    const INITIAL_SUB_LIMIT = 6;
-                    const visibleSubs = subsExpanded ? groupedSubs : groupedSubs.slice(0, INITIAL_SUB_LIMIT);
-                    const hiddenCount = groupedSubs.length - visibleSubs.length;
-                    return (
+                    {vMi.audioTracks && vMi.audioTracks.length > 0 && (
                       <View style={styles.miSpecRow}>
-                        <Text style={styles.miSpecLabel}>SUBTITLES ({vMi.subtitleTracks.length})</Text>
+                        <Text style={specStyles.label}>AUDIO ({vMi.audioTracks.length})</Text>
                         <View style={styles.miTrackPillWrap}>
-                          {visibleSubs.map((gs, idx) => (
-                            <CascadeSpecPill key={idx} index={idx} style={[styles.miSubPill, idx === 0 && styles.miSubPrimary]}>
-                              <Text style={styles.miSubPillText}>
-                                {gs.count > 1 ? `${gs.label} ×${gs.count}` : gs.label}
-                              </Text>
-                            </CascadeSpecPill>
-                          ))}
-                          {groupedSubs.length > INITIAL_SUB_LIMIT && (
-                            <FocusableButton
-                              focusId="detail_subs_toggle"
-                              style={[styles.miSubPill, { backgroundColor: '#1E2433', borderColor: '#4B5563' }]}
-                              onPress={() => setSubsExpanded(prev => !prev)}>
-                              <Text style={[styles.miSubPillText, { color: '#F5C518', fontWeight: '800' }]}>
-                                {subsExpanded ? 'Show less' : `+${hiddenCount} more`}
-                              </Text>
-                            </FocusableButton>
-                          )}
+                          {vMi.audioTracks.map((at, idx) => {
+                            const isPreferred = idx === preferredAudioIdx;
+                            return (
+                              <SpecReveal key={idx} delayMs={tracksStart + Math.min(idx, 12) * trackStep}
+                                style={[styles.miAudioPill, isPreferred && styles.miAudioPillPreferred]}>
+                                <View style={styles.miAudioRowInner}>
+                                  {isPreferred && <MiniEqualizerPulse active={true} color="#F5C518" />}
+                                  <Text style={[styles.miAudioPillText, isPreferred && { color: '#FFF', fontWeight: '800' }]}>
+                                    {formatCompactAudioLabel(at, vMi.hasAtmos)}
+                                  </Text>
+                                </View>
+                              </SpecReveal>
+                            );
+                          })}
                         </View>
                       </View>
-                    );
-                  })()}
-                </View>
-              );
-            })() : !scanningMediaInfo ? (
-              <Text style={styles.rawFileName}>{vItem.name}</Text>
-            ) : null}
+                    )}
 
-            <CopySpecPill key={vItem.name} Button={SourceCopyButton}
-              label="SOURCE FILE"
-              text={vItem.name}
-              onCopy={copyTextSafely}
-              renderIcon={(copied: boolean) => (
-                <Icon name={copied ? 'check' : 'content-copy'} size={13} color={copied ? '#46D369' : '#94A3B8'} />
-              )}
-            />
-          </StaggeredSection>
+                    {vMi.subtitleTracks && vMi.subtitleTracks.length > 0 && (() => {
+                      const groupedSubs: Array<{ label: string; count: number }> = [];
+                      const subIdxMap = new Map<string, number>();
+                      for (const st of vMi.subtitleTracks) {
+                        const lbl = `${st.language} • ${st.format}`;
+                        const existingIdx = subIdxMap.get(lbl);
+                        if (existingIdx !== undefined) {
+                          groupedSubs[existingIdx].count += 1;
+                        } else {
+                          subIdxMap.set(lbl, groupedSubs.length);
+                          groupedSubs.push({ label: lbl, count: 1 });
+                        }
+                      }
+                      const INITIAL_SUB_LIMIT = 6;
+                      const visibleSubs = subsExpanded ? groupedSubs : groupedSubs.slice(0, INITIAL_SUB_LIMIT);
+                      const hiddenCount = groupedSubs.length - visibleSubs.length;
+                      return (
+                        <View style={styles.miSpecRow}>
+                          <Text style={specStyles.label}>SUBTITLES ({vMi.subtitleTracks.length})</Text>
+                          <View style={styles.miTrackPillWrap}>
+                            {visibleSubs.map((gs, idx) => (
+                              <SpecReveal key={gs.label} delayMs={idx >= INITIAL_SUB_LIMIT
+                                ? Math.min(idx - INITIAL_SUB_LIMIT, 12) * trackStep
+                                : tracksStart + Math.min((vMi.audioTracks?.length || 0) + idx, 12) * trackStep} style={[styles.miSubPill, idx === 0 && styles.miSubPrimary]}>
+                                <Text style={styles.miSubPillText}>
+                                  {gs.count > 1 ? `${gs.label} ×${gs.count}` : gs.label}
+                                </Text>
+                              </SpecReveal>
+                            ))}
+                            {groupedSubs.length > INITIAL_SUB_LIMIT && (
+                              <FocusableButton
+                                focusId="detail_subs_toggle"
+                                style={[styles.miSubPill, { backgroundColor: '#1E2433', borderColor: '#4B5563' }]}
+                                onPress={() => setSubsExpanded(prev => !prev)}>
+                                <Text style={[styles.miSubPillText, { color: '#F5C518', fontWeight: '800' }]}>
+                                  {subsExpanded ? 'Show less' : `+${hiddenCount} more`}
+                                </Text>
+                              </FocusableButton>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })()}
+                  </View>
+                );
+              }}
+            </MediaSpecsCard>
+          </View>
         </View>
         </Animated.ScrollView>
       </View>
@@ -5547,20 +5516,11 @@ const styles = StyleSheet.create({
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
   mediaInfoCard: {marginTop: 20, padding: 16, borderRadius: 18, backgroundColor: 'rgba(16,18,26,0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', overflow: 'hidden'},
-  mediaInfoTopHighlight: { position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255, 255, 255, 0.14)' },
-  mediaInfoHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
-  mediaInfoHeaderTitle: { color: '#9BA6B8', fontSize: 11, fontWeight: '900', letterSpacing: 0.9 },
-  scanningText: { color: '#F5C518', fontSize: 11, fontWeight: '700' },
   heartBurstWrap: {width: 18, height: 18, alignItems: 'center', justifyContent: 'center'},
   heartBurstRing: { position: 'absolute', width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#E50914' },
-  miTelemetryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  miTelemetryTile: {flexBasis: '46%', flexGrow: 1, minWidth: 0, backgroundColor: 'rgba(34,34,45,0.70)', borderRadius: 12, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.08)'},
   miTileLabel: { color: '#78849A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8, marginBottom: 5 },
-  miTileValue: { color: '#F8FAFC', fontSize: 15, fontWeight: '800' },
-  miTileSub: { color: '#94A3B8', fontSize: 11, fontWeight: '600', marginTop: 3 },
   miTileBadgesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   miSpecRow: { marginTop: 4 },
-  miSpecLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 0.8, marginBottom: 4 },
   miSpecValue: { color: '#E2E8F0', fontSize: 13, fontWeight: '700' },
   miTrackPillWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   miAudioPill: {backgroundColor: 'rgba(36,34,44,0.72)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(225,221,232,0.22)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9},
@@ -5571,7 +5531,6 @@ const styles = StyleSheet.create({
   miSubPillText: { color: '#A8B3C5', fontSize: 11, fontWeight: '600' },
   sourceFileDivider: { marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#1E2430' },
   rawFileLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
-  rawFileName: { color: '#8F9BB0', fontSize: 12 },
   seasonCheck: {width: 25, height: 25, alignItems: 'center', justifyContent: 'center', borderRadius: 13,
     backgroundColor: 'rgba(229,9,20,0.12)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(229,9,20,0.45)'},
   formatEyebrow: {fontSize: 11, fontWeight: '700', letterSpacing: 1.4, color: '#D4B4C1'},
