@@ -1,4 +1,4 @@
-"""Validate published Android versions and prepare notes for a new, immutable release."""
+"""Validate published Android versions and prepare the OTA asset name and changelog."""
 import os
 import re
 import subprocess
@@ -25,23 +25,19 @@ def numeric(name):
 gradle = "android/app/build.gradle"
 name, code = version(Path(gradle).read_text())
 tag = "v" + name
-tags = git("tag", "--list", "v*").splitlines()
-print("tag=" + tag)
-existing = tag in tags
-if existing:
-    if version(git("show", f"{tag}:{gradle}")) != (name, code):
-        raise SystemExit(f"{tag} already exists with a different Android version")
-    if git("rev-parse", tag + "^{commit}") != git("rev-parse", "HEAD"):
-        print("publish=false")
-        raise SystemExit(0)
+if git("tag", "--list", tag) and version(git("show", f"{tag}:{gradle}")) != (name, code):
+    raise SystemExit(f"{tag} already exists with a different Android version")
 
-# The old workflow tagged every build v1.0.<run> while the actual APK was 2.0 (code 2).
-# A rerun on the tagged commit also checks its preceding release.
-previous = git("describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^" if existing else "HEAD") if tags else ""
+# Exclude this version so rebuilding a published tag retains its full changelog.
+prior_tags = set(git("tag", "--merged", "HEAD", "--list", "v*").splitlines()) - {tag}
+previous = git("describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", tag) if prior_tags else ""
 if previous:
     prev_name, prev_code = version(git("show", f"{previous}:{gradle}"))
+    # Historical v1.0.<run> tags used an unrelated versionName and versionCode 2.
     if code <= prev_code or (previous == "v" + prev_name and numeric(name) <= numeric(prev_name)):
         raise SystemExit("Increase both Android versionName and versionCode for a new release")
+
 notes = git("log", "--no-merges", "--format=- %s", previous + "..HEAD" if previous else "-1")
 Path(os.environ["RUNNER_TEMP"], "gdstream-notes.md").write_text(notes or f"Onyx {name}")
-print("publish=true")
+print("tag=" + tag)
+print(f"apk=Onyx-{tag}.apk")

@@ -89,29 +89,45 @@ jobs:
           chmod +x ./gradlew
           ./gradlew assembleRelease || (sleep 5 && ./gradlew assembleRelease --refresh-dependencies) || (sleep 10 && ./gradlew assembleRelease --refresh-dependencies)
 
+      - name: Verify signed APK
+        env:
+          APK: ${{ steps.release.outputs.apk }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK"
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify "$APK"
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+          APK: ${{ steps.release.outputs.apk }}
+        run: |
+          # A rerun for an older version can refresh its APK without rolling back OTA.
+          latest_tag=$(gh api graphql -F owner='{owner}' -F repo='{repo}' \
+            -f query='query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { latestRelease { tagName } } }' \
+            --jq '.data.repository.latestRelease.tagName // empty')
+          make_latest=true
+          if [[ -n "$latest_tag" && "$(printf '%s\n' "$latest_tag" "$TAG" | sort -V | tail -1)" != "$TAG" ]]; then
+            make_latest=false
+          fi
+
+          notes="$RUNNER_TEMP/gdstream-notes.md"
+          if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name | select(endswith(".apk"))'); then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Onyx $TAG" --notes-file "$notes"
+            assets=""
+          fi
+          gh release upload "$TAG" "$APK" --clobber
+          # v1.0 prefers the legacy GDStream.apk if present, otherwise it expects exactly one APK.
+          while IFS= read -r old_apk; do
+            if [[ -n "$old_apk" && "$old_apk" != "$APK" ]]; then
+              gh release delete-asset "$TAG" "$old_apk" --yes
+            fi
+          done <<< "$assets"
+          gh release edit "$TAG" --title "Onyx $TAG" --notes-file "$notes" \
+            --draft=false --prerelease=false --latest="$make_latest"
+
       - name: Upload APK File
         uses: actions/upload-artifact@v4
         with:
           name: GDStream-App
-          path: android/app/build/outputs/apk/release/app-release.apk
-
-      - name: Verify signed APK
-        if: steps.release.outputs.publish == 'true'
-        run: |
-          cp android/app/build/outputs/apk/release/app-release.apk GDStream.apk
-          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify GDStream.apk
-
-      - name: Publish versioned release
-        if: steps.release.outputs.publish == 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          # Draft first so /releases/latest can never point at a release without its APK.
-          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
-            if [ "$draft" = false ]; then exit 0; fi
-          else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Onyx $TAG" --notes-file "$RUNNER_TEMP/gdstream-notes.md"
-          fi
-          gh release upload "$TAG" GDStream.apk --clobber
-          gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/gdstream-notes.md" --draft=false --latest
+          path: ${{ steps.release.outputs.apk }}
