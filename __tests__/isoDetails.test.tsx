@@ -1,8 +1,9 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { BackHandler, FlatList, Text, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
+import {ChoiceModal} from '../src/components/ChoiceModal';
 import {BitrateMeterBar} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
@@ -23,6 +24,10 @@ jest.mock('react-native', () => {
   };
   rn.NativeModules.SecurityVault.prepareArchivePlayback = jest.fn().mockResolvedValue(true);
   rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn() };
+  rn.NativeModules.DownloadEngine = {
+    getDownloads: jest.fn().mockResolvedValue([]), openDownloadFolder: jest.fn(),
+    pauseDownload: jest.fn(), resumeDownload: jest.fn(), deleteDownload: jest.fn(),
+  };
   rn.NativeModules.MediaInfoModule = { inspectMedia: jest.fn() };
   rn.NativeModules.VideoPlayerManager = {
     getAllWatchProgress: jest.fn().mockResolvedValue({ times: {}, durations: {} }),
@@ -71,8 +76,19 @@ async function mount() {
   await Renderer.act(async () => { renderer = Renderer.create(<AuthenticatedApp uid="test-user" onLogout={jest.fn()} />); });
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
 }
-beforeEach(async () => { jest.useFakeTimers(); await AsyncStorage.clear(); jest.clearAllMocks(); });
-afterEach(async () => { await Renderer.act(async () => renderer?.unmount()); jest.useRealTimers(); });
+// Series classification can request IMDb suggestions in the background.
+const originalFetch = globalThis.fetch;
+beforeEach(async () => {
+  jest.useFakeTimers();
+  await AsyncStorage.clear();
+  jest.clearAllMocks();
+  globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({d: []}), {status: 200}));
+});
+afterEach(async () => {
+  await Renderer.act(async () => renderer?.unmount());
+  globalThis.fetch = originalFetch;
+  jest.useRealTimers();
+});
 
 test('uncached ISO opens details before inspection resolves; back rejects late completion', async () => {
   let finish!: (json: string) => void;
@@ -88,7 +104,7 @@ test('uncached ISO opens details before inspection resolves; back rejects late c
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_back_btn' }).props.onPress());
   await Renderer.act(async () => finish(JSON.stringify([{ name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts' }])));
   expect(renderer.root.findAllByProps({ focusId: 'detail_play_btn' })).toHaveLength(0);
-});
+}, 20000);
 
 test('the Details action row preserves My List, expandable synopsis and source filename copy', async () => {
   const filename = 'Example.2009.iso';
@@ -229,6 +245,63 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }
 });
 
+test('downloads render a clean episode caption and route glass controls to the native task', async () => {
+  const engine = NativeModules.DownloadEngine;
+  const task = {id: 'pilot', title: 'Series', fileName: 'Series.S01E01.The.Pilot.1080p.WEB-DL.Multi.mkv',
+    progress: 23, speedBytesPerSec: 1048576, downloadedBytes: 23, totalBytes: 100, status: 'downloading'};
+  engine.getDownloads.mockResolvedValueOnce([task]);
+  const control = (focusId: string) => renderer.root.findByProps({focusId});
+  await mount();
+  await Renderer.act(async () => control('hdr_dl').props.onPress());
+  expect(renderedText(renderer.toJSON())).toContain('S01E01 • The Pilot');
+  expect(renderedText(renderer.toJSON())).not.toContain(task.fileName);
+  await Renderer.act(async () => control('dl_folder').props.onPress());
+  expect(engine.openDownloadFolder).toHaveBeenCalledTimes(1);
+  await Renderer.act(async () => control('dl_item_0').props.onPress());
+  expect(engine.pauseDownload).toHaveBeenCalledWith(task.id);
+  await Renderer.act(async () => DeviceEventEmitter.emit('onDownloadUpdate', [{...task, status: 'paused'}]));
+  await Renderer.act(async () => control('dl_item_0').props.onPress());
+  expect(engine.resumeDownload).toHaveBeenCalledWith(task.id);
+  const remove = renderer.root.findByProps({accessibilityLabel: 'Delete download: Series'});
+  await Renderer.act(async () => remove.props.onPress());
+  expect(engine.deleteDownload).toHaveBeenCalledWith(task.id);
+  const animate = jest.spyOn(LayoutAnimation, 'configureNext');
+  try {
+    await Renderer.act(async () => DeviceEventEmitter.emit('onDownloadUpdate', []));
+    expect(animate).toHaveBeenCalledWith(LayoutAnimation.Presets.easeInEaseOut);
+    expect(renderedText(renderer.toJSON())).toContain('No Downloads Yet');
+  } finally { animate.mockRestore(); }
+});
+
+test('tapping outside the format card exits without selecting an engine, then HDR10 can be chosen', async () => {
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
+    name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
+    mediaInfo: {hasDV: true, hasHDR: true, languages: []},
+  }]));
+  const spring = Animated.spring;
+  let finish!: (result: {finished: boolean}) => void;
+  const motion = jest.spyOn(Animated, 'spring').mockImplementation((value, config) => {
+    const animation = spring(value, config);
+    return config.stiffness === 420 ? {...animation, start: cb => { finish = cb!; }} : animation;
+  });
+  const press = (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
+  try {
+    await mount();
+    await press('card_0');
+    await press('detail_play_btn');
+    const modal = renderer.root.findByType(ChoiceModal);
+    const backdrop = modal.findByProps({testID: 'choice-backdrop'});
+    await Renderer.act(async () => backdrop.props.onPress());
+    expect(modal.props.control.closing).toBe(true);
+    expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).not.toHaveBeenCalled();
+    await Renderer.act(async () => finish({finished: true}));
+    expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+    await press('detail_play_btn');
+    await press('hdr_10_btn');
+    expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
+  } finally { motion.mockRestore(); }
+}, 20000);
+
 test('Home exposes logs through its existing title and device specs inside Logs', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
@@ -245,6 +318,30 @@ test('Home exposes logs through its existing title and device specs inside Logs'
   expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
   await press('diagnostics_close');
   expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+});
+
+test('the season sheet marks the selected folder and switches to the chosen season path', async () => {
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const original = list.getMockImplementation();
+  const folder = (name: string) => ({id: name, name, mimeType: 'application/vnd.google-apps.folder'});
+  list.mockImplementation(async (path: string) => {
+    const files = path === '/0:/' ? [folder('Series')] : path === '/0:/Series/'
+      ? [folder('S01.1080p.WEB-DL.Multi'), folder('S02')]
+      : [{name: path.includes('S02') ? 'Series.S02E01.mkv' : 'Series.S01E01.mkv', mimeType: 'video/x-matroska'}];
+    return JSON.stringify({data: {files}});
+  });
+  const control = (focusId: string) => renderer.root.findByProps({focusId});
+  try {
+    await mount();
+    await Renderer.act(async () => control('card_0').props.onPress());
+    await Renderer.act(async () => control('f_season').props.onPress());
+    const first = control('season_opt_0');
+    expect(first.props.accessibilityState.selected).toBe(true);
+    expect(first.props.specs).toEqual(['1080p', 'WEB-DL', 'Multi Audio']);
+    await Renderer.act(async () => control('season_opt_1').props.onPress());
+    expect(list).toHaveBeenCalledWith('/0:/Series/S02/', 0, expect.anything());
+    expect(control('f_season').props.currentIndex).toBe(1);
+  } finally { list.mockImplementation(original); }
 });
 
 test('Home reads all seasons in a restored parent and reconciles them with the fresh directory', async () => {

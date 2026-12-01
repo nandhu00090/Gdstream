@@ -17,6 +17,8 @@ import {
   ViewStyle,
 } from 'react-native';
 
+import {MicroPill} from './src/components/CatalogArt';
+
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const AnimatedImage = Animated.createAnimatedComponent(Image);
 
@@ -351,124 +353,64 @@ export const CinemaArcLoader: React.FC<CinemaArcLoaderProps> = React.memo(({
 });
 
 // ---------------------------------------------------------------------------
-// 2b. DiscInspectLoader — High-Contrast Blu-ray / DVD Laser & Telemetry Loader
-// ---------------------------------------------------------------------------
-const BLURAY_TELEMETRY = [
-  'Reading UDF 2.50 volume...',
-  'Scanning BDMV playlists...',
-  'Indexing CLPI seek map...',
-  'Syncing lossless audio tracks...',
-];
-
-const DVD_TELEMETRY = [
-  'Reading ISO9660 / UDF table...',
-  'Parsing VIDEO_TS IFO...',
-  'Indexing VOB cell map...',
-  'Syncing audio & subtitles...',
-];
-
-export const DiscInspectLoader: React.FC<{
-  discType: 'bluray' | 'dvd';
-  headline?: string;
-}> = React.memo(({ discType, headline }) => {
-  const spinAnim = useRef(new Animated.Value(0)).current;
-  const laserAnim = useRef(new Animated.Value(0)).current;
-  const textFade = useRef(new Animated.Value(1)).current;
-  const [stepIdx, setStepIdx] = React.useState(0);
-  const animationsEnabled = useAnimationsEnabled(true);
-
-  const steps = discType === 'dvd' ? DVD_TELEMETRY : BLURAY_TELEMETRY;
-  const accentColor = discType === 'dvd' ? '#F5C518' : '#38BDF8';
-  const laserTint = discType === 'dvd' ? 'rgba(245, 197, 24, 0.24)' : 'rgba(56, 189, 248, 0.24)';
-  const defaultHeadline = discType === 'dvd' ? 'Inspecting DVD disc...' : 'Inspecting Blu-ray disc...';
-
+// A native transform moves the highlight across the measured width of its host.
+const MetallicSweep = React.memo(() => {
+  const phase = useRef(new Animated.Value(0)).current;
+  const [width, setWidth] = useState(0);
+  const enabled = useAnimationsEnabled();
   useEffect(() => {
-    if (!animationsEnabled) {
-      spinAnim.stopAnimation();
-      laserAnim.stopAnimation();
-      return;
-    }
-    const spinLoop = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
-        duration: 1050,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      }),
-    );
-    const laserLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(laserAnim, {
-          toValue: 1,
-          duration: 1350,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.delay(350),
-        Animated.timing(laserAnim, {
-          toValue: 0,
-          duration: 0,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    spinLoop.start();
-    laserLoop.start();
+    if (!enabled || !width) return;
+    phase.setValue(0);
+    const motion = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 2800,
+      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
+    motion.start();
+    return () => motion.stop();
+  }, [enabled, width, phase]);
+  const band = Math.max(28, width * 0.3);
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+    {enabled && width > 0 && <Animated.View style={[styles.metallicBand, {width: band,
+      transform: [{translateX: phase.interpolate({inputRange: [0, 0.7, 1], outputRange: [-band, width, width]})}]}]} />}
+  </View>;
+});
 
-    const interval = setInterval(() => {
-      Animated.timing(textFade, {
-        toValue: 0,
-        duration: 140,
-        useNativeDriver: true,
-      }).start(() => {
-        setStepIdx(prev => (prev + 1) % steps.length);
-        Animated.timing(textFade, {
-          toValue: 1,
-          duration: 190,
-          useNativeDriver: true,
-        }).start();
-      });
-    }, 850);
+export const DiscInspectLoader = React.memo(({discType}: {discType: 'dvd' | 'bluray'}) => {
+  const spin = useRef(new Animated.Value(0)).current;
+  const enabled = useAnimationsEnabled();
+  const dvd = discType === 'dvd';
+  const metal = dvd ? '#D7BD89' : '#C1D4E4';
+  useEffect(() => {
+    if (!enabled) return;
+    const rotation = Animated.loop(Animated.timing(spin, {toValue: 1, duration: 2200,
+      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
+    rotation.start();
+    return () => rotation.stop();
+  }, [enabled, spin]);
+  return <View style={styles.discInspectRow}>
+    <MetallicSweep />
+    <Animated.View style={[styles.discRing, {borderColor: metal, borderLeftColor: dvd ? '#87734D' : '#AB4E68',
+      transform: [{rotate: spin.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']})}]}]}>
+      <View style={[styles.discNotch, {backgroundColor: metal}]} />
+      <View style={[styles.discInnerHub, {borderColor: metal}]} />
+    </Animated.View>
+    <Text style={styles.discHeadlineText}>{dvd ? 'Inspecting DVD disc...' : 'Inspecting Blu-ray disc...'}</Text>
+  </View>;
+});
 
-    return () => {
-      spinLoop.stop();
-      laserLoop.stop();
-      clearInterval(interval);
-    };
-  }, [spinAnim, laserAnim, textFade, steps.length, animationsEnabled]);
-
-  const spin = spinAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
-  const laserX = laserAnim.interpolate({ inputRange: [0, 1], outputRange: [-120, 420] });
-
-  return (
-    <View style={styles.discInspectRow}>
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.discLaserSweep,
-          { backgroundColor: laserTint, transform: [{ translateX: laserX }, { rotate: '18deg' }] },
-        ]}
-      />
-      <Animated.View
-        style={[
-          styles.discRing,
-          { borderColor: accentColor, transform: [{ rotate: spin }] },
-        ]}>
-        <View style={[styles.discNotch, { backgroundColor: '#FFFFFF' }]} />
-        <View style={[styles.discInnerHub, { borderColor: accentColor }]} />
-      </Animated.View>
-      <View style={styles.discTextCol}>
-        <Text style={styles.discHeadlineText} numberOfLines={1}>
-          {headline || defaultHeadline}
-        </Text>
-        <Animated.Text
-          numberOfLines={1}
-          style={[styles.discTelemetryText, { color: accentColor, opacity: textFade }]}>
-          {steps[stepIdx]}
-        </Animated.Text>
-      </View>
-    </View>
-  );
+export const DownloadProgress = React.memo(({percent, running}: {percent: number; running: boolean}) => {
+  const fraction = Math.min(1, Math.max(0, percent / 100));
+  const fill = useRef(new Animated.Value(fraction)).current;
+  useEffect(() => {
+    const motion = Animated.timing(fill, {toValue: fraction, duration: 220,
+      easing: Easing.out(Easing.quad), useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [fraction, fill]);
+  return <View accessibilityRole="progressbar" accessibilityValue={{min: 0, max: 100, now: Math.round(fraction * 100)}}
+    style={styles.downloadTrack}>
+    <Animated.View style={[styles.downloadFill, {transform: [{scaleX: fill}]}]}>
+      {running && <MetallicSweep />}
+    </Animated.View>
+  </View>;
 });
 
 // ---------------------------------------------------------------------------
@@ -2131,62 +2073,34 @@ export const SeasonBottomSheet: React.FC<{
   closeIcon?: React.ReactNode;
   children: React.ReactNode;
 }> = React.memo(({ seriesTitle, seasonCount, onClose, closeIcon, children }) => {
-  const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const sheetY = useRef(new Animated.Value(48)).current;
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        toValue: 1,
-        duration: 220,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(sheetY, {
-        toValue: 0,
-        speed: 20,
-        bounciness: 4,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [backdropOpacity, sheetY]);
-
-  return (
-    <View style={styles.seasonSheetBackdropWrap}>
-      <Animated.View style={[StyleSheet.absoluteFill, styles.seasonSheetDim, { opacity: backdropOpacity }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close season drawer" />
-      </Animated.View>
-      <Animated.View style={[styles.seasonSheetContainer, { transform: [{ translateY: sheetY }] }]}>
-        <View pointerEvents="none" style={styles.seasonSheetTopRim} />
-        <View style={styles.seasonSheetHandle} />
-        <View style={styles.seasonSheetHeaderRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.seasonSheetOverline} numberOfLines={1}>
-              {(seriesTitle || 'SERIES').toUpperCase()}
+  return <>
+    <View style={styles.seasonSheetHandle} />
+    <View style={styles.seasonSheetHeaderRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.seasonSheetOverline} numberOfLines={1}>
+          {(seriesTitle || 'SERIES').toUpperCase()}
+        </Text>
+        <View style={styles.seasonSheetTitleRow}>
+          <Text style={styles.seasonSheetTitle}>Select Season</Text>
+          <View style={styles.seasonSheetCountPill}>
+            <Text style={styles.seasonSheetCountText}>
+              {seasonCount} {seasonCount === 1 ? 'SEASON' : 'SEASONS'}
             </Text>
-            <View style={styles.seasonSheetTitleRow}>
-              <Text style={styles.seasonSheetTitle}>Select Season</Text>
-              <View style={styles.seasonSheetCountPill}>
-                <Text style={styles.seasonSheetCountText}>
-                  {seasonCount} {seasonCount === 1 ? 'SEASON' : 'SEASONS'}
-                </Text>
-              </View>
-            </View>
           </View>
-          <TactileSpringPressable
-            onPress={onClose}
-            activeScale={0.92}
-            glowColor="rgba(255, 255, 255, 0.35)"
-            glowBorderRadius={17}
-            style={styles.seasonSheetCloseBtn}
-            accessibilityLabel="Close">
-            {closeIcon}
-          </TactileSpringPressable>
         </View>
-        {children}
-      </Animated.View>
+      </View>
+      <TactileSpringPressable
+        onPress={onClose}
+        activeScale={0.92}
+        glowColor="rgba(255, 255, 255, 0.35)"
+        glowBorderRadius={17}
+        style={styles.seasonSheetCloseBtn}
+        accessibilityLabel="Close">
+        {closeIcon}
+      </TactileSpringPressable>
     </View>
-  );
+    {children}
+  </>;
 });
 
 export const SeasonOptionRow: React.FC<
@@ -2202,9 +2116,6 @@ export const SeasonOptionRow: React.FC<
   const enterOpacity = useRef(new Animated.Value(0)).current;
   const enterY = useRef(new Animated.Value(12)).current;
   const checkScale = useRef(new Animated.Value(active ? 1 : 0.8)).current;
-  const sweepAnim = useRef(new Animated.Value(0)).current;
-  const sweepOpacity = useRef(new Animated.Value(0)).current;
-
   useEffect(() => {
     const delay = Math.min(index, 12) * 35;
     Animated.parallel([
@@ -2239,27 +2150,6 @@ export const SeasonOptionRow: React.FC<
     }
   }, [active, checkScale]);
 
-  const handlePress: PressableProps['onPress'] = (e) => {
-    sweepAnim.setValue(0);
-    sweepOpacity.setValue(0.85);
-    Animated.parallel([
-      Animated.timing(sweepAnim, {
-        toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(sweepOpacity, {
-        toValue: 0,
-        duration: 380,
-        easing: Easing.in(Easing.quad),
-        useNativeDriver: true,
-      }),
-    ]).start();
-    if (onPress) onPress(e);
-  };
-
-  const sweepX = sweepAnim.interpolate({ inputRange: [0, 1], outputRange: [-120, 420] });
   const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
   const badgeCode = `S${seasonNumber < 10 ? `0${seasonNumber}` : seasonNumber}`;
 
@@ -2268,47 +2158,24 @@ export const SeasonOptionRow: React.FC<
       <TactileSpringPressable
         {...rest}
         activeScale={0.97}
-        glowColor={active ? '#F5C518' : 'rgba(229, 9, 20, 0.65)'}
+        glowColor="#E5DFEA"
         glowBorderRadius={14}
-        highlighted={active}
-        onPress={handlePress}
+        onPress={onPress}
         style={[
           styles.seasonRowCard,
           active && styles.seasonRowCardActive,
           resolvedStyle,
         ]}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.seasonRowSheen,
-            { opacity: sweepOpacity, transform: [{ translateX: sweepX }, { rotate: '18deg' }] },
-          ]}
-        />
-        <View style={[styles.seasonBadgeBox, active && styles.seasonBadgeBoxActive]}>
-          <Text style={[styles.seasonBadgeBoxText, active && styles.seasonBadgeBoxTextActive]}>
-            {badgeCode}
-          </Text>
-        </View>
         <View style={{ flex: 1, gap: 4 }}>
           <View style={styles.seasonRowTitleLine}>
             <Text style={[styles.seasonRowTitle, active && { color: '#FFFFFF' }]} numberOfLines={1}>
               {label}
             </Text>
-            {active && (
-              <View style={styles.seasonNowPill}>
-                <Text style={styles.seasonNowPillText}>Now Viewing</Text>
-              </View>
-            )}
           </View>
-          {specs.length > 0 && (
-            <View style={styles.seasonSpecChipsRow}>
-              {specs.map((sp, spIdx) => (
-                <View key={spIdx} style={[styles.seasonSpecChip, active && styles.seasonSpecChipActive]}>
-                  <Text style={styles.seasonSpecChipText}>{sp}</Text>
-                </View>
-              ))}
-            </View>
-          )}
+          <View style={styles.seasonSpecChipsRow}>
+            <MicroPill label={badgeCode} />
+            {specs.map(spec => <MicroPill key={spec} label={spec === 'DV' ? 'Dolby Vision' : spec} />)}
+          </View>
         </View>
         <Animated.View style={{ transform: [{ scale: checkScale }] }}>
           {rightIcon}
@@ -2388,59 +2255,18 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     elevation: 4,
   },
-  discInspectRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    position: 'relative',
-    overflow: 'hidden',
-    paddingVertical: 2,
-  },
-  discLaserSweep: {
-    position: 'absolute',
-    top: -24,
-    bottom: -24,
-    width: 68,
-  },
-  discRing: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    borderWidth: 2.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-    backgroundColor: 'rgba(255,255,255,0.06)',
-  },
-  discNotch: {
-    position: 'absolute',
-    top: -2.5,
-    width: 6,
-    height: 4,
-    borderRadius: 2,
-  },
-  discInnerHub: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    borderWidth: 1.5,
-  },
-  discTextCol: {
-    flexShrink: 1,
-  },
-  discHeadlineText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  discTelemetryText: {
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 1,
-    letterSpacing: 0.2,
-  },
+  discInspectRow: {width: '100%', minHeight: 52, paddingHorizontal: 15, paddingVertical: 9,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, overflow: 'hidden',
+    borderRadius: 28, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(16,18,26,0.90)'},
+  metallicBand: {position: 'absolute', left: 0, top: 0, bottom: 0,
+    backgroundImage: 'linear-gradient(100deg, transparent, rgba(207,219,232,0.06), rgba(243,246,250,0.21), transparent)'},
+  discRing: {width: 26, height: 26, borderRadius: 13, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+    backgroundImage: 'linear-gradient(135deg, rgba(250,250,255,0.35), rgba(38,37,45,0.4), rgba(205,211,225,0.3))'},
+  discNotch: {position: 'absolute', width: 5, height: 2, top: 3, left: 4, borderRadius: 1},
+  discInnerHub: {width: 8, height: 8, borderRadius: 4, borderWidth: 1, backgroundColor: '#14141B'},
+  discHeadlineText: {flexShrink: 1, color: '#F2EFF5', fontSize: 14, fontWeight: '600'},
+  downloadTrack: {height: 5, overflow: 'hidden', borderRadius: 3, backgroundColor: '#312C36'},
+  downloadFill: {height: '100%', width: '100%', transformOrigin: 'left center', backgroundColor: '#D93552', borderRadius: 3, overflow: 'hidden'},
   touchSheenStreak: {
     position: 'absolute',
     top: -40,
@@ -2773,35 +2599,6 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '900',
   },
-  seasonSheetBackdropWrap: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  seasonSheetDim: {
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
-  },
-  seasonSheetContainer: {
-    backgroundColor: '#0F1118',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 26,
-    borderWidth: 1,
-    borderBottomWidth: 0,
-    borderColor: 'rgba(255, 255, 255, 0.09)',
-    maxHeight: '78%',
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  seasonSheetTopRim: {
-    position: 'absolute',
-    top: 0,
-    left: 24,
-    right: 24,
-    height: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-  },
   seasonSheetHandle: {
     width: 36,
     height: 4,
@@ -2861,7 +2658,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: '#161A25',
+    backgroundColor: 'rgba(29,29,39,0.88)',
     paddingVertical: 12,
     paddingHorizontal: 12,
     borderRadius: 14,
@@ -2873,37 +2670,7 @@ const styles = StyleSheet.create({
   },
   seasonRowCardActive: {
     backgroundColor: 'rgba(229, 9, 20, 0.12)',
-    borderColor: 'rgba(245, 197, 24, 0.55)',
-  },
-  seasonRowSheen: {
-    position: 'absolute',
-    top: -20,
-    bottom: -20,
-    width: 66,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-  },
-  seasonBadgeBox: {
-    paddingHorizontal: 9,
-    paddingVertical: 8,
-    minWidth: 44,
-    borderRadius: 10,
-    backgroundColor: '#1F2536',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  seasonBadgeBoxActive: {
-    backgroundColor: 'rgba(245, 197, 24, 0.16)',
-    borderColor: 'rgba(245, 197, 24, 0.65)',
-  },
-  seasonBadgeBoxText: {
-    color: '#CBD5E1',
-    fontSize: 13,
-    fontWeight: '900',
-  },
-  seasonBadgeBoxTextActive: {
-    color: '#F5C518',
+    borderColor: 'rgba(229, 9, 20, 0.45)',
   },
   seasonRowTitleLine: {
     flexDirection: 'row',
@@ -2916,40 +2683,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     flexShrink: 1,
   },
-  seasonNowPill: {
-    backgroundColor: 'rgba(229, 9, 20, 0.22)',
-    borderWidth: 1,
-    borderColor: 'rgba(229, 9, 20, 0.6)',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  seasonNowPillText: {
-    color: '#FCA5A5',
-    fontSize: 9.5,
-    fontWeight: '800',
-  },
   seasonSpecChipsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 5,
-  },
-  seasonSpecChip: {
-    backgroundColor: '#1E2433',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 5,
-  },
-  seasonSpecChipActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderColor: 'rgba(245, 197, 24, 0.35)',
-  },
-  seasonSpecChipText: {
-    color: '#A5B4C8',
-    fontSize: 10.5,
-    fontWeight: '700',
   },
 
 });

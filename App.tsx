@@ -15,6 +15,7 @@ import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlas
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
+import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxLogo} from './src/components/OnyxLogo';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -27,6 +28,7 @@ import {
   FadeInPoster,
   CinemaArcLoader,
   DiscInspectLoader,
+  DownloadProgress,
   CascadeSpecPill,
   TopSyncProgressBar,
   TactileSpringPressable,
@@ -440,7 +442,7 @@ function DetailSynopsis({text}: {text: string}) {
   </View>;
 }
 
-const DiscSpecsSkeleton = React.memo(() => {
+const DiscSpecsSkeleton = React.memo(({discType}: {discType: 'dvd' | 'bluray'}) => {
   const phase = useRef(new Animated.Value(0)).current;
   const appActive = useIsAppActive();
   useEffect(() => {
@@ -449,14 +451,14 @@ const DiscSpecsSkeleton = React.memo(() => {
       return;
     }
     phase.setValue(0);
-    const loop = Animated.loop(Animated.timing(phase, { toValue: 1, duration: 1400, useNativeDriver: true }));
+    const loop = Animated.loop(Animated.timing(phase, { toValue: 1, duration: 2200, useNativeDriver: true, isInteraction: false }));
     loop.start();
     return () => loop.stop();
   }, [phase, appActive]);
-  return <Animated.View accessibilityLabel="Inspecting Blu-ray media specifications" style={{gap: 14, marginTop: 16,
-    opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.5, 0.9, 0.5]})}}>
+  return <Animated.View accessibilityLabel={`Inspecting ${discType === 'dvd' ? 'DVD' : 'Blu-ray'} media specifications`} style={{gap: 14, marginTop: 16,
+    opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.55, 0.92, 0.55]})}}>
     {[0.95, 0.8, 0.9, 0.65].map(width => <View key={width} style={{height: 16, width: `${width * 100}%`,
-      backgroundColor: '#23232C', borderRadius: 6}} />)}
+      backgroundColor: '#34313C', borderRadius: 8}} />)}
   </Animated.View>;
 });
 
@@ -746,7 +748,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
   const [seasonFolders, setSeasonFolders] = useState<SeasonFolderItem[]>([]);
   const [activeSeason, setActiveSeason] = useState<SeasonFolderItem | null>(null);
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
-  const [showSeasonModal, setShowSeasonModal] = useState(false);
+  const seasonPicker = useChoiceModal();
+  const {visible: showSeasonModal, show: openSeasonModal, close: closeSeasonModal} = seasonPicker;
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
@@ -784,7 +787,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
   }, [diagnostics]);
   const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
-  const [showHdrChoiceModal, setShowHdrChoiceModal] = useState(false);
+  const formatPicker = useChoiceModal();
+  const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
   const [playerInstanceKey, setPlayerInstanceKey] = useState(0);
 
   const archiveListing = useRef<{ path: string; url: string; size: number } | null>(null);
@@ -1356,12 +1360,22 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         if (typeof res?.volume === 'number') { setVolumeLevel(res.volume); volumeRef.current = res.volume; }
       }).catch(() => {});
     }
+    let downloadIds: Set<string> | undefined;
+    const applyDownloads = (list: DownloadItem[]) => {
+      if (!Array.isArray(list)) return;
+      const nextIds = new Set(list.map(item => item.id));
+      if (downloadIds && [...downloadIds].some(id => !nextIds.has(id))) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      }
+      downloadIds = nextIds;
+      setDownloads([...list]);
+    };
     if (DownloadEngine?.getDownloads) {
-      DownloadEngine.getDownloads().then((list: DownloadItem[]) => { if (Array.isArray(list)) setDownloads(list); }).catch(() => {});
+      DownloadEngine.getDownloads().then((list: DownloadItem[]) => {
+        if (!downloadIds) applyDownloads(list);
+      }).catch(() => {});
     }
-    const dlSub = DeviceEventEmitter.addListener('onDownloadUpdate', (list: DownloadItem[]) => {
-      if (Array.isArray(list)) setDownloads([...list]);
-    });
+    const dlSub = DeviceEventEmitter.addListener('onDownloadUpdate', applyDownloads);
 
     const appStateSub = AppState.addEventListener('change', nextState => {
       if (nextState === 'active' || nextState === 'background') {
@@ -1610,8 +1624,8 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         fromContinueWatching.current = false;
         return true;
       }
-      if (showSeasonModal) { setShowSeasonModal(false); return true; }
-      if (showHdrChoiceModal) { setShowHdrChoiceModal(false); return true; }
+      if (showSeasonModal) { closeSeasonModal(); return true; }
+      if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (playMode === 'internal') {
         if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return true; }
         if (isLocked) { lockHint.reveal(); return true; }
@@ -1632,7 +1646,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer]);
+  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer]);
 
   const searchTmdbTv = useCallback(async (
     key: string,
@@ -3034,14 +3048,11 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     }
   };
 
-  const closeSeasonModal = useCallback(() => setShowSeasonModal(false), []);
-  const openSeasonModal = useCallback(() => setShowSeasonModal(true), []);
-
   const handleSelectSeason = useCallback(async (seasonItem: SeasonFolderItem) => {
-    setShowSeasonModal(false);
+    closeSeasonModal();
     setActiveSeason(seasonItem);
     await fetchDirectory(seasonItem.path, false, true);
-  }, []);
+  }, [closeSeasonModal]);
 
   const handleRefresh = useCallback(() => {
     if (seasonFolders.length > 0 && activeSeason) {
@@ -3109,7 +3120,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
       if (preparingFile.current === file) preparingFile.current = null;
     }
     hasRestoredResumeRef.current = false;
-    setShowHdrChoiceModal(false);
+    closeFormatModal();
     setActiveHdrMode(mode);
     setShowControls(true);
     lastPlayerActivityRef.current = Date.now();
@@ -3161,7 +3172,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     const route = hdrPlaybackRoute(realMi ?? info, hdrCaps);
     if (route.mode === 'choose') {
       if (episodeMode === 'dv' || episodeMode === 'hdr') void startPlaybackWithMode(episodeMode, fileToPlay);
-      else setShowHdrChoiceModal(true);
+      else openFormatModal();
     } else if (route.mode !== 'blocked' && route.mode !== 'wait') void startPlaybackWithMode(route.mode, fileToPlay);
   };
 
@@ -3657,13 +3668,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
   };
 
   const renderSeasonModal = () => {
-    if (!showSeasonModal || seasonFolders.length === 0) return null;
+    if (!showSeasonModal) return null;
     return (
-      <Modal
-        visible={showSeasonModal}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setShowSeasonModal(false)}>
+      <ChoiceModal control={seasonPicker} sheet>
         <FocusLayerContext.Provider value="seasonModal">
         <SeasonBottomSheet
           seriesTitle={seriesParentTitle || 'SERIES'}
@@ -3677,6 +3684,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
                 <FocusableButton
                   key={sItem.seasonNum}
                   focusId={`season_opt_${sIdx}`}
+                  catalog disabled={seasonPicker.closing} accessibilityRole="button" accessibilityState={{selected: isSelected}}
                   Component={SeasonOptionRow}
                   index={sIdx}
                   seasonNumber={sItem.seasonNum}
@@ -3684,67 +3692,49 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
                   specs={parseSeasonFolderSpecs(sItem.folderName)}
                   active={isSelected}
                   onPress={() => handleSelectSeason(sItem)}
-                  rightIcon={
-                    <Icon
-                      name={isSelected ? 'check-circle' : 'chevron-right'}
-                      size={22}
-                      color={isSelected ? '#F5C518' : '#64748B'}
-                    />
-                  }
+                  rightIcon={isSelected
+                    ? <View style={styles.seasonCheck}><Icon name="check" size={15} color="#F48C9F" /></View>
+                    : <Icon name="chevron-right" size={19} color="#A49CAB" />}
                 />
               );
             })}
           </ScrollView>
         </SeasonBottomSheet>
         </FocusLayerContext.Provider>
-      </Modal>
+      </ChoiceModal>
     );
   };
 
   const renderHdrChoiceModal = () => {
-    if (!showHdrChoiceModal || !selectedFile) return null;
-    const info = parseMediaFilename(selectedFile.name, false);
-    return (
-      <Modal
-        visible={showHdrChoiceModal}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setShowHdrChoiceModal(false)}>
-        <FocusLayerContext.Provider value="hdrModal">
-        <View style={styles.modalBackdrop}>
-          <SlideUpSheet style={styles.hdrModalCard}>
-            <Text style={styles.hdrModalEyebrow}>SELECT DISPLAY FORMAT</Text>
-            <Text style={styles.hdrModalTitle}>{info.cleanTitle}</Text>
-            <Text style={styles.hdrModalSub}>
-              This title contains both Dolby Vision and HDR10 streams. Choose which hardware engine you want to play with:
-            </Text>
-            <FocusableButton focusId="hdr_dv_btn" style={styles.dvOptionBtn} onPress={() => startPlaybackWithMode('dv')}>
-              <View style={styles.dvOptionBadge}><Text style={styles.dvOptionBadgeText}>DOLBY VISION</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.hdrOptionTitle}>Play in Dolby Vision (DV)</Text>
-                <Text style={styles.hdrOptionDesc}>Dynamic scene-by-scene metadata via hardware DV decoder</Text>
+    if (!showHdrChoiceModal) return null;
+    const title = selectedFile ? catalogTitle(metadataMap[selectedFile.name]?.title, parseMediaFilename(selectedFile.name, false).cleanTitle) : '';
+    return <ChoiceModal control={formatPicker}>
+      <FocusLayerContext.Provider value="hdrModal">
+        <ScrollView bounces={false} keyboardShouldPersistTaps="handled">
+          <Text style={styles.formatEyebrow}>SELECT DISPLAY FORMAT</Text>
+          <Text style={styles.formatTitle} numberOfLines={2}>{title}</Text>
+          {(['dv', 'hdr'] as const).map(mode => {
+            const dv = mode === 'dv';
+            return <FocusableButton key={mode} catalog focusId={dv ? 'hdr_dv_btn' : 'hdr_10_btn'}
+              accessibilityRole="button" activeScale={0.97} glowBorderRadius={14} disabled={formatPicker.closing}
+              style={styles.formatOption} onPress={() => startPlaybackWithMode(mode)}>
+              <View style={[styles.formatAccent, dv ? styles.formatViolet : styles.formatAmber]}>
+                <Text style={[styles.formatBadge, {color: dv ? '#D7C4EB' : '#E8CC9E'}]}>{dv ? 'DOLBY VISION' : 'HDR10'}</Text>
               </View>
-              <Icon name="play-circle-fill" size={28} color="#E50914" />
-            </FocusableButton>
-            <FocusableButton style={styles.hdr10OptionBtn} onPress={() => startPlaybackWithMode('hdr')}>
-              <View style={styles.hdr10OptionBadge}><Text style={styles.hdr10OptionBadgeText}>HDR10</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.hdrOptionTitle}>Play in HDR10</Text>
-                <Text style={styles.hdrOptionDesc}>10-bit HEVC High Dynamic Range base layer</Text>
+              <View style={styles.formatBody}>
+                <Text style={styles.formatName}>{dv ? 'Play in Dolby Vision (DV)' : 'Play in HDR10'}</Text>
+                <Text style={styles.formatDesc}>{dv ? 'Dynamic scene metadata' : '10-bit HEVC base layer'}</Text>
               </View>
-              <Icon name="play-circle-outline" size={28} color="#F5C518" />
-            </FocusableButton>
-            <FocusableButton style={styles.hdrCancelBtn} onPress={() => setShowHdrChoiceModal(false)}>
-              <Text style={{ color: '#99A3B3', fontWeight: '700' }}>Cancel</Text>
-            </FocusableButton>
-          </SlideUpSheet>
-        </View>
-        </FocusLayerContext.Provider>
-      </Modal>
-    );
+              <View style={styles.formatPlay}><Icon name="play-arrow" size={18} color="#E7E2EB" /></View>
+            </FocusableButton>;
+          })}
+          <FocusableButton catalog focusId="hdr_cancel_btn" accessibilityRole="button" style={styles.formatCancel} onPress={closeFormatModal}>
+            <Text style={styles.formatDesc}>Cancel</Text>
+          </FocusableButton>
+        </ScrollView>
+      </FocusLayerContext.Provider>
+    </ChoiceModal>;
   };
-
-
 
   useEffect(() => {
     if (!vaultReady || playMode !== null || !Array.isArray(activeRawFiles) || activeRawFiles.length === 0) return;
@@ -4622,7 +4612,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
               )}
             </View>
 
-            {openingIso ? <DiscSpecsSkeleton /> : vMi ? (() => {
+            {openingIso ? <DiscSpecsSkeleton discType={discKind} /> : vMi ? (() => {
               const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
               const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
               const dynamicRangeTag = [vMi.hasDV && 'DV', hdrTag].filter(Boolean).join(' + ') || 'SDR';
@@ -4781,15 +4771,14 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         <StatusBar hidden={false} barStyle="light-content" />
         <View style={styles.topHeaderBar}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <FocusableButton focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
+            <FocusableButton catalog accessibilityLabel="Back to catalog" focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
               <Icon name="arrow-back" size={22} color="white" />
             </FocusableButton>
             <Text style={styles.headerTitle}>Downloads</Text>
           </View>
-          <FocusableButton style={styles.storageHintPill} onPress={handleOpenDownloadFolder}>
-            <Icon name="folder-open" size={16} color="#F5C518" />
+          <FocusableButton catalog accessibilityRole="button" focusId="dl_folder" glowBorderRadius={18} style={styles.storageHintPill} onPress={handleOpenDownloadFolder}>
+            <Icon name="folder-open" size={16} color="#DED8E2" />
             <Text style={styles.storageHintText}>Open folder</Text>
-            <Icon name="open-in-new" size={13} color="#99A3B3" />
           </FocusableButton>
         </View>
 
@@ -4814,55 +4803,67 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
             renderItem={({ item, index }) => {
               const isRunning = item.status === 'downloading';
               const isDone = item.status === 'completed';
+              const info = parseMediaFilename(item.fileName, false);
+              const meta = metadataMap[item.fileName];
+              const title = catalogTitle(meta?.title, item.title && item.title !== item.fileName
+                ? parseMediaFilename(item.title).cleanTitle : info.cleanTitle);
+              const subtitle = info.episodeNum > 0
+                ? episodeDisplayTitle(item.fileName, episodeCardsMetaMap[item.fileName]?.epTitle, info.seasonNum || 1, info.episodeNum)
+                : [meta?.year || info.year, info.resolution, ...info.badges].filter(Boolean).join(' • ');
+              const poster = item.poster || meta?.poster;
+              const tint = meta?.backdrop || poster;
               return (
                 <View style={styles.dlItemCard}>
+                  {!!tint && <View pointerEvents="none" style={styles.dlArtTint}>
+                    <Image source={{uri: tint}} resizeMode="cover" style={styles.fillArt} />
+                  </View>}
                   <View style={{ flexDirection: 'row', gap: 12 }}>
-                    {item.poster ? (
-                      <FadeInPoster source={{ uri: item.poster }} style={styles.dlPosterThumb} resizeMode="cover" />
+                    {poster ? (
+                      <FadeInPoster source={{uri: poster}} style={styles.dlPosterThumb} resizeMode="cover" />
                     ) : (
-                      <View style={styles.dlPosterFallback}><Icon name="movie" size={28} color="#E50914" /></View>
+                      <View style={styles.dlPosterFallback}><Icon name="movie" size={24} color="#ABA1AF" /></View>
                     )}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.dlItemTitle} numberOfLines={1}>{item.title}</Text>
-                      <Text style={styles.dlItemFile} numberOfLines={1}>{item.fileName}</Text>
-                      <View style={styles.dlProgressBarBg}>
-                        <View style={[styles.dlProgressBarFill, { width: `${item.progress}%`, backgroundColor: isDone ? '#46d369' : '#E50914' }]} />
-                      </View>
+                    <View style={{flex: 1, justifyContent: 'center', gap: 5}}>
+                      <Text style={styles.dlItemTitle} numberOfLines={2}>{title}</Text>
+                      {!!subtitle && <Text style={styles.dlItemFile} numberOfLines={2}>{subtitle}</Text>}
+                      <DownloadProgress percent={item.progress} running={isRunning && !playMode && !selectedFile} />
                       <View style={styles.dlStatsRow}>
                         <Text style={styles.dlStatsText}>
-                          {formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)} ({item.progress.toFixed(1)}%)
+                          {formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)} • {item.progress.toFixed(1)}%
                         </Text>
-                        <Text style={styles.dlSpeedText}>
-                          {isRunning ? `⚡ ${formatBytes(item.speedBytesPerSec)}/s` : item.status.toUpperCase()}
-                        </Text>
+                        {isRunning ? <View style={styles.dlSpeedPill}>
+                          <Icon name="speed" size={13} color="#AFD6C9" />
+                          <Text style={styles.dlSpeedText}>{formatBytes(item.speedBytesPerSec)}/s</Text>
+                        </View> : <Text style={styles.dlStatsText}>{item.status.toUpperCase()}</Text>}
                       </View>
                     </View>
                   </View>
                   <View style={styles.dlActionsRow}>
                     {isDone ? (
                       <>
-                        <FocusableButton focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => { const lf = { name: item.fileName, localPath: item.filePath }; setVersionGroup([lf]); openFile(lf); handlePlayInAppPress(lf); }}>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => { const lf = { name: item.fileName, localPath: item.filePath }; setVersionGroup([lf]); openFile(lf); handlePlayInAppPress(lf); }}>
                           <Icon name="play-arrow" size={20} color="white" />
                           <Text style={styles.dlBtnText}>Play in App</Text>
                         </FocusableButton>
-                        <FocusableButton style={styles.dlSecondaryBtn} onPress={() => openInExternalPlayer({ name: item.fileName, localPath: item.filePath })}>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} style={styles.dlSecondaryBtn} onPress={() => openInExternalPlayer({ name: item.fileName, localPath: item.filePath })}>
                           <Icon name="open-in-new" size={18} color="white" />
                           <Text style={styles.dlBtnText}>External Player</Text>
                         </FocusableButton>
                       </>
                     ) : isRunning ? (
-                      <FocusableButton focusId={`dl_item_${index}`} style={styles.dlSecondaryBtn} onPress={() => DownloadEngine?.pauseDownload(item.id)}>
+                      <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} focusId={`dl_item_${index}`} style={styles.dlSecondaryBtn} onPress={() => DownloadEngine?.pauseDownload(item.id)}>
                         <Icon name="pause" size={18} color="white" />
                         <Text style={styles.dlBtnText}>Pause</Text>
                       </FocusableButton>
                     ) : (
-                      <FocusableButton focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => DownloadEngine?.resumeDownload(item.id)}>
+                      <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => DownloadEngine?.resumeDownload(item.id)}>
                         <Icon name="play-arrow" size={18} color="white" />
                         <Text style={styles.dlBtnText}>Resume</Text>
                       </FocusableButton>
                     )}
-                    <FocusableButton style={styles.dlDeleteBtn} onPress={() => DownloadEngine?.deleteDownload(item.id)}>
-                      <Icon name="delete-outline" size={20} color="#ff6b6b" />
+                    <FocusableButton catalog accessibilityRole="button" accessibilityLabel={'Delete download: ' + title}
+                      activeScale={0.97} glowBorderRadius={19} style={styles.dlDeleteBtn} onPress={() => DownloadEngine?.deleteDownload(item.id)}>
+                      <Icon name="delete-outline" size={17} color="#DDADB5" />
                     </FocusableButton>
                   </View>
                 </View>
@@ -5526,7 +5527,7 @@ const styles = StyleSheet.create({
   versionPillSub: { color: '#7D899E', fontSize: 11, marginTop: 3, marginLeft: 22 },
   detailActionButtons: {marginTop: 22, gap: 9},
   detailPosterArt: {width: '100%', height: '100%', borderRadius: 12},
-  inspectingButton: {backgroundColor: '#181620'},
+  inspectingButton: {backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0},
   playRemaining: {color: '#56515B', fontSize: 12, marginLeft: 3},
   detailActionRow: {flexDirection: 'row', gap: 6},
   detailActionPill: {flex: 1, minWidth: 0, minHeight: 55, paddingVertical: 6, paddingHorizontal: 2, gap: 4,
@@ -5545,8 +5546,6 @@ const styles = StyleSheet.create({
   primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
-  dlProgressBarBg: { height: 6, backgroundColor: '#252C3A', borderRadius: 3, overflow: 'hidden', marginVertical: 6 },
-  dlProgressBarFill: { height: '100%', backgroundColor: '#E50914', borderRadius: 3 },
   mediaInfoCard: {marginTop: 20, padding: 16, borderRadius: 18, backgroundColor: 'rgba(16,18,26,0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', overflow: 'hidden'},
   mediaInfoTopHighlight: { position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255, 255, 255, 0.14)' },
   mediaInfoHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
@@ -5573,39 +5572,48 @@ const styles = StyleSheet.create({
   sourceFileDivider: { marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#1E2430' },
   rawFileLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
   rawFileName: { color: '#8F9BB0', fontSize: 12 },
+  seasonCheck: {width: 25, height: 25, alignItems: 'center', justifyContent: 'center', borderRadius: 13,
+    backgroundColor: 'rgba(229,9,20,0.12)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(229,9,20,0.45)'},
+  formatEyebrow: {fontSize: 11, fontWeight: '700', letterSpacing: 1.4, color: '#D4B4C1'},
+  formatTitle: {fontSize: 22, fontWeight: '700', color: '#FAF7FA', marginTop: 5, marginBottom: 14},
+  formatOption: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 8, padding: 12,
+    borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(20,22,32,0.92)'},
+  formatAccent: {paddingVertical: 4, paddingHorizontal: 7, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth},
+  formatViolet: {backgroundColor: 'rgba(118,83,154,0.18)', borderColor: 'rgba(188,158,219,0.38)'},
+  formatAmber: {backgroundColor: 'rgba(132,98,45,0.18)', borderColor: 'rgba(226,187,123,0.38)'},
+  formatBadge: {fontSize: 10, fontWeight: '700', letterSpacing: 0.4},
+  formatBody: {flex: 1, gap: 3},
+  formatName: {fontSize: 15, fontWeight: '700', color: '#F0ECF3'},
+  formatDesc: {fontSize: 12, color: '#B7B1BF'},
+  formatPlay: {width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: StyleSheet.hairlineWidth, borderColor: '#45404D'},
+  formatCancel: {alignSelf: 'center', paddingHorizontal: 22, minHeight: 36, justifyContent: 'center', borderRadius: 18},
   hdrModalCard: { width: '100%', maxWidth: 400, backgroundColor: '#141821', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#2D3546' },
   hdrModalEyebrow: { color: '#E50914', fontSize: 11, fontWeight: '900', letterSpacing: 1.2 },
   hdrModalTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 4 },
-  hdrModalSub: { color: '#9AA5B5', fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 16 },
-  dvOptionBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1B1F2C', padding: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#7C4DFF', gap: 12, marginBottom: 12 },
-  dvOptionBadge: { backgroundColor: '#5E35B1', paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6 },
-  dvOptionBadgeText: { color: '#FFD700', fontSize: 10, fontWeight: '900' },
-  hdr10OptionBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1B1F2C', padding: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#F5C518', gap: 12 },
-  hdr10OptionBadge: { backgroundColor: '#F5C518', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
-  hdr10OptionBadgeText: { color: '#000', fontSize: 11, fontWeight: '900' },
-  hdrOptionTitle: { color: 'white', fontSize: 15, fontWeight: '800' },
-  hdrOptionDesc: { color: '#99A3B3', fontSize: 11, marginTop: 2 },
-  hdrCancelBtn: { alignItems: 'center', paddingVertical: 12, marginTop: 8 },
-  storageHintPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#171B24', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: '#2E3748' },
-  storageHintText: { color: '#E2E8F0', fontSize: 12, fontWeight: '700' },
+  storageHintPill: {flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 13, borderRadius: 18, backgroundColor: 'rgba(29,29,39,0.90)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)'},
+  storageHintText: {color: '#DED9E3', fontSize: 12, fontWeight: '600'},
   emptyDownloadsBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 34 },
   emptyDownloadsTitle: { color: 'white', fontSize: 18, fontWeight: '800', marginTop: 14 },
   emptyDownloadsSub: { color: '#8C97A8', fontSize: 13, textAlign: 'center', lineHeight: 20, marginTop: 8 },
-  dlItemCard: { backgroundColor: '#14171F', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#232938' },
-  dlPosterThumb: { width: 60, height: 88, borderRadius: 8, backgroundColor: '#1E222B' },
-  dlPosterFallback: { width: 60, height: 88, borderRadius: 8, backgroundColor: '#1E222B', alignItems: 'center', justifyContent: 'center' },
+  dlItemCard: {backgroundColor: 'rgba(20,22,30,0.94)', borderRadius: 18, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.09)', overflow: 'hidden'},
+  dlPosterThumb: {width: 58, aspectRatio: 2 / 3, borderRadius: 10, backgroundColor: '#201D27'},
+  dlPosterFallback: {width: 58, aspectRatio: 2 / 3, borderRadius: 10, backgroundColor: '#201D27', alignItems: 'center', justifyContent: 'center'},
+  dlArtTint: {...StyleSheet.absoluteFill, opacity: 0.10},
+  dlSpeedPill: {flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 3,
+    borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(155,203,187,0.26)', backgroundColor: 'rgba(47,82,71,0.35)'},
   dlItemTitle: { color: 'white', fontSize: 16, fontWeight: '800' },
-  dlItemFile: { color: '#8A94A6', fontSize: 11, marginTop: 2 },
-  dlStatsRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  dlItemFile: {color: '#C1B9C8', fontSize: 12},
+  dlStatsRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, justifyContent: 'space-between'},
   dlStatsText: { color: '#A5B0C2', fontSize: 11, fontWeight: '600' },
-  dlSpeedText: { color: '#46d369', fontSize: 11, fontWeight: '800' },
-  dlActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
-  dlPrimaryBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#E50914', paddingVertical: 9, borderRadius: 8, gap: 6 },
-  dlSecondaryBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#222836', paddingVertical: 9, borderRadius: 8, gap: 6 },
-  dlDeleteBtn: { padding: 9, borderRadius: 8, backgroundColor: 'rgba(255, 107, 107, 0.12)' },
+  dlSpeedText: {color: '#B6D6CC', fontSize: 11, fontWeight: '600'},
+  dlActionsRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7, marginTop: 12},
+  dlPrimaryBtn: {minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 11, gap: 5, borderRadius: 19, borderWidth: StyleSheet.hairlineWidth, borderColor: '#62515D', backgroundColor: '#31262F'},
+  dlSecondaryBtn: {minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 11, gap: 5, borderRadius: 19, borderWidth: StyleSheet.hairlineWidth, borderColor: '#4C4654', backgroundColor: '#24232D'},
+  dlDeleteBtn: {marginLeft: 'auto', width: 37, height: 37, borderRadius: 19, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: '#57454E', backgroundColor: 'rgba(74,47,55,0.35)'},
   dlBtnText: { color: 'white', fontSize: 13, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
-  downloadsOverlayScreen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 40, backgroundColor: '#0B0C10', paddingTop: 38 },
+  downloadsOverlayScreen: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07070B', paddingTop: 38},
   playerWrapper: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' },
