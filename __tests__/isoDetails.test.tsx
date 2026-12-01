@@ -3,6 +3,7 @@ import Renderer from 'react-test-renderer';
 import { BackHandler, FlatList, Text, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
+import {BitrateMeterBar} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
 jest.mock('react-native', () => {
@@ -89,9 +90,36 @@ test('uncached ISO opens details before inspection resolves; back rejects late c
   expect(renderer.root.findAllByProps({ focusId: 'detail_play_btn' })).toHaveLength(0);
 });
 
+test('the Details action row preserves My List, expandable synopsis and source filename copy', async () => {
+  const filename = 'Example.2009.iso';
+  const oldClipboard = NativeModules.Clipboard;
+  const setString = jest.fn();
+  NativeModules.Clipboard = {setString};
+  try {
+    NativeModules.SecurityVault.listZipMediaEntries.mockImplementationOnce(() => new Promise(() => {}));
+    await mount();
+    const control = (focusId: string) => renderer.root.findByProps({focusId});
+    await Renderer.act(async () => control('card_0').props.onPress());
+    const row = control('detail_trailer_btn').parent!;
+    expect(row.children.map(child => typeof child !== 'string' && child.props.focusId))
+      .toEqual(['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']);
+    await Renderer.act(async () => control('detail_fav_btn').props.onPress());
+    expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
+    const measure = renderer.root.findAllByType(Text).find(n => n.props.children === 'Card overview' && n.props.onTextLayout)!;
+    await Renderer.act(async () => measure.props.onTextLayout({nativeEvent: {lines: [{}, {}, {}, {}]}}));
+    await Renderer.act(async () => control('detail_synopsis').props.onPress());
+    expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(true);
+    await Renderer.act(async () => control('detail_synopsis').props.onPress());
+    expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(false);
+    await Renderer.act(async () => control('detail_source_btn').props.onPress());
+    expect(setString).toHaveBeenCalledWith(filename);
+    expect(renderedText(renderer.toJSON())).toContain('Copied');
+  } finally { NativeModules.Clipboard = oldClipboard; }
+});
+
 test('inspection completion enables playback and failures keep details with retry', async () => {
   NativeModules.SecurityVault.listZipMediaEntries.mockRejectedValueOnce(new Error('scan failed')).mockResolvedValueOnce(JSON.stringify([
-    { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', audioSpecs: [], subtitleSpecs: [], languages: [] } },
+    { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', videoCodec: 'HEVC @ 27.8 Mbps', audioSpecs: [], subtitleSpecs: [], languages: [] } },
   ]));
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
@@ -99,7 +127,9 @@ test('inspection completion enables playback and failures keep details with retr
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(false);
   expect(renderedText(renderer.toJSON())).not.toContain('Retry disc inspection');
-  expect(renderedText(renderer.toJSON())).toContain('2160p');
+  expect(renderedText(renderer.toJSON())).toContain('4K');
+  expect(renderedText(renderer.toJSON())).toContain('27.8 Mbps');
+  expect(renderer.root.findByType(BitrateMeterBar).props.bitrateMbps).toBe(27.8);
 });
 
 test('X removes outer and persisted inner progress and remains removed after remount with stale native history', async () => {
@@ -121,7 +151,7 @@ test('X removes outer and persisted inner progress and remains removed after rem
   // Resolving the ISO after removal must not migrate the stale inner position back to the outer name.
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: inner, link: 'http://127.0.0.1:99/zip/inner/movie.m2ts' }]));
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
-  expect(renderedText(renderer.toJSON())).not.toContain('Resume Watching');
+  expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}).findAllByType(Text).map(n => n.props.children))).toBe('Play');
 });
 
 test('opening a Blu-ray title once keeps the same native player and source through track setup', async () => {

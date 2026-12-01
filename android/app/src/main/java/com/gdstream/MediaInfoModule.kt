@@ -1132,7 +1132,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 var width = 0
                 var height = 0
                 var videoCodec = ""
-                var videoBitrateStr = ""
+                var videoBitrateBps = 0L
                 var frameRate = 0.0
                 var durationSec = parsed.durationSec
                 var hasDV = parsed.hasDoviRecord
@@ -1154,8 +1154,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                                 if (videoCodec.isEmpty() && t.codecId.isNotEmpty()) {
                                     videoCodec = formatMkvVideoCodec(t.codecId)
                                 }
-                                if (videoBitrateStr.isEmpty() && t.realBitrateBps > 0L) {
-                                    videoBitrateStr = formatBitrate(t.realBitrateBps)
+                                if (videoBitrateBps == 0L && t.realBitrateBps > 0L) {
+                                    videoBitrateBps = t.realBitrateBps
                                 }
                                 if (frameRate == 0.0 && t.defaultDurationNs > 0L) {
                                     frameRate = 1_000_000_000.0 / t.defaultDurationNs.toDouble()
@@ -1227,6 +1227,9 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                                 durationSec = format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
                             }
                             if (mime.startsWith("video/")) {
+                                if (videoBitrateBps == 0L && format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                                    videoBitrateBps = format.getInteger(MediaFormat.KEY_BIT_RATE).toLong().coerceAtLeast(0L)
+                                }
                                 if (mime == "video/dolby-vision") hasDV = true
                                 if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
                                     when (format.getInteger(MediaFormat.KEY_COLOR_TRANSFER)) {
@@ -1320,8 +1323,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     else -> ""
                 }
 
-                val finalVideoCodecLabel = if (videoBitrateStr.isNotEmpty()) {
-                    "$videoCodec @ $videoBitrateStr"
+                val finalVideoCodecLabel = if (videoBitrateBps > 0L) {
+                    "$videoCodec @ ${formatBitrate(videoBitrateBps)}"
                 } else {
                     videoCodec
                 }
@@ -1336,6 +1339,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     putInt("height", height)
                     putString("resolution", resolutionLabel)
                     putString("videoCodec", finalVideoCodecLabel)
+                    putDouble("videoBitrateMbps", videoBitrateBps / 1_000_000.0)
                     putDouble("frameRate", frameRate)
                     putDouble("durationSec", durationSec)
                     putDouble("totalBytes", parsed.totalBytes.toDouble())

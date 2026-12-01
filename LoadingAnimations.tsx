@@ -1320,7 +1320,7 @@ export const BitrateMeterBar: React.FC<{
   const fillAnim = useRef(new Animated.Value(0)).current;
   const [trackWidth, setTrackWidth] = React.useState(130);
 
-  const ratio = Math.max(0.08, Math.min(1, bitrateMbps > 0 ? bitrateMbps / maxMbps : 0.22));
+  const ratio = Math.max(0, Math.min(1, bitrateMbps / maxMbps));
 
   useEffect(() => {
     fillAnim.setValue(0);
@@ -1406,10 +1406,11 @@ export const MiniEqualizerPulse: React.FC<{
 export const CopySpecPill: React.FC<{
   label?: string;
   text: string;
-  onCopy: (text: string) => void;
+  onCopy: (text: string) => boolean;
+  Button: React.ComponentType<TactileSpringPressableProps>;
   style?: StyleProp<ViewStyle>;
   renderIcon?: (copied: boolean) => React.ReactNode;
-}> = ({ label = 'SOURCE FILE', text, onCopy, style, renderIcon }) => {
+}> = ({ label = 'SOURCE FILE', text, onCopy, Button, style, renderIcon }) => {
   const [copied, setCopied] = React.useState(false);
   const morphScale = useRef(new Animated.Value(1)).current;
   const timerRef = useRef<any>(null);
@@ -1421,7 +1422,7 @@ export const CopySpecPill: React.FC<{
   }, []);
 
   const handleCopy = () => {
-    onCopy(text);
+    if (!onCopy(text)) return;
     setCopied(true);
     morphScale.setValue(0.84);
     Animated.spring(morphScale, {
@@ -1438,7 +1439,7 @@ export const CopySpecPill: React.FC<{
     <View style={[styles.copySpecContainer, style]}>
       <View style={styles.copySpecHeader}>
         <Text style={styles.copySpecLabel}>{label}</Text>
-        <TactileSpringPressable
+        <Button
           onPress={handleCopy}
           glowColor={copied ? '#46D369' : '#64748B'}
           glowBorderRadius={8}
@@ -1446,10 +1447,10 @@ export const CopySpecPill: React.FC<{
           <Animated.View style={[styles.copyChipInner, { transform: [{ scale: morphScale }] }]}>
             {renderIcon ? renderIcon(copied) : null}
             <Text style={[styles.copyChipText, copied && styles.copyChipTextDone]}>
-              {copied ? 'Copied ✓' : 'Copy'}
+              {copied ? 'Copied' : 'Copy'}
             </Text>
           </Animated.View>
-        </TactileSpringPressable>
+        </Button>
       </View>
       <Text style={styles.copySpecMono} selectable={true}>
         {text}
@@ -1836,7 +1837,7 @@ export const SeriesCycleBadge: React.FC<{
 });
 
 // ---------------------------------------------------------------------------
-// 15. VersionOptionCard — Tactile Version Switcher with Radio Pop & Sheen
+// 15. VersionOptionCard — Tactile Version Switcher with Radio Pop
 // ---------------------------------------------------------------------------
 export const VersionOptionCard: React.FC<
   TactileSpringPressableProps & {
@@ -1847,8 +1848,6 @@ export const VersionOptionCard: React.FC<
 > = ({ active, renderRadioIcon, children, style, ...rest }) => {
   const radioScale = useRef(new Animated.Value(1)).current;
   const activeBorderOpacity = useRef(new Animated.Value(active ? 1 : 0)).current;
-  const sweepAnim = useRef(new Animated.Value(0)).current;
-  const sweepOpacity = useRef(new Animated.Value(0)).current;
   const prevActiveRef = useRef(active);
 
   useEffect(() => {
@@ -1860,31 +1859,14 @@ export const VersionOptionCard: React.FC<
 
     if (active && !prevActiveRef.current) {
       radioScale.setValue(0.5);
-      sweepAnim.setValue(0);
-      sweepOpacity.setValue(0.85);
-      Animated.parallel([
-        Animated.sequence([
-          Animated.spring(radioScale, { toValue: 1.18, speed: 36, bounciness: 10, useNativeDriver: true }),
-          Animated.spring(radioScale, { toValue: 1, speed: 24, bounciness: 8, useNativeDriver: true }),
-        ]),
-        Animated.timing(sweepAnim, {
-          toValue: 1,
-          duration: 420,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(sweepOpacity, {
-          toValue: 0,
-          duration: 420,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
+      Animated.sequence([
+        Animated.spring(radioScale, { toValue: 1.18, speed: 36, bounciness: 10, useNativeDriver: true }),
+        Animated.spring(radioScale, { toValue: 1, speed: 24, bounciness: 8, useNativeDriver: true }),
       ]).start();
     }
     prevActiveRef.current = active;
-  }, [active, activeBorderOpacity, radioScale, sweepAnim, sweepOpacity]);
+  }, [active, activeBorderOpacity, radioScale]);
 
-  const sweepX = sweepAnim.interpolate({ inputRange: [0, 1], outputRange: [-110, 380] });
   const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
 
   return (
@@ -1900,13 +1882,6 @@ export const VersionOptionCard: React.FC<
           StyleSheet.absoluteFill,
           styles.versionActiveBorderOverlay,
           { opacity: activeBorderOpacity },
-        ]}
-      />
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.versionSheenStreak,
-          { opacity: sweepOpacity, transform: [{ translateX: sweepX }, { rotate: '18deg' }] },
         ]}
       />
       <View style={styles.versionOptionContentRow}>
@@ -2699,13 +2674,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#F5C518',
     backgroundColor: 'rgba(229, 9, 20, 0.08)',
-  },
-  versionSheenStreak: {
-    position: 'absolute',
-    top: -20,
-    bottom: -20,
-    width: 66,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
   },
   versionOptionContentRow: {
     flexDirection: 'row',

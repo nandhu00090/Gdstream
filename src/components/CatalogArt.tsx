@@ -13,10 +13,10 @@ export function canPlayFromCatalog(item: {name: string; mimeType?: string; zipCo
     && item.zipCompression !== 'RAR_COMPRESSED';
 }
 
-export function MicroPill({label}: {label: string}) {
+export function MicroPill({label, amber = false}: {label: string; amber?: boolean}) {
   if (!label) return null;
   const text = /^(2160p|4k(?: uhd)?|uhd)$/i.test(label) ? '4K' : label;
-  const premium = text === '4K' || text === 'Dolby Vision';
+  const premium = amber || text === '4K' || text === 'Dolby Vision';
   return <View style={[styles.pill, premium && styles.amber]}>
     <Text numberOfLines={1} style={[styles.pillText, premium && styles.amberText]}>{text}</Text>
   </View>;

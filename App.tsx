@@ -16,6 +16,7 @@ import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {OnyxLogo} from './src/components/OnyxLogo';
+import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
@@ -31,23 +32,17 @@ import {
   TactileSpringPressable,
   StaggeredSection,
   SlideUpSheet,
-  CardGlowTier,
   WaveCascadeCard,
-  KenBurnsBackdrop,
   SeekBurstOverlay,
   DownloadPulseBadge,
   BitrateMeterBar,
   MiniEqualizerPulse,
   CopySpecPill,
-  PlayHeroButton,
-  ExternalLaunchButton,
   MyListHeartButton,
-  DownloadActionButton,
-  TrailerGlowButton,
+  type TactileSpringPressableProps,
   VersionOptionCard,
   AnimationActiveProvider,
   useIsAppActive,
-  HeroPortraitPoster,
   SeasonTriggerPill,
   SeasonBottomSheet,
   SeasonOptionRow,
@@ -257,10 +252,11 @@ const copyTextSafely = (value: string) => {
     const nativeClip = (NativeModules as any).Clipboard || (NativeModules as any).RNCClipboard;
     if (nativeClip && typeof nativeClip.setString === 'function') {
       nativeClip.setString(value);
-      return;
+      return true;
     }
   } catch (_e) {}
   Share.share({ message: value }).catch(() => {});
+  return false;
 };
 
 const parseSeasonFolderSpecs = (folderName: string): string[] => {
@@ -421,6 +417,29 @@ const FocusableButton = ({
   );
 };
 
+const SourceCopyButton = (props: TactileSpringPressableProps) =>
+  <FocusableButton {...props} catalog focusId="detail_source_btn" accessibilityRole="button" accessibilityLabel="Copy source filename" />;
+
+function DetailSynopsis({text}: {text: string}) {
+  const [long, setLong] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  return <View style={styles.synopsis}>
+    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={styles.synopsisMeasure}>
+      <Text style={styles.detailOverview} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
+    </View>
+    <Text style={styles.detailOverview} numberOfLines={expanded ? undefined : 3}>{text}</Text>
+    {long && <FocusableButton catalog focusId="detail_synopsis" accessibilityRole="button"
+      accessibilityState={{expanded}} style={styles.synopsisToggle} onPress={() => {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setExpanded(value => !value);
+      }}>
+      <Text style={styles.detailActionLabel}>{expanded ? 'Less' : 'Read more'}</Text>
+      <Icon name={expanded ? 'expand-less' : 'expand-more'} size={16} color="#D7D2DB" />
+    </FocusableButton>}
+  </View>;
+}
+
 const DiscSpecsSkeleton = React.memo(() => {
   const phase = useRef(new Animated.Value(0)).current;
   const appActive = useIsAppActive();
@@ -434,12 +453,11 @@ const DiscSpecsSkeleton = React.memo(() => {
     loop.start();
     return () => loop.stop();
   }, [phase, appActive]);
-  return <View accessibilityLabel="Inspecting Blu-ray media specifications" style={{ gap: 14, marginTop: 16 }}>
-    {[0.95, 0.8, 0.9, 0.65].map((width, index) => <View key={index} style={{ height: 16, width: `${width * 100}%`, backgroundColor: '#232936', borderRadius: 6, overflow: 'hidden' }}>
-      <Animated.View style={{ height: 16, width: 110, backgroundColor: '#414B5E', opacity: 0.5,
-        transform: [{ translateX: phase.interpolate({ inputRange: [0, 1], outputRange: [-110, 700] }) }] }} />
-    </View>)}
-  </View>;
+  return <Animated.View accessibilityLabel="Inspecting Blu-ray media specifications" style={{gap: 14, marginTop: 16,
+    opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.5, 0.9, 0.5]})}}>
+    {[0.95, 0.8, 0.9, 0.65].map(width => <View key={width} style={{height: 16, width: `${width * 100}%`,
+      backgroundColor: '#23232C', borderRadius: 6}} />)}
+  </Animated.View>;
 });
 
 const parseCueTime = (ts: string) => {
@@ -2739,8 +2757,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         if (target) setTimeout(() => focusById(target), 5);
       }
 
-      // Details Page: Let native ScrollView D-Pad move smoothly between Play in App -> External Player -> Download -> Trailer -> Source!
-      // Only guard the top ceiling (detail_back_btn) and bottom floor (detail_source_btn)!
+      // Android routes between visible Details controls. Guard the top and bottom boundaries.
       if (currentActiveLayer === 'detail') {
         if (keyCode === 19 && (sourceId === 'detail_back_btn')) {
           setTimeout(() => focusById(sourceId), 5);
@@ -4351,8 +4368,11 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[selectedFile.name];
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
-    const resumePct = totalDur > 0 && savedSec > 0 ? Math.min(98, Math.max(3, (savedSec / totalDur) * 100)) : 45;
-    const bannerImage = meta?.backdrop || meta?.poster;
+    const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
+    const bannerImage = (info.episodeNum > 0 && episodeCardsMetaMap[selectedFile.name]?.stillUrl) || meta?.backdrop || meta?.poster;
+    const synopsis = episodeTmdbMeta?.overview || meta?.overview;
+    const rating = Number(episodeTmdbMeta?.rating || meta?.rating);
+    const heroHeight = Math.min(IS_TV ? 380 : 410, Math.max(210, height * (height > width ? 0.40 : 0.48)));
     const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const isFav = !!watchlist[selectedFile.name];
 
@@ -4363,10 +4383,11 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
 
     const topChips: string[] = [];
     if (realMi?.hasAtmos || info.badges.includes('Atmos')) topChips.push('Atmos');
-    if (effectiveHasDV) topChips.push('DV');
+    if (effectiveHasDV) topChips.push('Dolby Vision');
     if (effectiveHasHDR) topChips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
     else if ((realMi ?? info).hasHLG) topChips.push('HLG');
-    if (realMi?.videoCodec) topChips.push(realMi.videoCodec.includes('HEVC') ? 'HEVC' : realMi.videoCodec);
+    const metrics = videoMetrics(realMi ?? {});
+    if (metrics.codec) topChips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
     else if (info.badges.includes('HEVC')) topChips.push('HEVC');
     info.badges.forEach(b => {
       if (b !== 'DV' && b !== 'HDR' && b !== 'Atmos' && b !== 'HEVC' && !topChips.includes(b)) topChips.push(b);
@@ -4376,21 +4397,28 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
     const vMi = realMi;
     const vRes = effectiveResolution;
     const stickyBgOpacity = detailScrollY.interpolate({
-      inputRange: [80, 165],
+      inputRange: [heroHeight * 0.42, heroHeight * 0.8],
       outputRange: [0, 1],
       extrapolate: 'clamp',
     });
     const stickyTitleOpacity = detailScrollY.interpolate({
-      inputRange: [110, 180],
+      inputRange: [heroHeight - 80, heroHeight - 26],
       outputRange: [0, 1],
       extrapolate: 'clamp',
     });
     const stickyTitleTranslateY = detailScrollY.interpolate({
-      inputRange: [110, 180],
+      inputRange: [heroHeight - 80, heroHeight - 26],
       outputRange: [6, 0],
       extrapolate: 'clamp',
     });
-    const detailHeaderTitle = meta?.title || info.cleanTitle;
+    const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
+    const episodeIndex = playableFolderEpisodes.findIndex((episode: any) => episode.name === selectedFile.name);
+    const nextEpisode = episodeIndex >= 0 ? playableFolderEpisodes[episodeIndex + 1] : undefined;
+    const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
+    const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
+    const trailerDisabled = trailerState.loading || !trailerState.available;
+    const downloadLabel = !dlTask ? 'Download' : dlTask.status === 'completed' ? 'Open folder'
+      : dlTask.status === 'downloading' ? `${dlTask.progress.toFixed(0)}%` : dlTask.status === 'paused' ? 'Paused' : 'Downloads';
 
     return (
       <FocusLayerContext.Provider value="detail">
@@ -4403,7 +4431,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
             style={[styles.detailStickyBg, { opacity: stickyBgOpacity }]}
           />
           <View style={styles.detailStickyRow} pointerEvents="box-none">
-            <FocusableButton focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
+            <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
               <Icon name="arrow-back" size={22} color="white" />
             </FocusableButton>
             <Animated.Text
@@ -4426,43 +4454,27 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
             [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
             { useNativeDriver: true },
           )}>
-        <View style={styles.detailHero}>
-          {bannerImage ? (
-            <KenBurnsBackdrop source={{ uri: bannerImage }} style={styles.detailBackdrop} resizeMode="cover" durationMs={280} />
-          ) : (
-            <View style={styles.detailBackdropPlaceholder}>
-              <Text style={styles.placeholderMonogram}>{info.cleanTitle.charAt(0).toUpperCase()}</Text>
-            </View>
-          )}
-          <View style={styles.detailHeroShade} />
-        </View>
+        <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+            transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
+              outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
+            opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
+          }]}>
+            {bannerImage
+              ? <FadeInPoster source={{uri: bannerImage}} style={styles.detailBackdrop} resizeMode="cover" />
+              : <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
+                  {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>}
+          </Animated.View>
+          <View pointerEvents="none" style={styles.detailHeroShade} />
+        </StaggeredSection>
 
         <View style={styles.detailContent}>
-          <View style={styles.detailHeaderRow}>
-            {meta?.poster ? (() => {
-              const detailHas4k = Boolean(
-                effectiveResolution === '4K' ||
-                effectiveResolution === '2160p' ||
-                effectiveHasDV ||
-                effectiveHasHDR,
-              );
-              const detailIs1080 = Boolean(
-                effectiveResolution === '1080p' ||
-                effectiveResolution === 'FHD' ||
-                /\b(1080p|fhd)\b/i.test(selectedFile?.name || ''),
-              );
-              const detailTier: CardGlowTier = detailHas4k ? '4k' : detailIs1080 ? '1080p' : 'sd';
-              return (
-                <HeroPortraitPoster
-                  source={{ uri: meta.poster }}
-                  tier={detailTier}
-                  isDv={effectiveHasDV}
-                  style={styles.detailPosterThumb}
-                />
-              );
-            })() : null}
-            <StaggeredSection delayMs={40} style={{ flex: 1 }}>
-              <Text style={styles.detailTitle}>{meta?.title || info.cleanTitle}</Text>
+          <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
+            {!!meta?.poster && <View style={styles.detailPosterThumb}>
+              <Image source={{uri: meta.poster}} resizeMode="cover" style={styles.detailPosterArt} />
+            </View>}
+            <View style={{flex: 1}}>
+              <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
               {!!episodeTmdbMeta?.epTitle && (
                 <Text style={{ color: '#D1D5DB', fontSize: 14, fontWeight: '600', marginTop: 2, marginBottom: 4 }} numberOfLines={2}>
                   {episodeTmdbMeta.code ? `${episodeTmdbMeta.code} • ` : ''}{episodeTmdbMeta.epTitle}
@@ -4470,41 +4482,18 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
               )}
               <View style={styles.detailMetaRow}>
                 {!!displayYear && <Text style={styles.detailYearText}>{displayYear}</Text>}
-                {!!info.seasonEpisode && <View style={styles.seasonBadge}><Text style={styles.seasonBadgeText}>{info.seasonEpisode}</Text></View>}
-                {!!(episodeTmdbMeta?.rating || meta?.rating) && <View style={styles.ratingBadge}><Text style={styles.ratingBadgeText}>★ {(episodeTmdbMeta?.rating || meta.rating)}</Text></View>}
-                {!!effectiveResolution && <View style={styles.qualityBadge}><Text style={styles.qualityBadgeText}>{effectiveResolution}</Text></View>}
+                {!!info.seasonEpisode && <MicroPill label={info.seasonEpisode} />}
+                {rating > 0 && <MicroPill label={'★ ' + rating.toFixed(1)} amber />}
+                {!!effectiveResolution && <MicroPill label={effectiveResolution} />}
+                {topChips.map(label => <MicroPill key={label} label={label} />)}
               </View>
-              {topChips.length > 0 && (
-                <View style={styles.badgeWrapRow}>
-                  {topChips.map((b, idx) => (
-                    <CascadeSpecPill key={idx} index={idx} style={styles.techChip}><Text style={styles.techChipText}>{b}</Text></CascadeSpecPill>
-                  ))}
-                </View>
-              )}
-            </StaggeredSection>
-          </View>
-
-          {savedSec > 3 && (
-            <View style={styles.detailResumeBanner}>
-              <View style={styles.detailResumeHeader}>
-                <Text style={styles.detailResumeTitle}>Continue Watching</Text>
-                <Text style={styles.detailResumeRemaining}>{formatRemainingLabel(savedSec, totalDur)}</Text>
-              </View>
-              <View style={styles.detailResumeTrack}>
-                <View style={[styles.detailResumeFill, { width: `${resumePct}%` }]} />
-              </View>
-              <Text style={styles.detailResumeSub}>
-                Watched {formatTime(savedSec)}{totalDur > 0 ? ` of ${formatTime(totalDur)}` : ''}
-              </Text>
             </View>
-          )}
-
-          {!!meta?.overview && <Text style={styles.detailOverview}>{episodeTmdbMeta?.overview || meta.overview}</Text>}
+          </StaggeredSection>
 
           {versionGroup.length > 1 && (
             <View style={styles.versionSelectorBox}>
               <Text style={styles.versionSelectorLabel}>
-                AVAILABLE VERSIONS ({versionGroup.length}) • TAP TO SWITCH
+                Versions ({versionGroup.length})
               </Text>
               <View style={styles.versionPillsRow}>
                 {versionGroup.map((vFile, vIdx) => {
@@ -4539,253 +4528,88 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
           )}
 
           {!!isoInspectionError && <Text accessibilityRole="alert" style={{ color: '#FCA5A5', marginBottom: 12 }}>{isoInspectionError}</Text>}
-          <StaggeredSection delayMs={80} style={styles.detailActionButtons}>
-            {(() => {
-              const isDvdDisc =
-                selectedFile?.videoExtension === 'vob' ||
-                /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(String(selectedFile?.name || ''));
-              const discKind: 'dvd' | 'bluray' = isDvdDisc ? 'dvd' : 'bluray';
-              const playLabel = isoInspectionError
-                ? 'Retry disc inspection'
-                : savedSec > 3
-                ? `Resume ${versionGroup.length > 1 ? getVersionTag(selectedFile.name).split(' • ')[0] : 'Watching'} (${formatRemainingLabel(savedSec, totalDur)})`
-                : versionGroup.length > 1
-                ? `Play ${getVersionTag(selectedFile.name)} in App`
-                : 'Play in App';
-              return (
-                <FocusableButton
-                  focusId="detail_play_btn"
-                  Component={PlayHeroButton}
-                  inspecting={openingIso}
-                  pulseTrigger={selectedFile.name}
-                  hasTVPreferredFocus={detailFocusId === 'detail_play_btn'}
-                  style={[
-                    styles.primaryPlayButton,
-                    !isoInspectionError && hdrBlocked && { opacity: 0.45 },
-                    openingIso && {
-                      backgroundColor: '#121622',
-                      borderColor: isDvdDisc ? '#F5C518' : '#38BDF8',
-                      overflow: 'hidden',
-                      paddingVertical: 11,
-                    },
-                  ]}
-                  disabled={openingIso || (!isoInspectionError && hdrBlocked)}
-                  onPress={() => isoInspectionError ? retryInspection.current?.() : handlePlayInAppPress(selectedFile)}
-                  renderContent={(nudgeX: Animated.Value) =>
-                    openingIso ? (
-                      <DiscInspectLoader discType={discKind} />
-                    ) : (
-                      <>
-                        <Animated.View style={{ transform: [{ translateX: nudgeX }] }}>
-                          <Icon name="play-arrow" size={26} color="white" />
-                        </Animated.View>
-                        <Text style={styles.primaryPlayButtonText}>{playLabel}</Text>
-                      </>
-                    )
-                  }
-                />
-              );
-            })()}
-
+          <StaggeredSection delayMs={95} style={styles.detailActionButtons}>
+            <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
+              hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} activeScale={0.97} glowBorderRadius={28}
+              disabled={openingIso || (!isoInspectionError && hdrBlocked)}
+              style={[styles.primaryPlayButton, openingIso && styles.inspectingButton, !isoInspectionError && hdrBlocked && styles.detailDisabled]}
+              onPress={() => isoInspectionError ? retryInspection.current?.() : handlePlayInAppPress(selectedFile)}>
+              {openingIso ? <DiscInspectLoader discType={discKind} /> : <>
+                <Icon name={isoInspectionError ? 'refresh' : 'play-arrow'} size={24} color="#151319" />
+                <Text style={styles.primaryPlayButtonText}>{playLabel}</Text>
+                {resume && !isoInspectionError && <Text style={styles.playRemaining}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
+              </>}
+            </FocusableButton>
             {!openingIso && !isoInspectionError && !!route.notice &&
               <Text style={{color: hdrBlocked ? '#FCA5A5' : '#B5BECA', fontSize: 13}}>{route.notice}</Text>}
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <FocusableButton
-                focusId="detail_ext_btn"
-                hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'}
-                Component={ExternalLaunchButton}
-                disabled={!!selectedFile.isoPending}
-                style={[styles.secondaryPlayButton, { flex: 1 }]}
-                onPress={() => openInExternalPlayer(selectedFile)}
-                renderContent={(nx: Animated.Value, ny: Animated.Value) => (
-                  <>
-                    <Animated.View style={{ transform: [{ translateX: nx }, { translateY: ny }] }}>
-                      <Icon name="open-in-new" size={20} color="#38BDF8" />
-                    </Animated.View>
-                    <Text style={styles.secondaryPlayButtonText}>External Player</Text>
-                  </>
-                )}
-              />
-              <FocusableButton
-                focusId="detail_fav_btn"
-                Component={MyListHeartButton}
-                saved={isFav}
-                style={[styles.secondaryPlayButton, { paddingHorizontal: 16 }, isFav && { borderColor: '#E50914' }]}
+            <View style={styles.detailActionRow}>
+              <FocusableButton catalog focusId="detail_trailer_btn" accessibilityRole="button" disabled={trailerDisabled}
+                accessibilityLabel={trailerState.loading ? 'Checking trailer' : trailerDisabled ? 'Trailer unavailable' :
+                  ['Play trailer', trailerState.bestQuality].filter(Boolean).join(', ')}
+                glowBorderRadius={18} style={[styles.detailActionPill, trailerDisabled && styles.detailDisabled]}
+                onPress={() => {
+                  if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer)
+                    SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
+                }}>
+                <Icon name="movie" size={18} color="#EEEAF0" />
+                <Text style={styles.detailActionLabel}>Trailer</Text>
+              </FocusableButton>
+              <FocusableButton catalog focusId="detail_dl_btn" accessibilityRole="button" glowBorderRadius={18}
+                disabled={!dlTask && !!selectedFile.isoPending}
+                style={[styles.detailActionPill, !dlTask && selectedFile.isoPending && styles.detailDisabled]}
+                onPress={() => {
+                  if (!dlTask) handleStartDownload(selectedFile);
+                  else if (dlTask.status === 'completed') handleOpenDownloadFolder();
+                  else { closeDetails(); setActiveTab('downloads'); }
+                }}>
+                <Icon name={dlTask?.status === 'completed' ? 'folder-open' : 'file-download'} size={18} color="#EEEAF0" />
+                <Text numberOfLines={1} adjustsFontSizeToFit style={styles.detailActionLabel}>{downloadLabel}</Text>
+              </FocusableButton>
+              <FocusableButton catalog focusId="detail_fav_btn" accessibilityRole="button" accessibilityState={{selected: isFav}}
+                Component={MyListHeartButton} saved={isFav} style={styles.detailActionPill}
                 onPress={() => toggleWatchlist(selectedFile.name)}
-                renderContent={(heartScale: Animated.Value, rippleScale: Animated.Value, rippleOpacity: Animated.Value) => (
-                  <>
-                    <View style={styles.heartBurstWrap}>
-                      <Animated.View
-                        pointerEvents="none"
-                        style={[
-                          styles.heartBurstRing,
-                          { opacity: rippleOpacity, transform: [{ scale: rippleScale }] },
-                        ]}
-                      />
-                      <Animated.View style={{ transform: [{ scale: heartScale }] }}>
-                        <Icon name={isFav ? 'favorite' : 'favorite-border'} size={20} color={isFav ? '#E50914' : 'white'} />
-                      </Animated.View>
-                    </View>
-                    <Text style={styles.secondaryPlayButtonText}>{isFav ? 'In My List' : 'My List'}</Text>
-                  </>
-                )}
-              />
+                renderContent={(heartScale: Animated.Value, ringScale: Animated.Value, ringOpacity: Animated.Value) => <>
+                  <View style={styles.heartBurstWrap}>
+                    <Animated.View pointerEvents="none" style={[styles.heartBurstRing, {opacity: ringOpacity, transform: [{scale: ringScale}]}]} />
+                    <Animated.View style={{transform: [{scale: heartScale}]}}>
+                      <Icon name={isFav ? 'favorite' : 'favorite-border'} size={18} color={isFav ? '#FF7890' : '#EEEAF0'} />
+                    </Animated.View>
+                  </View>
+                  <Text style={styles.detailActionLabel}>My List</Text>
+                </>} />
+              <FocusableButton catalog focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
+                hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
+                glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
+                onPress={() => openInExternalPlayer(selectedFile)}>
+                <Icon name="open-in-new" size={18} color="#EEEAF0" />
+                <Text style={styles.detailActionLabel}>External</Text>
+              </FocusableButton>
             </View>
-
-            {!dlTask ? (
-              <FocusableButton
-                focusId="detail_dl_btn"
-                Component={DownloadActionButton}
-                pulseTrigger={selectedFile.name}
-                disabled={!!selectedFile.isoPending}
-                style={styles.downloadActionBtn}
-                onPress={() => handleStartDownload(selectedFile)}
-                renderContent={(arrowNudgeY: Animated.Value) => (
-                  <>
-                    <Animated.View style={{ transform: [{ translateY: arrowNudgeY }] }}>
-                      <Icon name="file-download" size={22} color="#46d369" />
-                    </Animated.View>
-                    <Text style={styles.downloadActionText}>
-                      {versionGroup.length > 1 ? `Download (${getVersionTag(selectedFile.name)})` : 'Download'}
-                    </Text>
-                  </>
-                )}
-              />
-            ) : dlTask.status === 'completed' ? (
-              <FocusableButton
-                focusId="detail_dl_btn"
-                Component={DownloadActionButton}
-                style={styles.downloadedReadyCard}
-                onPress={handleOpenDownloadFolder}
-                renderContent={(arrowNudgeY: Animated.Value) => (
-                  <>
-                    <Animated.View style={{ transform: [{ translateY: arrowNudgeY }] }}>
-                      <Icon name="check-circle" size={20} color="#46d369" />
-                    </Animated.View>
-                    <Text style={styles.downloadedReadyText}>Saved to Downloads • Tap to Open Folder</Text>
-                  </>
-                )}
-              />
-            ) : (
-              <FocusableButton
-                focusId="detail_dl_btn"
-                Component={DownloadActionButton}
-                isActiveDownload={true}
-                progress={dlTask.progress}
-                style={styles.downloadProgressCard}
-                onPress={() => { closeDetails(); setActiveTab('downloads'); }}
-                renderContent={(arrowNudgeY: Animated.Value) => (
-                  <View style={{ width: '100%' }}>
-                    <View style={styles.dlCardHeaderRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Animated.View style={{ transform: [{ translateY: arrowNudgeY }] }}>
-                          <Icon name="downloading" size={16} color="#46d369" />
-                        </Animated.View>
-                        <Text style={styles.dlCardStatusText}>
-                          {dlTask.status === 'downloading' ? `Downloading • ${formatBytes(dlTask.speedBytesPerSec)}/s` : `Download ${dlTask.status.toUpperCase()}`}
-                        </Text>
-                      </View>
-                      <Text style={styles.dlCardPercentText}>{dlTask.progress.toFixed(1)}%</Text>
-                    </View>
-                    <Text style={styles.dlCardSubText}>
-                      {formatBytes(dlTask.downloadedBytes)} / {formatBytes(dlTask.totalBytes)} • Tap to open Downloads
-                    </Text>
-                  </View>
-                )}
-              />
-            )}
-
-            {(() => {
-              const curEpIdx = playableFolderEpisodes.findIndex((ep: any) => ep.name === selectedFile.name);
-              const nextEpFile = curEpIdx >= 0 && curEpIdx + 1 < playableFolderEpisodes.length
-                ? playableFolderEpisodes[curEpIdx + 1]
-                : null;
-              if (!nextEpFile) return null;
-              const nextInfo = parseMediaFilename(nextEpFile.name, false);
-              const nextEpCard = episodeCardsMetaMap[nextEpFile.name];
-              const nextLabel = nextEpCard?.epTitle
-                ? `${nextInfo.seasonEpisode || `E${nextInfo.episodeNum}`} • ${nextEpCard.epTitle}`
-                : (nextInfo.seasonEpisode ? `${nextInfo.seasonEpisode} • ${nextInfo.cleanTitle}` : nextInfo.cleanTitle);
-              return (
-                <FocusableButton
-                  focusId="detail_next_ep_btn"
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    backgroundColor: '#161B26',
-                    borderWidth: 1,
-                    borderColor: '#2E384D',
-                    borderRadius: 10,
-                    paddingVertical: 11,
-                    paddingHorizontal: 14,
-                    marginTop: 2,
-                  }}
-                  onPress={() => {
-                    setVersionGroup([nextEpFile]);
-                    openFile(nextEpFile);
-                  }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                    <Icon name="skip-next" size={22} color="#F5C518" />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: '#9CA3AF', fontSize: 10, fontWeight: '800', letterSpacing: 0.6 }}>NEXT EPISODE</Text>
-                      <Text style={{ color: '#FFF', fontSize: 13, fontWeight: '700', marginTop: 1 }} numberOfLines={1}>
-                        {nextLabel}
-                      </Text>
-                    </View>
-                  </View>
-                  <Icon name="chevron-right" size={20} color="#9CA3AF" />
-                </FocusableButton>
-              );
-            })()}
+            {!!dlTask && dlTask.status !== 'completed' && <Text style={styles.detailDownloadStatus}>
+              {dlTask.status} • {formatBytes(dlTask.downloadedBytes)} / {formatBytes(dlTask.totalBytes)}
+              {dlTask.status === 'downloading' ? ' • ' + formatBytes(dlTask.speedBytesPerSec) + '/s' : ''}
+            </Text>}
           </StaggeredSection>
 
-          {/* Standalone Official Trailer Cinema Card */}
-          <StaggeredSection delayMs={105} style={styles.trailerStripSection}>
-            <FocusableButton
-              focusId="detail_trailer_btn"
-              Component={TrailerGlowButton}
-              available={trailerState.available}
-              disabled={trailerState.loading || !trailerState.available}
-              onPress={() => {
-                if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer) {
-                  SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
-                }
-              }}
-              style={{
-                backgroundColor: trailerState.available ? '#151226' : '#11131A',
-                borderColor: trailerState.available ? 'rgba(139, 92, 246, 0.35)' : '#252936',
-                borderWidth: 1,
-                borderRadius: 12,
-                paddingVertical: 13,
-                paddingHorizontal: 16,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: (trailerState.loading || !trailerState.available) ? 0.45 : 1,
-              }}
-            >
-              <Text style={{
-                color: trailerState.available ? '#EDE9FE' : '#71717A',
-                fontWeight: '700',
-                fontSize: 14,
-                letterSpacing: 0.2,
-              }}>
-                {trailerState.loading
-                  ? '⏳ Verifying Official Trailer...'
-                  : trailerState.available
-                  ? `🎬 Watch Official Trailer (In-App${trailerState.bestQuality ? ` • ${trailerState.bestQuality}` : ''})`
-                  : '🎬 Trailer Unavailable'}
-              </Text>
+          {!!synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
+          {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
+            <FocusableButton catalog focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
+              onPress={() => { setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
+              <Icon name="skip-next" size={22} color="#E2CDD4" />
+              <View style={{flex: 1}}>
+                <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
+                <Text style={styles.detailActionLabel} numberOfLines={1}>
+                  {episodeDisplayTitle(nextEpisode.name, episodeCardsMetaMap[nextEpisode.name]?.epTitle, activeSeason?.seasonNum, episodeIndex + 2)}
+                </Text>
+              </View>
+              <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
-          </StaggeredSection>
-
-          {/* Standalone Obsidian-Glass MediaInfo Telemetry Card */}
-          <StaggeredSection delayMs={135} style={styles.mediaInfoCard}>
+          </StaggeredSection>}
+          <StaggeredSection delayMs={160} style={styles.mediaInfoCard}>
             <View pointerEvents="none" style={styles.mediaInfoTopHighlight} />
             <View style={styles.mediaInfoHeaderRow}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
-                <Icon name="memory" size={16} color="#F5C518" />
+                <Icon name="tune" size={18} color="#D2C9D2" />
                 <Text style={[styles.mediaInfoHeaderTitle, { color: '#F1F5F9' }]}>
                   {versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
                 </Text>
@@ -4800,7 +4624,6 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
 
             {openingIso ? <DiscSpecsSkeleton /> : vMi ? (() => {
               const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
-              const codecShort = vMi.videoCodec === 'AVC' ? 'AVC' : vMi.videoCodec || 'Video';
               const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
               const dynamicRangeTag = [vMi.hasDV && 'DV', hdrTag].filter(Boolean).join(' + ') || 'SDR';
               const preferredAudioIdx = Math.max(
@@ -4820,34 +4643,15 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
                 ? 'MP4 • MPEG-4'
                 : 'Digital Stream';
               const fpsClean = vMi.frameRate > 0 ? vMi.frameRate.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') : '';
-              const explicitMbps = vMi.videoBitrateMbps && vMi.videoBitrateMbps > 0 ? vMi.videoBitrateMbps : 0;
-              const bitrateTitle = explicitMbps > 0
-                ? `${explicitMbps >= 10 ? explicitMbps.toFixed(1) : explicitMbps.toFixed(2).replace(/\.?0+$/, '')} Mbps`
-                : '—';
-              const bitrateSub = fpsClean
-                ? `${fpsClean} fps`
-                : explicitMbps > 0
-                ? 'Video stream bitrate'
-                : 'Frame rate';
               return (
                 <View style={{ gap: 12, marginTop: 10 }}>
                   <View style={styles.miTelemetryGrid}>
                     <View style={styles.miTelemetryTile}>
                       <Text style={styles.miTileLabel}>RESOLUTION & CODEC</Text>
                       <View style={styles.miTileBadgesRow}>
-                        <View style={[styles.miMiniBadge, (vRes === '4K' || vRes === '2160p') && styles.miMiniBadge4K]}>
-                          <Text style={styles.miMiniBadgeText}>{resDisplay}</Text>
-                        </View>
-                        {!!codecShort && (
-                          <View style={styles.miMiniBadge}>
-                            <Text style={styles.miMiniBadgeText}>{codecShort}</Text>
-                          </View>
-                        )}
-                        <View style={[styles.miMiniBadge, (vMi.hasDV || vMi.hasHDR) && styles.miMiniBadgeHdr]}>
-                          <Text style={[styles.miMiniBadgeText, (vMi.hasDV || vMi.hasHDR) && { color: '#000' }]}>
-                            {dynamicRangeTag}
-                          </Text>
-                        </View>
+                        <MicroPill label={resDisplay} amber={resDisplay === '4K UHD'} />
+                        {!!metrics.codec && <MicroPill label={metrics.codec} />}
+                        <MicroPill label={dynamicRangeTag} amber={vMi.hasDV} />
                       </View>
                       <Text style={styles.miTileSub}>
                         {vMi.width > 0 ? `${vMi.width}×${vMi.height}` : containerLabel}
@@ -4856,12 +4660,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
 
                     <View style={styles.miTelemetryTile}>
                       <Text style={styles.miTileLabel}>BITRATE & FPS</Text>
-                      <Text style={styles.miTileValue}>{bitrateTitle}</Text>
-                      <Text style={styles.miTileSub}>{bitrateSub}</Text>
-                      <BitrateMeterBar
-                        bitrateMbps={explicitMbps}
-                        color={vMi.hasDV ? '#C084FC' : (vRes === '4K' || vRes === '2160p') ? '#F5C518' : '#38BDF8'}
-                      />
+                      <Text style={styles.miTileValue}>{metrics.label}</Text>
+                      {!!fpsClean && <Text style={styles.miTileSub}>{fpsClean} fps</Text>}
+                      {metrics.mbps > 0 && <BitrateMeterBar bitrateMbps={metrics.mbps} maxMbps={120} color="#D099A7" />}
                     </View>
 
                     <View style={styles.miTelemetryTile}>
@@ -4928,7 +4729,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
                         <Text style={styles.miSpecLabel}>SUBTITLES ({vMi.subtitleTracks.length})</Text>
                         <View style={styles.miTrackPillWrap}>
                           {visibleSubs.map((gs, idx) => (
-                            <CascadeSpecPill key={idx} index={idx} style={styles.miSubPill}>
+                            <CascadeSpecPill key={idx} index={idx} style={[styles.miSubPill, idx === 0 && styles.miSubPrimary]}>
                               <Text style={styles.miSubPillText}>
                                 {gs.count > 1 ? `${gs.label} ×${gs.count}` : gs.label}
                               </Text>
@@ -4954,7 +4755,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
               <Text style={styles.rawFileName}>{vItem.name}</Text>
             ) : null}
 
-            <CopySpecPill
+            <CopySpecPill key={vItem.name} Button={SourceCopyButton}
               label="SOURCE FILE"
               text={vItem.name}
               onCopy={copyTextSafely}
@@ -5695,42 +5496,27 @@ const styles = StyleSheet.create({
   cardSubText: {color: '#C1B9C6', fontSize: 12}, listEnd: {alignItems: 'flex-end', gap: 6, paddingRight: 6},
   listPlay: {width: 43, height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F2EEF4'},
   tvFocused: { borderColor: '#FFD700', borderWidth: 2, backgroundColor: 'rgba(255, 215, 0, 0.22)' },
-  detailScreen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 50, backgroundColor: '#0B0C10' },
+  detailScreen: {...StyleSheet.absoluteFill, zIndex: 50, backgroundColor: '#07070B'},
   detailStickyBar: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 60 },
-  detailStickyBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(11, 11, 15, 0.97)', borderBottomWidth: 1, borderBottomColor: 'rgba(255, 255, 255, 0.08)' },
+  detailStickyBg: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(12,13,18,0.94)', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.10)'},
   detailStickyRow: { paddingTop: (StatusBar.currentHeight || (Platform.OS === 'android' ? 28 : 44)) + 6, paddingBottom: 10, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
   detailStickyBackBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(12, 14, 20, 0.72)', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: 'rgba(255, 255, 255, 0.14)' },
   detailStickyTitle: { flex: 1, color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
-  detailHero: { width: '100%', height: 240, backgroundColor: '#141821', position: 'relative', overflow: 'hidden' },
+  detailHero: {width: '100%', backgroundColor: '#07070B', overflow: 'hidden'},
   detailBackdrop: { width: '100%', height: '100%' },
   detailBackdropPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#181D29' },
   placeholderMonogram: { color: 'rgba(229, 9, 20, 0.35)', fontSize: 84, fontWeight: '900' },
-  detailHeroShade: { position: 'absolute', left: 0, right: 0, bottom: 0, top: 0, backgroundColor: 'rgba(11, 12, 16, 0.45)' },
+  detailHeroShade: {...StyleSheet.absoluteFill,
+    backgroundImage: 'linear-gradient(180deg, rgba(7,7,11,0.4) 0%, rgba(7,7,11,0.04) 28%, rgba(7,7,11,0.18) 52%, rgba(7,7,11,0.76) 82%, #07070B 100%)'},
   detailBackTopBtn: { position: 'absolute', top: 40, left: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   detailFavTopBtn: { position: 'absolute', top: 40, right: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
-  detailContent: { paddingHorizontal: 18, marginTop: -36 },
-  detailHeaderRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 14 },
-  detailPosterThumb: { width: 105, height: 156, borderRadius: 10, borderWidth: 2, borderColor: '#2A3140', backgroundColor: '#161922' },
-  detailTitle: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', lineHeight: 28 },
-  detailMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  detailContent: {width: '100%', maxWidth: 980, alignSelf: 'center', paddingHorizontal: IS_TV ? 32 : 18, marginTop: -65},
+  detailHeaderRow: {flexDirection: 'row', alignItems: 'flex-end', gap: IS_TV ? 20 : 14},
+  detailPosterThumb: {width: IS_TV ? 112 : 88, aspectRatio: 2 / 3, borderRadius: 12, backgroundColor: '#17161E', elevation: 5, boxShadow: '0 5px 14px rgba(0,0,0,0.38)'},
+  detailTitle: {color: '#F8F5F8', fontSize: IS_TV ? 32 : 26, lineHeight: IS_TV ? 37 : 31, letterSpacing: -0.6, fontWeight: '800'},
+  detailMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 9},
   detailYearText: { color: '#B0BAC9', fontSize: 14, fontWeight: '700' },
-  seasonBadge: { backgroundColor: '#F5C518', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 5 },
-  seasonBadgeText: { color: '#000', fontSize: 12, fontWeight: '800' },
-  ratingBadge: { backgroundColor: '#1E2533', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 5, borderWidth: 1, borderColor: '#F5C518' },
-  ratingBadgeText: { color: '#F5C518', fontSize: 12, fontWeight: '800' },
-  qualityBadge: { backgroundColor: '#E50914', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 5 },
-  qualityBadgeText: { color: '#FFF', fontSize: 12, fontWeight: '900' },
-  badgeWrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
-  techChip: { backgroundColor: '#1A202C', borderWidth: 1, borderColor: '#2E3748', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6 },
-  techChipText: { color: '#D1D9E6', fontSize: 12, fontWeight: '600' },
-  detailResumeBanner: { marginTop: 16, backgroundColor: '#141822', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#283042' },
-  detailResumeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-  detailResumeTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  detailResumeRemaining: { color: '#E50914', fontSize: 12, fontWeight: '900' },
-  detailResumeTrack: { height: 5, backgroundColor: '#252C3A', borderRadius: 3, overflow: 'hidden' },
-  detailResumeFill: { height: '100%', backgroundColor: '#E50914' },
-  detailResumeSub: { color: '#8A94A6', fontSize: 11, marginTop: 5, fontWeight: '600' },
-  detailOverview: { color: '#C4CDD9', fontSize: 14, lineHeight: 21, marginTop: 18 },
+  detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: IS_TV ? 25 : 23},
   versionSelectorBox: { marginTop: 18, backgroundColor: '#131722', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#262F42' },
   versionSelectorLabel: { color: '#9BA6B8', fontSize: 11, fontWeight: '900', letterSpacing: 0.8, marginBottom: 8 },
   versionPillsRow: { gap: 8 },
@@ -5738,49 +5524,51 @@ const styles = StyleSheet.create({
   versionPillBtnActive: { backgroundColor: 'rgba(229, 9, 20, 0.14)', borderColor: '#E50914' },
   versionPillTitle: { color: '#D0D8E8', fontSize: 14, fontWeight: '800' },
   versionPillSub: { color: '#7D899E', fontSize: 11, marginTop: 3, marginLeft: 22 },
-  detailActionButtons: { marginTop: 20, gap: 12 },
-  primaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#E50914', paddingVertical: 14, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },
-  primaryPlayButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  detailActionButtons: {marginTop: 22, gap: 9},
+  detailPosterArt: {width: '100%', height: '100%', borderRadius: 12},
+  inspectingButton: {backgroundColor: '#181620'},
+  playRemaining: {color: '#56515B', fontSize: 12, marginLeft: 3},
+  detailActionRow: {flexDirection: 'row', gap: 6},
+  detailActionPill: {flex: 1, minWidth: 0, minHeight: 55, paddingVertical: 6, paddingHorizontal: 2, gap: 4,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(25,24,32,0.92)', borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(235,227,241,0.20)'},
+  detailActionLabel: {color: '#EEEAF0', fontSize: IS_TV ? 13 : 12, fontWeight: '600'},
+  detailDisabled: {opacity: 0.45},
+  detailDownloadStatus: {color: '#BBB4C0', fontSize: 12},
+  episodeSection: {marginTop: 14},
+  detailNextEpisode: {flexDirection: 'row', gap: 10, alignItems: 'center', padding: 13, borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(235,227,241,0.2)', backgroundColor: '#191820'},
+  synopsis: {marginTop: 19},
+  synopsisMeasure: {position: 'absolute', left: 0, right: 0, opacity: 0},
+  synopsisToggle: {minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
+  miSubPrimary: {backgroundColor: 'rgba(99,40,53,0.23)', borderColor: 'rgba(226,122,145,0.42)'},
+  primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
+  primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
-  secondaryPlayButtonText: { color: '#E2E8F0', fontSize: 15, fontWeight: '700' },
-  downloadActionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#141B24', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 1.5, borderColor: 'rgba(70, 211, 105, 0.45)' },
-  downloadActionText: { color: '#46d369', fontSize: 15, fontWeight: '800' },
-  downloadedReadyCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(70, 211, 105, 0.12)', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 10, gap: 8, borderWidth: 1, borderColor: 'rgba(70, 211, 105, 0.4)' },
-  downloadedReadyText: { color: '#46d369', fontSize: 13, fontWeight: '700' },
-  downloadProgressCard: { backgroundColor: '#151922', padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#2B3344' },
-  dlCardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
-  dlCardStatusText: { color: '#46d369', fontSize: 12, fontWeight: '800' },
-  dlCardPercentText: { color: 'white', fontSize: 12, fontWeight: '800' },
   dlProgressBarBg: { height: 6, backgroundColor: '#252C3A', borderRadius: 3, overflow: 'hidden', marginVertical: 6 },
   dlProgressBarFill: { height: '100%', backgroundColor: '#E50914', borderRadius: 3 },
-  dlCardSubText: { color: '#99A3B3', fontSize: 11, marginTop: 2 },
-  trailerStripSection: { marginTop: 18 },
-  mediaInfoCard: { marginTop: 12, padding: 15, borderRadius: 18, backgroundColor: '#10131B', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.08)', overflow: 'hidden', position: 'relative' },
+  mediaInfoCard: {marginTop: 20, padding: 16, borderRadius: 18, backgroundColor: 'rgba(16,18,26,0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', overflow: 'hidden'},
   mediaInfoTopHighlight: { position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255, 255, 255, 0.14)' },
   mediaInfoHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
   mediaInfoHeaderTitle: { color: '#9BA6B8', fontSize: 11, fontWeight: '900', letterSpacing: 0.9 },
   scanningText: { color: '#F5C518', fontSize: 11, fontWeight: '700' },
-  heartBurstWrap: { position: 'relative', width: 22, height: 22, alignItems: 'center', justifyContent: 'center' },
+  heartBurstWrap: {width: 18, height: 18, alignItems: 'center', justifyContent: 'center'},
   heartBurstRing: { position: 'absolute', width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#E50914' },
   miTelemetryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  miTelemetryTile: { width: '48.5%', backgroundColor: '#171B26', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.07)' },
+  miTelemetryTile: {flexBasis: '46%', flexGrow: 1, minWidth: 0, backgroundColor: 'rgba(34,34,45,0.70)', borderRadius: 12, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.08)'},
   miTileLabel: { color: '#78849A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8, marginBottom: 5 },
   miTileValue: { color: '#F8FAFC', fontSize: 15, fontWeight: '800' },
   miTileSub: { color: '#94A3B8', fontSize: 11, fontWeight: '600', marginTop: 3 },
   miTileBadgesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  miMiniBadge: { backgroundColor: '#222A3A', paddingHorizontal: 6, paddingVertical: 2.5, borderRadius: 5, borderWidth: 1, borderColor: '#374258' },
-  miMiniBadge4K: { backgroundColor: '#E50914', borderColor: '#FF4B55' },
-  miMiniBadgeHdr: { backgroundColor: '#F5C518', borderColor: '#FDE047' },
-  miMiniBadgeText: { color: '#F1F5F9', fontSize: 10, fontWeight: '900' },
   miSpecRow: { marginTop: 4 },
   miSpecLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 0.8, marginBottom: 4 },
   miSpecValue: { color: '#E2E8F0', fontSize: 13, fontWeight: '700' },
   miTrackPillWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  miAudioPill: { backgroundColor: '#171B26', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.07)', paddingHorizontal: 10, paddingVertical: 5.5, borderRadius: 8 },
-  miAudioPillPreferred: { backgroundColor: 'rgba(245, 197, 24, 0.12)', borderColor: 'rgba(245, 197, 24, 0.45)' },
+  miAudioPill: {backgroundColor: 'rgba(36,34,44,0.72)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(225,221,232,0.22)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9},
+  miAudioPillPreferred: {backgroundColor: 'rgba(90,63,28,0.26)', borderColor: 'rgba(239,199,131,0.54)'},
   miAudioRowInner: { flexDirection: 'row', alignItems: 'center' },
   miAudioPillText: { color: '#CBD5E1', fontSize: 11.5, fontWeight: '600' },
-  miSubPill: { backgroundColor: '#171B26', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.07)', paddingHorizontal: 9, paddingVertical: 4.5, borderRadius: 7 },
+  miSubPill: {backgroundColor: 'rgba(36,34,44,0.72)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(225,221,232,0.20)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9},
   miSubPillText: { color: '#A8B3C5', fontSize: 11, fontWeight: '600' },
   sourceFileDivider: { marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#1E2430' },
   rawFileLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
