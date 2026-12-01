@@ -8,6 +8,7 @@ import com.facebook.react.uimanager.ViewManager
 class VideoPlayerPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
+            AppUpdaterModule(reactContext),
             VideoPlayerModule(reactContext),
             SubtitleFileModule(reactContext),
             DownloadEngineModule(reactContext),

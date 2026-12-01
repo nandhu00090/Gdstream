@@ -75,7 +75,7 @@ The project is written in **TypeScript**, **Kotlin**, and **C++**:
 ## Building
 
 ### GitHub Actions (Automated)
-Pushing to `main` automatically runs the Gradle release workflow, compiles `arm64-v8a` and `armeabi-v7a` native binaries, signs the APK, and uploads the build.
+Pushing to `main` automatically runs the Gradle release workflow, compiles `arm64-v8a` and `armeabi-v7a` native binaries, signs the APK, and uploads the build. To publish an in-app update, increase both `versionName` and `versionCode` in `android/app/build.gradle`. The first release uses `1.0` and code `100`. The workflow publishes each new version as a GitHub Release with its signed `GDStream.apk`.
 
 ### Local Build
 

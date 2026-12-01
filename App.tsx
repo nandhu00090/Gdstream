@@ -12,6 +12,8 @@ import {catalogFocusTarget} from './src/components/catalogFocus';
 import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
 import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
+import {UpdateModal} from './src/components/UpdateModal';
+import {useAppUpdates} from './src/updates/useAppUpdates';
 import {CinemaWordmark} from './src/components/AuthScreens';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -971,6 +973,10 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const resumePosition = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
   const [playMode, setPlayMode] = useState<string | null>(null);
+  const updateHome = navigationReady && !selectedFile && !playMode && !diagnostics && !isTvSearchModalOpen &&
+    !showSeasonModal && activeTab === 'catalog' && !isInsideFolder;
+  const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
+  const updateModalOpen = updates.model.modal;
   const playing = useRef(false);
   playing.current = playMode === 'internal';
   useEffect(() => {
@@ -2540,7 +2546,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const currentActiveLayer = diagnostics ? 'diagnostics' : isTvSearchModalOpen
+  const currentActiveLayer = updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : isTvSearchModalOpen
     ? 'searchModal'
     : showHdrChoiceModal
     ? 'hdrModal'
@@ -2699,7 +2705,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
-    if (!IS_TV) return;
+    if (!IS_TV || currentActiveLayer === 'updateModal') return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode !== 19 && keyCode !== 20 && keyCode !== 21 && keyCode !== 22) return;
@@ -2765,7 +2771,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   ]);
 
   useEffect(() => {
-    if (playMode !== 'internal') return;
+    if (playMode !== 'internal' || updateModalOpen) return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode === 85 || keyCode === 126 || keyCode === 127) { setIsPaused(p => !p); return; }
@@ -2780,7 +2786,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
       }
     });
     return () => sub.remove();
-  }, [playMode, showControls, activeMenu, triggerStepSeek, isLocked, lockHint]);
+  }, [playMode, showControls, activeMenu, triggerStepSeek, isLocked, lockHint, updateModalOpen]);
 
   const directoryKey = (path: string) =>
     JSON.stringify(['directory_v1', vaultRef.current.baseUrl, vaultRef.current.username, path]);
@@ -5481,6 +5487,13 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                   </FocusableButton>
                 </View>
                 <ScrollView key={diagnostics} contentContainerStyle={{gap: 10}} style={{flexShrink: 1}}>
+                  {diagnostics !== 'logs' && updates.supported && <View style={styles.diagnosticRow}>
+                    <Text style={styles.diagnosticLabel}>{updates.model.current ? 'GDStream v' + updates.model.current : 'GDStream'}</Text>
+                    <FocusableButton accessibilityLabel="Check for Updates" style={styles.devicePill}
+                      onPress={() => { setDiagnostics(null); void updates.check(); }}>
+                      <Text style={styles.devicePillText}>Check for Updates</Text>
+                    </FocusableButton>
+                  </View>}
                   {diagnostics === 'logs' ? <Text selectable style={styles.diagnosticRaw}>{logExcerpt}</Text> : !hdrCaps ?
                     <Text style={styles.diagnosticLabel}>{hdrCaps === undefined ? 'Checking display…' : 'Device information unavailable.'}</Text> : <>
                     <Text style={styles.diagnosticModel}>{[hdrCaps.manufacturer, hdrCaps.model].filter(Boolean).join(' ')}</Text>
@@ -5577,6 +5590,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
           </FocusLayerContext.Provider>
         </Modal>
       )}
+      {updates.supported && <UpdateModal updates={updates} atHome={updateHome} />}
     </View>
     </FocusLayerContext.Provider>
     </HeaderFocusableContext.Provider>

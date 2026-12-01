@@ -1,0 +1,134 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {AppState, DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {parseUpdatePayload, type Release} from './release';
+
+const updater = NativeModules.AppUpdater;
+type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'error';
+type Model = {phase: Phase; modal: boolean; banner: boolean; current: string; release?: Release; message: string;
+  percent: number; bytes: number; total: number};
+const initial: Model = {phase: 'idle', modal: false, banner: false, current: '', message: '', percent: 0, bytes: 0, total: 0};
+type Reason = 'startup' | 'settings' | 'notification' | 'action';
+
+export function useAppUpdates(active: boolean, atHome: boolean) {
+  const [model, setModel] = useState(initial);
+  const state = useRef(initial);
+  const live = useRef(false);
+  const sequence = useRef(0);
+  const pending = useRef<Promise<Release> | null>(null);
+  const dismissed = useRef('');
+  const patch = useCallback((change: Partial<Model>) => {
+    if (!live.current) return;
+    state.current = {...state.current, ...change};
+    setModel(state.current);
+  }, []);
+  const install = useCallback(async () => {
+    try { await updater.installDownloadedApk(); }
+    catch (e) {
+      const error = e as Error & {code?: string};
+      patch({phase: error.code === 'UPDATE_MISSING' || error.code === 'UPDATE_VERIFY' ? 'error' : 'ready',
+        message: error.message || 'Could not open the installer.'});
+    }
+  }, [patch]);
+  const download = useCallback(async (release: Release) => {
+    if (state.current.phase === 'downloading') return;
+    patch({release, phase: 'downloading', modal: true, banner: false, message: '', percent: 0, bytes: 0, total: release.apkSizeBytes});
+    try { await updater.downloadAndInstallUpdate(release.apkUrl); }
+    catch (e) { patch({phase: 'error', message: (e as Error).message || 'Download failed. Try again.'}); }
+  }, [patch]);
+  const check = useCallback(async (reason: Reason) => {
+    if (!updater || !live.current) return;
+    const interactive = reason !== 'startup';
+    if (!interactive && state.current.modal) return;
+    const id = ++sequence.current;
+    if (interactive) patch({modal: true, banner: false, message: ''});
+    if (state.current.phase === 'downloading') return;
+    if (state.current.phase === 'ready' && (reason === 'notification' || reason === 'action')) {
+      if (reason === 'action') await install();
+      return;
+    }
+    if (interactive && state.current.phase !== 'ready') patch({phase: 'checking'});
+    try {
+      if (!pending.current) pending.current = Promise.resolve(updater.checkForUpdate()).then(parseUpdatePayload)
+        .finally(() => { pending.current = null; });
+      const release = await pending.current;
+      if (!live.current || sequence.current !== id || (state.current as Model).phase === 'downloading') return;
+      if (state.current.phase === 'ready' && state.current.release?.latestVersion === release.latestVersion) {
+        if (reason === 'action') await install();
+        return;
+      }
+      if (release.updateAvailable) {
+        patch({release, current: release.currentVersion, phase: 'available', message: '',
+          banner: !state.current.modal && dismissed.current !== release.latestVersion});
+        if (reason === 'action') await download(release);
+      } else patch({release, current: release.currentVersion, phase: 'current', banner: false});
+    } catch (_) {
+      if (live.current && sequence.current === id && interactive && state.current.phase !== 'ready')
+        patch({phase: 'error', message: 'Could not check GitHub Releases. Check your connection and try again.'});
+    }
+  }, [patch, download, install]);
+
+  useEffect(() => {
+    if (!active || !updater || Platform.OS !== 'android') return;
+    live.current = true;
+    const consume = async (startup: boolean) => {
+      const intent = await updater.consumeUpdateIntent().catch(() => null);
+      if (intent) await check(intent.autoStartDownload ? 'action' : 'notification');
+      else if (startup) await check('startup');
+    };
+    const notified = DeviceEventEmitter.addListener('UpdateNotification', () => { void consume(false); });
+    const progress = DeviceEventEmitter.addListener('UpdateDownloadProgress', p => {
+      patch({percent: p.percent, bytes: p.downloadedBytes, total: p.totalBytes});
+    });
+    const transfer = DeviceEventEmitter.addListener('UpdateTransferState', event => {
+      let release: Release;
+      try { release = parseUpdatePayload(event.release); } catch { return; }
+      if (!release.updateAvailable) return;
+      const shared = {release, current: release.currentVersion, message: event.error || ''};
+      if (event.phase === 'downloading') patch({...shared, phase: 'downloading', modal: true, banner: false});
+      else if (event.phase === 'ready') patch({...shared, phase: 'ready', banner: !state.current.modal && dismissed.current !== release.latestVersion});
+      else if (state.current.phase === 'downloading' || state.current.modal) {
+        patch({...shared, phase: event.phase === 'failed' ? 'error' : 'available'});
+      }
+    });
+    updater.setUpdatesActive(true);
+    updater.getInstalledVersion().then((v: {versionName: string}) => patch({current: v.versionName})).catch(() => {});
+    void consume(true);
+    return () => {
+      live.current = false; sequence.current++;
+      notified.remove(); progress.remove(); transfer.remove();
+      updater.setUpdatesActive(false);
+    };
+  }, [active, patch, check]);
+
+  useEffect(() => {
+    if (!active || !atHome || model.modal || !updater || Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+        if (await PermissionsAndroid.check(permission) || await AsyncStorage.getItem('gdstream.updatePermissionAsked') || cancelled || AppState.currentState === 'background') return;
+        await PermissionsAndroid.request(permission, {title: 'GDStream release notifications',
+          message: 'Get notified when a new version is ready.', buttonPositive: 'Continue', buttonNegative: 'Later'});
+        await AsyncStorage.setItem('gdstream.updatePermissionAsked', '1');
+      } catch { /* Notification permission is optional. */ }
+    }, 1800);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [active, atHome, model.modal]);
+
+  return {model, supported: !!updater && Platform.OS === 'android', check: () => check('settings'),
+    open: () => patch({modal: true, banner: false}), dismiss: () => {
+      if (state.current.phase === 'downloading') return;
+      sequence.current++;
+      dismissed.current = state.current.release?.latestVersion || '';
+      patch({modal: false, banner: false, phase: state.current.phase === 'checking' ? 'idle' : state.current.phase});
+    }, submit: () => {
+      if (model.phase === 'ready') return install();
+      if (model.phase === 'available' && model.release) return download(model.release);
+      return check('settings');
+    }, cancel: async () => {
+      try { await updater.cancelDownload(); }
+      catch { patch({message: 'Could not cancel the download. Try again.'}); }
+    }};
+}
+export type AppUpdates = ReturnType<typeof useAppUpdates>;

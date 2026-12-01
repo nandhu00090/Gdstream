@@ -48,3 +48,8 @@
 -dontwarn com.google.ads.interactivemedia.**
 -dontwarn androidx.media3.**
 -dontwarn okio.**
+
+# Persisted WorkManager class names and React Native update entry points.
+-keep class com.gdstream.AppUpdaterModule { @com.facebook.react.bridge.ReactMethod <methods>; }
+-keep class com.gdstream.UpdateCheckWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class com.gdstream.UpdateDownloadWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }

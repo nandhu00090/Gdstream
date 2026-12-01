@@ -14,6 +14,11 @@ internal fun Window.resetPlayerBrightness() {
 
 class MainActivity : ReactActivity() {
 
+  override fun onNewIntent(intent: android.content.Intent) {
+    setIntent(intent)
+    super.onNewIntent(intent)
+  }
+
   override fun onStop() {
     window.resetPlayerBrightness()
     super.onStop()

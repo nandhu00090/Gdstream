@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: gdstream-android-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -71,16 +77,11 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit
 
-      - name: Ensure Private Release Keystore
+      - name: Check release version and signing identity
+        id: release
         run: |
-          if [ ! -f android/app/gdstream-release.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore android/app/gdstream-release.keystore \
-              -alias gdstreamkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass gdstream2026 -keypass gdstream2026 \
-              -dname "CN=GDStream, OU=Media, O=GDStream, L=Chennai, ST=TN, C=IN"
-          fi
+          test -s android/app/gdstream-release.keystore
+          python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
 
       - name: Build Android Release APK
         run: |
@@ -94,20 +95,23 @@ jobs:
           name: GDStream-App
           path: android/app/build/outputs/apk/release/app-release.apk
 
-      - name: Publish APK to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        if: success()
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: "GDStream v1.0.${{ github.run_number }} (Latest Build)"
-          body: |
-            ### 🛡️ GDStream Official Release (Build #${{ github.run_number }})
-            - **Commit:** ${{ github.event.head_commit.message }}
-            - **Security:** 12-Layer Native C++ NDK Shield + Cloudflare Hardware Lock
-            - Direct APK download below 👇
-          files: |
-            android/app/build/outputs/apk/release/*.apk
-          draft: false
-          prerelease: false
+      - name: Verify signed APK
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk GDStream.apk
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify GDStream.apk
+
+      - name: Publish versioned release
+        if: steps.release.outputs.publish == 'true' && github.ref == 'refs/heads/main'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          # Draft first so /releases/latest can never point at a release without its APK.
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [ "$draft" = false ]; then exit 0; fi
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "GDStream $TAG" --notes-file "$RUNNER_TEMP/gdstream-notes.md"
+          fi
+          gh release upload "$TAG" GDStream.apk --clobber
+          gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/gdstream-notes.md" --draft=false --latest
