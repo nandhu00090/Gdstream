@@ -439,16 +439,25 @@ test('a cloud-only DVD card stays in the player during a cold scan and seeks the
   } finally { delete vault.listSavedIsoTitle; globalThis.fetch = oldFetch; }
 });
 
-test('Home uses the TMDB title on its featured banner, three-column posters and rated list rows', async () => {
+test('Home cycles poster densities and restores the saved list with its TMDB title and rating', async () => {
   await mount();
   const byId = (focusId: string) => renderer.root.findByProps({focusId});
+  const columns = () => renderer.root.findAllByType(FlatList)[0].props.numColumns;
+  const cycle = () => Renderer.act(async () => byId('hdr_view').props.onPress());
   expect(byId('featured_play').props.accessibilityLabel).toBe('Play TMDB Movie Title');
   expect(renderedText(byId('card_0').findAllByType(Text).map(node => node.props.children))).toContain('TMDB Movie Title');
-  expect(renderer.root.findAllByType(FlatList)[0].props.numColumns).toBe(3);
-  await Renderer.act(async () => byId('hdr_view').props.onPress());
-  expect(renderer.root.findAllByType(FlatList)[0].props.numColumns).toBe(1);
+  expect(columns()).toBe(2);
+  await cycle();
+  expect(columns()).toBe(3);
+  await cycle();
+  expect(columns()).toBe(1);
+  await Renderer.act(async () => renderer.unmount());
+  await mount();
+  expect(columns()).toBe(1);
   expect(byId('card_0_action').props.accessibilityLabel).toBe('Play TMDB Movie Title');
   expect(renderedText(renderer.toJSON())).toContain('★ 7.8');
+  await cycle();
+  expect(columns()).toBe(2);
   await Renderer.act(async () => byId('chip_watchlist').props.onPress());
   expect(renderer.root.findAllByProps({focusId: 'featured_play'})).toHaveLength(0);
 });

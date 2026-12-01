@@ -2,13 +2,14 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions,
+  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
 import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
+import {catalogColumns, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
 import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
@@ -498,7 +499,7 @@ interface CatalogCardItemProps {
   item: any;
   index: number;
   isFolderCard: boolean;
-  viewMode: 'grid' | 'list';
+  numColumns: number;
   isInsideFolder: boolean;
   classified?: FolderClassification;
   meta?: MediaMetadata;
@@ -521,7 +522,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   item,
   index,
   isFolderCard,
-  viewMode,
+  numColumns,
   isInsideFolder,
   classified,
   meta,
@@ -585,7 +586,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   const rating = tmdbRating ? '★ ' + tmdbRating.toFixed(1) : '';
   const fallbackIcon = isPhysicalFolder && !isMovieFolder ? 'folder-open' : 'local-movies';
 
-  if (viewMode === 'list') {
+  if (numColumns === 1) {
     const tint = meta?.backdrop || imageUri;
     return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.listCard}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><FadeInPoster source={{uri: tint}} style={styles.fillArt} /></View>}
@@ -611,7 +612,8 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
     </WaveCascadeCard>;
   }
 
-  return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.posterGridSlot}>
+  return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey}
+    style={[styles.posterGridSlot, {width: `${100 / numColumns - 2.4}%`}]}>
     <FocusableButton catalog focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
       <View style={[styles.posterImageContainer, isFolderCard && isEpisode && {aspectRatio: 16 / 9}]}>
         <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>
@@ -626,7 +628,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
           <View style={[styles.resumeBarFill, {width: `${resumePct}%`}]} /></View>}
       </View>
       <View style={styles.posterCardFooter}>
-        <Text style={styles.posterTitle} numberOfLines={2}>{title}</Text>
+        <Text style={[styles.posterTitle, numColumns === 2 && styles.spaciousPosterTitle]} numberOfLines={2}>{title}</Text>
         <Text style={styles.posterYear} numberOfLines={1}>{savedSec > 3 ? formatRemainingLabel(savedSec, totalDur) :
           [year || (isFolder ? 'Series' : ''), versionCount > 1 ? versionCount + ' versions' :
             (realMi?.languages?.[0] || info.badges[0])].filter(Boolean).join(' • ')}</Text>
@@ -648,17 +650,26 @@ function legacyOwner(uid: string) {
   }).catch(() => '');
   return claimingLegacy;
 }
+const catalogViewKey = (uid: string) => 'gdstream.account.' + encodeURIComponent(uid) + '.catalogViewMode';
+
 export const AuthenticatedApp = (props: AccountProps) => {
-  const [owner, setOwner] = useState<string>();
+  const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void legacyOwner(props.uid).then(id => { if (live) setOwner(id); });
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null)])
+      .then(([owner, saved]) => {
+        if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
+      });
     return () => { live = false; };
   }, [props.uid]);
-  return owner === undefined ? null : <AccountLibrary key={props.uid} {...props} legacy={owner === props.uid} />;
+  return settings?.uid === props.uid
+    ? <AccountLibrary key={props.uid} {...props} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
+    : null;
 };
 
-const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy: boolean}) => {
+const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: AccountProps & {
+  legacy: boolean; initialViewMode: CatalogViewMode;
+}) => {
   const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
   const snapshotKey = scope + CW_STORAGE_KEY;
   const token = useRef(idToken);
@@ -706,7 +717,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [sortBy, setSortBy] = useState<'newest' | 'az'>('newest');
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [viewMode, setViewMode] = useState(initialViewMode);
+  const {width, height} = useWindowDimensions();
+  const numColumns = catalogColumns(viewMode, width, height, IS_TV);
   const [activeTab, setActiveTab] = useState<'catalog' | 'downloads'>('catalog');
 
   const isInsideFolder = pathStack.length > 1;
@@ -2149,7 +2162,6 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
   }, [searchQuery, activeCategory, sortBy, mediaInfoMap, watchlist, folderClassifications]);
 
   const homeDisplayedFiles = useMemo(() => buildProcessedList(homeFiles, false, '/0:/'), [homeFiles, buildProcessedList]);
-  const numColumns = viewMode === 'grid' ? 3 : 1;
   const featured = useMemo(() => {
     if (isInsideFolder || searchQuery || activeCategory !== 'all') return undefined;
     // A folder/archive requires a title choice. Feature a playable library entry when possible.
@@ -5121,7 +5133,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         item={item}
         index={index}
         isFolderCard={isFolderCard}
-        viewMode={viewMode}
+        numColumns={numColumns}
         isInsideFolder={isInsideFolder}
         classified={classified}
         meta={meta}
@@ -5287,11 +5299,15 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             <FocusableButton focusId="hdr_refresh" catalog glowBorderRadius={20} accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={handleRefresh}>
               <Icon name="refresh" size={21} color="white" />
             </FocusableButton>
-            <FocusableButton focusId="hdr_view" catalog glowBorderRadius={20} accessibilityLabel="Switch catalog view" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
+            <FocusableButton focusId="hdr_view" catalog glowBorderRadius={20}
+              accessibilityLabel={`Switch catalog view, currently ${numColumns === 1 ? 'list' : numColumns + '-column grid'}`}
+              isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
               LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-              setViewMode(prev => prev === 'grid' ? 'list' : 'grid');
+              const next = nextCatalogView(viewMode);
+              setViewMode(next);
+              void AsyncStorage.setItem(catalogViewKey(uid), next).catch(() => {});
             }}>
-              <Icon name={viewMode === 'grid' ? 'view-list' : 'grid-view'} size={22} color="white" />
+              <Icon name={{grid2: 'grid-view', grid3: 'grid-on', list: 'view-list'}[viewMode]} size={22} color="white" />
             </FocusableButton>
           </View>
         </View>
@@ -5661,13 +5677,14 @@ const styles = StyleSheet.create({
   cwTitle: {color: 'white', fontSize: 14, fontWeight: '700'}, cwTimeText: {color: '#D8D3DB', fontSize: 10, fontWeight: '500'},
   resumeBarBg: {position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.21)'},
   resumeBarFill: {height: '100%', backgroundColor: '#F73860', boxShadow: '0 0 5px rgba(254,52,96,0.75)'},
-  posterGridSlot: {width: '30.92%', marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
+  posterGridSlot: {marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
   posterCard: {borderRadius: 10}, posterImageContainer: {width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191820', borderRadius: 10, overflow: 'hidden'},
   posterFallback: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1B1821'},
   posterTopBadges: {position: 'absolute', left: 5, right: 5, top: 5, flexDirection: 'row', flexWrap: 'wrap', gap: 3},
   posterBottomRow: {position: 'absolute', bottom: 6, left: 6, right: 6, alignItems: 'center', justifyContent: 'space-between', flexDirection: 'row'},
   posterCardFooter: {paddingHorizontal: 2, paddingTop: 6, gap: 3},
   posterTitle: {color: '#F4F2F5', fontSize: IS_TV ? 15 : 13, fontWeight: '700'},
+  spaciousPosterTitle: {fontSize: 15},
   posterYear: {color: '#B2AAB8', fontSize: 11},
   listCard: {flexDirection: 'row', alignItems: 'center', backgroundColor: '#17161E', marginHorizontal: 6, marginVertical: 5, padding: 5, borderRadius: 12},
   listTint: {...StyleSheet.absoluteFill, opacity: 0.17, overflow: 'hidden', borderRadius: 12},
