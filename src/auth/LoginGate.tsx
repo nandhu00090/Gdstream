@@ -7,10 +7,13 @@ const REFRESH_MS = 45 * 60_000;
 type Gate = {status: 'checking'} | {status: 'login'; error?: string; retry?: boolean} |
   {status: 'authenticated'; session: Session};
 
-export function LoginGate({children}: {children: (session: Session, logout: () => void) => ReactNode}) {
+export function LoginGate({children}: {children: (session: Session, logout: () => void, onHomeReady: (uid: string) => void) => ReactNode}) {
   const [gate, setGate] = useState<Gate>({status: 'checking'});
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [coldIntro, setColdIntro] = useState(true);
+  const finishIntro = useCallback(() => setColdIntro(false), []);
+  const [readyUid, setReadyUid] = useState<string | null>(null);
   const [welcome, setWelcome] = useState<'reopen' | 'signIn' | null>(null);
   const finishWelcome = useCallback(() => setWelcome(null), []);
   const [busy, setBusy] = useState(false);
@@ -35,7 +38,10 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       if (version !== operation.current) return;
       const reopening = !session.current;
       session.current = verified;
-      if (verified && reopening) setWelcome('reopen');
+      if (verified && reopening) {
+        setReadyUid(null);
+        setWelcome('reopen');
+      }
       if (verified) {
         due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
         setGate({status: 'authenticated', session: verified});
@@ -81,6 +87,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       session.current = verified;
       due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
       setPassword('');
+      setReadyUid(null);
       setWelcome('signIn');
       setGate({status: 'authenticated', session: verified});
       if (active.current) timer.current = setTimeout(verify, Math.max(1000, due.current - Date.now()));
@@ -96,6 +103,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     clearTimeout(timer.current);
     working.current = true;
     session.current = null;
+    setReadyUid(null);
     setWelcome(null);
     setGate({status: 'checking'});
     try { await signOut(); if (operation.current === version) setGate({status: 'login'}); }
@@ -103,11 +111,13 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 
-  if (gate.status === 'login') return <LoginScreen username={name} setUsername={setName} password={password}
+  if (gate.status === 'login' && !coldIntro) return <LoginScreen username={name} setUsername={setName} password={password}
     setPassword={setPassword} busy={busy} attempt={operation.current} error={gate.error} onSignIn={login} onRetry={gate.retry ? verify : undefined} />;
   return <View style={{flex: 1, backgroundColor: '#090A0E'}}>
-    {gate.status === 'authenticated' && children(gate.session, logout)}
-    {(gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
+    {gate.status === 'authenticated' && children(gate.session, logout, setReadyUid)}
+    {(coldIntro || gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
+      intro={coldIntro} verificationComplete={gate.status !== 'checking'} onIntroDone={finishIntro}
+      homeReady={gate.status === 'authenticated' && readyUid === gate.session.uid}
       welcome={gate.status === 'authenticated' && welcome
         ? {username: gate.session.username, returning: welcome === 'reopen'} : undefined} />}
   </View>;

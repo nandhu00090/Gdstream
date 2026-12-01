@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
-import {OnyxLogo} from './OnyxLogo';
+import {brandType, LaunchLockup, OnyxLogo, tween} from './OnyxLogo';
 import {TactileSpringPressable} from '../../LoadingAnimations';
 
 export function displayName(username: string) {
@@ -17,46 +17,71 @@ function reveal(value: Animated.Value, start: number, end: number) {
 
 type Welcome = {username: string; returning: boolean};
 
-export function CinemaSplash({welcome, onDone}: {welcome?: Welcome; onDone: () => void}) {
-  const intro = useRef(new Animated.Value(0)).current;
-  const phase = useRef(new Animated.Value(0)).current;
-  const welcoming = !!welcome;
-  useEffect(() => {
-    const animation = Animated.timing(intro, {toValue: 1, duration: 410, easing: Easing.out(Easing.quad),
-      useNativeDriver: true, isInteraction: false});
-    animation.start();
-    return () => animation.stop();
-  }, [intro]);
-  useEffect(() => {
-    if (!welcoming) return;
-    const transition = Animated.timing(phase, {toValue: 1, duration: 1100, easing: Easing.linear,
-      useNativeDriver: true, isInteraction: false});
-    transition.start(({finished}) => { if (finished) onDone(); });
-    return () => transition.stop();
-  }, [phase, welcoming, onDone]);
+export function CinemaSplash({intro, verificationComplete, homeReady, welcome, onIntroDone, onDone}: {
+  intro: boolean; verificationComplete: boolean; homeReady: boolean; welcome?: Welcome; onIntroDone: () => void; onDone: () => void;
+}) {
+  const formation = useRef(new Animated.Value(0)).current;
+  const dissolve = useRef(new Animated.Value(0)).current;
+  const greeting = useRef(new Animated.Value(0)).current;
+  const exit = useRef(new Animated.Value(0)).current;
+  const [formed, setFormed] = useState(false);
+  const [greeted, setGreeted] = useState(false);
+  const showGreeting = !intro && !!welcome;
 
-  return <Animated.View pointerEvents="none" accessibilityLabel={welcoming ? undefined : 'Verifying session'}
-    importantForAccessibility={welcoming ? 'no-hide-descendants' : 'auto'}
-    style={[StyleSheet.absoluteFill, s.center, s.welcome, s.ambient, {
-      opacity: phase.interpolate({inputRange: [0, 0.84, 1], outputRange: [1, 1, 0]}),
-      transform: [{scale: phase.interpolate({inputRange: [0, 0.84, 1], outputRange: [1, 1, 1.03]})}],
+  useEffect(() => {
+    if (!intro) return;
+    const motion = Animated.timing(formation, {toValue: 950, duration: 950, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false});
+    motion.start(({finished}) => { if (finished) setFormed(true); });
+    return () => motion.stop();
+  }, [formation, intro]);
+  useEffect(() => {
+    // Slow verification holds the complete wordmark until there is somewhere to go.
+    if (!intro || !formed || !verificationComplete) return;
+    const motion = Animated.timing(dissolve, {toValue: 1, duration: 200, easing: Easing.inOut(Easing.quad),
+      useNativeDriver: true, isInteraction: false});
+    motion.start(({finished}) => { if (finished) onIntroDone(); });
+    return () => motion.stop();
+  }, [intro, formed, verificationComplete, dissolve, onIntroDone]);
+  useEffect(() => {
+    if (!showGreeting) return;
+    const motion = Animated.timing(greeting, {toValue: 720, duration: 720, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false});
+    motion.start(({finished}) => { if (finished) setGreeted(true); });
+    return () => motion.stop();
+  }, [showGreeting, greeting]);
+  useEffect(() => {
+    if (!showGreeting || !greeted || !homeReady) return;
+    const motion = Animated.timing(exit, {toValue: 1, duration: 230, easing: Easing.inOut(Easing.quad),
+      useNativeDriver: true, isInteraction: false});
+    motion.start(({finished}) => { if (finished) onDone(); });
+    return () => motion.stop();
+  }, [showGreeting, greeted, homeReady, exit, onDone]);
+
+  return <Animated.View pointerEvents="none" accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}
+    importantForAccessibility={welcome ? 'no-hide-descendants' : 'auto'}
+    style={[StyleSheet.absoluteFill, s.center, s.welcome, {
+      opacity: tween(exit, [0, 1], [1, 0]), transform: [{scale: tween(exit, [0, 1], [1, 1.03])}],
     }]}>
     <StatusBar barStyle="light-content" />
-    <Animated.View style={[StyleSheet.absoluteFill, s.center, {opacity: phase.interpolate({
-      inputRange: [0.34, 0.54], outputRange: [1, 0], extrapolate: 'clamp',
-    })}]}>
-      <OnyxLogo size={96} reveal={intro} />
-    </Animated.View>
-    {welcome && <WelcomeOverlay {...welcome} phase={phase} />}
+    {intro ? <LaunchLockup clock={formation} dissolve={dissolve} />
+      : welcome ? <WelcomeOverlay {...welcome} phase={greeting} /> : <OnyxLogo size={46} />}
   </Animated.View>;
 }
 
 export function WelcomeOverlay({username, returning, phase}: Welcome & {phase: Animated.Value}) {
   return <>
-    <Animated.Text style={[s.greeting, reveal(phase, 0.44, 0.60)]}>{returning ? 'Welcome back,' : 'Welcome to Onyx,'}</Animated.Text>
-    <Animated.Text numberOfLines={2} adjustsFontSizeToFit style={[s.name, reveal(phase, 0.48, 0.66)]}>{displayName(username)}</Animated.Text>
-    <Animated.View style={[s.underline, {transform: [{scaleX: phase.interpolate({
-      inputRange: [0.53, 0.72], outputRange: [0, 1], extrapolate: 'clamp'})}]}]} />
+    <Animated.Text style={[s.greeting, brandType.medium, {opacity: tween(phase, [0, 190], [0, 1]),
+      transform: [{translateY: tween(phase, [0, 210], [8, 0])}]}]}>
+      {returning ? 'WELCOME BACK' : 'WELCOME TO ONYX'}
+    </Animated.Text>
+    <Animated.Text numberOfLines={2} adjustsFontSizeToFit style={[s.name, brandType.semibold, {
+      opacity: tween(phase, [90, 325], [0, 1]), transform: [
+        {translateY: tween(phase, [90, 355], [14, 0])}, {scale: tween(phase, [90, 355], [0.97, 1])}],
+    }]}>{displayName(username)}</Animated.Text>
+    <Animated.View style={[s.horizon, {transform: [{scaleX: tween(phase, [220, 455], [0, 1])}]}]}>
+      <Animated.View style={[s.glint, {transform: [{translateX: tween(phase, [450, 700], [-30, 112])}]}]} />
+    </Animated.View>
   </>;
 }
 
@@ -139,7 +164,11 @@ const s = StyleSheet.create({
   submitText: {color: 'white', fontSize: 16, fontWeight: '800'}, disabled: {opacity: 0.65},
   error: {color: '#FFABB9', marginTop: 12}, retry: {alignItems: 'center', justifyContent: 'center', minHeight: 44,
     marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: 'transparent'},
-  welcome: {backgroundColor: '#090A0E', paddingHorizontal: 28, zIndex: 100},
-  greeting: {color: '#D5C6CE', fontSize: 22, fontWeight: '500'}, name: {fontSize: 55, letterSpacing: -2,
-    color: '#FFFCFE', fontWeight: '800', textAlign: 'center'}, underline: {width: 72, height: 3, backgroundColor: '#F63C60', borderRadius: 2, marginTop: 13},
+  welcome: {backgroundColor: '#090A0E', paddingHorizontal: 28, zIndex: 100,
+    backgroundImage: 'radial-gradient(ellipse at 50% 48%, rgba(103,22,44,0.27), transparent 61%)'},
+  greeting: {color: '#C3BCC7', fontSize: 14, letterSpacing: 2.6, textAlign: 'center'},
+  name: {fontSize: 53, letterSpacing: -0.5, color: '#FFFCFE', textAlign: 'center', marginTop: 5},
+  horizon: {width: 112, height: 2, borderRadius: 1, overflow: 'hidden', marginTop: 16,
+    backgroundImage: 'linear-gradient(90deg, transparent, #92324C, #DF4969, #92324C, transparent)'},
+  glint: {height: '100%', width: 30, backgroundImage: 'linear-gradient(90deg, transparent, #FFCED8, transparent)'},
 });

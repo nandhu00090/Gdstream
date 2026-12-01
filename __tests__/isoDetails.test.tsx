@@ -488,8 +488,14 @@ test('a warm homepage renders its last listing while the worker is still pending
   NativeModules.SecurityVault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { refresh = resolve; }));
   await Renderer.act(async () => { renderer = Renderer.create(<AuthenticatedApp uid="test-user" onLogout={jest.fn()} />); });
   expect(renderer.root.findByProps({ focusId: 'card_0' })).toBeTruthy();
-  await Renderer.act(async () => refresh(JSON.stringify({ data: { files: [] } })));
+  const brand = renderer.root.findByProps({focusId: 'hdr_brand'});
+  try {
+    expect(brand.props.accessibilityState.busy).toBe(true);
+  } finally {
+    await Renderer.act(async () => refresh(JSON.stringify({ data: { files: [] } })));
+  }
   expect(renderer.root.findAllByProps({ focusId: 'card_0' })).toHaveLength(0);
+  expect(brand.props.accessibilityState.busy).toBe(false);
 });
 
 test('only an explicit refresh bypasses the library edge cache', async () => {

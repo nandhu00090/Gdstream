@@ -16,7 +16,7 @@ import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
-import {OnyxLogo} from './src/components/OnyxLogo';
+import {HeaderWordmark} from './src/components/OnyxLogo';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -637,7 +637,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   </WaveCascadeCard>;
 });
 
-type AccountProps = {uid: string; idToken?: string; onLogout: () => void};
+type AccountProps = {uid: string; idToken?: string; onLogout: () => void; onHomeReady?: (uid: string) => void};
 
 // Pre-cloud progress on this installation belongs to the first verified account that imports it.
 let claimingLegacy = Promise.resolve('');
@@ -667,7 +667,7 @@ export const AuthenticatedApp = (props: AccountProps) => {
     : null;
 };
 
-const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: AccountProps & {
+const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialViewMode}: AccountProps & {
   legacy: boolean; initialViewMode: CatalogViewMode;
 }) => {
   const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
@@ -773,6 +773,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
 
   const archiveListing = useRef<{ path: string; url: string; size: number } | null>(null);
   const [navigationReady, setNavigationReady] = useState(true);
+  useEffect(() => {
+    if (navigationReady) onHomeReady?.(uid);
+  }, [navigationReady, onHomeReady, uid]);
   const [selectedFile, setSelectedFile] = useState<any>(null);
 
   
@@ -5039,6 +5042,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
   const closeDiagnostics = () => setDiagnostics(diagnostics === 'specsFromLogs' ? 'logs' : null);
+  const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !!selectedFile || playMode === 'internal' || activeTab === 'downloads';
 
   return (
@@ -5053,9 +5057,10 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
-          <FocusableButton focusId="hdr_brand" catalog isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
+          <FocusableButton focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
-            <OnyxLogo size={28} />
+            <HeaderWordmark loading={headerLoading}
+              visible={appInForeground && !isCatalogCovered && !diagnostics && !isTvSearchModalOpen && !updateModalOpen} />
           </FocusableButton>
 
           <View style={styles.homeHeaderActions}>
@@ -5082,7 +5087,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy, initialViewMode}: Accou
             </FocusableButton>
           </View>
         </View>
-        <TopSyncProgressBar visible={syncingCatalog || refreshing || isEnrichingMetadata} style={{ marginTop: -8, marginBottom: 8 }} />
+        <View pointerEvents="none" style={styles.homeHeaderDivider} />
 
         <View style={styles.searchRow}>
           {IS_TV ? (
@@ -5391,6 +5396,7 @@ const styles = StyleSheet.create({
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
   securityAlertSub: { color: '#99A3B3', fontSize: 13, textAlign: 'center', lineHeight: 20, marginTop: 8 },
+  homeHeaderDivider: {height: StyleSheet.hairlineWidth, backgroundColor: '#25232B', marginTop: -4, marginBottom: 8},
   topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: 16, marginBottom: 12 },
   homeHeaderActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', maxWidth: '100%', gap: 8 },
   devicePill: {paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14, backgroundColor: '#25313D', alignItems: 'center'},
@@ -5641,5 +5647,5 @@ const styles = StyleSheet.create({
 });
 
 export default function App() {
-  return <LoginGate>{(session, logout) => <AuthenticatedApp key={session.uid} uid={session.uid} idToken={session.idToken} onLogout={logout} />}</LoginGate>;
+  return <LoginGate>{(session, logout, onHomeReady) => <AuthenticatedApp key={session.uid} uid={session.uid} idToken={session.idToken} onLogout={logout} onHomeReady={onHomeReady} />}</LoginGate>;
 }

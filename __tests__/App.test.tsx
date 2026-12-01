@@ -6,6 +6,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { NativeModules } from 'react-native';
 import App from '../App';
+import {CinemaSplash} from '../src/components/AuthScreens';
 
 jest.mock('react-native-orientation-locker', () => ({
   lockToLandscape: jest.fn(),
@@ -27,6 +28,10 @@ test('cold start with no verified account shows login before any library request
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(<App />);
   });
+  const intro = renderer.root.findByType(CinemaSplash);
+  expect(intro.props.verificationComplete).toBe(true);
+  expect(NativeModules.SecurityVault.securePostDirectory).not.toHaveBeenCalled();
+  await ReactTestRenderer.act(async () => intro.props.onIntroDone());
   expect(renderer.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(NativeModules.SecurityVault.getVaultConfig).not.toHaveBeenCalled();
   expect(NativeModules.SecurityVault.securePostDirectory).not.toHaveBeenCalled();
