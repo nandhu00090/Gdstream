@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, Modal, PanResponder, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, View} from 'react-native';
+import {OnyxLogo} from './OnyxLogo';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {releaseHighlights} from '../updates/release';
 import type {AppUpdates} from '../updates/useAppUpdates';
@@ -53,7 +54,7 @@ function Beacon() {
     const loop = Animated.loop(Animated.sequence([step(1), step(0.45)]));
     loop.start(); return () => loop.stop();
   }, [opacity]);
-  return <View style={s.logo}><Icon name="play-arrow" size={25} color="white" /><Animated.View style={[s.dot, {opacity}]} /></View>;
+  return <View style={s.logo}><OnyxLogo size={38} wordmark={false} /><Animated.View style={[s.dot, {opacity}]} /></View>;
 }
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
@@ -99,9 +100,9 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
       style={[s.banner, {opacity: banner.value, transform: [{translateY: banner.value.interpolate({inputRange: [0, 1], outputRange: [-100, 0]})}]}]}>
       <Sweep />
       <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={updates.open} />
-      <Pressable accessibilityRole="button" accessibilityLabel={'Open GDStream v' + release.latestVersion + ' update'}
+      <Pressable accessibilityRole="button" accessibilityLabel={'Open Onyx v' + release.latestVersion + ' update'}
         style={s.bannerBody} onPress={updates.open}>
-        <Beacon /><View style={s.copy}><Text numberOfLines={1} style={s.bannerTitle}>GDStream v{release.latestVersion} Available</Text>
+        <Beacon /><View style={s.copy}><Text numberOfLines={1} style={s.bannerTitle}>Onyx v{release.latestVersion} Available</Text>
           <Text numberOfLines={1} style={s.sub}>{lines[0] || 'A new release is ready to install.'}</Text></View>
       </Pressable>
       <Action label="Update" primary onPress={updates.open} />
@@ -114,14 +115,14 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
         <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={downloading ? undefined : dismiss} />
         <Animated.View style={[s.card, {opacity: modal.value, transform: [{scale: modal.value.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
           <View style={s.heading}><Beacon /><View style={s.copy}>
-            <Text accessibilityRole="header" style={s.title}>{model.phase === 'ready' ? 'Ready to install' : 'GDStream Update'}</Text>
+            <Text accessibilityRole="header" style={s.title}>{model.phase === 'ready' ? 'Ready to install' : 'Onyx Update'}</Text>
             {model.current !== '' && <Text style={s.version}>{'v' + model.current + (available ? '  →  v' + release.latestVersion : '')}</Text>}
           </View></View>
           {model.phase === 'checking' ? <View style={s.heading}><ActivityIndicator color="#FF465B" /><Text style={s.sub}>Checking for updates…</Text></View>
             : downloading ? <Progress percent={model.percent} bytes={model.bytes} total={model.total} />
             : model.phase === 'current' ? <Text style={s.note}>You’re running the latest version.</Text>
             : available && <>
-              <ScrollView style={s.notes}>{(lines.length ? lines : ['A new GDStream release is ready.']).map((line, i) =>
+              <ScrollView style={s.notes}>{(lines.length ? lines : ['A new Onyx release is ready.']).map((line, i) =>
                 <Text key={i} style={s.note}>{line}</Text>)}</ScrollView>
               <Text style={s.sub}>{mb(release.apkSizeBytes)} MB · Android APK</Text>
             </>}
@@ -144,7 +145,7 @@ const s = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: 'rgba(18,20,28,0.94)', borderRadius: 22,
     borderWidth: 1, borderColor: 'rgba(255,61,84,0.58)', elevation: 9, overflow: 'hidden'},
   bannerBody: {flexDirection: 'row', gap: 10, alignItems: 'center', flex: 1}, copy: {flex: 1, gap: 4},
-  logo: {backgroundColor: '#D60C28', borderRadius: 11, width: 38, height: 38, alignItems: 'center', justifyContent: 'center'},
+  logo: {width: 38, height: 38, alignItems: 'center', justifyContent: 'center'},
   dot: {position: 'absolute', right: -2, bottom: -2, backgroundColor: '#FF536A', borderColor: '#22101A', borderWidth: 2, height: 11, width: 11, borderRadius: 6},
   bannerTitle: {fontSize: 14, fontWeight: '800', color: 'white'}, sub: {color: '#B1B5C3', fontSize: 12},
   close: {padding: 5, borderRadius: 12, borderWidth: 1, borderColor: 'transparent'},

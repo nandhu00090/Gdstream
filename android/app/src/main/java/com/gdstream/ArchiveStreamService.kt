@@ -54,7 +54,7 @@ class ArchiveStreamService : Service() {
             val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
             val stop = PendingIntent.getService(this, 0, Intent(this, ArchiveStreamService::class.java).setAction("STOP"), flags)
             val notification = NotificationCompat.Builder(this, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("GDStream Archive Bridge")
+                .setSmallIcon(R.drawable.ic_update_status).setContentTitle("Onyx Playback Engine")
                 .setContentText("Streaming to external player").setOngoing(true).setOnlyAlertOnce(true)
                 .setContentIntent(open).addAction(0, "Stop", stop).build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

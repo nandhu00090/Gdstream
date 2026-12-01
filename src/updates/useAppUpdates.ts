@@ -108,7 +108,7 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
       try {
         const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
         if (await PermissionsAndroid.check(permission) || await AsyncStorage.getItem('gdstream.updatePermissionAsked') || cancelled || AppState.currentState === 'background') return;
-        await PermissionsAndroid.request(permission, {title: 'GDStream release notifications',
+        await PermissionsAndroid.request(permission, {title: 'Onyx release notifications',
           message: 'Get notified when a new version is ready.', buttonPositive: 'Continue', buttonNegative: 'Later'});
         await AsyncStorage.setItem('gdstream.updatePermissionAsked', '1');
       } catch { /* Notification permission is optional. */ }

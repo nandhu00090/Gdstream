@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import { Animated, AppState, NativeModules, Text } from 'react-native';
+import {OnyxLogo} from '../src/components/OnyxLogo';
 import {displayName, WelcomeOverlay} from '../src/components/AuthScreens';
 import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
@@ -87,13 +88,23 @@ test.each([true, false])('Home mounts under a single welcome on verified entry (
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => config.duration === 1100
     ? {...timing(value, config), start: cb => { finish = cb!; }} : timing(value, config));
   verify.mockResolvedValue(fresh());
-  if (!returning) verify.mockResolvedValueOnce(null);
+  let verified!: (value: ReturnType<typeof fresh> | null) => void;
+  verify.mockImplementationOnce(() => new Promise(resolve => { verified = resolve; }));
   await mount();
+  const splashReveal = tree.root.findByType(OnyxLogo).props.reveal;
+  await act(async () => verified(returning ? fresh() : null));
   if (!returning) {
     login.mockResolvedValueOnce(fresh());
     await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onSubmitEditing());
   }
-  expect(tree.root.findByType(WelcomeOverlay).props.returning).toBe(returning);
+  const overlay = tree.root.findByType(WelcomeOverlay);
+  expect(overlay.props.returning).toBe(returning);
+  // Reopening retains the splash emblem while Home mounts. Signing in starts a new reveal.
+  const welcomeReveal = tree.root.findByType(OnyxLogo).props.reveal;
+  expect(welcomeReveal).toBeDefined();
+  expect(welcomeReveal === splashReveal).toBe(returning);
+  expect(tree.root.findByProps({accessibilityRole: 'image', accessibilityLabel: 'Onyx'})).toBeDefined();
+  expect(overlay.findByProps({children: returning ? 'Welcome back,' : 'Welcome to Onyx,'})).toBeDefined();
   expect(entered).toHaveBeenCalledTimes(1);
   await act(async () => finish({finished: true}));
   expect(tree.root.findAllByType(WelcomeOverlay)).toHaveLength(0);

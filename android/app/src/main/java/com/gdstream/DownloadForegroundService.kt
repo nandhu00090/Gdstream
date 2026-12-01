@@ -96,7 +96,7 @@ class DownloadForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "GDStream Downloads",
+                "Onyx Downloads",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Keeps movie downloads running at full speed in the background"

@@ -111,7 +111,7 @@ jobs:
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
             if [ "$draft" = false ]; then exit 0; fi
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "GDStream $TAG" --notes-file "$RUNNER_TEMP/gdstream-notes.md"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Onyx $TAG" --notes-file "$RUNNER_TEMP/gdstream-notes.md"
           fi
           gh release upload "$TAG" GDStream.apk --clobber
           gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/gdstream-notes.md" --draft=false --latest

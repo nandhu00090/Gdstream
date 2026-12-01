@@ -14,7 +14,7 @@ import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlas
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
-import {CinemaWordmark} from './src/components/AuthScreens';
+import {OnyxLogo} from './src/components/OnyxLogo';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
@@ -4650,7 +4650,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                     <Animated.View style={{ transform: [{ translateY: arrowNudgeY }] }}>
                       <Icon name="check-circle" size={20} color="#46d369" />
                     </Animated.View>
-                    <Text style={styles.downloadedReadyText}>Saved in Download/GDStream • Tap to Open Folder</Text>
+                    <Text style={styles.downloadedReadyText}>Saved to Downloads • Tap to Open Folder</Text>
                   </>
                 )}
               />
@@ -4975,7 +4975,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
           </View>
           <FocusableButton style={styles.storageHintPill} onPress={handleOpenDownloadFolder}>
             <Icon name="folder-open" size={16} color="#F5C518" />
-            <Text style={styles.storageHintText}>Download/GDStream</Text>
+            <Text style={styles.storageHintText}>Open folder</Text>
             <Icon name="open-in-new" size={13} color="#99A3B3" />
           </FocusableButton>
         </View>
@@ -4985,7 +4985,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
             <Icon name="cloud-download" size={56} color="#3A4454" />
             <Text style={styles.emptyDownloadsTitle}>No Downloads Yet</Text>
             <Text style={styles.emptyDownloadsSub}>
-              Movies you download are saved directly to your phone's Download/GDStream folder so you can watch offline in GDStream or any media player.
+              Watch downloaded movies offline in Onyx, or open the folder to play them in another app.
             </Text>
           </View>
         ) : (
@@ -5247,7 +5247,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         <Icon name="security" size={58} color="#E50914" />
         <Text style={styles.securityAlertTitle}>Security Shield Active</Text>
         <Text style={styles.securityAlertSub}>
-          Debugger or hooking environment detected. Please close any debugging or packet inspection tools and restart GDStream.
+          Debugger or hooking environment detected. Please close any debugging or packet inspection tools and restart Onyx.
         </Text>
       </View>
     );
@@ -5270,9 +5270,9 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
-          <FocusableButton focusId="hdr_brand" catalog isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="GDStream, open debug logs"
+          <FocusableButton focusId="hdr_brand" catalog isHeaderControl disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
-            <CinemaWordmark small />
+            <OnyxLogo size={28} />
           </FocusableButton>
 
           <View style={styles.homeHeaderActions}>
@@ -5478,7 +5478,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                     <Text style={styles.devicePillText}>Device specs</Text>
                   </FocusableButton>}
                   {diagnostics !== 'logs' && <FocusableButton focusId="account_logout" accessibilityLabel="Logout"
-                    style={styles.devicePill} onPress={() => Alert.alert('Log out of GDStream?', 'You can sign in again on this device.', [
+                    style={styles.devicePill} onPress={() => Alert.alert('Log out of Onyx?', 'You can sign in again on this device.', [
                       {text: 'Cancel', style: 'cancel'}, {text: 'Logout', style: 'destructive', onPress: onLogout},
                     ])}><Text style={styles.devicePillText}>Logout</Text></FocusableButton>}
                   <FocusableButton focusId="diagnostics_close" hasTVPreferredFocus accessibilityLabel={diagnostics === 'specsFromLogs' ? 'Back to logs' : 'Close'}
@@ -5488,7 +5488,7 @@ const AccountLibrary = ({uid, idToken, onLogout, legacy}: AccountProps & {legacy
                 </View>
                 <ScrollView key={diagnostics} contentContainerStyle={{gap: 10}} style={{flexShrink: 1}}>
                   {diagnostics !== 'logs' && updates.supported && <View style={styles.diagnosticRow}>
-                    <Text style={styles.diagnosticLabel}>{updates.model.current ? 'GDStream v' + updates.model.current : 'GDStream'}</Text>
+                    <Text style={styles.diagnosticLabel}>{updates.model.current ? 'Onyx v' + updates.model.current : 'Onyx'}</Text>
                     <FocusableButton accessibilityLabel="Check for Updates" style={styles.devicePill}
                       onPress={() => { setDiagnostics(null); void updates.check(); }}>
                       <Text style={styles.devicePillText}>Check for Updates</Text>

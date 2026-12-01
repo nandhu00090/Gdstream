@@ -43,5 +43,5 @@ if previous:
     if code <= prev_code or (previous == "v" + prev_name and numeric(name) <= numeric(prev_name)):
         raise SystemExit("Increase both Android versionName and versionCode for a new release")
 notes = git("log", "--no-merges", "--format=- %s", previous + "..HEAD" if previous else "-1")
-Path(os.environ["RUNNER_TEMP"], "gdstream-notes.md").write_text(notes or f"GDStream {name}")
+Path(os.environ["RUNNER_TEMP"], "gdstream-notes.md").write_text(notes or f"Onyx {name}")
 print("publish=true")

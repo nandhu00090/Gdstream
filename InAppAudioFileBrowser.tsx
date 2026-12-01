@@ -213,7 +213,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = React.memo((
       if (already) return true;
       const status = await PermissionsAndroid.request(perm, {
         title: 'Audio Library Access',
-        message: 'Allow GDStream to read downloaded external audio tracks from your folders.',
+        message: 'Allow Onyx to read downloaded external audio tracks from your folders.',
         buttonPositive: 'Allow',
         buttonNegative: 'Deny',
       });

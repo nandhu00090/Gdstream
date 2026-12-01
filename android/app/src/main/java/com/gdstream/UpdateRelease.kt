@@ -47,7 +47,7 @@ internal data class UpdateRelease(val version: String, val notes: String, val ur
                 it.optString("name").endsWith(".apk", true) && it.optString("state") == "uploaded"
             }
             val asset = apks.firstOrNull { it.getString("name") == "GDStream.apk" } ?: apks.singleOrNull()
-                ?: throw IOException("No universal GDStream APK in this release")
+                ?: throw IOException("No universal Onyx APK in this release")
             val name = asset.getString("name")
             val url = asset.getString("browser_download_url")
             val digest = asset.optString("digest").removePrefix("sha256:")

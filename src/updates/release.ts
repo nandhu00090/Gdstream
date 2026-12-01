@@ -1,6 +1,6 @@
 export function versionParts(raw: string): number[] {
   const match = /^v?(\d{1,9}\.\d{1,9}(?:\.\d{1,9})?)$/.exec(raw);
-  if (!match) throw new Error('Invalid GDStream release version');
+  if (!match) throw new Error('Invalid Onyx release version');
   return match[1].split('.').map(Number);
 }
 
@@ -31,7 +31,7 @@ export function parseUpdatePayload(value: unknown): Release {
   if (newer) {
     const match = /^https:\/\/github\.com\/nandhu00090\/Gdstream\/releases\/download\/(v?[\d.]+)\/[\w.-]+\.apk$/i.exec(apkUrl);
     if (!match || match[1].replace(/^v/, '') !== latestVersion || !Number.isSafeInteger(apkSizeBytes) || apkSizeBytes <= 0)
-      throw new Error('Invalid GDStream APK');
+      throw new Error('Invalid Onyx APK');
   }
   return {currentVersion: data.currentVersion.replace(/^v/, ''), latestVersion, apkUrl, apkSizeBytes,
     updateAvailable: newer, releaseNotes: typeof data.releaseNotes === 'string' ? data.releaseNotes : ''};

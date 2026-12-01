@@ -43,7 +43,7 @@ internal object UpdateNotifications {
         if (Build.VERSION.SDK_INT >= 26) {
             val importance = if (progress) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
             ctx.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-                NotificationChannel(channel, if (progress) "Update downloads" else "GDStream releases", importance))
+                NotificationChannel(channel, if (progress) "Update downloads" else "Onyx releases", importance))
         }
         return NotificationCompat.Builder(ctx, channel).setSmallIcon(R.drawable.ic_update_status)
             .setColor(Color.rgb(229, 9, 20)).setSubText("App Update").setContentIntent(open(ctx, false))
@@ -54,8 +54,8 @@ internal object UpdateNotifications {
         if (!manager.areNotificationsEnabled()) return false
         val highlights = release.notes.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }
             .filter { it.isNotBlank() }.take(4).joinToString("\n").take(600)
-        val title = "GDStream v" + release.version + " is Ready"
-        val body = if (downloaded) "Your download is ready to install." else highlights.ifBlank { "A new GDStream release is available." }
+        val title = "Onyx v" + release.version + " is Ready"
+        val body = if (downloaded) "Your download is ready to install." else highlights.ifBlank { "A new Onyx release is available." }
         val logo = ctx.packageManager.getApplicationIcon(ctx.packageName)
         val image = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
         logo.setBounds(0, 0, 128, 128)
@@ -69,7 +69,7 @@ internal object UpdateNotifications {
     }
 
     fun progress(ctx: Context, version: String, percent: Int): Notification = builder(ctx, true)
-        .setContentTitle("Downloading GDStream v$version").setContentText("$percent% downloaded")
+        .setContentTitle("Downloading Onyx v$version").setContentText("$percent% downloaded")
         .setProgress(100, percent, false).setOnlyAlertOnce(true).setSilent(true).setOngoing(true).build()
 }
 

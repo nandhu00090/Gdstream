@@ -1,6 +1,6 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {AppState, NativeModules, Platform, View} from 'react-native';
-import {CinemaSplash, LoginScreen, WelcomeOverlay} from '../components/AuthScreens';
+import {CinemaSplash, LoginScreen} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
 
 const REFRESH_MS = 45 * 60_000;
@@ -103,17 +103,18 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 
-  if (gate.status === 'checking') return <CinemaSplash />;
   if (gate.status === 'login') return <LoginScreen username={name} setUsername={setName} password={password}
     setPassword={setPassword} busy={busy} attempt={operation.current} error={gate.error} onSignIn={login} onRetry={gate.retry ? verify : undefined} />;
-  return <View style={{flex: 1, backgroundColor: '#07070B'}}>
-    {children(gate.session, logout)}
-    {welcome && <WelcomeOverlay username={gate.session.username} returning={welcome === 'reopen'} onDone={finishWelcome} />}
+  return <View style={{flex: 1, backgroundColor: '#090A0E'}}>
+    {gate.status === 'authenticated' && children(gate.session, logout)}
+    {(gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
+      welcome={gate.status === 'authenticated' && welcome
+        ? {username: gate.session.username, returning: welcome === 'reopen'} : undefined} />}
   </View>;
 }
 async function getDeviceId(): Promise<string> {
   const id = await NativeModules.SecurityVault?.getDeviceId?.();
-  if (typeof id !== 'string' || !id.trim()) throw new Error('Could not read the Android device ID. Restart GDStream and retry.');
+  if (typeof id !== 'string' || !id.trim()) throw new Error('Could not read the Android device ID. Restart Onyx and retry.');
   return id;
 }
 function message(error: unknown) { return error instanceof Error ? error.message : 'Could not verify this device.'; }

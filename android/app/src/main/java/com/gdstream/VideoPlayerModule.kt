@@ -747,8 +747,8 @@ internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean, buffe
 
 internal fun externalVideoIntent(uri: Uri) = Intent(Intent.ACTION_VIEW).apply {
     setDataAndType(uri, "video/*")
-    putExtra(Intent.EXTRA_TITLE, uri.lastPathSegment ?: "GDStream")
-    putExtra("title", uri.lastPathSegment ?: "GDStream")
+    putExtra(Intent.EXTRA_TITLE, uri.lastPathSegment ?: "Onyx")
+    putExtra("title", uri.lastPathSegment ?: "Onyx")
     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
