@@ -37,6 +37,7 @@ jest.mock('react-native', () => {
     resetWindowBrightness: jest.fn(),
     setDvdDialogue: jest.fn(),
     getDeviceHdrCapabilities: jest.fn().mockResolvedValue({dv: true, hdr10: true, hdr10Plus: false, hlg: true}),
+    setSystemVolume: jest.fn(),
     setPreferredHdrMode: jest.fn().mockResolvedValue(true),
     removeWatchProgress: jest.fn().mockResolvedValue(true),
   };
@@ -259,7 +260,7 @@ test('selecting SAF audio mutes the primary and forwards URI, offset and volume 
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
   const primary = renderer.root.findByType('Video' as any);
-  await pressLabel('Audio');
+  await pressLabel('Audio & Subtitles');
   await pressLabel('Load External Audio File');
   await pressLabel('System Picker');
   expect(renderer.root.findAllByType('Video' as any)).toEqual([primary]);
@@ -462,13 +463,14 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   const normal = picture.props.subtitleStyle;
   expect(normal.paddingBottom).toBe(20);
   expect(StyleSheet.flatten(viewport.props.style).transform).toBeUndefined();
-  await pressLabel('Fit');
+  const fit = () => Renderer.act(async () => renderer.root.findByProps({focusId: 'player_menu_fit'}).props.onPress());
+  await fit();
   expect(renderer.root.findAllByProps({children: 'Fill Screen'}).length).toBeGreaterThan(0);
   expect(renderer.root.findByProps({focusId: 'player_play_btn'}).props.touchScaleOnly).toBe(true);
   await Renderer.act(async () => { jest.advanceTimersByTime(400); });
   expect(picture.props.resizeMode).toBe('cover');
   expect(picture.props.subtitleStyle).toBe(normal);
-  await pressLabel('Zoom');
+  await fit();
   expect(renderer.root.findAllByProps({children: 'Fit to Screen'}).length).toBeGreaterThan(0);
   await Renderer.act(async () => { jest.advanceTimersByTime(1100); });
   expect(renderer.root.findAllByProps({children: 'Fit to Screen'})).toHaveLength(0);
@@ -597,21 +599,21 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
 
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
-  await pressLabel('Subtitles');
+  await pressLabel('Audio & Subtitles');
   await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, 0, 0);
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
-  await pressLabel('Subtitles');
+  await pressLabel('Audio & Subtitles');
   await pressLabel('Tamil • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, -1, 0);
   expect(renderer.root.findByType(DvdSubtitleOverlay).props.track).toBe(1);
-  await pressLabel('Subtitles');
+  await pressLabel('Audio & Subtitles');
   await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
-  await pressLabel('Subtitles');
-  await pressLabel('Off (Disable Subtitles)');
+  await pressLabel('Audio & Subtitles');
+  await pressLabel('Off');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select.mock.calls.slice(-2)).toEqual([[url, 0, 0], [url, -1, 0]]);
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
@@ -638,7 +640,7 @@ test('a cloud-only DVD card stays in the player during a cold scan and seeks the
     });
     await Renderer.act(async () => { renderer.root.findByProps({focusId: 'cw_play_0'}).props.onPress(); });
     expect(vault.listSavedIsoTitle).toHaveBeenCalledWith('https://library/0:/Tamil/Osthe.iso#name=Osthe.iso', 1000, '', '01', '2');
-    expect(renderedText(renderer.toJSON())).toContain('Resuming playback');
+    expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
     expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
     await Renderer.act(async () => finish(JSON.stringify([{name: 'Osthe [DVD Main].vob',
       isZipEntry: true, selectedTitleId: 2, vobGroup: '01', link: url}])));
@@ -684,4 +686,44 @@ test('featured ISO Play uses the existing disc preparation path exactly once', a
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'featured_play'}).props.onPress());
   expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
   expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(url);
+});
+
+
+test.each([false, true])('studio player routes movie and series actions (series=%s)', async series => {
+  const files = (series ? ['The.Greatest.S01E01.1080p.mkv', 'The.Greatest.S01E02.1080p.mkv'] : ['Osthe.2011.480i.mkv'])
+    .map((name, i) => ({name, id: String(i), size: '30000000', mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  const press = (id: string) => Renderer.act(async () => renderer.root.findByProps({focusId: id}).props.onPress());
+  const has = (id: string) => renderer.root.findAllByProps({focusId: id}).length > 0;
+  await press('card_0');
+  await press('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(1);
+  await Renderer.act(async () => { await video.props.onLoad({duration: 600, audioTracks: [{language: 'ta', type: 'audio/eac3', channelCount: 6, bitrate: 192000}],
+    textTracks: [{language: 'en', type: 'application/x-subrip'}]}); video.props.onBuffer({isBuffering: false}); });
+  expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(0);
+  await Renderer.act(async () => video.props.onBuffer({isBuffering: true}));
+  expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(1);
+  expect(renderedText(renderer.toJSON())).toContain('Buffering...');
+  await Renderer.act(async () => video.props.onBuffer({isBuffering: false}));
+  expect(has('player_menu_episodes')).toBe(series);
+  expect(has('player_next')).toBe(series);
+  await press('player_settings');
+  expect(renderedText(renderer.toJSON())).toContain('Tamil • DD+ 5.1 ch • 192k');
+  expect(renderedText(renderer.toJSON())).toContain('English • SRT');
+  await press('studio_tab_sound');
+  const boost = renderer.root.findByProps({accessibilityLabel: 'Increase Sound Boost'});
+  await Renderer.act(async () => boost.props.onPress());
+  expect(NativeModules.VideoPlayerManager.setSystemVolume).toHaveBeenCalledWith(1.2);
+  await press('player_panel_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(220); });
+  await press('player_menu_speed');
+  await pressLabel('1.25x');
+  await Renderer.act(async () => { jest.advanceTimersByTime(220); });
+  expect(video.props.rate).toBe(1.25);
+  if (series) {
+    await press('player_menu_episodes');
+    expect(renderer.root.findByProps({testID: 'player-drawer'})).toBeTruthy();
+  }
 });

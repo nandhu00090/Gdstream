@@ -71,3 +71,25 @@ test('startup identifies the styled document before revealing it, including on l
     expect(head.appendChild.mock.calls[0][0].textContent).toContain('ytm-watch-player-controls');
   }
 });
+
+test('native trailer controls get buffering separately from pause and own the visible loader', () => {
+  const {api, player, head} = embed();
+  player.getPlayerState = () => 3;
+  expect(api.status()).toMatchObject({playing: false, buffering: true});
+  player.getPlayerState = () => 2;
+  expect(api.status()).toMatchObject({playing: false, buffering: false});
+  expect(head.appendChild.mock.calls[0][0].textContent).toContain('.ytp-spinner');
+});
+
+test('both trailer engines use the studio HUD and the same Android arc as the movie player', () => {
+  const native = path.join(__dirname, '../android/app/src/main/java/com/gdstream');
+  const vault = fs.readFileSync(path.join(native, 'SecurityVaultModule.kt'), 'utf8').split('fun playYoutubeTrailer(')[1];
+  const hud = fs.readFileSync(path.join(native, 'TrailerStudioHud.kt'), 'utf8');
+  expect(vault).toContain('TrailerStudioHud(activity, title)');
+  expect(vault).toContain('hud.onQuality = ::openQualitySheet');
+  expect(vault).toContain('for (i in streams.indices) hud.option');
+  expect(hud).toContain('openSettings(false, language)');
+  expect(hud).toContain('openSettings(true, gear)');
+  expect(hud).toContain('OnyxStudioArc(context)');
+  expect(vault).not.toContain('ProgressBar(activity)');
+});

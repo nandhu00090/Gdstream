@@ -12,7 +12,8 @@ import {
   View,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { CinemaArcLoader, SlideUpSheet, TactileSpringPressable } from './LoadingAnimations';
+import {StudioSpinner} from './src/components/StudioPlayer';
+import { SlideUpSheet, TactileSpringPressable } from './LoadingAnimations';
 
 const { SecurityVault } = NativeModules;
 
@@ -427,7 +428,7 @@ const InAppAudioFileBrowser: React.FC<InAppAudioFileBrowserProps> = React.memo((
           <View style={styles.listBody}>
             {loading ? (
               <View style={styles.centerStateBox}>
-                <CinemaArcLoader size="medium" statusText="Scanning folder..." />
+                <StudioSpinner caption="Scanning folder..." />
               </View>
             ) : errorMsg ? (
               <View style={styles.centerStateBox}>

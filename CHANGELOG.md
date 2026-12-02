@@ -1,5 +1,18 @@
 # Onyx release notes
 
+## [1.9.3]
+
+### New
+- Open player Settings to compare audio and subtitle tracks side by side, adjust sound and sync, or choose a playback speed.
+- Switch trailer quality and language from two tabs in the same full-screen overlay.
+
+### Improved
+- Movies, episodes and trailers share a left-aligned cinema header, glass transport controls and ruby timeline. Fit and Fill stay one tap away.
+- Series keep Episodes and Next Episode close to the timeline for quick browsing.
+
+### Fixed
+- A single ruby-and-white arc shows when a stream is loading or buffering, keeping the play icon and loading indicator from overlapping.
+
 ## [1.9.2]
 
 ### New

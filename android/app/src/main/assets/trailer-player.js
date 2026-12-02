@@ -13,7 +13,7 @@
     ytm-watch-player-controls,
     #movie_player .ytp-chrome-top, #movie_player .ytp-chrome-bottom,
     #movie_player .ytp-gradient-top, #movie_player .ytp-gradient-bottom,
-    #movie_player .ytp-impression-link { display: none !important; }
+    #movie_player .ytp-impression-link, #movie_player .ytp-spinner { display: none !important; }
   `;
   document.head.appendChild(style);
 
@@ -31,9 +31,12 @@
     status() {
       const current = player();
       if (!current) return null;
+      const video = document.querySelector?.('video');
+      const state = current.getPlayerState();
       return {
+        aspect: video?.videoHeight ? video.videoWidth / video.videoHeight : null,
         videoId, time: current.getCurrentTime(), duration: current.getDuration(),
-        playing: current.getPlayerState() === 1, quality: current.getPlaybackQuality()
+        playing: state === 1, buffering: state === 3, quality: current.getPlaybackQuality()
       };
     },
     qualities() {

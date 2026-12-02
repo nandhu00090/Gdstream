@@ -18,6 +18,6 @@ class VideoPlayerPackage : ReactPackage {
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
-        return listOf(PlayerViewportManager())
+        return listOf(PlayerViewportManager(), StudioArcManager())
     }
 }

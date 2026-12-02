@@ -1,6 +1,7 @@
 package com.gdstream
 
 import android.annotation.SuppressLint
+import kotlin.math.roundToInt
 import android.app.Activity
 import android.app.Dialog
 import android.content.pm.ActivityInfo
@@ -29,10 +30,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import com.facebook.react.bridge.Arguments
@@ -3309,13 +3307,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun attachTvFocusHighlight(view: View, normalBg: GradientDrawable, focusedBg: GradientDrawable) {
-        view.isFocusable = true
-        view.setOnFocusChangeListener { v, hasFocus ->
-            v.background = if (hasFocus) focusedBg else normalBg
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     @ReactMethod
     fun playYoutubeTrailer(cacheKey: String, title: String, promise: Promise) {
@@ -3373,20 +3364,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
             root.addView(playerStage)
 
-            // Dark translucent scrim when controls are visible (matches GDStream Play in App)
-            val controlsScrim = FrameLayout(activity).apply {
-                setBackgroundColor(Color.parseColor("#66000000"))
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-            root.addView(controlsScrim)
-
-            val spinner = ProgressBar(activity).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.CENTER)
-            }
-            root.addView(spinner)
+            val hud = TrailerStudioHud(activity, title)
+            root.addView(hud.controls)
+            root.addView(hud.loading)
+            hud.buffering("Loading trailer...")
+            hud.back.setOnClickListener { dialog.dismiss() }
 
             // Double-Tap Seek Bubble Overlay (Left / Right ±10s)
             val seekBubbleContainer = FrameLayout(activity).apply {
@@ -3466,324 +3448,25 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             gestureHudPill.addView(gestureHudPct)
             root.addView(gestureHudPill)
 
-            // ================= TOP BAR (GDStream Netflix-Style Header) =================
-            val topBar = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(20), dp(16), dp(20), dp(10))
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP
-                )
-            }
-
-            val backCircleNormal = makeCinemaPillBg("#B814161E", "#26FFFFFF", 21)
-            val backCircleFocus = makeCinemaPillBg("#44FFD700", "#FFD700", 21)
-            val backBtn = TextView(activity).apply {
-                text = "←"
-                setTextColor(Color.WHITE)
-                textSize = 20f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                background = backCircleNormal
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-                setOnClickListener { dialog.dismiss() }
-            }
-            attachTvFocusHighlight(backBtn, backCircleNormal, backCircleFocus)
-
-            val titleCenterBox = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(12), 0, dp(12), 0)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-
-            val mainTitleTv = TextView(activity).apply {
-                text = title
-                setTextColor(Color.WHITE)
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 1
-                gravity = Gravity.CENTER
-            }
-
-            val subMetaRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(0, dp(4), 0, 0)
-            }
-
-            val trailerTagTv = TextView(activity).apply {
-                text = "OFFICIAL TRAILER"
-                setTextColor(Color.parseColor("#F5C518"))
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 0, dp(8), 0)
-            }
-
-            val topQualityBadge = TextView(activity).apply {
-                text = activeQualityLabel
-                setTextColor(Color.WHITE)
-                textSize = 10f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(7), dp(2), dp(7), dp(2))
-                background = makeCinemaPillBg("#E50914", "", 4)
-            }
-
-            val topLangBadge = TextView(activity).apply {
-                text = activeLangLabel.uppercase(Locale.ROOT)
-                setTextColor(Color.parseColor("#FFD700"))
-                textSize = 10f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(7), dp(2), dp(7), dp(2))
-                background = makeCinemaPillBg("#5E35B1", "#FFD700", 4)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(6) }
-            }
-
-            subMetaRow.addView(trailerTagTv)
-            subMetaRow.addView(topQualityBadge)
-            subMetaRow.addView(topLangBadge)
-            titleCenterBox.addView(mainTitleTv)
-            titleCenterBox.addView(subMetaRow)
-
-            // Spacer on right to keep title dead-center
-            val rightSpacer = View(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-            }
-
-            topBar.addView(backBtn)
-            topBar.addView(titleCenterBox)
-            topBar.addView(rightSpacer)
-            controlsScrim.addView(topBar)
-
-            // ================= CENTER CONTROLS (-10s | PLAY/PAUSE | +10s) =================
-            val centerControlsRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            }
-
-            val seekCircleNormal = makeCinemaPillBg("#9912141C", "#29FFFFFF", 32)
-            val seekCircleFocus = makeCinemaPillBg("#44FFD700", "#FFD700", 32)
-
-            val rewCircleBtn = TextView(activity).apply {
-                text = "-10s"
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                background = seekCircleNormal
-                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
-            }
-            attachTvFocusHighlight(rewCircleBtn, seekCircleNormal, seekCircleFocus)
-
-            val playCircleNormal = makeCinemaPillBg("#E6E50914", "#40FFFFFF", 41)
-            val playCircleFocus = makeCinemaPillBg("#E50914", "#FFD700", 41)
-
-            val centerPlayBtn = TextView(activity).apply {
-                text = "❚❚"
-                setTextColor(Color.WHITE)
-                textSize = 26f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                background = playCircleNormal
-                layoutParams = LinearLayout.LayoutParams(dp(82), dp(82)).apply {
-                    marginStart = dp(48)
-                    marginEnd = dp(48)
-                }
-            }
-            attachTvFocusHighlight(centerPlayBtn, playCircleNormal, playCircleFocus)
-
-            val ffCircleBtn = TextView(activity).apply {
-                text = "+10s"
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                background = seekCircleNormal
-                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
-            }
-            attachTvFocusHighlight(ffCircleBtn, seekCircleNormal, seekCircleFocus)
-
-            centerControlsRow.addView(rewCircleBtn)
-            centerControlsRow.addView(centerPlayBtn)
-            centerControlsRow.addView(ffCircleBtn)
-            controlsScrim.addView(centerControlsRow)
-
-            // ================= BOTTOM BAR (SCRUBBER + ACTION PILLS) =================
-            val bottomContainer = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(22), dp(8), dp(22), dp(16))
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM
-                )
-            }
-
-            val scrubberRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 0, 0, dp(10))
-            }
-
-            val curTimeTv = TextView(activity).apply {
-                text = "00:00"
-                setTextColor(Color.parseColor("#E6ECF5"))
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-
-            val seekBar = SeekBar(activity).apply {
-                max = 1000
-                progressDrawable?.setColorFilter(Color.parseColor("#E50914"), android.graphics.PorterDuff.Mode.SRC_IN)
-                thumb?.setColorFilter(Color.parseColor("#E50914"), android.graphics.PorterDuff.Mode.SRC_IN)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-
-            val remTimeTv = TextView(activity).apply {
-                text = "-00:00"
-                setTextColor(Color.parseColor("#E6ECF5"))
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-
-            scrubberRow.addView(curTimeTv)
-            scrubberRow.addView(seekBar)
-            scrubberRow.addView(remTimeTv)
-            bottomContainer.addView(scrubberRow)
-
-            val actionPillsRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-            }
-
-            val pillNormalBg = makeCinemaPillBg("#C8161922", "#22FFFFFF", 999)
-            val pillFocusBg = makeCinemaPillBg("#44FFD700", "#FFD700", 999)
-
-            val langPillBtn = TextView(activity).apply {
-                text = "🌐 Language: $activeLangLabel ▾"
-                setTextColor(Color.WHITE)
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(15), dp(8), dp(15), dp(8))
-                background = pillNormalBg
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(12) }
-            }
-            attachTvFocusHighlight(langPillBtn, pillNormalBg, pillFocusBg)
-
-            val qualityPillBtn = TextView(activity).apply {
-                text = "⚙ Quality: $activeQualityLabel ▾"
-                setTextColor(Color.WHITE)
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(15), dp(8), dp(15), dp(8))
-                background = pillNormalBg
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(12) }
-            }
-            attachTvFocusHighlight(qualityPillBtn, pillNormalBg, pillFocusBg)
-
-            val zoomPillBtn = TextView(activity).apply {
-                text = "⛶ Fit"
-                setTextColor(Color.WHITE)
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(15), dp(8), dp(15), dp(8))
-                background = pillNormalBg
-            }
-            attachTvFocusHighlight(zoomPillBtn, pillNormalBg, pillFocusBg)
-
-            actionPillsRow.addView(langPillBtn)
-            actionPillsRow.addView(qualityPillBtn)
-            actionPillsRow.addView(zoomPillBtn)
-            bottomContainer.addView(actionPillsRow)
-            controlsScrim.addView(bottomContainer)
-
-            // ================= FLOATING SHEET OVERLAY (LANGUAGE / QUALITY PICKER) =================
-            val sheetBackdrop = FrameLayout(activity).apply {
-                visibility = View.GONE
-                setBackgroundColor(Color.parseColor("#99000000"))
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setOnClickListener { it.visibility = View.GONE }
-            }
-            val sheetCard = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = makeCinemaPillBg("#F514171F", "#2B3242", 16)
-                layoutParams = FrameLayout.LayoutParams(dp(330), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-                setOnClickListener { /* consume click */ }
-            }
-            val sheetHeaderRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 0, 0, dp(10))
-            }
-            val sheetTitleTv = TextView(activity).apply {
-                text = "Select Option"
-                setTextColor(Color.WHITE)
-                textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val sheetCloseTv = TextView(activity).apply {
-                text = "✕"
-                setTextColor(Color.WHITE)
-                textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-                setOnClickListener { sheetBackdrop.visibility = View.GONE }
-            }
-            sheetHeaderRow.addView(sheetTitleTv)
-            sheetHeaderRow.addView(sheetCloseTv)
-            val sheetItemsList = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            sheetCard.addView(sheetHeaderRow)
-            sheetCard.addView(ScrollView(activity).apply { addView(sheetItemsList) })
-            sheetBackdrop.addView(sheetCard)
-            root.addView(sheetBackdrop)
-
-            // Auto-hide timer logic (5s like Play in App)
+            root.addView(hud.settings)
             val hideControlsRunnable = Runnable {
-                if (sheetBackdrop.visibility != View.VISIBLE) {
+                if (!hud.settingsOpen) {
                     controlsVisible = false
-                    controlsScrim.visibility = View.GONE
+                    hud.showControls(false)
                 }
             }
             fun resetAutoHideTimer() {
                 uiHandler.removeCallbacks(hideControlsRunnable)
                 uiHandler.postDelayed(hideControlsRunnable, 5000L)
             }
+            hud.onClose = ::resetAutoHideTimer
             fun setControlsShown(show: Boolean) {
                 controlsVisible = show
-                controlsScrim.visibility = if (show) View.VISIBLE else View.GONE
+                hud.showControls(show)
                 if (show) {
                     resetAutoHideTimer()
-                    centerPlayBtn.requestFocus()
-                } else {
-                    uiHandler.removeCallbacks(hideControlsRunnable)
-                }
+                    hud.play.requestFocus()
+                } else uiHandler.removeCallbacks(hideControlsRunnable)
             }
 
             // Double-Tap Seek Bubble Helper
@@ -3814,39 +3497,45 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             // Player Action Callbacks
             var onSeekDelta: ((Int) -> Unit)? = null
             var onTogglePlay: (() -> Unit)? = null
-            var onSeekPercent: ((Int) -> Unit)? = null
-            var onOpenQualitySheet: (() -> Unit)? = null
-            var onOpenLanguageSheet: (() -> Unit)? = null
 
-            rewCircleBtn.setOnClickListener {
+            hud.rewind.setOnClickListener {
                 resetAutoHideTimer()
                 onSeekDelta?.invoke(-10)
                 showAnimatedSeekBubble(-10)
             }
-            ffCircleBtn.setOnClickListener {
+            hud.forward.setOnClickListener {
                 resetAutoHideTimer()
                 onSeekDelta?.invoke(10)
                 showAnimatedSeekBubble(10)
             }
-            centerPlayBtn.setOnClickListener {
+            hud.play.setOnClickListener {
                 resetAutoHideTimer()
                 onTogglePlay?.invoke()
             }
-            zoomPillBtn.setOnClickListener {
-                resetAutoHideTimer()
-                isZoomed = !isZoomed
-                val scale = if (isZoomed) 1.28f else 1.0f
+            var videoAspect = 16f / 9f
+            var directSurface: SurfaceView? = null
+            fun layoutPicture() {
+                val width = playerStage.width
+                val height = playerStage.height
+                if (width <= 0 || height <= 0) return
+                val viewportAspect = width.toFloat() / height
+                directSurface?.let { surface ->
+                    val fitWidth = minOf(width, (height * videoAspect).roundToInt()).coerceAtLeast(1)
+                    val fitHeight = minOf(height, (width / videoAspect).roundToInt()).coerceAtLeast(1)
+                    if (surface.layoutParams.width != fitWidth || surface.layoutParams.height != fitHeight) {
+                        surface.layoutParams = FrameLayout.LayoutParams(fitWidth, fitHeight, Gravity.CENTER)
+                    }
+                }
+                val scale = if (isZoomed) maxOf(videoAspect / viewportAspect, viewportAspect / videoAspect) else 1f
                 playerStage.scaleX = scale
                 playerStage.scaleY = scale
-                zoomPillBtn.text = if (isZoomed) "⛶ Zoom" else "⛶ Fit"
             }
-            qualityPillBtn.setOnClickListener {
-                uiHandler.removeCallbacks(hideControlsRunnable)
-                onOpenQualitySheet?.invoke()
-            }
-            langPillBtn.setOnClickListener {
-                uiHandler.removeCallbacks(hideControlsRunnable)
-                onOpenLanguageSheet?.invoke()
+            playerStage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutPicture() }
+            hud.fit.setOnClickListener {
+                resetAutoHideTimer()
+                isZoomed = !isZoomed
+                layoutPicture()
+                hud.showFit(isZoomed)
             }
 
             // Touch & Gesture Layer (Single Tap = Controls Toggle, Double Tap Left/Right = ±10s, Vertical Swipe = Brightness/Volume)
@@ -3857,8 +3546,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 override fun onDown(e: android.view.MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
-                    if (sheetBackdrop.visibility == View.VISIBLE) {
-                        sheetBackdrop.visibility = View.GONE
+                    if (hud.settingsOpen) {
+                        hud.closeSettings()
                         resetAutoHideTimer()
                         return true
                     }
@@ -3951,15 +3640,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     true
                 }
             }
-            // Place touchOverlay right above playerStage and below controlsScrim
+            // The controls receive presses first; the picture receives gestures in the gaps.
             root.addView(touchOverlay, 1)
 
             // TV D-Pad Remote Key Support
             dialog.setOnKeyListener { _, keyCode, event ->
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
-                        if (sheetBackdrop.visibility == View.VISIBLE) {
-                            sheetBackdrop.visibility = View.GONE
+                        if (hud.settingsOpen) {
+                            hud.closeSettings()
                             resetAutoHideTimer()
                             return@setOnKeyListener true
                         }
@@ -3980,6 +3669,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         showAnimatedSeekBubble(10)
                         return@setOnKeyListener true
                     }
+                    if (hud.settingsOpen) return@setOnKeyListener false
                     if (!controlsVisible) {
                         if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
                             onSeekDelta?.invoke(-10)
@@ -4009,12 +3699,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             var mediaPlayer: MediaPlayer? = null
             var activeWebView: WebView? = null
 
+            fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel, info.languages.size)
+            hud.onLanguage = { hud.option(activeLangLabel, true) }
+            updateBadgesUI()
+
             if (info.engine == "IMDB_DIRECT" && info.directStreams.isNotEmpty()) {
                 val streams = info.directStreams
                 activeQualityLabel = streams.first().label
-                topQualityBadge.text = activeQualityLabel
-                qualityPillBtn.text = "⚙ Quality: $activeQualityLabel ▾"
-                langPillBtn.visibility = View.GONE
+                updateBadgesUI()
 
                 val surfaceView = SurfaceView(activity).apply {
                     layoutParams = FrameLayout.LayoutParams(
@@ -4023,6 +3715,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         Gravity.CENTER
                     )
                 }
+                directSurface = surfaceView
                 playerStage.addView(surfaceView)
 
                 var activeIdx = 0
@@ -4034,9 +3727,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     activeIdx = idx
                     resumeMs = seekToMs
                     activeQualityLabel = streams[idx].label
-                    topQualityBadge.text = activeQualityLabel
-                    qualityPillBtn.text = "⚙ Quality: $activeQualityLabel ▾"
-                    spinner.visibility = View.VISIBLE
+                    updateBadgesUI()
+                    hud.buffering("Loading trailer...")
                     prepared = false
                     try { mediaPlayer?.stop() } catch (_: Throwable) {}
                     try { mediaPlayer?.release() } catch (_: Throwable) {}
@@ -4049,27 +3741,39 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .build()
                     )
-                    mp.setOnVideoSizeChangedListener { current, _, height ->
-                        if (current === mediaPlayer && height > 0) topQualityBadge.text = "${height}p"
+                    mp.setOnVideoSizeChangedListener { current, width, height ->
+                        if (current === mediaPlayer && width > 0 && height > 0) {
+                            videoAspect = width.toFloat() / height
+                            layoutPicture()
+                            hud.qualityBadge.text = "${height}p"
+                        }
+                    }
+                    mp.setOnInfoListener { source, what, _ ->
+                        if (source === mediaPlayer && prepared) when (what) {
+                            MediaPlayer.MEDIA_INFO_BUFFERING_START -> hud.buffering("Buffering...")
+                            MediaPlayer.MEDIA_INFO_BUFFERING_END -> hud.buffering(null)
+                        }
+                        false
                     }
                     mp.setDisplay(surfaceView.holder)
                     mp.setOnPreparedListener {
+                        if (mp !== mediaPlayer) return@setOnPreparedListener
                         prepared = true
-                        spinner.visibility = View.GONE
+                        hud.buffering(null)
                         if (resumeMs > 0) mp.seekTo(resumeMs)
                         mp.start()
-                        centerPlayBtn.text = "❚❚"
+                        hud.playing(true)
                         resetAutoHideTimer()
                     }
                     mp.setOnCompletionListener {
-                        centerPlayBtn.text = "▶"
+                        hud.playing(false)
                         setControlsShown(true)
                     }
                     try {
                         mp.setDataSource(streams[idx].videoUrl)
                         mp.prepareAsync()
                     } catch (_: Throwable) {
-                        spinner.visibility = View.GONE
+                        hud.buffering(null)
                     }
                 }
 
@@ -4078,10 +3782,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     if (mp != null && prepared) {
                         if (mp.isPlaying) {
                             mp.pause()
-                            centerPlayBtn.text = "▶"
+                            hud.playing(false)
                         } else {
                             mp.start()
-                            centerPlayBtn.text = "❚❚"
+                            hud.playing(true)
                         }
                     }
                 }
@@ -4091,36 +3795,17 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         mp.seekTo((mp.currentPosition + delta * 1000).coerceIn(0, mp.duration.coerceAtLeast(0)))
                     }
                 }
-                onOpenQualitySheet = {
-                    sheetTitleTv.text = "Select Video Quality"
-                    sheetItemsList.removeAllViews()
-                    for (i in streams.indices) {
-                        val sel = (i == activeIdx)
-                        val rowTv = TextView(activity).apply {
-                            text = if (sel) "✓   ${streams[i].label}" else "      ${streams[i].label}"
-                            setTextColor(if (sel) Color.parseColor("#E50914") else Color.WHITE)
-                            textSize = 14f
-                            typeface = Typeface.DEFAULT_BOLD
-                            setPadding(dp(12), dp(11), dp(12), dp(11))
-                            background = makeCinemaPillBg(if (sel) "#2AE50914" else "#1A1E29", if (sel) "#E50914" else "#283040", 8)
-                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = dp(8)
-                            }
-                            setOnClickListener {
-                                sheetBackdrop.visibility = View.GONE
-                                if (activeIdx != i) {
-                                    val pos = try { if (prepared) mediaPlayer?.currentPosition ?: 0 else 0 } catch (_: Throwable) { 0 }
-                                    loadDirectStream(i, pos)
-                                }
-                                resetAutoHideTimer()
-                            }
+                hud.onQuality = {
+                    for (i in streams.indices) hud.option(streams[i].label, i == activeIdx) {
+                        hud.closeSettings()
+                        if (i != activeIdx) {
+                            val position = runCatching { if (prepared) mediaPlayer?.currentPosition ?: 0 else 0 }.getOrDefault(0)
+                            loadDirectStream(i, position)
                         }
-                        sheetItemsList.addView(rowTv)
                     }
-                    sheetBackdrop.visibility = View.VISIBLE
                 }
 
-                seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                hud.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
                     override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
                     override fun onStopTrackingTouch(sb: SeekBar?) {
@@ -4141,9 +3826,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                 val pos = mp.currentPosition
                                 val dur = mp.duration
                                 if (dur > 0) {
-                                    seekBar.progress = ((pos.toLong() * 1000L) / dur).toInt()
-                                    curTimeTv.text = formatTimeSec(pos / 1000)
-                                    remTimeTv.text = "-${formatTimeSec(((dur - pos).coerceAtLeast(0)) / 1000)}"
+                                    hud.seek.progress = ((pos.toLong() * 1000L) / dur).toInt()
+                                    hud.elapsed.text = formatTimeSec(pos / 1000)
+                                    hud.remaining.text = "-${formatTimeSec(((dur - pos).coerceAtLeast(0)) / 1000)}"
                                 }
                             } catch (_: Throwable) {}
                         }
@@ -4189,27 +3874,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
                     "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
 
-                fun updateBadgesUI() {
-                    topQualityBadge.text = activeQualityLabel
-                    qualityPillBtn.text = "⚙ Quality: $activeQualityLabel ▾"
-                    topLangBadge.text = activeLangLabel.uppercase(Locale.ROOT)
-                    langPillBtn.text = if (info.languages.size > 1) {
-                        "🌐 $activeLangLabel (${info.languages.size}) ▾"
-                    } else {
-                        "🌐 $activeLangLabel"
-                    }
-                }
-                updateBadgesUI()
-
                 var pageGeneration = 0
                 var sheetRequest = 0
                 fun loadTrailer(id: String) {
                     pageGeneration++
                     sheetRequest++
                     webView.visibility = View.INVISIBLE
-                    spinner.visibility = View.VISIBLE
+                    hud.buffering("Loading trailer...")
                     totalDurationSec = 0
-                    seekBar.progress = 0
+                    hud.seek.progress = 0
                     val url = "https://www.youtube-nocookie.com/embed/${android.net.Uri.encode(id)}" +
                         "?autoplay=1&controls=0&disablekb=1&playsinline=1&fs=0&rel=0"
                     webView.loadUrl(url, mapOf("Referer" to "https://${activity.packageName}/"))
@@ -4226,11 +3899,19 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                     val c = state.optInt("time").coerceAtLeast(0)
                                     val d = state.optInt("duration").coerceAtLeast(0)
                                     totalDurationSec = d
-                                    centerPlayBtn.text = if (state.optBoolean("playing")) "❚❚" else "▶"
+                                    val aspect = state.optDouble("aspect").toFloat()
+                                    if (aspect.isFinite() && aspect > 0 && videoAspect != aspect) {
+                                        videoAspect = aspect
+                                        layoutPicture()
+                                    }
+                                    hud.playing(state.optBoolean("playing"))
+                                    if (webView.visibility == View.VISIBLE) {
+                                        hud.buffering(if (state.optBoolean("buffering")) "Buffering..." else null)
+                                    }
                                     if (d > 0 && !isSeeking) {
-                                        seekBar.progress = ((c.toLong() * 1000L) / d).toInt()
-                                        curTimeTv.text = formatTimeSec(c)
-                                        remTimeTv.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
+                                        hud.seek.progress = ((c.toLong() * 1000L) / d).toInt()
+                                        hud.elapsed.text = formatTimeSec(c)
+                                        hud.remaining.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
                                     }
                                     val quality = qualityLabels[state.optString("quality")]
                                     if (quality != null && quality != activeQualityLabel) {
@@ -4247,30 +3928,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 onTogglePlay = { webView.evaluateJavascript("window.gdTrailer?.toggle()", null) }
                 onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
 
-                fun qualityRow(label: String, selected: Boolean = false, action: (() -> Unit)? = null) {
-                    val normal = makeCinemaPillBg(if (selected) "#2AE50914" else "#1A1E29", if (selected) "#E50914" else "#283040", 8)
-                    sheetItemsList.addView(TextView(activity).apply {
-                        text = if (selected) "✓   $label" else label
-                        setTextColor(Color.WHITE)
-                        textSize = 14f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setPadding(dp(12), dp(9), dp(12), dp(9))
-                        background = normal
-                        if (action != null) {
-                            attachTvFocusHighlight(this, normal, pillFocusBg)
-                            setOnClickListener { action() }
-                        }
-                    })
-                }
                 fun openQualitySheet() {
                     val id = currentVideoId
                     val request = ++sheetRequest
                     fun isOpen() = activeWebView === webView && request == sheetRequest &&
-                        sheetBackdrop.visibility == View.VISIBLE
-                    sheetTitleTv.text = "Select Video Quality"
-                    sheetItemsList.removeAllViews()
-                    qualityRow("Loading qualities…")
-                    sheetBackdrop.visibility = View.VISIBLE
+                        hud.showingQuality()
+                    hud.clearRows()
+                    hud.option("Loading qualities…")
                     fun query(attempt: Int) {
                         if (!isOpen()) return
                         webView.evaluateJavascript("window.gdTrailer?.qualities()") { result ->
@@ -4280,67 +3944,43 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             if (levels == null || levels.length() == 0) {
                                 if (attempt < 6) uiHandler.postDelayed({ query(attempt + 1) }, 300)
                                 else {
-                                    sheetItemsList.removeAllViews()
-                                    qualityRow("Qualities unavailable · Retry") { openQualitySheet() }
+                                    hud.clearRows()
+                                    hud.option("Qualities unavailable · Retry") { openQualitySheet() }
                                 }
                                 return@evaluateJavascript
                             }
-                            sheetItemsList.removeAllViews()
+                            hud.clearRows()
                             for (i in 0 until levels.length()) {
                                 val key = levels.getString(i)
-                                qualityRow(qualityLabels[key] ?: key, key == menu.optString("requested")) {
+                                hud.option(qualityLabels[key] ?: key, key == menu.optString("requested")) {
                                     val cmd = "window.gdTrailer?.choose(${JSONObject.quote(id)}, ${JSONObject.quote(key)})"
                                     webView.evaluateJavascript(cmd) choose@{ applied ->
                                         if (!isOpen()) return@choose
                                         if (applied == "true") {
                                             appendDebugLog("TRAILER_QUALITY_SELECT", "language=$activeLangLabel videoId=$id requested=$key")
-                                            sheetBackdrop.visibility = View.GONE
-                                            qualityPillBtn.requestFocus()
+                                            hud.closeSettings()
                                             resetAutoHideTimer()
                                         } else openQualitySheet()
                                     }
                                 }
                             }
-                            sheetItemsList.getChildAt(0)?.requestFocus()
                         }
                     }
                     query(0)
                 }
-                onOpenQualitySheet = ::openQualitySheet
-
-                onOpenLanguageSheet = {
+                hud.onQuality = ::openQualitySheet
+                hud.onLanguage = {
                     sheetRequest++
-                    if (info.languages.isNotEmpty()) {
-                        sheetTitleTv.text = "Select Trailer Language"
-                        sheetItemsList.removeAllViews()
-                        for (opt in info.languages) {
-                            val sel = (opt.videoId == currentVideoId)
-                            val rowTv = TextView(activity).apply {
-                                text = if (sel) "✓   ${opt.label}" else "      ${opt.label}"
-                                setTextColor(if (sel) Color.parseColor("#FFD700") else Color.WHITE)
-                                textSize = 14f
-                                typeface = Typeface.DEFAULT_BOLD
-                                setPadding(dp(12), dp(11), dp(12), dp(11))
-                                background = makeCinemaPillBg(if (sel) "#335E35B1" else "#1A1E29", if (sel) "#FFD700" else "#283040", 8)
-                                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                    bottomMargin = dp(8)
-                                }
-                                setOnClickListener {
-                                    sheetBackdrop.visibility = View.GONE
-                                    if (opt.videoId != currentVideoId) {
-                                        currentVideoId = opt.videoId
-                                        activeLangLabel = opt.langName
-                                        activeQualityLabel = "Auto"
-                                        updateBadgesUI()
-                                        spinner.visibility = View.VISIBLE
-                                        loadTrailer(opt.videoId)
-                                    }
-                                    resetAutoHideTimer()
-                                }
-                            }
-                            sheetItemsList.addView(rowTv)
+                    if (info.languages.isEmpty()) hud.option(activeLangLabel, true)
+                    for (opt in info.languages) hud.option(opt.label, opt.videoId == currentVideoId) {
+                        hud.closeSettings()
+                        if (opt.videoId != currentVideoId) {
+                            currentVideoId = opt.videoId
+                            activeLangLabel = opt.langName
+                            activeQualityLabel = "Auto"
+                            updateBadgesUI()
+                            loadTrailer(opt.videoId)
                         }
-                        sheetBackdrop.visibility = View.VISIBLE
                     }
                 }
 
@@ -4369,7 +4009,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                 override fun onComplete(requestId: Long) {
                                     if (generation == pageGeneration && activeWebView === view) {
                                         view.visibility = View.VISIBLE
-                                        spinner.visibility = View.GONE
+                                        hud.buffering(null)
                                     }
                                 }
                             })
@@ -4391,7 +4031,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 loadTrailer(currentVideoId)
                 uiHandler.post(progressRunner)
 
-                seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                hud.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
                     override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
                     override fun onStopTrackingTouch(sb: SeekBar?) {
