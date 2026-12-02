@@ -1,9 +1,11 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Pressable, StyleSheet, View} from 'react-native';
+import {Animated, Pressable, StyleSheet, View, useWindowDimensions} from 'react-native';
 
 export function PlayerPanel({children, closing, dismiss, onClosed, wide = false}: React.PropsWithChildren<{
   closing: boolean; dismiss: () => void; onClosed: () => void; wide?: boolean;
 }>) {
+  const {width, height} = useWindowDimensions();
+  const landscape = width >= height;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const motion = closing
@@ -12,11 +14,11 @@ export function PlayerPanel({children, closing, dismiss, onClosed, wide = false}
     motion.start(({finished}) => { if (finished && closing) onClosed(); });
     return () => motion.stop();
   }, [closing, onClosed, phase]);
-  return <View style={styles.layer}>
+  return <View style={[styles.layer, landscape && {alignItems: 'flex-end'}]}>
     <Animated.View style={[styles.backdrop, {opacity: phase}]} pointerEvents="none" />
     <Pressable focusable={false} accessible={false} onPress={dismiss} style={StyleSheet.absoluteFill} />
-    <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[styles.panel, wide && {width: 408}, {opacity: phase, transform: [
-      {translateY: phase.interpolate({inputRange: [0, 1], outputRange: [14, 0]})},
+    <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[styles.panel, wide && {width: 408}, landscape && {height: '100%', maxHeight: '100%', borderTopRightRadius: 0, borderBottomRightRadius: 0}, {opacity: phase, transform: [
+      {translateX: phase.interpolate({inputRange: [0, 1], outputRange: [landscape ? Math.min(width, wide ? 408 : 358) : 0, 0]})},
       {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
     ]}]}>{children}</Animated.View>
   </View>;
@@ -63,6 +65,6 @@ const styles = StyleSheet.create({
   layer: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', zIndex: 150},
   backdrop: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.58)'},
   panel: {width: 358, maxWidth: '92%', maxHeight: '94%', padding: 16, borderRadius: 20, borderWidth: 1,
-    backgroundColor: 'rgba(16,18,26,0.92)', borderColor: 'rgba(255,255,255,0.10)'},
+    backgroundColor: 'rgba(12,13,18,0.94)', borderColor: 'rgba(255,255,255,0.10)'},
   hint: {position: 'absolute', bottom: 32, left: 0, right: 0, alignItems: 'center'},
 });

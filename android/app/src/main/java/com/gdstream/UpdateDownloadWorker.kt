@@ -9,14 +9,98 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import java.io.RandomAccessFile
+import java.util.concurrent.*
+import okhttp3.Response
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
 
+internal class ApkTransfer {
+    private val calls = ConcurrentHashMap.newKeySet<Call>()
+    fun cancel() = calls.forEach { it.cancel() }
+
+    private fun <T> request(url: String, range: String?, active: () -> Boolean, consume: (Response) -> T): T {
+        val builder = Request.Builder().url(url).header("Accept-Encoding", "identity")
+        if (range != null) builder.header("Range", "bytes=$range")
+        val call = UpdateRepo.http.newCall(builder.build())
+        calls.add(call)
+        try {
+            if (!active() || Thread.currentThread().isInterrupted) throw IOException("Download cancelled")
+            return call.execute().use(consume)
+        } finally { calls.remove(call) }
+    }
+
+    private class RangeUnsupported : IOException()
+    fun download(release: UpdateRelease, part: File, active: () -> Boolean, progress: (Long) -> Unit) {
+        fun copy(response: Response, start: Long, length: Long) {
+            val body = response.body ?: throw IOException("Empty update")
+            if (body.contentLength() >= 0 && body.contentLength() != length) throw IOException("APK size changed")
+            RandomAccessFile(part, "rw").use { output ->
+                output.seek(start)
+                val input = body.byteStream()
+                val buffer = ByteArray(128 * 1024)
+                var remaining = length
+                while (remaining > 0 && active() && !Thread.currentThread().isInterrupted) {
+                    val n = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                    if (n < 1) break
+                    output.write(buffer, 0, n)
+                    remaining -= n
+                    progress(n.toLong())
+                }
+                if (remaining != 0L || input.read() != -1) throw IOException("Incomplete update")
+            }
+        }
+        RandomAccessFile(part, "rw").use { it.setLength(release.size) }
+        var cdn = release.url
+        var complete = false
+        val parallel = request(release.url, "0-0", active) { response ->
+            cdn = response.request.url.toString()
+            if (response.code == 200) { copy(response, 0, release.size); complete = true }
+            response.code == 206 && response.header("Accept-Ranges").equals("bytes", true) &&
+                response.body?.contentLength() == 1L && response.header("Content-Range") == "bytes 0-0/${release.size}"
+        }
+        if (complete) return
+        if (parallel) {
+            val lanes = minOf(4L, release.size).toInt()
+            val pool = Executors.newFixedThreadPool(lanes)
+            val jobs = ExecutorCompletionService<Unit>(pool)
+            try {
+                repeat(lanes) { lane ->
+                    val first = release.size * lane / lanes
+                    val end = release.size * (lane + 1) / lanes - 1
+                    jobs.submit(Callable {
+                        request(cdn, "$first-$end", active) { response ->
+                            if (response.code == 200 || response.code == 416) throw RangeUnsupported()
+                            if (response.code != 206 || response.header("Content-Range") != "bytes $first-$end/${release.size}")
+                                throw IOException("Invalid APK range response")
+                            copy(response, first, end - first + 1)
+                        }
+                    })
+                }
+                repeat(lanes) { jobs.take().get() }
+                return
+            } catch (e: ExecutionException) {
+                if (e.cause !is RangeUnsupported) throw IOException("Update download interrupted", e.cause)
+            } finally {
+                pool.shutdownNow()
+                cancel()
+                if (!pool.awaitTermination(50, TimeUnit.SECONDS)) throw IOException("Update download interrupted")
+            }
+            progress(0)
+        }
+        request(release.url, null, active) { response ->
+            if (response.code != 200) throw IOException("APK download failed (HTTP ${response.code})")
+            copy(response, 0, release.size)
+        }
+    }
+
+}
+
 class UpdateDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
-    @Volatile private var call: Call? = null
-    override fun onStopped() { call?.cancel(); super.onStopped() }
+    private val transfer = ApkTransfer()
+    override fun onStopped() { transfer.cancel(); super.onStopped() }
 
     override fun doWork(): Result {
         val ctx = applicationContext
@@ -36,40 +120,29 @@ class UpdateDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx,
                 ForegroundInfo(UpdateNotifications.TRANSFER, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 else ForegroundInfo(UpdateNotifications.TRANSFER, first)
             setForegroundAsync(foreground).get()
-            val download = UpdateRepo.http.newCall(Request.Builder().url(release.url).build())
-            call = download
-            if (!ownsDownload()) { download.cancel(); return Result.failure() }
-            download.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("APK download failed (HTTP " + response.code + ")")
-                val body = checkNotNull(response.body)
-                if (body.contentLength() >= 0 && body.contentLength() != release.size) throw IOException("APK size changed")
-                var count = 0L
-                var last = 0L
-                var lastNotice = 0L
-                body.byteStream().use { input -> part.outputStream().buffered().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        if (!ownsDownload()) throw IOException("Download cancelled")
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        count += n
-                        if (count > release.size) throw IOException("Download exceeded the release size")
-                        output.write(buf, 0, n)
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - last >= 350 || count == release.size) {
-                            val percent = (count * 100 / release.size).toInt()
-                            setProgressAsync(Data.Builder().putInt("percent", percent).putLong("downloadedBytes", count)
-                                .putLong("totalBytes", release.size).build()).get()
-                            if (now - lastNotice >= 1200) {
-                                val notification = UpdateNotifications.progress(ctx, release.version, percent)
-                                try { NotificationManagerCompat.from(ctx).notify(UpdateNotifications.TRANSFER, notification) }
-                                catch (_: SecurityException) { /* Permission is optional for installation. */ }
-                                lastNotice = now
-                            }
-                            last = now
+            val lock = Any()
+            var count = 0L
+            var last = SystemClock.elapsedRealtime()
+            var previous = 0L
+            var lastNotice = 0L
+            transfer.download(release, part, ::ownsDownload) { delta ->
+                synchronized(lock) {
+                    if (delta == 0L) { count = 0; previous = 0 } else count += delta
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - last >= 140 || count == release.size) {
+                        val percent = (count * 100 / release.size).toInt()
+                        val speed = (count - previous) * 1000 / (now - last).coerceAtLeast(1)
+                        setProgressAsync(Data.Builder().putInt("percent", percent).putLong("downloadedBytes", count)
+                            .putLong("speed", speed).putLong("totalBytes", release.size).build())
+                        previous = count
+                        last = now
+                        if (now - lastNotice >= 1200) {
+                            try { NotificationManagerCompat.from(ctx).notify(UpdateNotifications.TRANSFER,
+                                UpdateNotifications.progress(ctx, release.version, percent)) } catch (_: SecurityException) {}
+                            lastNotice = now
                         }
                     }
-                } }
+                }
             }
             UpdateRepo.verify(ctx, part, release)
             if (!ownsDownload()) return Result.failure()
@@ -79,6 +152,6 @@ class UpdateDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx,
             return Result.success()
         } catch (e: Exception) {
             return Result.failure(Data.Builder().putString("error", e.message?.take(250) ?: "Update download failed").build())
-        } finally { call = null; part.delete() }
+        } finally { transfer.cancel(); part.delete() }
     }
 }

@@ -1,9 +1,9 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, Modal, PanResponder, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, View} from 'react-native';
-import {OnyxLogo} from './OnyxLogo';
+import {OnyxLogo, brandType} from './OnyxLogo';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import {releaseHighlights} from '../updates/release';
+import {changelogSections} from '../updates/release';
 import type {AppUpdates} from '../updates/useAppUpdates';
 
 function useEntrance(visible: boolean) {
@@ -27,7 +27,7 @@ function Action({label, onPress, primary = false}: {label: string; onPress: () =
     <Pressable accessibilityRole="button" focusable onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
       onPressIn={() => press(0.95)} onPressOut={() => press(1)} onPress={onPress}
       style={[s.action, primary && s.primary, focus && s.focus]}>
-      <Text style={s.actionText}>{label}</Text>
+      <Text style={[s.actionText, primary && {color: '#111218'}]}>{label}</Text>
     </Pressable>
   </Animated.View>;
 }
@@ -59,7 +59,7 @@ function Beacon() {
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
-function Progress({percent, bytes, total}: {percent: number; bytes: number; total: number}) {
+function Progress({percent, bytes, total, speed}: {speed: number; percent: number; bytes: number; total: number}) {
   const level = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
   const enter = useRef(new Animated.Value(0)).current;
@@ -77,7 +77,7 @@ function Progress({percent, bytes, total}: {percent: number; bytes: number; tota
     <View style={s.track} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[s.fill, {transform: [{translateX: level.interpolate({inputRange: [0, 1], outputRange: [-width, 0]})}]}]}><Sweep /></Animated.View>
     </View>
-    <Text style={s.sub}>{mb(bytes)} MB / {mb(total)} MB</Text>
+    <Text style={s.sub}>{mb(bytes)} MB / {mb(total)} MB · {mb(speed)} MB/s</Text>
   </Animated.View>;
 }
 
@@ -94,7 +94,8 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
   const release = model.release;
   const downloading = model.phase === 'downloading';
   const available = !!release?.updateAvailable && model.phase !== 'checking';
-  const lines = releaseHighlights(release?.releaseNotes || '');
+  const sections = changelogSections(release?.releaseNotes || '');
+  const installing = model.phase === 'installing';
   return <>
     {banner.mounted && release && <Animated.View {...swipe.panHandlers} pointerEvents={model.banner && !model.modal ? 'auto' : 'none'}
       style={[s.banner, {opacity: banner.value, transform: [{translateY: banner.value.interpolate({inputRange: [0, 1], outputRange: [-100, 0]})}]}]}>
@@ -103,7 +104,7 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
       <Pressable accessibilityRole="button" accessibilityLabel={'Open Onyx v' + release.latestVersion + ' update'}
         style={s.bannerBody} onPress={updates.open}>
         <Beacon /><View style={s.copy}><Text numberOfLines={1} style={s.bannerTitle}>Onyx v{release.latestVersion} Available</Text>
-          <Text numberOfLines={1} style={s.sub}>{lines[0] || 'A new release is ready to install.'}</Text></View>
+          <Text numberOfLines={1} style={s.sub}>{sections[0]?.items[0] || 'A new release is ready to install.'}</Text></View>
       </Pressable>
       <Action label="Update" primary onPress={updates.open} />
       <Pressable focusable accessibilityRole="button" accessibilityLabel="Dismiss update" hitSlop={6} onPress={dismiss}
@@ -115,23 +116,27 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
         <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={downloading ? undefined : dismiss} />
         <Animated.View style={[s.card, {opacity: modal.value, transform: [{scale: modal.value.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
           <View style={s.heading}><Beacon /><View style={s.copy}>
-            <Text accessibilityRole="header" style={s.title}>{model.phase === 'ready' ? 'Ready to install' : 'Onyx Update'}</Text>
+            <Text accessibilityRole="header" style={[s.title, brandType.bold]}>{installing ? 'Installing update…' : available ? 'Update Available' : 'Onyx Update'}</Text>
             {model.current !== '' && <Text style={s.version}>{'v' + model.current + (available ? '  →  v' + release.latestVersion : '')}</Text>}
           </View></View>
           {model.phase === 'checking' ? <View style={s.heading}><ActivityIndicator color="#FF465B" /><Text style={s.sub}>Checking for updates…</Text></View>
-            : downloading ? <Progress percent={model.percent} bytes={model.bytes} total={model.total} />
+            : installing ? <ActivityIndicator color='#E11D48' />
+            : downloading ? <Progress speed={model.speed} percent={model.percent} bytes={model.bytes} total={model.total} />
             : model.phase === 'current' ? <Text style={s.note}>You’re running the latest version.</Text>
             : available && <>
-              <ScrollView style={s.notes}>{(lines.length ? lines : ['A new Onyx release is ready.']).map((line, i) =>
-                <Text key={i} style={s.note}>{line}</Text>)}</ScrollView>
+              <Text style={[s.title, brandType.bold]}>What's New</Text>
+              <ScrollView showsVerticalScrollIndicator={false} style={s.notes}>{sections.map((section, i) =>
+                <View key={i}><Text style={s.category}>{section.title}</Text>
+                  {section.items.map((item, j) => <Text key={j} style={s.note}>•  {item}</Text>)}
+                </View>)}</ScrollView>
               <Text style={s.sub}>{mb(release.apkSizeBytes)} MB · Android APK</Text>
             </>}
           {!!model.message && <Text accessibilityLiveRegion="polite" style={s.error}>{model.message}</Text>}
           <View style={s.actions}>
-            {downloading ? <Action label="Cancel download" onPress={updates.cancel} /> : <>
+            {installing ? null : downloading ? <Action label="Cancel download" onPress={updates.cancel} /> : <>
               <Action label={model.phase === 'current' ? 'Done' : 'Later'} onPress={dismiss} />
-              {['available', 'ready', 'error'].includes(model.phase) && <Action primary
-                label={model.phase === 'ready' ? 'Install Now' : model.phase === 'error' ? 'Try again' : 'Download & Install'} onPress={updates.submit} />}
+              {['available', 'ready', 'permission', 'error'].includes(model.phase) && <Action primary
+                label={model.phase === 'ready' ? 'Install Now' : model.phase === 'error' ? 'Try again' : model.phase === 'permission' ? 'Open Settings' : 'Update Now'} onPress={updates.submit} />}
             </>}
           </View>
         </Animated.View>
@@ -151,14 +156,15 @@ const s = StyleSheet.create({
   close: {padding: 5, borderRadius: 12, borderWidth: 1, borderColor: 'transparent'},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18},
   back: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.65)'},
-  card: {width: '100%', maxWidth: 458, maxHeight: '94%', backgroundColor: 'rgba(18,20,28,0.97)', borderColor: 'rgba(255,255,255,0.14)',
+  card: {width: '100%', maxWidth: 458, maxHeight: '94%', backgroundColor: 'rgba(14,15,20,0.96)', borderColor: 'rgba(255,255,255,0.10)', borderTopColor: '#7B273C',
     borderWidth: 1, borderRadius: 22, padding: 22, gap: 16}, heading: {flexDirection: 'row', alignItems: 'center', gap: 12},
-  title: {fontSize: 22, fontWeight: '800', color: '#FAFAFC'}, version: {alignSelf: 'flex-start', fontSize: 12, color: '#F3CBD1',
+  title: {fontSize: 22, color: '#FAFAFC'}, version: {alignSelf: 'flex-start', fontSize: 12, color: '#F3CBD1',
     backgroundColor: '#33212B', paddingVertical: 3, paddingHorizontal: 10, borderRadius: 10},
   notes: {flexShrink: 1, maxHeight: 240}, note: {color: '#E0E1E7', lineHeight: 21, fontSize: 14, marginBottom: 4},
   actions: {flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8},
   action: {paddingHorizontal: 16, paddingVertical: 9, borderRadius: 99, borderWidth: 1, borderColor: '#424552', backgroundColor: '#272A34'},
-  primary: {backgroundColor: '#C9102C', borderColor: '#EF4056'}, focus: {borderColor: 'white'}, actionText: {fontSize: 13, fontWeight: '800', color: 'white'},
+  category: {alignSelf: 'flex-start', backgroundColor: '#37222D', color: '#FFD4DF', fontSize: 11, paddingHorizontal: 9, paddingVertical: 3, marginVertical: 6, borderRadius: 8},
+  primary: {backgroundColor: 'white', borderColor: 'white'}, focus: {borderColor: '#FF607C', borderWidth: 2}, actionText: {fontSize: 13, fontWeight: '800', color: 'white'},
   stats: {flexDirection: 'row', justifyContent: 'space-between'}, stat: {fontSize: 14, fontWeight: '700', color: 'white'},
   track: {height: 7, borderRadius: 8, marginVertical: 9, backgroundColor: '#30333F', overflow: 'hidden'},
   fill: {...StyleSheet.absoluteFill, backgroundColor: '#E50932'}, error: {color: '#FFABB5'},

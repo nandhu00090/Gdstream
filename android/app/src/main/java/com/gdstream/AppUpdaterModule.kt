@@ -5,7 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.FileProvider
+import android.content.SharedPreferences
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.*
@@ -33,7 +33,10 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
         }
     }
 
-    init { ctx.addLifecycleEventListener(this); ctx.addActivityEventListener(intents) }
+    private val installListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "installStage" && enabled) UiThreadUtil.runOnUiThread { resumeInstall() }
+    }
+    init { prefs.registerOnSharedPreferenceChangeListener(installListener); ctx.addLifecycleEventListener(this); ctx.addActivityEventListener(intents) }
 
     private fun emit(name: String, payload: WritableMap) {
         if (enabled && ctx.hasActiveReactInstance()) ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit(name, payload)
@@ -117,13 +120,14 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
             WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> {
                 if (downloading != info.id) { downloading = info.id; state("downloading", release) }
                 emit("UpdateDownloadProgress", Arguments.createMap().apply {
+                    putDouble("speed", info.progress.getLong("speed", 0).toDouble())
                     putInt("percent", info.progress.getInt("percent", 0))
                     putDouble("downloadedBytes", info.progress.getLong("downloadedBytes", 0).toDouble())
                     putDouble("totalBytes", release.size.toDouble())
                 })
             }
             WorkInfo.State.SUCCEEDED -> {
-                if (UpdateRepo.apk(ctx).isFile) { state("ready", release); resumeInstall() }
+                if (UpdateRepo.apk(ctx).isFile) { resumeInstall() }
                 else state("idle", release)
             }
             WorkInfo.State.CANCELLED -> state("cancelled", release)
@@ -148,7 +152,7 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
                     val job = OneTimeWorkRequest.Builder(UpdateDownloadWorker::class.java)
                         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
                     prefs.edit().putString("workId", job.id.toString()).putString("transferRelease", release.json().toString())
-                        .remove("installStage").remove("cancelId").commit()
+                        .remove("installStage").remove("installSession").remove("cancelId").commit()
                     manager.enqueueUniqueWork("apk-download", ExistingWorkPolicy.KEEP, job).result.get()
                     UiThreadUtil.runOnUiThread { if (enabled) observe() }
                 }
@@ -181,8 +185,34 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
         val release = transfer() ?: return
         if (UpdateVersions.compare(release.version, installedName()) <= 0 || !UpdateRepo.apk(ctx).isFile) return
         val stage = prefs.getString("installStage", null) ?: return
-        state("ready", release)
-        if (stage == "pending" || (stage == "settings" && allowed())) install(false, null)
+        when (stage) {
+            "pending" -> install(false, null)
+            "settings" -> if (allowed()) install(false, null) else state("permission", release, "Allow updates from Onyx in Settings.")
+            "manual", "presented" -> state("ready", release)
+            "installFailed" -> state("installFailed", release, "Android could not install this update. Try again.")
+            "confirm", "staging" -> {
+                val id = prefs.getInt("installSession", -1)
+                val prompt = UpdateInstallReceiver.pendingConfirmation?.takeIf { it.first == id }?.second
+                if (stage == "confirm" && prompt != null) {
+                    val activity = ctx.currentActivity ?: return
+                    prefs.edit().putString("installStage", "committed").apply()
+                    if (runCatching { activity.startActivity(prompt) }.isFailure)
+                        prefs.edit().putString("installStage", "installFailed").apply()
+                } else {
+                    // The process was recreated while writing or waiting for confirmation.
+                    prefs.edit().remove("installSession").putString("installStage", "pending").apply()
+                    runCatching { ctx.packageManager.packageInstaller.abandonSession(id) }
+                }
+            }
+            "committed" -> {
+                val id = prefs.getInt("installSession", -1)
+                val info = ctx.packageManager.packageInstaller.getSessionInfo(id)
+                if (info == null || (Build.VERSION.SDK_INT >= 26 && !info.isSealed)) {
+                    if (info != null) runCatching { ctx.packageManager.packageInstaller.abandonSession(id) }
+                    prefs.edit().remove("installSession").putString("installStage", "installFailed").apply()
+                } else state("installing", release)
+            }
+        }
     }
 
     private fun allowed() = Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()
@@ -195,31 +225,32 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
             promise?.reject("UPDATE_MISSING", "Download the update again."); return
         }
         if (ctx.currentActivity == null || ctx.lifecycleState != LifecycleState.RESUMED) { promise?.resolve(false); return }
+        if (prefs.getString("installStage", null) == "committed") { promise?.resolve(true); return }
         launching = true
+        state("installing", release)
         io.execute {
             try {
                 UpdateRepo.verify(ctx, apk, release)
-                UiThreadUtil.runOnUiThread {
+                if (transfer() != release || prefs.contains("cancelId") || !enabled) throw IOException("Update cancelled")
+                if (allowed()) {
+                    UpdateInstallReceiver.submit(ctx, apk)
+                    UiThreadUtil.runOnUiThread {
+                        launching = false
+                        NotificationManagerCompat.from(ctx).cancel(UpdateNotifications.OFFER)
+                        resumeInstall()
+                        promise?.resolve(true)
+                    }
+                } else UiThreadUtil.runOnUiThread {
                     try {
-                        val activity = ctx.currentActivity
-                        if (enabled && activity != null && ctx.lifecycleState == LifecycleState.RESUMED && transfer() == release && prefs.contains("installStage") && !prefs.contains("cancelId")) {
-                            if (allowed()) {
-                                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".updateprovider", apk)
-                                activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-                                prefs.edit().putString("installStage", "presented").apply()
-                                NotificationManagerCompat.from(ctx).cancel(UpdateNotifications.OFFER)
-                            } else if (explicit || prefs.getString("installStage", null) == "pending") {
-                                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)))
-                                prefs.edit().putString("installStage", "settings").apply()
-                            }
-                            state("ready", release)
+                        if (explicit || prefs.getString("installStage", null) == "pending") {
+                            val activity = checkNotNull(ctx.currentActivity)
+                            prefs.edit().putString("installStage", "settings").apply()
+                            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)))
                         }
                         promise?.resolve(true)
                     } catch (e: Exception) {
-                        prefs.edit().putString("installStage", "manual").apply()
-                        state("ready", release, "Could not open the installer. Check your installation settings.")
-                        promise?.reject("UPDATE_INSTALL", e)
+                        state("permission", release, "Open Settings to allow updates from Onyx.")
+                        promise?.reject("UPDATE_PERMISSION", e)
                     } finally { launching = false }
                 }
             } catch (e: Exception) {
@@ -235,6 +266,7 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
     override fun onHostDestroy() {}
     override fun invalidate() {
         enabled = false
+        prefs.unregisterOnSharedPreferenceChangeListener(installListener)
         ctx.removeLifecycleEventListener(this)
         ctx.removeActivityEventListener(intents)
         UiThreadUtil.runOnUiThread { observed?.removeObserver(workObserver); observed = null }

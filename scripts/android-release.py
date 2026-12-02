@@ -37,7 +37,10 @@ if previous:
     if code <= prev_code or (previous == "v" + prev_name and numeric(name) <= numeric(prev_name)):
         raise SystemExit("Increase both Android versionName and versionCode for a new release")
 
-notes = git("log", "--no-merges", "--format=- %s", previous + "..HEAD" if previous else "-1")
-Path(os.environ["RUNNER_TEMP"], "gdstream-notes.md").write_text(notes or f"Onyx {name}")
+changelog = Path("CHANGELOG.md")
+sections = re.split(r"^## \[(.*?)\]\s*$", changelog.read_text() if changelog.exists() else "", flags=re.M)
+notes = dict(zip(sections[1::2], sections[2::2])).get(name, "").strip()
+Path(os.environ["RUNNER_TEMP"], "gdstream-notes.md").write_text(
+    (notes or f"### Improved\n- Onyx {name} is available to install.") + "\n")
 print("tag=" + tag)
 print(f"apk=Onyx-{tag}.apk")

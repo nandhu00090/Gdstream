@@ -42,3 +42,16 @@ export function releaseHighlights(notes: string) {
     .replace(/^[-*]\s+/, '').replace(/\*\*/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'))
     .filter(Boolean);
 }
+
+export function changelogSections(notes: string) {
+  const sections: {title: string; items: string[]}[] = [];
+  let title = 'Highlights';
+  for (const line of notes.split(/\r?\n/)) {
+    const clean = releaseHighlights(line)[0]?.replace(/[`*#]/g, '').trim();
+    if (!clean) continue;
+    if (/^\s*#{1,6}\s/.test(line)) { title = clean; continue; }
+    if (sections[sections.length - 1]?.title !== title) sections.push({title, items: []});
+    sections[sections.length - 1].items.push(clean);
+  }
+  return sections;
+}

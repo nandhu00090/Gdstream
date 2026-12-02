@@ -1,4 +1,4 @@
-import {compareVersions, parseUpdatePayload, releaseHighlights} from '../src/updates/release';
+import {changelogSections, compareVersions, parseUpdatePayload, releaseHighlights} from '../src/updates/release';
 
 const payload = {currentVersion: '1.0', latestVersion: 'v1.10', updateAvailable: true,
   releaseNotes: '## Highlights\n- **Improved seeking**\n- Playback fixes',
@@ -30,4 +30,9 @@ test.each([
   {apkUrl: payload.apkUrl.replace('v1.10', 'v1.5')}, {apkUrl: 'file:///data/local/tmp/GDStream.apk'},
 ])('rejects malformed or mismatched release data %p', changes => {
   expect(() => parseUpdatePayload({...payload, ...changes})).toThrow();
+});
+
+it('groups release bullets under readable studio categories', () => {
+  expect(changelogSections('### New\n- **Picture fit**\n### Fixed\n* Clearer [controls](https://onyx.example)'))
+    .toEqual([{title: 'New', items: ['Picture fit']}, {title: 'Fixed', items: ['Clearer controls']}]);
 });

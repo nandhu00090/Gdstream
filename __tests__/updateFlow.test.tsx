@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {DeviceEventEmitter, NativeModules} from 'react-native';
+import {UpdateModal} from '../src/components/UpdateModal';
 import {useAppUpdates, type AppUpdates} from '../src/updates/useAppUpdates';
 
 jest.mock('react-native', () => {
@@ -10,6 +11,7 @@ jest.mock('react-native', () => {
     consumeUpdateIntent: jest.fn(), downloadAndInstallUpdate: jest.fn(), installDownloadedApk: jest.fn(), cancelDownload: jest.fn()};
   return rn;
 });
+jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('@react-native-async-storage/async-storage', () => ({}));
 
 const native = NativeModules.AppUpdater;
@@ -19,7 +21,7 @@ let controller: AppUpdates;
 let tree: Renderer.ReactTestRenderer;
 function Gate({active = true}: {active?: boolean}) {
   controller = useAppUpdates(active, false);
-  return null;
+  return <UpdateModal updates={controller} atHome />;
 }
 beforeEach(() => {
   jest.clearAllMocks();
@@ -60,7 +62,13 @@ it('the notification action starts one transfer, protects progress, and reuses t
   await act(async () => { DeviceEventEmitter.emit('UpdateDownloadProgress', {percent: 50, downloadedBytes: 1000, totalBytes: 2000}); });
   await act(async () => controller.dismiss());
   expect(controller.model).toMatchObject({phase: 'downloading', modal: true, bytes: 1000, percent: 50});
+  await act(async () => { DeviceEventEmitter.emit('UpdateTransferState', {phase: 'installing', release}); });
+  expect(controller.model.phase).toBe('installing');
+  expect(tree.root.findAllByProps({label: 'Install Now'})).toHaveLength(0);
+  await act(async () => controller.dismiss());
+  expect(controller.model.modal).toBe(true);
   await act(async () => { DeviceEventEmitter.emit('UpdateTransferState', {phase: 'ready', release}); });
+  expect(tree.root.findByProps({label: 'Install Now'})).toBeTruthy();
   await act(async () => controller.submit());
   expect(native.installDownloadedApk).toHaveBeenCalledTimes(1);
   expect(native.downloadAndInstallUpdate).toHaveBeenCalledTimes(1);

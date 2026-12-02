@@ -7,7 +7,7 @@ const REFRESH_MS = 45 * 60_000;
 type Gate = {status: 'checking'} | {status: 'login'; error?: string; retry?: boolean} |
   {status: 'authenticated'; session: Session};
 
-export function LoginGate({children}: {children: (session: Session, logout: () => void, onHomeReady: (uid: string) => void) => ReactNode}) {
+export function LoginGate({children}: {children: (session: Session, logout: () => void, onHomeReady: (uid: string) => void, homeVisible: boolean) => ReactNode}) {
   const [gate, setGate] = useState<Gate>({status: 'checking'});
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -114,7 +114,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   if (gate.status === 'login' && !coldIntro) return <LoginScreen username={name} setUsername={setName} password={password}
     setPassword={setPassword} busy={busy} attempt={operation.current} error={gate.error} onSignIn={login} onRetry={gate.retry ? verify : undefined} />;
   return <View style={{flex: 1, backgroundColor: '#090A0E'}}>
-    {gate.status === 'authenticated' && children(gate.session, logout, setReadyUid)}
+    {gate.status === 'authenticated' && children(gate.session, logout, setReadyUid, !coldIntro && welcome === null)}
     {(coldIntro || gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
       intro={coldIntro} verificationComplete={gate.status !== 'checking'} onIntroDone={finishIntro}
       homeReady={gate.status === 'authenticated' && readyUid === gate.session.uid}

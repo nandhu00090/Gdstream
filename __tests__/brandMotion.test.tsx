@@ -27,9 +27,15 @@ test('the cold gemstone strikes, rings out and settles into the spaced lockup', 
 
 test('the Home wordmark pairs a single gemstone with static NYX lettering', async () => {
   const loop = jest.spyOn(Animated, 'loop');
-  await act(async () => { tree = Renderer.create(<OnyxHeaderBrand />); });
+  const timing = jest.spyOn(Animated, 'timing');
+  await act(async () => { tree = Renderer.create(<OnyxHeaderBrand revealed={false} />); });
+  expect(timing).not.toHaveBeenCalled();
+  await act(async () => tree.update(<OnyxHeaderBrand />));
   expect(tree.root.findAllByType(Gemstone)).toHaveLength(1);
   expect(tree.root.findByType(Text).props.children).toBe('NYX');
+  await act(async () => tree.update(<OnyxHeaderBrand />));
+  expect(timing).toHaveBeenCalledTimes(1);
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({delay: 250, duration: 950, useNativeDriver: true}));
   expect(loop).not.toHaveBeenCalled();
 });
 

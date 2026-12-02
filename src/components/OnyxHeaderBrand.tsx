@@ -1,15 +1,47 @@
-import React from 'react';
-import {StyleSheet, Text, View} from 'react-native';
+import React, {useEffect, useRef} from 'react';
+import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
 import {brandType, Gemstone} from './OnyxLogo';
 
-export const OnyxHeaderBrand = React.memo(function OnyxHeaderBrand() {
+export const OnyxHeaderBrand = React.memo(function OnyxHeaderBrand({revealed = true}: {revealed?: boolean}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!revealed) return;
+    const motion = Animated.timing(phase, {toValue: 1, delay: 250, duration: 950,
+      easing: Easing.inOut(Easing.cubic), isInteraction: false, useNativeDriver: true});
+    motion.start();
+    return () => motion.stop();
+  }, [phase, revealed]);
   return <View style={styles.lockup}>
     <Gemstone size={28} />
     <Text allowFontScaling={false} style={[brandType.bold, styles.word]}>NYX</Text>
+    <Animated.View pointerEvents="none" style={{position: 'absolute', width: 9, top: -8, bottom: -8,
+      backgroundImage: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent)',
+      opacity: phase.interpolate({inputRange: [0, 0.12, 0.88, 1], outputRange: [0, 1, 1, 0]}),
+      transform: [{translateX: phase.interpolate({inputRange: [0, 1], outputRange: [-20, 120]})}, {rotate: '20deg'}]}} />
   </View>;
 });
 
 const styles = StyleSheet.create({
-  lockup: {height: 40, flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 5},
-  word: {fontSize: 22, includeFontPadding: false, letterSpacing: 1.4, color: '#FAF7F8'},
+  lockup: {overflow: 'hidden', height: 40, flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 5},
+  word: {fontSize: 22, includeFontPadding: false, letterSpacing: 2.6, color: '#FAF7F8'},
 });
+
+export function SpinningIcon({active, children}: React.PropsWithChildren<{active: boolean}>) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    let disposed = false;
+    const turn = Animated.timing(phase, {toValue: 1, duration: 900, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false});
+    if (active) {
+      phase.setValue(0);
+      const loop = Animated.loop(turn);
+      loop.start();
+      return () => loop.stop();
+    }
+    phase.stopAnimation(value => {
+      if (!disposed && value > 0 && value < 1) turn.start();
+    });
+    return () => { disposed = true; turn.stop(); };
+  }, [active, phase]);
+  return <Animated.View style={{transform: [{rotate: phase.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']})}]}}>{children}</Animated.View>;
+}

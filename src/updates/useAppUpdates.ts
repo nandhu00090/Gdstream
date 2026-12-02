@@ -4,10 +4,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {parseUpdatePayload, type Release} from './release';
 
 const updater = NativeModules.AppUpdater;
-type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'error';
+type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'permission' | 'current' | 'error';
 type Model = {phase: Phase; modal: boolean; banner: boolean; current: string; release?: Release; message: string;
-  percent: number; bytes: number; total: number};
-const initial: Model = {phase: 'idle', modal: false, banner: false, current: '', message: '', percent: 0, bytes: 0, total: 0};
+  speed: number; percent: number; bytes: number; total: number};
+const initial: Model = {phase: 'idle', modal: false, banner: false, current: '', message: '', speed: 0, percent: 0, bytes: 0, total: 0};
 type Reason = 'startup' | 'settings' | 'notification' | 'action';
 
 export function useAppUpdates(active: boolean, atHome: boolean) {
@@ -23,16 +23,17 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
     setModel(state.current);
   }, []);
   const install = useCallback(async () => {
+    patch({phase: 'installing', message: ''});
     try { await updater.installDownloadedApk(); }
     catch (e) {
       const error = e as Error & {code?: string};
-      patch({phase: error.code === 'UPDATE_MISSING' || error.code === 'UPDATE_VERIFY' ? 'error' : 'ready',
+      patch({phase: error.code === 'UPDATE_PERMISSION' ? 'permission' : 'error',
         message: error.message || 'Could not open the installer.'});
     }
   }, [patch]);
   const download = useCallback(async (release: Release) => {
-    if (state.current.phase === 'downloading') return;
-    patch({release, phase: 'downloading', modal: true, banner: false, message: '', percent: 0, bytes: 0, total: release.apkSizeBytes});
+    if (['installing', 'downloading'].includes(state.current.phase)) return;
+    patch({release, phase: 'downloading', modal: true, banner: false, message: '', speed: 0, percent: 0, bytes: 0, total: release.apkSizeBytes});
     try { await updater.downloadAndInstallUpdate(release.apkUrl); }
     catch (e) { patch({phase: 'error', message: (e as Error).message || 'Download failed. Try again.'}); }
   }, [patch]);
@@ -42,7 +43,7 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
     if (!interactive && state.current.modal) return;
     const id = ++sequence.current;
     if (interactive) patch({modal: true, banner: false, message: ''});
-    if (state.current.phase === 'downloading') return;
+    if (['installing', 'downloading'].includes(state.current.phase)) return;
     if (state.current.phase === 'ready' && (reason === 'notification' || reason === 'action')) {
       if (reason === 'action') await install();
       return;
@@ -52,7 +53,7 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
       if (!pending.current) pending.current = Promise.resolve(updater.checkForUpdate()).then(parseUpdatePayload)
         .finally(() => { pending.current = null; });
       const release = await pending.current;
-      if (!live.current || sequence.current !== id || (state.current as Model).phase === 'downloading') return;
+      if (!live.current || sequence.current !== id || ['installing', 'permission', 'downloading'].includes(state.current.phase)) return;
       if (state.current.phase === 'ready' && state.current.release?.latestVersion === release.latestVersion) {
         if (reason === 'action') await install();
         return;
@@ -78,7 +79,7 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
     };
     const notified = DeviceEventEmitter.addListener('UpdateNotification', () => { void consume(false); });
     const progress = DeviceEventEmitter.addListener('UpdateDownloadProgress', p => {
-      patch({percent: p.percent, bytes: p.downloadedBytes, total: p.totalBytes});
+      patch({speed: p.speed || 0, percent: p.percent, bytes: p.downloadedBytes, total: p.totalBytes});
     });
     const transfer = DeviceEventEmitter.addListener('UpdateTransferState', event => {
       let release: Release;
@@ -86,7 +87,13 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
       if (!release.updateAvailable) return;
       const shared = {release, current: release.currentVersion, message: event.error || ''};
       if (event.phase === 'downloading') patch({...shared, phase: 'downloading', modal: true, banner: false});
-      else if (event.phase === 'ready') patch({...shared, phase: 'ready', banner: !state.current.modal && dismissed.current !== release.latestVersion});
+      else if (event.phase === 'installing' || event.phase === 'permission') {
+        sequence.current++;
+        patch({...shared, phase: event.phase, modal: true, banner: false});
+      } else if (event.phase === 'installFailed') {
+        sequence.current++;
+        patch({...shared, phase: 'error', modal: true, banner: false});
+      } else if (event.phase === 'ready') patch({...shared, phase: 'ready', banner: !state.current.modal && dismissed.current !== release.latestVersion});
       else if (state.current.phase === 'downloading' || state.current.modal) {
         patch({...shared, phase: event.phase === 'failed' ? 'error' : 'available'});
       }
@@ -118,12 +125,13 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
 
   return {model, supported: !!updater && Platform.OS === 'android', check: () => check('settings'),
     open: () => patch({modal: true, banner: false}), dismiss: () => {
-      if (state.current.phase === 'downloading') return;
+      if (['installing', 'downloading'].includes(state.current.phase)) return;
       sequence.current++;
       dismissed.current = state.current.release?.latestVersion || '';
       patch({modal: false, banner: false, phase: state.current.phase === 'checking' ? 'idle' : state.current.phase});
     }, submit: () => {
-      if (model.phase === 'ready') return install();
+      if (model.phase === 'ready' || model.phase === 'permission') return install();
+      if (model.phase === 'installing') return;
       if (model.phase === 'available' && model.release) return download(model.release);
       return check('settings');
     }, cancel: async () => {

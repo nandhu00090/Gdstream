@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -12,8 +11,6 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-
-class UpdateFileProvider : FileProvider()
 
 internal object UpdateVersions {
     private val pattern = Regex("""v?(\d{1,9}\.\d{1,9}(?:\.\d{1,9})?)""")

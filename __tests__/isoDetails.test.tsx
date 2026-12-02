@@ -3,6 +3,7 @@ import Renderer from 'react-test-renderer';
 import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
+import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
 import {BitrateMeterBar} from '../LoadingAnimations';
@@ -462,9 +463,12 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   expect(normal.paddingBottom).toBe(20);
   expect(StyleSheet.flatten(viewport.props.style).transform).toBeUndefined();
   await pressLabel('Fit');
+  await pressLabel('Fill screen');
+  await Renderer.act(async () => { jest.advanceTimersByTime(400); });
   expect(picture.props.resizeMode).toBe('cover');
   expect(picture.props.subtitleStyle).toBe(normal);
   await pressLabel('Zoom');
+  await pressLabel('Fit picture');
   expect(picture.props.resizeMode).toBe('contain');
   expect(picture.props.subtitleStyle).toBe(normal);
 });
@@ -526,7 +530,14 @@ test('only an explicit refresh bypasses the library edge cache', async () => {
   const list = NativeModules.SecurityVault.securePostDirectory;
   await mount();
   expect(list.mock.calls.map(([path]: [string]) => path)).toEqual(['/0:/']);
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'hdr_refresh' }).props.onPress());
+  let finish!: (value: string) => void;
+  list.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+  await Renderer.act(async () => { renderer.root.findByProps({ focusId: 'hdr_refresh' }).props.onPress(); });
+  expect(renderer.root.findByType(SpinningIcon).props.active).toBe(true);
+  const pull = renderer.root.findByType(FlatList).props.refreshControl;
+  expect(pull.props.colors).toEqual(['transparent']);
+  await Renderer.act(async () => finish(JSON.stringify({data: {files: []}})));
+  expect(renderer.root.findByType(SpinningIcon).props.active).toBe(false);
   expect(list.mock.calls.map(([path]: [string]) => path)).toEqual(['/0:/', expect.stringMatching(/^\/0:\/\?_t=\d+$/)]);
 });
 
