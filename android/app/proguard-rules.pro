@@ -26,6 +26,10 @@
     public static java.lang.String preferredHdrMode;
 }
 
+# react-native-video resolves these app hooks across the library boundary by name.
+-keep class com.gdstream.OnyxGainAudioProcessor { public static *** createSink(...); }
+-keep class com.gdstream.OnyxTrackFields { public static void write(...); }
+
 # Player libraries and native bridge entry points.
 -keep class com.brentvatne.** { *; }
 -keep class com.facebook.react.** { *; }

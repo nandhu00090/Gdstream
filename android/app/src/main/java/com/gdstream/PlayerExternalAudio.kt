@@ -19,7 +19,6 @@ internal class PlayerExternalAudio(
     private val primary: ExoPlayer,
     private val createPlayer: () -> ExoPlayer,
     private val createSource: (Uri) -> MediaSource,
-    private val audioSession: (Int) -> Unit,
     private val onFallback: (String) -> Unit
 ) : Player.Listener {
     private val handler = Handler(primary.applicationLooper)
@@ -83,7 +82,6 @@ internal class PlayerExternalAudio(
                     if (!readyLogged) {
                         readyLogged = true
                         synchronize()
-                        audioSession(audio.audioSessionId)
                         DebugLogger.log("EXTERNAL_AUDIO_PLAYING", "uri=$uri posMs=${audio.currentPosition} syncMs=$syncMs")
                     }
                 }
@@ -204,7 +202,6 @@ internal class PlayerExternalAudio(
         } finally {
             if (wasSelected && restorePrimary) {
                 primary.volume = 1f
-                audioSession(primary.audioSessionId)
             }
         }
     }

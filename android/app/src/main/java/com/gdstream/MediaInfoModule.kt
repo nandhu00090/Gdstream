@@ -360,13 +360,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
 
         if (code.isNotEmpty() && code != "und" && code != "unk") {
             if (map.containsKey(code)) return map[code]!!
-            try {
-                val loc = Locale(code)
-                val disp = loc.getDisplayLanguage(Locale.ENGLISH)
-                if (disp.isNotBlank() && disp.lowercase(Locale.ROOT) != code) {
-                    return disp
-                }
-            } catch (_: Exception) {}
+            val display = bluRayLanguage(code)
+            if (display != "Unknown" && !display.equals(code, true)) return display
         }
 
         if (!trackTitle.isNullOrBlank()) {

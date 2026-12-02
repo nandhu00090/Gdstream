@@ -475,6 +475,7 @@ export interface TactileSpringPressableProps extends Omit<PressableProps, 'style
   style?: StyleProp<ViewStyle> | ((state: { pressed: boolean }) => StyleProp<ViewStyle>);
   innerRef?: React.Ref<any>;
   activeScale?: number;
+  scaleOnly?: boolean;
   focusScale?: number;
   glowColor?: string;
   glowBorderRadius?: number;
@@ -487,6 +488,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   style,
   innerRef,
   activeScale = 0.96,
+  scaleOnly = false,
   focusScale = 1,
   glowColor = 'rgba(229, 9, 20, 0.72)',
   glowBorderRadius = 12,
@@ -634,7 +636,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
           />
         </View>
       )}
-      <Animated.View
+      {!scaleOnly && <Animated.View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
@@ -645,7 +647,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
             opacity: glowOpacity,
           },
         ]}
-      />
+      />}
     </AnimatedPressable>
   );
 });

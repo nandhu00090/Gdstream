@@ -40,7 +40,8 @@ internal fun mergeBluRayStreams(streams: List<BluRayStream>): List<BluRayStream>
 private val iso639Locales by lazy { Locale.getISOLanguages().map { Locale(it) }.associateBy { it.isO3Language } }
 
 internal fun bluRayLanguage(code: String): String {
-    val canonical = when (code.lowercase(Locale.ROOT)) { "fre" -> "fra"; "ger" -> "deu"; "chi" -> "zho"; "dut" -> "nld"; else -> code.lowercase(Locale.ROOT) }
+    val base = code.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
+    val canonical = when (base) { "fre" -> "fra"; "ger" -> "deu"; "chi" -> "zho"; "dut" -> "nld"; "may" -> "msa"; else -> base }
     if (canonical.isBlank() || canonical == "und") return "Unknown"
     val name = (iso639Locales[canonical] ?: Locale.forLanguageTag(canonical)).getDisplayLanguage(Locale.ENGLISH)
     return name.ifBlank { canonical }

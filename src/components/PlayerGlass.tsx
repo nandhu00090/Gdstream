@@ -1,11 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Pressable, StyleSheet, View, useWindowDimensions} from 'react-native';
+import {Animated, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 
 export function PlayerPanel({children, closing, dismiss, onClosed, wide = false}: React.PropsWithChildren<{
   closing: boolean; dismiss: () => void; onClosed: () => void; wide?: boolean;
 }>) {
   const {width, height} = useWindowDimensions();
   const landscape = width >= height;
+  const panelWidth = landscape ? Math.min(width * 0.33, 336) : wide ? 408 : 358;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const motion = closing
@@ -17,11 +18,30 @@ export function PlayerPanel({children, closing, dismiss, onClosed, wide = false}
   return <View style={[styles.layer, landscape && {alignItems: 'flex-end'}]}>
     <Animated.View style={[styles.backdrop, {opacity: phase}]} pointerEvents="none" />
     <Pressable focusable={false} accessible={false} onPress={dismiss} style={StyleSheet.absoluteFill} />
-    <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[styles.panel, wide && {width: 408}, landscape && {height: '100%', maxHeight: '100%', borderTopRightRadius: 0, borderBottomRightRadius: 0}, {opacity: phase, transform: [
-      {translateX: phase.interpolate({inputRange: [0, 1], outputRange: [landscape ? Math.min(width, wide ? 408 : 358) : 0, 0]})},
+    <Animated.View testID="player-drawer" pointerEvents={closing ? 'none' : 'auto'} style={[styles.panel, {width: panelWidth}, landscape && {height: height - 24, maxHeight: '100%', marginRight: 12}, {opacity: phase, transform: [
+      {translateX: phase.interpolate({inputRange: [0, 1], outputRange: [landscape ? panelWidth + 12 : 0, 0]})},
       {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
     ]}]}>{children}</Animated.View>
   </View>;
+}
+
+export function FitHud({label}: {label: string}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const motion = Animated.sequence([
+      Animated.timing(phase, {toValue: 1, duration: 130, useNativeDriver: true}),
+      Animated.delay(820),
+      Animated.timing(phase, {toValue: 0, duration: 150, useNativeDriver: true}),
+    ]);
+    motion.start();
+    return () => motion.stop();
+  }, [phase]);
+  return <Animated.View pointerEvents="none" style={{position: 'absolute', top: 72, alignSelf: 'center',
+    paddingHorizontal: 15, paddingVertical: 7, borderRadius: 24, backgroundColor: 'rgba(12,13,19,0.9)',
+    borderColor: '#44434A', borderWidth: 1, opacity: phase, transform: [{scale: phase.interpolate({
+      inputRange: [0, 1], outputRange: [0.94, 1]})}]}}>
+    <Text style={{color: 'white', fontWeight: '600'}}>{label}</Text>
+  </Animated.View>;
 }
 
 export function LockHint({visible, children}: React.PropsWithChildren<{visible: boolean}>) {
@@ -64,7 +84,7 @@ export function PreviewArtwork({uri}: {uri?: string | null}) {
 const styles = StyleSheet.create({
   layer: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', zIndex: 150},
   backdrop: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.58)'},
-  panel: {width: 358, maxWidth: '92%', maxHeight: '94%', padding: 16, borderRadius: 20, borderWidth: 1,
-    backgroundColor: 'rgba(12,13,18,0.94)', borderColor: 'rgba(255,255,255,0.10)'},
+  panel: {width: 358, maxWidth: '92%', maxHeight: '94%', padding: 12, borderRadius: 20, borderWidth: 1,
+    backgroundColor: 'rgba(12,13,19,0.94)', borderColor: 'rgba(255,255,255,0.12)', borderTopColor: '#60303D'},
   hint: {position: 'absolute', bottom: 32, left: 0, right: 0, alignItems: 'center'},
 });

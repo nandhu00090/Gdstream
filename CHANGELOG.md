@@ -1,5 +1,18 @@
 # Onyx release notes
 
+## [1.9.2]
+
+### New
+- Switch between Fit and Fill with one tap. A brief on-screen label confirms how the picture is framed.
+- Audio and subtitle pickers show full language names and available format details.
+
+### Improved
+- Compact glass controls and inset player drawers leave more of the picture visible while you choose a track, episode or speed.
+
+### Fixed
+- Sound Boost applies the same gain curve to embedded and external audio, with a soft limiter for loud peaks.
+- Tapping the Home logo or transport controls on a phone no longer draws a rectangular highlight. TV remote focus remains visible.
+
 ## [1.9.1]
 
 ### New

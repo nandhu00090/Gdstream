@@ -463,12 +463,15 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   expect(normal.paddingBottom).toBe(20);
   expect(StyleSheet.flatten(viewport.props.style).transform).toBeUndefined();
   await pressLabel('Fit');
-  await pressLabel('Fill screen');
+  expect(renderer.root.findAllByProps({children: 'Fill Screen'}).length).toBeGreaterThan(0);
+  expect(renderer.root.findByProps({focusId: 'player_play_btn'}).props.touchScaleOnly).toBe(true);
   await Renderer.act(async () => { jest.advanceTimersByTime(400); });
   expect(picture.props.resizeMode).toBe('cover');
   expect(picture.props.subtitleStyle).toBe(normal);
   await pressLabel('Zoom');
-  await pressLabel('Fit picture');
+  expect(renderer.root.findAllByProps({children: 'Fit to Screen'}).length).toBeGreaterThan(0);
+  await Renderer.act(async () => { jest.advanceTimersByTime(1100); });
+  expect(renderer.root.findAllByProps({children: 'Fit to Screen'})).toHaveLength(0);
   expect(picture.props.resizeMode).toBe('contain');
   expect(picture.props.subtitleStyle).toBe(normal);
 });
@@ -494,6 +497,7 @@ test('header Search opens a focused field and either close control clears the ca
   const control = (focusId: string) => renderer.root.findByProps({focusId});
   const press = (id: string) => Renderer.act(async () => control(id).props.onPress());
   const input = () => renderer.root.findByType(TextInput);
+  expect(control('hdr_brand').props.touchScaleOnly).toBe(true);
   for (const close of ['search_close', 'hdr_search']) {
     expect(control('hdr_search').props.accessibilityState.expanded).toBe(false);
     expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
@@ -594,17 +598,17 @@ test('only the selected English DVD track uses the native subtitle view and Off 
 
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
   await pressLabel('Subtitles');
-  await pressLabel('English • DVD 1');
+  await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, 0, 0);
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
   await pressLabel('Subtitles');
-  await pressLabel('Tamil • DVD 2');
+  await pressLabel('Tamil • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, -1, 0);
   expect(renderer.root.findByType(DvdSubtitleOverlay).props.track).toBe(1);
   await pressLabel('Subtitles');
-  await pressLabel('English • DVD 1');
+  await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   await pressLabel('Subtitles');
   await pressLabel('Off (Disable Subtitles)');

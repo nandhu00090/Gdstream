@@ -36,6 +36,7 @@ internal object AudioTrackCatalog {
         ArrayList(entries(tracks, trackType).mapIndexed { flatIndex, entry ->
         val format = entry.group.getTrackFormat(entry.index)
         Track().apply {
+            sourceFormat = format
             index = flatIndex
             title = if (trackType == C.TRACK_TYPE_TEXT) format.label else title(format, flatIndex)
             mimeType = format.sampleMimeType

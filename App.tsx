@@ -11,7 +11,8 @@ import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './c
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
-import {PlayerPanel, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
+import {playerTrackLabel} from './src/components/playerTrackLabel';
+import {PlayerPanel, FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
@@ -332,6 +333,7 @@ const FocusableButton = ({
   isHeaderControl = false,
   catalog = false,
   enableSheen = false,
+  touchScaleOnly = false,
   Component,
   ...rest
 }: any) => {
@@ -373,12 +375,13 @@ const FocusableButton = ({
     }
   }, [isLayerActive, isFocused]);
 
-  const showFocus = isFocused && isLayerActive;
+  const showFocus = isFocused && isLayerActive && (!touchScaleOnly || IS_TV);
   const BtnComp: React.ComponentType<any> = Component || TactileSpringPressable;
 
   return (
     <BtnComp
       innerRef={btnRef}
+      scaleOnly={touchScaleOnly && !IS_TV}
       nativeID={isLayerActive && focusId ? focusId : undefined}
       disabled={disabled || !isLayerActive}
       focusable={isLayerActive}
@@ -1131,6 +1134,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [textTracks, setTextTracks] = useState<any[]>([]);
   const [selectedAudio, setSelectedAudio] = useState<any>(undefined);
   const [selectedText, setSelectedText] = useState<any>({ type: 'disabled' });
+  const [fitHint, setFitHint] = useState(false);
+  useEffect(() => {
+    if (!fitHint) return;
+    const timer = setTimeout(() => setFitHint(false), 1100);
+    return () => clearTimeout(timer);
+  }, [fitHint, resizeMode]);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [closingPanel, setClosingPanel] = useState(false);
   const menuOpener = useRef('');
@@ -1555,11 +1564,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [isPaused, playerVisible, selectedFile, persistPlaybackProgress]);
 
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
+    setFitHint(false);
     setIsPaused(true);
     // clearSrc stops ExoPlayer and clears its media items before the view drops.
     videoRef.current?.setSource?.();
     externalAudioRef.current?.setSource?.();
-    VideoPlayerManager?.releasePlaybackAudioSession?.();
     if (cancelProxy !== false) SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
     if (selectedFile?.name && currentTimeRef.current > 0) {
       persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
@@ -3819,23 +3828,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       );
     }
 
-    if (activeMenu === 'speed' || activeMenu === 'fit') {
-      const speed = activeMenu === 'speed';
-      const options = speed ? [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => rate + '×') : ['Fit picture', 'Fill screen'];
+    if (activeMenu === 'speed') {
+      const options = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => rate + '×');
       return <FocusLayerContext.Provider value="playerMenu">
         <PlayerPanel closing={closingPanel} dismiss={dismissPanel} onClosed={finishPanel}>
           <View style={styles.floatingMenuHeader}>
-            <Text style={styles.floatingMenuTitle}>{speed ? 'Playback speed' : 'Picture fit'} ({options.length})</Text>
+            <Text style={styles.floatingMenuTitle}>Playback speed ({options.length})</Text>
             <FocusableButton focusId="player_panel_close" accessibilityLabel="Close panel" style={styles.menuCloseBtn} onPress={dismissPanel}>
               <Icon name="close" size={20} color="white" />
             </FocusableButton>
           </View>
-          <ScrollView showsVerticalScrollIndicator={false}>{options.map((label, index) => {
-            const selected = speed ? parseFloat(label) === playbackRate : (resizeMode === 'contain') === (index === 0);
+          <ScrollView showsVerticalScrollIndicator={false}>{options.map(label => {
+            const selected = parseFloat(label) === playbackRate;
             return <FocusableButton key={label} accessibilityState={{selected}} style={[styles.menuItem, selected && styles.trackActive]}
               onPress={() => {
-                if (speed) setPlaybackRate(parseFloat(label));
-                else { resetPlayerZoom(false); setResizeMode(index === 0 ? 'contain' : 'cover'); }
+                setPlaybackRate(parseFloat(label));
                 dismissPanel();
               }}>
               <Text style={styles.menuItemText}>{label}</Text>
@@ -3963,14 +3970,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               <FocusableButton key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
                 onPress={() => handleSelectTextTrack({ type: 'dvd', value: index })}>
                 <Icon name="check" size={20} color="#E50914" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
-                <Text style={styles.menuItemText}>{label} • DVD {index + 1}</Text>
+                <Text style={styles.menuItemText}>{label} • DVD Subpicture</Text>
               </FocusableButton>
             ))}
             {tracks.map((track, index) => {
               const indexStr = String(track.index ?? index);
-              const title = track.language?.trim().toUpperCase() || `Track ${index + 1}`;
-              const detail = track.title?.trim() || 'Default';
-              const label = title.toLowerCase() === detail.toLowerCase() ? title : `${title} • ${detail}`;
+              const info = selectedFile?.mediaInfo ?? mediaInfoMap[selectedFile?.name];
+              const label = playerTrackLabel(track, index, isAudio, isAudio ? info?.audioTracks : info?.subtitleTracks);
               const selection = isAudio ? selectedAudio : selectedText;
               const useNativeSelection = isBluRayPlayback || (isAudio && !selection);
               const isSelected = useNativeSelection
@@ -3986,10 +3992,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                     else handleSelectTextTrack({ type: 'index', value: indexStr });
                   }}>
                   <Icon name="check" size={20} color="#E50914" style={{ opacity: isSelected ? 1 : 0 }} />
-                  <Text style={styles.menuItemText} numberOfLines={1}>
-                    {track.title && (isAudio && isIsoPlayback || /\.m2ts(?:$|[?#])/i.test(playbackSource.uri)) ? track.title :
-                      label}
-                  </Text>
+                  <Text style={styles.menuItemText} numberOfLines={2}>{label}</Text>
+                  {(track.isDefault || /(?:^|•)\s*default\s*(?:$|•)/i.test(track.title || '')) && <MicroPill label="Default" />}
                 </FocusableButton>
               );
             })}
@@ -4264,16 +4268,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>
 
             <View style={styles.netflixCenterRow} pointerEvents="box-none">
-              <FocusableButton style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
+              <FocusableButton touchScaleOnly glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
                 <Icon name="replay-10" size={31} color="white" />
               </FocusableButton>
-              <FocusableButton focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
+              <FocusableButton touchScaleOnly glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
               }} style={styles.netflixMainPlayBtn}>
                 {isVideoBuffering ? <SpinningIcon active><View style={{width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: 'rgba(255,255,255,0.45)', borderTopColor: '#E11D48', borderRightColor: 'white'}} /></SpinningIcon> : <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
               </FocusableButton>
-              <FocusableButton style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
+              <FocusableButton touchScaleOnly glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
                 <Icon name="forward-10" size={31} color="white" />
               </FocusableButton>
             </View>
@@ -4320,28 +4324,32 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </View>
 
               <View style={styles.netflixActionRow}>
-                <FocusableButton focusId="player_menu_audio" style={[styles.netflixActionPill, activeMenu === 'audio' && styles.netflixActionPillActive]} onPress={() => openPanel('audio')}>
-                  <Icon name="audiotrack" size={20} color={activeMenu === 'audio' ? '#E50914' : volumeLevel > 1.0 ? '#F5C518' : 'white'} />
+                <FocusableButton activeScale={0.95} glowBorderRadius={24} focusId="player_menu_audio" style={[styles.netflixActionPill, (activeMenu === 'audio' || volumeLevel > 1) && styles.netflixActionPillActive]} onPress={() => openPanel('audio')}>
+                  <Icon name="audiotrack" size={20} color="white" />
                   <Text style={styles.netflixActionText}>
                     {volumeLevel > 1.0 ? `Audio (${Math.round(volumeLevel * 100)}%)` : 'Audio'}
                   </Text>
                 </FocusableButton>
-                <FocusableButton focusId="player_menu_subtitle" style={[styles.netflixActionPill, activeMenu === 'subtitle' && styles.netflixActionPillActive]} onPress={() => openPanel('subtitle')}>
-                  <Icon name="subtitles" size={20} color={activeMenu === 'subtitle' ? '#E50914' : 'white'} />
+                <FocusableButton activeScale={0.95} glowBorderRadius={24} focusId="player_menu_subtitle" style={[styles.netflixActionPill, activeMenu === 'subtitle' && styles.netflixActionPillActive]} onPress={() => openPanel('subtitle')}>
+                  <Icon name="subtitles" size={20} color="white" />
                   <Text style={styles.netflixActionText}>Subtitles</Text>
                 </FocusableButton>
                 {playableFolderEpisodes.length > 1 && (
-                  <FocusableButton focusId="player_menu_episodes" style={[styles.netflixActionPill, activeMenu === 'episodes' && styles.netflixActionPillActive]} onPress={() => openPanel('episodes')}>
-                    <Icon name="video-library" size={19} color={activeMenu === 'episodes' ? '#E50914' : 'white'} />
+                  <FocusableButton activeScale={0.95} glowBorderRadius={24} focusId="player_menu_episodes" style={[styles.netflixActionPill, activeMenu === 'episodes' && styles.netflixActionPillActive]} onPress={() => openPanel('episodes')}>
+                    <Icon name="video-library" size={19} color="white" />
                     <Text style={styles.netflixActionText}>Episodes</Text>
                   </FocusableButton>
                 )}
-                <FocusableButton focusId="player_menu_speed" style={styles.netflixActionPill} onPress={() => openPanel('speed')}>
+                <FocusableButton activeScale={0.95} glowBorderRadius={24} focusId="player_menu_speed" style={[styles.netflixActionPill, activeMenu === 'speed' && styles.netflixActionPillActive]} onPress={() => openPanel('speed')}>
                   <Icon name="speed" size={20} color="white" />
                   <Text style={styles.netflixActionText}>Speed ({playbackRate}x)</Text>
                 </FocusableButton>
-                <FocusableButton focusId="player_menu_fit" style={styles.netflixActionPill} onPress={() => openPanel('fit')}>
-                  <Icon name={resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free'} size={20} color={resizeMode === 'cover' ? '#E50914' : 'white'} />
+                <FocusableButton activeScale={0.95} glowBorderRadius={24} focusId="player_menu_fit" style={[styles.netflixActionPill, resizeMode === 'cover' && styles.netflixActionPillActive]} onPress={() => {
+                    resetPlayerZoom(true);
+                    setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
+                    setFitHint(true);
+                  }}>
+                  <Icon name={resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free'} size={20} color="white" />
                   <Text style={styles.netflixActionText}>{resizeMode === 'contain' ? 'Fit' : 'Zoom'}</Text>
                 </FocusableButton>
                 {canSwitchDvHdr && (
@@ -4360,6 +4368,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>
           </View>
         )}
+        {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {renderFloatingMenu()}
       </View>
       </AnimationActiveProvider>
@@ -5089,7 +5098,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
-          <FocusableButton focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
+          <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
             <OnyxHeaderBrand revealed={homeVisible} />
           </FocusableButton>
@@ -5594,7 +5603,7 @@ const styles = StyleSheet.create({
   ytPreviewTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
   ytPreviewTimeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   netflixActionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', flexWrap: 'wrap', gap: 8 },
-  netflixActionPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingHorizontal: 13, borderRadius: 999, backgroundColor: 'transparent' },
+  netflixActionPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingHorizontal: 13, borderRadius: 999, backgroundColor: 'rgba(18,20,28,0.72)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
   netflixActionPillActive: { borderColor: '#E50914', backgroundColor: 'rgba(229, 9, 20, 0.2)' },
   netflixActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   netflixNextEpPill: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#FFFFFF' },
@@ -5604,11 +5613,11 @@ const styles = StyleSheet.create({
   menuCloseBtn: { padding: 8, borderRadius: 18, backgroundColor: '#25262E' },
   trackActive: {backgroundColor: 'rgba(225,29,72,0.12)', borderLeftWidth: 3, borderLeftColor: '#E11D48'},
   stepper: {flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.11)', borderRadius: 99},
-  menuItem: {marginBottom: 4, backgroundColor: 'rgba(255,255,255,0.035)', borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 8, borderRadius: 8 },
+  menuItem: {marginBottom: 4, backgroundColor: 'rgba(255,255,255,0.035)', borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 8, borderRadius: 8 },
   menuItemText: { color: 'white', fontSize: 14, marginLeft: 10, flex: 1 },
-  adjustRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
+  adjustRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
   adjustLabel: { color: '#AAA', fontSize: 13, flex: 1, fontWeight: '600' },
-  adjustBtn: { width: 34, height: 34, borderRadius: 17, justifyContent: 'center', alignItems: 'center' },
+  adjustBtn: { width: 30, height: 30, borderRadius: 17, justifyContent: 'center', alignItems: 'center' },
   adjustValue: { color: 'white', fontSize: 14, fontWeight: 'bold', width: 68, textAlign: 'center' },
 });
 

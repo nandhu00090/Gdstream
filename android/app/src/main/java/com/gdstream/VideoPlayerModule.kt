@@ -5,7 +5,6 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.StrictMode
@@ -82,7 +81,10 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             releaseAudioSource(player)
             val app = context.applicationContext
             val session = PlayerExternalAudio(player, {
-                val renderers = DefaultRenderersFactory(app)
+                val renderers = object : DefaultRenderersFactory(app) {
+                    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
+                        OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true)
+                }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .setEnableDecoderFallback(true)
                 ExoPlayer.Builder(app, renderers).setLooper(player.applicationLooper).build().apply {
@@ -95,7 +97,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 ProgressiveMediaSource.Factory(
                     DefaultDataSource.Factory(app), ExternalAudioExtractors())
                     .createMediaSource(MediaItem.fromUri(uri))
-            }, ::attachAudioSession) { path ->
+            }) { path ->
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("EXTERNAL_AUDIO_FALLBACK", path)
@@ -121,13 +123,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile private var hdrCapabilities: DeviceHdrCapabilities? = null
 
         @Volatile
-        private var currentAudioSessionId: Int = 0
-
-        @Volatile
         private var currentVolumeScale: Double = 0.8
-
-        private var loudnessEnhancer: LoudnessEnhancer? = null
-        private var enhancerSessionId: Int = -1
 
         private val directClient by lazy {
             OkHttpClientProvider.getOkHttpClient().newBuilder()
@@ -270,49 +266,6 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         fun recoverArchiveAudio(controller: Any?, error: Any): Boolean {
             val failure = error as? androidx.media3.common.PlaybackException ?: return false
             return (controller as? IsoAudioClockGuard)?.recover(failure) ?: false
-        }
-
-        @JvmStatic
-        fun attachAudioSession(sessionId: Int) {
-            if (sessionId <= 0) return
-            currentAudioSessionId = sessionId
-            applyLoudnessBoostInternal()
-        }
-
-        @Synchronized
-        private fun applyLoudnessBoostInternal() {
-            val boostRatio = (currentVolumeScale - 1.0).coerceIn(0.0, 1.0)
-            val targetGainMb = (boostRatio * 1500.0).roundToInt()
-
-            if (targetGainMb <= 0) {
-                try {
-                    loudnessEnhancer?.setTargetGain(0)
-                    loudnessEnhancer?.enabled = false
-                } catch (_: Exception) {}
-                return
-            }
-
-            val targetSession = if (currentAudioSessionId > 0) currentAudioSessionId else 0
-            try {
-                if (loudnessEnhancer == null || enhancerSessionId != targetSession) {
-                    try { loudnessEnhancer?.release() } catch (_: Exception) {}
-                    loudnessEnhancer = LoudnessEnhancer(targetSession)
-                    enhancerSessionId = targetSession
-                }
-                loudnessEnhancer?.setTargetGain(targetGainMb)
-                loudnessEnhancer?.enabled = true
-            } catch (_: Exception) {
-                if (targetSession != 0) {
-                    try {
-                        loudnessEnhancer?.release()
-                        loudnessEnhancer = LoudnessEnhancer(0).apply {
-                            setTargetGain(targetGainMb)
-                            enabled = true
-                        }
-                        enhancerSessionId = 0
-                    } catch (_: Exception) {}
-                }
-            }
         }
 
         fun sendKeyEvent(keyCode: Int, action: Int) {
@@ -527,16 +480,6 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     }
 
     @ReactMethod
-    fun releasePlaybackAudioSession() {
-        synchronized(Companion) {
-            loudnessEnhancer?.release()
-            loudnessEnhancer = null
-            currentAudioSessionId = 0
-            enhancerSessionId = -1
-        }
-    }
-
-    @ReactMethod
     fun stopExternalStreamBridge() {
         ArchiveStreamService.setAppForeground(true)
     }
@@ -556,6 +499,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             val hwRatio = (curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0)
             val effectiveVol = if (currentVolumeScale > 1.0 && hwRatio >= 0.9) currentVolumeScale else hwRatio
             currentVolumeScale = effectiveVol
+            OnyxGainAudioProcessor.setLevel(effectiveVol)
 
             var brightRatio = 0.5
             val activity = reactApplicationContext.currentActivity
@@ -609,13 +553,13 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     fun setSystemVolume(level: Double) {
         try {
             val clampedScale = level.coerceIn(0.0, 2.0)
+            OnyxGainAudioProcessor.setLevel(clampedScale)
             currentVolumeScale = clampedScale
             val audioManager = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val hwScale = clampedScale.coerceIn(0.0, 1.0)
             val targetVol = (hwScale * maxVol).roundToInt().coerceIn(0, maxVol)
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-            applyLoudnessBoostInternal()
         } catch (_: Exception) {}
     }
 

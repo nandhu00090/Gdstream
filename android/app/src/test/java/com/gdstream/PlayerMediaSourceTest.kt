@@ -38,7 +38,7 @@ class PlayerMediaSourceTest {
         `when`(primary.currentPosition).thenReturn(8500L)
         `when`(primary.playbackParameters).thenReturn(PlaybackParameters(1.5f))
         `when`(secondary.duration).thenReturn(C.TIME_UNSET)
-        val session = PlayerExternalAudio(primary, { secondary }, { source }, {}, { fail(it) })
+        val session = PlayerExternalAudio(primary, { secondary }, { source }, { fail(it) })
         try {
             session.select("external", """{"uri":"content://picker/file","syncMs":250,"volume":0.6}""")
             verify(secondary).setMediaSource(source)

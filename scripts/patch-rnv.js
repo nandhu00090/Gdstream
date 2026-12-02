@@ -52,11 +52,13 @@ const renderersReplacement = `        DefaultRenderersFactory renderersFactory =
                             Context context,
                             boolean enableFloatOutput,
                             boolean enableAudioTrackPlaybackParams) {
-                        return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                                .setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                                .setEnableFloatOutput(false)
-                                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                                .build();
+                        try {
+                            return (androidx.media3.exoplayer.audio.AudioSink) Class.forName("com.gdstream.OnyxGainAudioProcessor")
+                                    .getMethod("createSink", Context.class, boolean.class, boolean.class)
+                                    .invoke(null, context, enableAudioTrackPlaybackParams, false);
+                        } catch (ReflectiveOperationException error) {
+                            throw new IllegalStateException("Onyx PCM sink unavailable", error);
+                        }
                     }
                 }
                         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
@@ -126,6 +128,45 @@ const newSubtitleMethod = `    private void applyTransparentSubtitleStyle(View v
         applyTransparentSubtitleStyle(exoPlayerView);
     }`;
 
+// Preserve the source Format on RNV's flattened Track without changing its selection index.
+const videoJava = path.dirname(path.dirname(targets[0]));
+const trackFile = path.join(videoJava, 'common/api/Track.kt');
+const emitterFile = path.join(videoJava, 'common/react/VideoEventEmitter.kt');
+function patchOnce(file, anchor, replacement) {
+  const source = fs.readFileSync(file, 'utf8');
+  if (source.includes(replacement)) return;
+  if (!source.includes(anchor)) throw new Error('Missing track metadata anchor in ' + file);
+  fs.writeFileSync(file, source.replace(anchor, replacement));
+}
+// Keep the same fields on load and on track-change events in Fabric's codegen schema.
+const eventSpec = path.join(__dirname, '../node_modules/react-native-video/src/specs/VideoNativeComponent.ts');
+const schema = fs.readFileSync(eventSpec, 'utf8');
+const trackEvent = /((?:audioTracks|textTracks): \{\n    index: Int32;)(?!\n    displayLanguage)/g;
+fs.writeFileSync(eventSpec, schema.replace(trackEvent, `$1
+    displayLanguage?: string;
+    codecs?: string;
+    channelCount?: Int32;
+    isDefault?: boolean;
+    forced?: boolean;`));
+patchOnce(trackFile, 'class Track {', 'class Track {\n    var sourceFormat: androidx.media3.common.Format? = null');
+for (const kind of ['audio', 'text']) {
+  const start = '    private fun ' + kind + 'TracksToArray';
+  const source = fs.readFileSync(emitterFile, 'utf8');
+  const at = source.indexOf(start);
+  if (at < 0) throw new Error('Missing ' + kind + ' tracks emitter');
+  const body = source.slice(at).split('    private fun ')[1];
+  if (!body.includes('OnyxTrackFields')) {
+    const anchor = 'putString("title", format.title)';
+    if (!body.includes(anchor)) throw new Error('Missing ' + kind + ' track fields');
+    fs.writeFileSync(emitterFile, source.slice(0, at) + source.slice(at).replace(anchor, anchor + `
+                        format.sourceFormat?.let { source ->
+                            Class.forName("com.gdstream.OnyxTrackFields")
+                                .getMethod("write", androidx.media3.common.Format::class.java, WritableMap::class.java)
+                                .invoke(null, source, this)
+                        }`));
+  }
+}
+
 for (const file of targets) {
   if (fs.existsSync(file)) {
     let content = fs.readFileSync(file, 'utf8');
@@ -186,19 +227,10 @@ for (const file of targets) {
     );
 
     
-    // Connect ExoPlayer audioSessionId to VideoPlayerModule LoudnessEnhancer DSP for real 200% audio boost
-    if (!content.includes('VideoPlayerModule.attachAudioSession')) {
-      content = content.replace(
-        'player = new ExoPlayer.Builder(themedReactContext, renderersFactory)',
-        'player = new ExoPlayer.Builder(themedReactContext, renderersFactory)'
-      );
-      content = content.replace(
-        'player.addListener(this);',
-        'player.addListener(this);\n                    try { com.gdstream.VideoPlayerModule.attachAudioSession(player.getAudioSessionId()); } catch (Exception ignored) {}'
-      );
-    }
-
+    content = content.replace('                    try { com.gdstream.VideoPlayerModule.attachAudioSession(player.getAudioSessionId()); } catch (Exception ignored) {}', '');
     content = patchIsoPlayer(content);
+    content = content.replace(/^( +)Track (track|textTrack) = new Track\(\);(?!\n *\2\.setSourceFormat)/gm,
+      '$1Track $2 = new Track();\n$1$2.setSourceFormat(format);');
     fs.writeFileSync(file, content, 'utf8');
     console.log('Patched Dolby Vision / HDR selector & Subtitles in:', file);
   }
