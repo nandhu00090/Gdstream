@@ -38,14 +38,18 @@ class IsoUpstreamTest {
             object : Connection(206, "bytes $from-$to/50000000000", byteArrayOf(1, 2, 3, 4)) {
                 override fun getInputStream(): InputStream = when (attempts) {
                     1 -> throw SocketException("Connection reset")
-                    2, 3 -> throw SocketTimeoutException("Read timed out")
+                    2 -> throw java.io.EOFException("Truncated range")
+                    3, 4 -> throw SocketTimeoutException("Read timed out")
                     else -> super.getInputStream()
                 }
             }
         }, onFailure = { failures.add(it) }, pause = { pauses.add(it) })
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), data)
-        assertEquals(listOf(400L, 1000L, 2000L), pauses)
-        assertEquals(listOf(206, 206, 206), failures.map { it.status })
+        assertEquals(4, pauses.size)
+        for ((delay, base) in pauses.zip(listOf(400L, 900L, 1800L, 3000L))) {
+            assertTrue(delay in base..(base + base / 4))
+        }
+        assertEquals(listOf(206, 206, 206, 206), failures.map { it.status })
         assertTrue(isoFailureDetails(failures[0]).contains("java.net.SocketException: Connection reset"))
         assertFalse(isoFailureDetails(failures[0]).contains("token=secret"))
     }
@@ -108,8 +112,8 @@ class IsoUpstreamTest {
             assertArrayEquals(byteArrayOf(1, 2, 3, 4), probe.get(3, TimeUnit.SECONDS))
             assertArrayEquals(probe.get(), player.get(3, TimeUnit.SECONDS))
             assertEquals(400L, pauses.first())
-            assertTrue(pauses[1] in 500L..600L)
-            assertTrue(pauses[2] in 900L..1000L)
+            assertTrue(pauses[1] in 900L..1125L)
+            assertTrue(pauses[2] in 1800L..2250L)
             assertEquals(4, attempts.get())
         } finally { release.countDown(); cache.clear(); pool.shutdownNow() }
     }
@@ -240,7 +244,7 @@ class IsoUpstreamTest {
         })
         assertEquals(listOf(start, start + 2, start + 4, start + 6), positions)
         assertArrayEquals(ByteArray(8) { it.toByte() }, result)
-        for (status in listOf(200, 403, 404, 410, 416, 429, 500, 502, 503)) {
+        for (status in listOf(200, 403, 404, 410, 416, 429, 500, 502, 503, 504)) {
             var attempts = 0
             val failures = ArrayList<IsoRangeException>()
             assertThrows(IsoRangeException::class.java) {
@@ -248,7 +252,7 @@ class IsoUpstreamTest {
                     open = { _, _ -> attempts++; Connection(status, null, ByteArray(0)) },
                     onFailure = { failures.add(it) }, pause = {})
             }
-            assertEquals(when (status) { 429, 500, 502, 503, 404 -> 4; else -> 1 }, attempts)
+            assertEquals(when (status) { 429, 500, 502, 503, 504 -> 5; 404 -> 4; else -> 1 }, attempts)
             assertTrue(failures.all { it.status == status && it.start == start })
         }
     }

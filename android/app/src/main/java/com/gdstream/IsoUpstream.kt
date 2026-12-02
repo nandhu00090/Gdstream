@@ -229,8 +229,8 @@ internal object IsoRangeReader {
     private val upstreamSlots = Semaphore(PLAYBACK_LANES, true)
     private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
     private val sources = HashMap<String, SourceReads>()
-    private val workerRetryDelaysMs = longArrayOf(250, 500, 900)
-    private val retryDelaysMs = longArrayOf(400, 1000, 2000)
+    private val transientRetryMs = longArrayOf(400, 900, 1800, 3000)
+    private val missingLinkRetryMs = longArrayOf(400, 1000, 2000)
     private val activeReads = java.util.concurrent.ConcurrentHashMap<Any, IsoReadSession>()
     fun cancelAll(reason: String) { activeReads.values.toSet().forEach { it.cancel(reason) } }
 
@@ -360,12 +360,20 @@ internal object IsoRangeReader {
                 onFailure(failure)
                 val causes = generateSequence<Throwable>(e) { it.cause }.take(12).toList()
                 if (failure.status == 403 || failure.status == 410) throw failure
-                val workerBusy = failure.status in listOf(429, 500, 502, 503)
-                val retry = workerBusy || failure.status in listOf(404, 408, 504) ||
-                    causes.any { it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException }
-                val delays = if (workerBusy) workerRetryDelaysMs else retryDelaysMs
-                if (!retry || failures > delays.size || requests > 4096) throw failure
-                delay = delays[failures - 1] + if (workerBusy) kotlin.random.Random.nextLong(0, 101) else 0L
+                val retryable = failure.status in listOf(408, 429, 500, 502, 503, 504) || causes.any {
+                    it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException ||
+                        (it is IOException && (it.message.orEmpty().contains("unexpected end of stream", ignoreCase = true) ||
+                            it.message.orEmpty().startsWith("stream was reset", ignoreCase = true)))
+                }
+                // A 404 can be a stale signed redirect. Keep its existing refresh budget.
+                val delays = when {
+                    failure.status == 404 -> missingLinkRetryMs
+                    retryable -> transientRetryMs
+                    else -> throw failure
+                }
+                val baseDelay = delays.getOrNull(failures - 1) ?: throw failure
+                if (requests > 4096) throw failure
+                delay = if (failure.status == 404) baseDelay else baseDelay + kotlin.random.Random.nextLong(baseDelay / 4 + 1)
             } finally {
                 try { conn?.let { session.disconnect(it) } } finally { permit?.close(); sourcePermit?.close() }
             }

@@ -17,12 +17,12 @@ internal class IsoMetadataReadAhead(
     private val executor: java.util.concurrent.ExecutorService,
     private val fetch: (Long, Long, IsoReadSession) -> ByteArray
 ) {
-    fun read(first: Long, last: Long): ByteArray {
+    fun read(first: Long, last: Long, parallel: Boolean = true): ByteArray {
         if (first < 0 || last >= size || last < first || last - first >= 8L * 1024 * 1024)
             throw IOException("Invalid ISO metadata range")
         val block = IsoChunkCache.METADATA_BLOCK_BYTES
         fun slice(start: Long, end: Long) = cache.read(start, end, 0, size - 1, session, block, fetch = fetch)
-        if (first / block == last / block) return slice(first, last)
+        if (!parallel || first / block == last / block) return slice(first, last)
         val jobs = (first / block..last / block).map { index ->
             executor.submit<ByteArray> { slice(maxOf(first, index * block), minOf(last, (index + 1) * block - 1)) }
         }

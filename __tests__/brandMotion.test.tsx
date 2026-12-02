@@ -1,10 +1,8 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, StyleSheet} from 'react-native';
-import LottieView from 'lottie-react-native';
+import {Animated, StyleSheet, Text} from 'react-native';
 import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
-import {contacts, diveImpact, flameFlight, lapMs, settleMs} from '../src/components/flameHop';
-import {LaunchLockup} from '../src/components/OnyxLogo';
+import {Gemstone, LaunchLockup} from '../src/components/OnyxLogo';
 import art from '../assets/onyx-flame.json';
 
 let tree: Renderer.ReactTestRenderer;
@@ -27,61 +25,12 @@ test('the cold gemstone strikes, rings out and settles into the spaced lockup', 
   expect(StyleSheet.flatten(tree.root.findByProps({accessibilityLabel: 'Onyx'}).props.style).gap).toBe(15);
 }, 20000);
 
-test('the hop uses measured glyph contacts, compresses at each landing and returns to the icon', () => {
-  const gem = {x: 14, y: 43};
-  const glyphs = [47, 64, 78, 91].map((x, i) => ({x, y: i ? 36 : 32}));
-  const path = flameFlight(gem, glyphs);
-  expect(path.times.every((t, i) => i === 0 || t > path.times[i-1])).toBe(true);
-  contacts.forEach((at, i) => {
-    const k = path.times.indexOf(at);
-    expect([path.xs[k], path.ys[k]]).toEqual([glyphs[i].x, glyphs[i].y]);
-    expect(path.ys[k - 6]).toBeLessThan(glyphs[i].y);
-    expect(path.ys[k+1]).toBeCloseTo(glyphs[i].y + 3.5);
-    expect(path.ys[k+2]).toBeCloseTo(glyphs[i].y - 1);
-  });
-  for (const t of [0, diveImpact, lapMs]) {
-    const k = path.times.indexOf(t);
-    expect([path.xs[k], path.ys[k]]).toEqual([gem.x, gem.y]);
-  }
-});
-
-test('only visible loading mounts the orb and flare; refresh during the final dive starts at the icon', async () => {
-  const timing = Animated.timing;
-  let finishDive!: (state: {finished: boolean}) => void;
-  jest.spyOn(Animated, 'timing').mockImplementation((v, config) => {
-    const motion = timing(v, config);
-    if (config.duration !== settleMs) return motion;
-    expect(config.useNativeDriver).toBe(true);
-    return {...motion, start: cb => { finishDive = cb!; }};
-  });
-  const lap = jest.spyOn(Animated, 'loop');
-  const header = (loading: boolean, visible = true) => <OnyxHeaderBrand loading={loading} visible={visible} />;
-  await act(async () => { tree = Renderer.create(header(false)); });
-  await act(async () => {
-    ['brand-gem', ...contacts.map((_, i) => `brand-letter-${i}`)].forEach((id, i) => {
-      tree.root.findByProps({testID: id}).props.onLayout({nativeEvent: {layout: {
-        x: i === 0 ? 0 : 36 + (i-1)*14, y: 27, width: i === 0 ? 28 : 14, height: 28,
-      }}});
-    });
-  });
-  const flames = () => tree.root.findAllByType(LottieView);
-  expect(flames()).toHaveLength(0);
-  await act(async () => tree.update(header(true)));
-  expect(flames()).toHaveLength(2);
-  expect(flames().every(f => f.props.source === art && f.props.hardwareAccelerationAndroid)).toBe(true);
-  expect(lap).toHaveBeenCalledTimes(1);
-  await act(async () => tree.update(header(false)));
-  expect(flames()).toHaveLength(2);
-  await act(async () => tree.update(header(true)));
-  expect(lap).toHaveBeenCalledTimes(1);
-  await act(async () => finishDive({finished: true}));
-  expect(lap).toHaveBeenCalledTimes(2);
-  await act(async () => tree.update(header(false)));
-  await act(async () => finishDive({finished: true}));
-  expect(flames()).toHaveLength(0);
-  await act(async () => tree.update(header(true)));
-  await act(async () => tree.update(header(true, false)));
-  expect(flames()).toHaveLength(0);
+test('the Home wordmark pairs a single gemstone with static NYX lettering', async () => {
+  const loop = jest.spyOn(Animated, 'loop');
+  await act(async () => { tree = Renderer.create(<OnyxHeaderBrand />); });
+  expect(tree.root.findAllByType(Gemstone)).toHaveLength(1);
+  expect(tree.root.findByType(Text).props.children).toBe('NYX');
+  expect(loop).not.toHaveBeenCalled();
 });
 
 test('a replacement Lottie composition has usable timing, layers, references and Bezier paths', () => {

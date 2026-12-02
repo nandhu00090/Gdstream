@@ -1,5 +1,6 @@
 interface CatalogRows {
   folder: boolean;
+  searchOpen?: boolean;
   hasSeasons: boolean;
   hasFeatured: boolean;
   category: string;
@@ -35,15 +36,15 @@ export function catalogFocusTarget(source: string, keyCode: number, rows: Catalo
     if (source.startsWith(remove)) return aboveRail;
     if (folderHeader) return source;
     if (source === hero) return chip;
-    if (filter) return 'search_btn';
-    if (!folder && source.startsWith('search_')) return 'hdr_dl';
+    if (filter) return rows.searchOpen ? 'search_close' : 'hdr_search';
+    if (!folder && source.startsWith('search_')) return 'hdr_search';
     if (!folder && source.startsWith('hdr_')) return source;
   } else {
     if (filter) return hasFeatured ? hero : belowHero;
     if (source === hero || folderHeader) return belowHero;
     if (source.startsWith(remove)) return play + source.slice(remove.length);
     if (source.startsWith(play)) return grid;
-    if (!folder && source.startsWith('search_')) return 'chip_all';
-    if (!folder && source.startsWith('hdr_')) return 'search_btn';
+    if (!folder && source.startsWith('search_')) return chip;
+    if (!folder && source.startsWith('hdr_')) return rows.searchOpen ? 'search_close' : chip;
   }
 }

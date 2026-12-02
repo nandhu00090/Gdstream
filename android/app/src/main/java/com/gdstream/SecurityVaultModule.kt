@@ -4495,12 +4495,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val metadata = IsoMetadataReadAhead(totalIsoSize, cache, session, ioExecutor) { from, to, owner ->
                 fetchIsoByteRange(isoUrl, from, to, owner)
             }
-            return scanDisc(isoUrl, totalIsoSize, port, volDescProbe, t0, selection, metadata::read)
+            return scanDisc(isoUrl, totalIsoSize, port, volDescProbe, t0, selection, metadata)
         } finally { session.cancel() }
     }
 
     private fun scanDisc(isoUrl: String, totalIsoSize: Long, port: Int, volDescProbe: ByteArray?, t0: Long, selection: DiscSelection?,
-                         read: (Long, Long) -> ByteArray): Pair<List<JSONObject>, String> {
+                         metadata: IsoMetadataReadAhead): Pair<List<JSONObject>, String> {
+        // Walk the filesystem with one outstanding cache miss. Once indexed, keep parallel
+        // reads for playlist/clip analysis and leave the playback window independent.
+        fun directoryBytes(first: Long, last: Long) = metadata.read(first, last, parallel = false)
+        val read: (Long, Long) -> ByteArray = { first, last -> metadata.read(first, last) }
         fun metadataBytes(entry: IsoFileEntry, maxBytes: Int) =
             IsoVirtualFile(entry.extents, false).readRaw(0, minOf(entry.size, maxBytes.toLong()).toInt(), read)
         val allFiles = ArrayList<IsoFileEntry>()
@@ -4509,7 +4513,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         var isoErr = ""
 
         try {
-            val reader = UdfReader(totalIsoSize, read, ioExecutor)
+            val reader = UdfReader(totalIsoSize, ::directoryBytes)
             val udfFiles = reader.readTree().map { IsoFileEntry(it.path, it.path.substringAfterLast('/'), false, it.size, it.extents) }
             discLabel = reader.volumeLabel
             appendDebugLog("ISO_VOLUME_LABEL", discLabel)
@@ -4526,7 +4530,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
         if (allFiles.isEmpty()) {
             try {
-                val isoFiles = parseIso9660Tree(read, totalIsoSize, volDescProbe)
+                val isoFiles = parseIso9660Tree(::directoryBytes, totalIsoSize, volDescProbe)
                 if (isoFiles.isNotEmpty()) {
                     allFiles.addAll(isoFiles)
                     appendDebugLog("ISO_9660_OK", "Parsed ${isoFiles.size} entries")

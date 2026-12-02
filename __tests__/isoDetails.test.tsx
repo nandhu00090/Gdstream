@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {ChoiceModal} from '../src/components/ChoiceModal';
@@ -137,12 +137,17 @@ test('the Details action row preserves My List, expandable synopsis and source f
 });
 
 test('inspection completion enables playback and failures keep details with retry', async () => {
-  NativeModules.SecurityVault.listZipMediaEntries.mockRejectedValueOnce(new Error('scan failed')).mockResolvedValueOnce(JSON.stringify([
+  const trace = 'UDF: ISO upstream bytes=2048-4095 HTTP unavailable attempt=5 url=https://example.workers.dev/movie.iso';
+  NativeModules.SecurityVault.listZipMediaEntries.mockRejectedValueOnce(new Error(trace)).mockResolvedValueOnce(JSON.stringify([
     { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', videoCodec: 'HEVC @ 27.8 Mbps', audioSpecs: [], subtitleSpecs: [], languages: [] } },
   ]));
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
-  expect(renderedText(renderer.toJSON())).toContain('Retry disc inspection');
+  const screen = renderedText(renderer.toJSON());
+  expect(screen).toContain('Retry disc inspection');
+  expect(screen).toContain('Unable to reach the stream server right now. Tap Retry to try again.');
+  expect(screen).not.toMatch(/workers\.dev|bytes=|attempt=/);
+  expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('APP_ARCHIVE_ERR', expect.stringContaining(trace));
   expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(false);
@@ -478,6 +483,25 @@ test('external DVD chooser gets the virtual VOB after ISO resolution', async () 
   });
   expect(NativeModules.VideoPlayerManager.playVideo).toHaveBeenCalledWith(direct, expect.any(String));
   expect(NativeModules.SecurityVault.dvdPlaybackUrl).not.toHaveBeenCalled();
+});
+
+test('header Search opens a focused field and either close control clears the catalog filter', async () => {
+  await mount();
+  const control = (focusId: string) => renderer.root.findByProps({focusId});
+  const press = (id: string) => Renderer.act(async () => control(id).props.onPress());
+  const input = () => renderer.root.findByType(TextInput);
+  for (const close of ['search_close', 'hdr_search']) {
+    expect(control('hdr_search').props.accessibilityState.expanded).toBe(false);
+    expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
+    await press('hdr_search');
+    expect(input().props.autoFocus).toBe(true);
+    expect(input().props.value).toBe('');
+    await Renderer.act(async () => input().props.onChangeText('no such movie'));
+    expect(renderer.root.findAllByProps({focusId: 'card_0'})).toHaveLength(0);
+    await press(close);
+    expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
+    expect(control('card_0')).toBeTruthy();
+  }
 });
 
 test('a warm homepage renders its last listing while the worker is still pending', async () => {

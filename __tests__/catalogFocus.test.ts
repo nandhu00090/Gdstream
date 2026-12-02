@@ -23,3 +23,13 @@ test('empty rails, filtered lists and season folders only route to visible contr
   expect(catalogFocusTarget('chip_watchlist', 20, {...list, cardCount: 0})).toBeUndefined();
   expect(catalogFocusTarget('fcard_2', 19, {...home, folder: true, recentCount: 0, hasSeasons: true})).toBe('f_season');
 });
+
+test('the D-pad crosses only the visible Home search controls', () => {
+  expect(catalogFocusTarget('chip_all', 19, home)).toBe('hdr_search');
+  expect(catalogFocusTarget('hdr_dl', 20, home)).toBe('chip_all');
+  const expanded = {...home, searchOpen: true, category: 'watchlist'};
+  expect(catalogFocusTarget('hdr_search', 20, expanded)).toBe('search_close');
+  expect(catalogFocusTarget('search_close', 20, expanded)).toBe('chip_watchlist');
+  expect(catalogFocusTarget('chip_watchlist', 19, expanded)).toBe('search_close');
+  expect(catalogFocusTarget('search_close', 19, expanded)).toBe('hdr_search');
+});

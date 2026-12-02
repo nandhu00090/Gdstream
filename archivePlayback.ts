@@ -24,12 +24,27 @@ export function getPlayableUrl(base: string, directory: string, name: string, li
 
 export const FILE_NOT_FOUND_MESSAGE = 'File not found on server (404) — it may have been removed or the index cache is stale. Tap Refresh Library and try again.';
 
-export function playbackErrorMessage(error: any, fallback: string): string {
+export function playbackErrorMessage(error: any, fallback: string, retryOnScreen = false): string {
   const detail = error?.error ?? error;
   const messages = [detail?.message, detail?.errorString, detail?.errorException, detail?.errorStackTrace, detail];
-  return Number(detail?.status ?? detail?.statusCode ?? detail?.responseCode) === 404 ||
-    messages.some(value => typeof value === 'string' && /\b(?:HTTP(?:\/\d\.\d)?|response code|status code)[:=\s]+404\b/i.test(value))
-    ? FILE_NOT_FOUND_MESSAGE : fallback;
+  const status = Number(detail?.status ?? detail?.statusCode ?? detail?.responseCode);
+  if (status === 404 ||
+    messages.some(value => typeof value === 'string' && /\b(?:HTTP(?:\/\d\.\d)?|response code|status code)[:=\s]+404\b/i.test(value))) {
+    return FILE_NOT_FOUND_MESSAGE;
+  }
+  if ([408, 429, 500, 502, 503, 504].includes(status) || messages.some(value => typeof value === 'string' &&
+    /ISO upstream|\bHTTP[:=\s]+(?:unavailable|408|429|50[0234])\b|socket (?:closed|reset)|unexpected end of stream|timed? ?out|workers\.dev\b/i.test(value))) {
+    return retryOnScreen ? 'Unable to reach the stream server right now. Tap Retry to try again.'
+      : 'Unable to reach the stream server right now. Please try again.';
+  }
+  return fallback;
+}
+
+export function discInspectionErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const fallback = /no playable/i.test(message) ? 'No playable title was found on this disc.'
+    : 'Could not inspect this disc. Tap Retry to try again.';
+  return playbackErrorMessage(error, fallback, true);
 }
 
 /** The native index restores process-local proxy registrations; ISO links must go through it on reopen. */

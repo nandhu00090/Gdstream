@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, NativeModules, TextInput, ScrollView, BackHandler, Animated,
+  Alert, NativeModules, TextInput, Keyboard, ScrollView, BackHandler, Animated,
   Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
@@ -54,7 +54,7 @@ import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { usePlaybackSource } from './playbackSession';
-import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
+import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, discInspectionErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
   FolderClassification,
@@ -713,7 +713,14 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
   const lastFolderCardIdRef = useRef<string>('fcard_0');
   const lastPlayerActivityRef = useRef<number>(Date.now());
   const [headerFocusUnlocked, setHeaderFocusUnlocked] = useState(!IS_TV);
-  const [isTvSearchModalOpen, setIsTvSearchModalOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const closeSearch = useCallback(() => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    Keyboard.dismiss();
+    setSearchOpen(false);
+    setSearchQuery('');
+    if (IS_TV) requestAnimationFrame(() => focusById('hdr_search'));
+  }, []);
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [sortBy, setSortBy] = useState<'newest' | 'az'>('newest');
@@ -991,7 +998,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
   const resumePosition = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
   const [playMode, setPlayMode] = useState<string | null>(null);
-  const updateHome = navigationReady && !selectedFile && !playMode && !diagnostics && !isTvSearchModalOpen &&
+  const updateHome = navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
     !showSeasonModal && activeTab === 'catalog' && !isInsideFolder;
   const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
   const updateModalOpen = updates.model.modal;
@@ -1621,6 +1628,9 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
       } else if (activeTab === 'downloads') {
         setActiveTab('catalog');
         return true;
+      } else if (searchOpen && pathStack.length === 1) {
+        closeSearch();
+        return true;
       } else if (pathStack.length > 1) {
         goBack();
         return true;
@@ -1629,7 +1639,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer]);
+  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   const searchTmdbTv = useCallback(async (
     key: string,
@@ -2360,7 +2370,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
     } catch (e: any) {
       if (requestId !== archiveOpenRequestRef.current) return;
       if (/\.iso$/i.test(zipItem.name)) {
-        setIsoInspectionError(playbackErrorMessage(e, e?.message || 'Could not inspect this Blu-ray disc.'));
+        setIsoInspectionError(discInspectionErrorMessage(e));
         SecurityVault?.writeDebugLog?.('APP_ARCHIVE_ERR', `${zipItem.name}: ${e?.message || e}`);
         return;
       }
@@ -2576,9 +2586,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const currentActiveLayer = updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : isTvSearchModalOpen
-    ? 'searchModal'
-    : showHdrChoiceModal
+  const currentActiveLayer = updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
     : showSeasonModal
     ? 'seasonModal'
@@ -2597,6 +2605,11 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
     if (!IS_TV) return;
 
     if (currentActiveLayer === 'home') {
+      if (searchOpen) {
+        setHeaderFocusUnlocked(true);
+        lastFocusedScreenKeyRef.current = 'home';
+        return;
+      }
       if (loading || homeDisplayedFiles.length === 0) {
         setHeaderFocusUnlocked(!loading || continueWatchingItems.length > 0);
         return;
@@ -2685,6 +2698,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
   }, [
     currentActiveLayer,
     detailFocusId,
+    searchOpen,
     currentPath,
     loading,
     folderLoading,
@@ -2748,8 +2762,9 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
 
       if (currentActiveLayer === 'home' || currentActiveLayer === 'folder') {
         const folder = currentActiveLayer === 'folder';
+        if (!folder && searchInputRef.current?.isFocused()) return;
         const target = catalogFocusTarget(sourceId, keyCode, {
-          folder, hasFeatured, category: activeCategory, columns: numColumns,
+          folder, searchOpen, hasFeatured, category: activeCategory, columns: numColumns,
           hasSeasons: folder && seasonFolders.length > 0 && !!activeSeason,
           recentCount: !searchQuery && activeCategory === 'all' ? continueWatchingItems.length : 0,
           cardCount: folder ? folderDisplayedFiles.length : homeDisplayedFiles.length,
@@ -2785,6 +2800,7 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
     });
     return () => sub.remove();
   }, [
+    searchOpen,
     currentActiveLayer,
     detailFocusId,
     numColumns,
@@ -5059,11 +5075,22 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
         <View style={styles.topHeaderBar}>
           <FocusableButton focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
-            <OnyxHeaderBrand loading={headerLoading}
-              visible={appInForeground && !isCatalogCovered && !diagnostics && !isTvSearchModalOpen && !updateModalOpen} />
+            <OnyxHeaderBrand />
           </FocusableButton>
 
           <View style={styles.homeHeaderActions}>
+            <FocusableButton focusId="hdr_search" catalog glowBorderRadius={20} isHeaderControl accessibilityLabel="Search catalog"
+              accessibilityState={{expanded: searchOpen}} style={styles.headerIconBtn}
+              hitSlop={{top: 8, bottom: 8, left: 8, right: 8}} onPress={() => {
+                if (searchOpen) closeSearch();
+                else {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  pendingInitialFocusId = '';
+                  setSearchOpen(true);
+                }
+              }}>
+              <Icon name="search" size={22} color="white" />
+            </FocusableButton>
             <FocusableButton focusId="hdr_dl" catalog glowBorderRadius={20} accessibilityLabel="Downloads" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
               <DownloadPulseBadge active={activeDownloadsCount > 0}>
                 <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
@@ -5089,39 +5116,23 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
         </View>
         <View pointerEvents="none" style={styles.homeHeaderDivider} />
 
-        <View style={styles.searchRow}>
-          {IS_TV ? (
-            <FocusableButton
-              focusId="search_btn"
-              isHeaderControl={true}
-              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 2, borderColor: 'transparent' }}
-              onPress={() => setIsTvSearchModalOpen(true)}>
-              <Icon name="search" size={20} color="#888" />
-              <Text style={{ color: searchQuery ? '#FFF' : '#777', fontSize: 15, marginLeft: 10 }} numberOfLines={1}>
-                {searchQuery || 'Search movies, series, 4K, Tamil...'}
-              </Text>
-            </FocusableButton>
-          ) : (
-            <>
-              <Icon name="search" size={20} color="#888" style={{ marginLeft: 12 }} />
-              <TextInput
-                ref={searchInputRef}
-                style={styles.searchBarInput}
-                placeholder="Search movies, series, 4K, Tamil..."
-                placeholderTextColor="#777"
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                autoCorrect={false}
-                returnKeyType="search"
-              />
-            </>
-          )}
-          {!!searchQuery && (
-            <FocusableButton focusId="search_clear" isHeaderControl={true} onPress={() => setSearchQuery('')} style={{ padding: 8, borderRadius: 8, marginLeft: 'auto' }}>
-              <Icon name="close" size={18} color="#AAA" />
-            </FocusableButton>
-          )}
-        </View>
+        {searchOpen && <View style={styles.searchRow}>
+          <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
+          <TextInput ref={searchInputRef} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
+            focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
+            placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
+            value={searchQuery} onChangeText={text => {
+              lastHomeCardIdRef.current = 'card_0';
+              setSearchQuery(text);
+            }}
+            autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
+              if (IS_TV) requestAnimationFrame(() => focusById(homeDisplayedFiles.length ? 'card_0' : 'search_close'));
+            }} />
+          <FocusableButton focusId="search_close" catalog isHeaderControl accessibilityLabel="Close search and clear filter"
+            style={styles.headerIconBtn} onPress={closeSearch}>
+            <Icon name="close" size={20} color="white" />
+          </FocusableButton>
+        </View>}
 
         <View style={{ marginBottom: 10 }}>
           <ScrollView focusable={false} horizontal scrollEventThrottle={16} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}>
@@ -5320,67 +5331,6 @@ const AccountLibrary = ({uid, idToken, onLogout, onHomeReady, legacy, initialVie
           }}
           onClose={() => setShowAudioBrowserModal(false)}
         />
-      )}
-      {IS_TV && isTvSearchModalOpen && (
-        <Modal
-          visible={isTvSearchModalOpen}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => {
-            setIsTvSearchModalOpen(false);
-            setTimeout(() => focusById(homeDisplayedFiles.length > 0 ? 'card_0' : 'search_btn'), 80);
-          }}>
-          <FocusLayerContext.Provider value="searchModal">
-            <View style={styles.modalBackdrop}>
-              <SlideUpSheet style={styles.hdrModalCard}>
-                <Text style={styles.hdrModalEyebrow}>SEARCH CATALOG</Text>
-                <Text style={styles.hdrModalTitle}>Type Movie or Series Name</Text>
-                <View style={{ backgroundColor: '#1B1F2C', borderRadius: 10, borderWidth: 2, borderColor: '#FFD700', marginTop: 12, paddingHorizontal: 10 }}>
-                  <TextInput
-                    autoFocus={true}
-                    style={{ color: 'white', fontSize: 16, paddingVertical: 10 }}
-                    placeholder="Search movies, series, 4K, Tamil..."
-                    placeholderTextColor="#777"
-                    value={searchQuery}
-                    onChangeText={(txt) => {
-                      lastHomeCardIdRef.current = 'card_0';
-                      setSearchQuery(txt);
-                    }}
-                    autoCorrect={false}
-                    returnKeyType="search"
-                    onSubmitEditing={() => {
-                      setIsTvSearchModalOpen(false);
-                      setTimeout(() => focusById(homeDisplayedFiles.length > 0 ? 'card_0' : 'search_btn'), 80);
-                    }}
-                  />
-                </View>
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-                  <FocusableButton
-                    focusId="tv_search_done"
-                    style={[styles.primaryPlayButton, { flex: 1, paddingVertical: 10 }]}
-                    onPress={() => {
-                      setIsTvSearchModalOpen(false);
-                      setTimeout(() => focusById(homeDisplayedFiles.length > 0 ? 'card_0' : 'search_btn'), 80);
-                    }}>
-                    <Icon name="search" size={20} color="white" />
-                    <Text style={{ color: 'white', fontWeight: '800' }}>View Results</Text>
-                  </FocusableButton>
-                  {!!searchQuery && (
-                    <FocusableButton
-                      focusId="tv_search_clear"
-                      style={[styles.secondaryPlayButton, { paddingVertical: 10, paddingHorizontal: 14 }]}
-                      onPress={() => {
-                        lastHomeCardIdRef.current = 'card_0';
-                        setSearchQuery('');
-                      }}>
-                      <Text style={{ color: 'white', fontWeight: '700' }}>Clear</Text>
-                    </FocusableButton>
-                  )}
-                </View>
-              </SlideUpSheet>
-            </View>
-          </FocusLayerContext.Provider>
-        </Modal>
       )}
       {updates.supported && <UpdateModal updates={updates} atHome={updateHome} />}
     </View>

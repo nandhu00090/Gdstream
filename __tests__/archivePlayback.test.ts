@@ -1,5 +1,5 @@
 import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, archiveSourceUrl, isoMovieDetails,
-  getPlayableUrl, FILE_NOT_FOUND_MESSAGE, playbackErrorMessage } from '../archivePlayback';
+  getPlayableUrl, FILE_NOT_FOUND_MESSAGE, playbackErrorMessage, discInspectionErrorMessage } from '../archivePlayback';
 
 test('encodes library names and listed paths once while retaining signed query bytes', () => {
   const base = 'https://library';
@@ -17,6 +17,14 @@ test('shows Refresh Library for terminal native and player HTTP 404 errors', () 
   expect(playbackErrorMessage({ error: { errorCode: '22004', errorStackTrace: 'Caused by: InvalidResponseCodeException: Response code: 404' } }, 'failed')).toBe(FILE_NOT_FOUND_MESSAGE);
   expect(playbackErrorMessage(new Error('ISO upstream bytes=0-1 HTTP 404 attempt=4'), 'failed')).toBe(FILE_NOT_FOUND_MESSAGE);
   expect(playbackErrorMessage({ error: { errorStackTrace: 'Load failed at Player.java:404' } }, 'failed')).toBe('failed');
+});
+
+test('disc inspection offers recovery without exposing native diagnostics', () => {
+  expect(discInspectionErrorMessage(new Error('ISO9660: HTTP=429 bytes=0-1'))).toMatch(/reach the stream server/);
+  expect(discInspectionErrorMessage(new Error('Unknown parser: https://example.net/private/file?sig=xyz'))).toBe(
+    'Could not inspect this disc. Tap Retry to try again.');
+  expect(discInspectionErrorMessage(new Error('No playable video streams found'))).toMatch(/No playable title/);
+  expect(discInspectionErrorMessage(new Error('HTTP 404 url=https://example.net/private/file'))).toBe(FILE_NOT_FOUND_MESSAGE);
 });
 
 test('selected feature duration overrides disclaimer probes and stale cached runtime', () => {

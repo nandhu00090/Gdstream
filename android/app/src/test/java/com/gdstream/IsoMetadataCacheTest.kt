@@ -34,6 +34,23 @@ class IsoMetadataCacheTest {
         } finally { session.cancel(); shared.clear(); pool.shutdownNow() }
     }
 
+    @Test fun filesystemProbeCrossingABoundaryReadsBlocksInOrderWithoutSubmittingParallelJobs() {
+        val size = IsoChunkCache.METADATA_BLOCK_BYTES + 1L
+        val pool = Executors.newSingleThreadExecutor()
+        pool.shutdown() // Any fan-out from a filesystem probe would be rejected.
+        val cache = IsoChunkCache()
+        val session = IsoReadSession()
+        val starts = mutableListOf<Long>()
+        try {
+            val metadata = IsoMetadataReadAhead(size, cache, session, pool) { from, to, _ ->
+                starts.add(from)
+                ByteArray((to - from + 1).toInt()) { if (from == 0L) 1 else 2 }
+            }
+            repeat(2) { assertArrayEquals(byteArrayOf(1, 2), metadata.read(size - 2, size - 1, parallel = false)) }
+            assertEquals(listOf(0L, size - 1), starts)
+        } finally { session.cancel(); cache.clear() }
+    }
+
     @Test fun diskReopenRestoresMainMovieSpecsAndMediaInfoWithoutReadingSource() {
         val dir = folder.newFolder()
         val url = "https://library/disc.iso?id=one#name=Movie.iso"
