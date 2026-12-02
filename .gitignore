@@ -32,8 +32,6 @@ local.properties
 *.hprof
 .cxx/
 *.keystore
-!debug.keystore
-!gdstream-release.keystore
 .kotlin/
 
 # node.js
@@ -75,3 +73,11 @@ yarn-error.log
 !.yarn/sdks
 !.yarn/versions
 .aider*
+
+# Local build inputs and generated credentials
+.env
+.env.*
+!.env.example
+/.onyx-build/
+/src/auth/firebaseConfig.js
+/src/auth/firebaseConfig.js.*.tmp

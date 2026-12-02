@@ -1,8 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules } from 'react-native';
+import {FIREBASE_API_KEY as API_KEY, FIREBASE_PROJECT_ID as PROJECT_ID} from './firebaseConfig';
 
-const API_KEY = 'AIzaSyAv66V9y4wOJJVC_xNGsYceZ1--YJ6btYQ';
-const PROJECT_ID = 'gdstream-auth';
 const USERS = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/users`;
 const SESSION_KEY = 'gdstream.firebase.session.v1';
 const DEVICE_LOCKED = 'This account is already locked to another device. Contact admin to reset.';

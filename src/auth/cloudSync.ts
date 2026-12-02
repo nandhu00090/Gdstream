@@ -1,3 +1,4 @@
+import {FIREBASE_PROJECT_ID} from './firebaseConfig';
 import type {StreamHdrFlags} from '../../hdrRouting';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -32,7 +33,7 @@ export function mergeChanges<T extends Change>(left: T[], right: T[], limit = In
 }
 
 const api = 'https://firestore.googleapis.com/v1/';
-const documents = 'projects/gdstream-auth/databases/(default)/documents';
+const documents = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const localWrites = new Map<string, Promise<void>>();
 
 // The local journal is durable independently of the network. A Firestore version precondition

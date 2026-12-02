@@ -74,13 +74,31 @@ jobs:
           }
           INITEOF
 
+      - name: Validate private build configuration
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
+          WORKER_USERNAME: ${{ secrets.WORKER_USERNAME }}
+          WORKER_PASSWORD: ${{ secrets.WORKER_PASSWORD }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          WORKER_SHIELD_TOKEN: ${{ secrets.WORKER_SHIELD_TOKEN }}
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: node scripts/build-config.cjs from-actions
+
       - name: Install dependencies
         run: npm install --no-audit
 
-      - name: Prepare versioned changelog and verify signing identity
+      - name: Prepare versioned changelog
         id: release
         run: |
-          test -s android/app/gdstream-release.keystore
           python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
 
       - name: Build Android Release APK

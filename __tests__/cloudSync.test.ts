@@ -38,10 +38,10 @@ test('Firestore uses one authenticated GET, merges local changes and writes the 
   const sync = new CloudDocument<MyListEntry>('alice', 'myList', () => token, () => {});
   await AsyncStorage.setItem('gdstream.userData.alice.myList', JSON.stringify([entry('local', 3)]));
   await sync.refresh();
-  expect(call.mock.calls[0][0]).toBe('https://firestore.googleapis.com/v1/projects/gdstream-auth/databases/(default)/documents/users/alice/userData/myList');
-  expect(call.mock.calls[1][0]).toBe('https://firestore.googleapis.com/v1/projects/gdstream-auth/databases/(default)/documents:commit');
+  expect(call.mock.calls[0][0]).toBe('https://firestore.googleapis.com/v1/projects/demo-onyx-tests/databases/(default)/documents/users/alice/userData/myList');
+  expect(call.mock.calls[1][0]).toBe('https://firestore.googleapis.com/v1/projects/demo-onyx-tests/databases/(default)/documents:commit');
   const [first] = JSON.parse(call.mock.calls[1][1].body).writes;
-  expect(first.update.name).toBe('projects/gdstream-auth/databases/(default)/documents/users/alice/userData/myList');
+  expect(first.update.name).toBe('projects/demo-onyx-tests/databases/(default)/documents/users/alice/userData/myList');
   expect(first.currentDocument).toEqual({updateTime: 'v1'});
   expect(sync.rows.map(r => r.mediaKey)).toEqual(['remote', 'local']);
   token = 'rotated';

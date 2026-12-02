@@ -74,6 +74,10 @@ The project is written in **TypeScript**, **Kotlin**, and **C++**:
 
 ## Building
 
+Local Android builds read the repository-root `.env`. Copy `.env.example` and fill it with the existing deployment values. Both keystore fields contain the base64 encoding of the complete original binary. Keep this file private. Metro generates the Firebase client module at startup. Gradle prepares the native vault header and signing files under `.onyx-build/`. Restart Metro after changing configuration. TypeScript and Jest run without deployment credentials.
+
+For CI, set a repository Actions secret for each name in `.env.example`. The release workflow validates the complete set before installing dependencies or starting the build.
+
 ### GitHub Actions (Automated)
 Pushing to `main` automatically runs the Gradle release workflow, compiles `arm64-v8a` and `armeabi-v7a` native binaries, signs the APK, and uploads the build. To publish an in-app update, increase both `versionName` and `versionCode` in `android/app/build.gradle`. The first release uses `1.0` and code `100`. The workflow publishes each new version as a GitHub Release with its signed `GDStream.apk`.
 
