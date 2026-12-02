@@ -16,7 +16,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({}));
 
 const native = NativeModules.AppUpdater;
 const release = {currentVersion: '1.0', latestVersion: '1.5', updateAvailable: true, apkSizeBytes: 2000,
-  apkUrl: 'https://github.com/nandhu00090/Gdstream/releases/download/v1.5/GDStream.apk', releaseNotes: 'Playback improvements'};
+  apkUrl: 'https://github.com/nandhu00090/onyx-releases/releases/download/v1.5/GDStream.apk', releaseNotes: 'Playback improvements'};
 let controller: AppUpdates;
 let tree: Renderer.ReactTestRenderer;
 function Gate({active = true}: {active?: boolean}) {

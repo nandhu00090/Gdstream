@@ -7,7 +7,7 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: gdstream-android-release
@@ -24,6 +24,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Check release channel credential
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if [[ -z "$RELEASES_REPO_TOKEN" ]]; then
+            echo "::error::Set RELEASES_REPO_TOKEN with Contents write access to onyx-releases."
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -116,12 +125,21 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          GH_REPO: nandhu00090/onyx-releases
           TAG: ${{ steps.release.outputs.tag }}
           APK: ${{ steps.release.outputs.apk }}
         run: |
+          # An empty releases repository needs its own commit before GitHub can tag it.
+          branches=$(gh api "repos/$GH_REPO/branches?per_page=1" --jq length)
+          if [[ "$branches" == 0 ]]; then
+            readme=$(printf '%s\n' '# Onyx releases' '' 'Download signed Onyx APKs from the Releases page.' | base64 -w0)
+            gh api --method PUT "repos/$GH_REPO/contents/README.md" \
+              -f message="Initialize the public Onyx release channel" -f content="$readme" --silent
+          fi
+
           # A rerun for an older version can refresh its APK without rolling back OTA.
-          latest_tag=$(gh api graphql -F owner='{owner}' -F repo='{repo}' \
+          latest_tag=$(gh api graphql -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" \
             -f query='query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { latestRelease { tagName } } }' \
             --jq '.data.repository.latestRelease.tagName // empty')
           make_latest=true
@@ -131,7 +149,7 @@ jobs:
 
           notes="$RUNNER_TEMP/gdstream-notes.md"
           if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name | select(endswith(".apk"))'); then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Onyx $TAG" --notes-file "$notes"
+            gh release create "$TAG" --draft --title "Onyx $TAG" --notes-file "$notes"
             assets=""
           fi
           gh release upload "$TAG" "$APK" --clobber

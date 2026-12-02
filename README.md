@@ -79,7 +79,7 @@ Local Android builds read the repository-root `.env`. Copy `.env.example` and fi
 For CI, set a repository Actions secret for each name in `.env.example`. The release workflow validates the complete set before installing dependencies or starting the build.
 
 ### GitHub Actions (Automated)
-Pushing to `main` automatically runs the Gradle release workflow, compiles `arm64-v8a` and `armeabi-v7a` native binaries, signs the APK, and uploads the build. To publish an in-app update, increase both `versionName` and `versionCode` in `android/app/build.gradle`. The first release uses `1.0` and code `100`. The workflow publishes each new version as a GitHub Release with its signed `GDStream.apk`.
+Pushing to `main` automatically runs the Gradle release workflow, compiles `arm64-v8a` and `armeabi-v7a` native binaries, signs the APK, and uploads the build. To publish an in-app update, increase both `versionName` and `versionCode` in `android/app/build.gradle`. The first release uses `1.0` and code `100`. The workflow publishes the signed `Onyx-v<version>.apk` and changelog to the public [Onyx releases channel](https://github.com/nandhu00090/onyx-releases/releases). Set `RELEASES_REPO_TOKEN` in the source repository’s Actions secrets with Contents write access to the release repository. Devices running 1.9.4 or earlier need a one-time installation of the signed 1.9.5 or newer APK from the public channel. Subsequent updates use that channel automatically.
 
 ### Local Build
 

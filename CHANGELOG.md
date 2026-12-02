@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.5]
+
+### Improved
+- Onyx now checks the dedicated public `onyx-releases` channel for signed Android and Fire TV updates. Future updates arrive in the app as usual.
+
 ## [1.9.4]
 
 ### New

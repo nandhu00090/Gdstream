@@ -2,7 +2,7 @@ import {changelogSections, compareVersions, parseUpdatePayload, releaseHighlight
 
 const payload = {currentVersion: '1.0', latestVersion: 'v1.10', updateAvailable: true,
   releaseNotes: '## Highlights\n- **Improved seeking**\n- Playback fixes',
-  apkSizeBytes: 151000000, apkUrl: 'https://github.com/nandhu00090/Gdstream/releases/download/v1.10/GDStream.apk'};
+  apkSizeBytes: 151000000, apkUrl: 'https://github.com/nandhu00090/onyx-releases/releases/download/v1.10/GDStream.apk'};
 
 test.each([
   ['1.0', '1.5', -1], ['1.5', 'v1.10', -1], ['1.10', '2.0', -1],
@@ -17,15 +17,16 @@ it('parses the native release response and formats GitHub notes', () => {
   expect(parseUpdatePayload({...payload, latestVersion: '1.0', updateAvailable: false, apkSizeBytes: 0, apkUrl: ''}).updateAvailable).toBe(false);
 });
 
-it('offers the versioned Onyx APK to an installed v1.0 client', () => {
-  const apkUrl = 'https://github.com/nandhu00090/Gdstream/releases/download/v1.1/Onyx-v1.1.apk';
-  expect(parseUpdatePayload({...payload, latestVersion: 'v1.1', apkUrl})).toMatchObject({
-    currentVersion: '1.0', latestVersion: '1.1', updateAvailable: true, apkUrl,
+it('offers a signed-channel APK to a client already on the public channel', () => {
+  const apkUrl = 'https://github.com/nandhu00090/onyx-releases/releases/download/v1.9.6/Onyx-v1.9.6.apk';
+  expect(parseUpdatePayload({...payload, currentVersion: '1.9.5', latestVersion: 'v1.9.6', apkUrl})).toMatchObject({
+    currentVersion: '1.9.5', latestVersion: '1.9.6', updateAvailable: true, apkUrl,
   });
 });
 
 test.each([
   {latestVersion: 'v1.beta'}, {updateAvailable: false}, {apkSizeBytes: -1},
+  {apkUrl: payload.apkUrl.replace('onyx-releases', 'Gdstream')},
   {apkUrl: 'https://github.com/other/repo/releases/download/v1.10/GDStream.apk'},
   {apkUrl: payload.apkUrl.replace('v1.10', 'v1.5')}, {apkUrl: 'file:///data/local/tmp/GDStream.apk'},
 ])('rejects malformed or mismatched release data %p', changes => {

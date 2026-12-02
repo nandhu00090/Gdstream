@@ -12,6 +12,8 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+private const val RELEASES_REPOSITORY = "nandhu00090/onyx-releases"
+
 internal object UpdateVersions {
     private val pattern = Regex("""v?(\d{1,9}\.\d{1,9}(?:\.\d{1,9})?)""")
     fun name(tag: String): String = pattern.matchEntire(tag)?.groupValues?.get(1)
@@ -32,7 +34,7 @@ internal data class UpdateRelease(val version: String, val notes: String, val ur
     fun json() = JSONObject().put("version", version).put("notes", notes).put("url", url).put("size", size).put("digest", digest)
 
     companion object {
-        private const val REPO = "https://github.com/nandhu00090/Gdstream/releases/download/"
+        private const val REPO = "https://github.com/$RELEASES_REPOSITORY/releases/download/"
         fun parse(json: JSONObject): UpdateRelease? {
             if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
             val tag = json.getString("tag_name")
@@ -55,6 +57,8 @@ internal data class UpdateRelease(val version: String, val notes: String, val ur
         }
         fun restore(raw: String?) = raw?.let { runCatching {
             val j = JSONObject(it)
+            // Pending downloads can survive installation of an app from a new release channel.
+            if (!j.getString("url").startsWith(REPO)) return@runCatching null
             UpdateRelease(j.getString("version"), j.getString("notes"), j.getString("url"), j.getLong("size"), j.getString("digest"))
         }.getOrNull() }
     }
@@ -65,10 +69,11 @@ internal object UpdateRepo {
         .readTimeout(45, TimeUnit.SECONDS).build()
     fun prefs(ctx: Context) = ctx.getSharedPreferences("gdstream_updates", Context.MODE_PRIVATE)
     fun apk(ctx: Context) = File(ctx.cacheDir, "updates/gdstream-update.apk")
-    fun latest(): UpdateRelease? {
-        val request = Request.Builder().url("https://api.github.com/repos/nandhu00090/Gdstream/releases/latest")
+    fun latestRequest(): Request = Request.Builder().url("https://api.github.com/repos/$RELEASES_REPOSITORY/releases/latest")
             .header("Accept", "application/vnd.github+json").header("User-Agent", "GDStream-Updater").build()
-        http.newCall(request).execute().use { response ->
+
+    fun latest(): UpdateRelease? {
+        http.newCall(latestRequest()).execute().use { response ->
             if (response.code == 404) return null
             if (!response.isSuccessful) throw IOException("GitHub release check failed (HTTP " + response.code + ")")
             return UpdateRelease.parse(JSONObject(checkNotNull(response.body).string()))

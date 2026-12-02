@@ -29,7 +29,7 @@ export function parseUpdatePayload(value: unknown): Release {
   const apkUrl = data.apkUrl ?? '';
   const apkSizeBytes = data.apkSizeBytes ?? 0;
   if (newer) {
-    const match = /^https:\/\/github\.com\/nandhu00090\/Gdstream\/releases\/download\/(v?[\d.]+)\/[\w.-]+\.apk$/i.exec(apkUrl);
+    const match = /^https:\/\/github\.com\/nandhu00090\/onyx-releases\/releases\/download\/(v?[\d.]+)\/[\w.-]+\.apk$/i.exec(apkUrl);
     if (!match || match[1].replace(/^v/, '') !== latestVersion || !Number.isSafeInteger(apkSizeBytes) || apkSizeBytes <= 0)
       throw new Error('Invalid Onyx APK');
   }
