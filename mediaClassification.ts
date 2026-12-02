@@ -29,6 +29,9 @@ export interface FolderClassification {
   langName: string;
   versions: any[];
   seasons?: number[];
+  latestUpload?: number;
+  episodes?: any[];
+  catalogItems?: any[];
   minSeason: number;
   maxSeason: number;
 }
@@ -636,7 +639,9 @@ export const processCatalogItems = ({
       };
       const promotedItem = {
         ...primary,
+        createdTime: primary.createdTime || file.createdTime,
         modifiedTime: primary.modifiedTime || file.modifiedTime,
+        _uploadParent: {createdTime: file.createdTime, modifiedTime: file.modifiedTime, uploadedAt: file.uploadedAt, date: file.date},
         _movieFolder: true,
         _folderName: file.name,
         _folderId: file.id,

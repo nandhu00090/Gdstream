@@ -3699,7 +3699,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             var mediaPlayer: MediaPlayer? = null
             var activeWebView: WebView? = null
 
-            fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel, info.languages.size)
+            fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel)
             hud.onLanguage = { hud.option(activeLangLabel, true) }
             updateBadgesUI()
 

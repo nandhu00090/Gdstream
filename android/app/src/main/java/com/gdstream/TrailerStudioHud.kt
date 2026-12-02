@@ -79,8 +79,6 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     val rewind = icon('\ue059', "Back 10 seconds", 31, 52)
     val play = icon('\ue034', "Pause", 40, 68, true)
     val forward = icon('\ue056', "Forward 10 seconds", 31, 52)
-    val language = button(text("Language", 13, semibold))
-    val quality = button(text("Quality", 13, semibold))
     val qualityBadge = text("Auto", 11, semibold).apply {
         background = box(0xBD161720.toInt(), 6)
         setPadding(dp(6), dp(2), dp(6), dp(2))
@@ -125,7 +123,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
     private val qualityTab = button(text("Quality", 14, semibold))
     private val languageTab = button(text("Language", 14, semibold))
-    private val underline = View(context).apply { setBackgroundColor(ruby) }
+    private val underline = View(context).apply { setBackgroundColor(Color.WHITE) }
     private val options = column()
     var settingsOpen = false
         private set
@@ -150,27 +148,24 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         top.addView(titles, weighted())
         top.addView(gear)
         top.addView(fit)
-        controls.addView(top, frame(-1, -2, Gravity.TOP))
-        controls.addView(row().apply {
+        val zones = column()
+        controls.addView(zones, frame(-1, -1, Gravity.FILL))
+        zones.addView(top, LinearLayout.LayoutParams(-1, -2))
+        val center = row().apply {
+            gravity = Gravity.CENTER
             addView(rewind)
-            addView(play, LinearLayout.LayoutParams(dp(68), dp(68)).apply {setMargins(dp(54), 0, dp(54), 0)})
+            addView(play, LinearLayout.LayoutParams(dp(68), dp(68)).apply { setMargins(dp(54), 0, dp(54), 0) })
             addView(forward)
-        }, frame(-2, -2, Gravity.CENTER))
-        val bottom = column().apply {setPadding(dp(22), 0, dp(22), dp(12))}
+        }
+        zones.addView(center, LinearLayout.LayoutParams(-1, 0, 1f))
         elapsed.fontFeatureSettings = "tnum"
         remaining.fontFeatureSettings = "tnum"
-        bottom.addView(row().apply {
+        zones.addView(row().apply {
+            setPadding(dp(22), dp(8), dp(22), dp(18))
             addView(elapsed)
             addView(seek, weighted())
             addView(remaining)
-        })
-        bottom.addView(row().apply {
-            for (action in listOf(language, quality)) action.setPadding(dp(6), dp(9), dp(6), dp(9))
-            addView(language)
-            addView(View(context), weighted())
-            addView(quality)
-        })
-        controls.addView(bottom, frame(-1, -2, Gravity.BOTTOM))
+        }, LinearLayout.LayoutParams(-1, -2))
         controls.addView(toast, frame(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {topMargin = dp(62)})
         val tabs = row()
         for (tab in listOf(qualityTab, languageTab)) {
@@ -192,30 +187,13 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
             addView(options)
         })
         gear.setOnClickListener {openSettings(true, gear)}
-        quality.setOnClickListener {openSettings(true, quality)}
-        language.setOnClickListener {openSettings(false, language)}
         qualityTab.setOnClickListener {openSettings(true, opener)}
         languageTab.setOnClickListener {openSettings(false, opener)}
     }
 
-    private fun labelAction(view: TextView, glyph: Char, label: String) {
-        val content = SpannableString("$glyph   $label")
-        content.setSpan(object : MetricAffectingSpan() {
-            override fun updateDrawState(paint: TextPaint) = updateMeasureState(paint)
-            override fun updateMeasureState(paint: TextPaint) {
-                paint.typeface = icons
-                paint.textSize = dp(19).toFloat()
-            }
-        }, 0, 1, 0)
-        view.text = content
-        view.contentDescription = label
-    }
-
-    fun metadata(resolution: String, lang: String, languages: Int) {
+    fun metadata(resolution: String, lang: String) {
         qualityBadge.text = resolution
         languageLabel.text = "  •  $lang"
-        labelAction(quality, '\ue024', "Quality • $resolution")
-        labelAction(language, '\ue894', if (languages > 1) "$lang ($languages)" else "Language • $lang")
     }
 
     fun playing(value: Boolean) {
@@ -267,8 +245,8 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         settingsOpen = true
         qualityTab.isSelected = forQuality
         languageTab.isSelected = !forQuality
-        qualityTab.setTextColor(if (forQuality) Color.WHITE else silver)
-        languageTab.setTextColor(if (forQuality) silver else Color.WHITE)
+        qualityTab.setTextColor(if (forQuality) Color.WHITE else 0x85FFFFFF.toInt())
+        languageTab.setTextColor(if (forQuality) 0x85FFFFFF.toInt() else Color.WHITE)
         underline.animate().translationX(if (forQuality) 0f else dp(112).toFloat()).setDuration(160).start()
         (if (forQuality) qualityTab else languageTab).requestFocus()
         options.removeAllViews()
@@ -277,13 +255,14 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun showingQuality() = settingsOpen && qualityActive
     fun clearRows() = options.removeAllViews()
     fun option(label: String, selected: Boolean = false, action: (() -> Unit)? = null) {
-        val row = text(if (selected) "✓    $label" else "      $label", 14, if (selected) bold else medium)
+        val row = text(if (selected) "✓    $label" else "      $label", 14, if (selected) semibold else medium)
         if (selected) row.text = SpannableString(row.text).apply {
-            setSpan(ForegroundColorSpan(ruby), 0, 1, 0)
+            setSpan(ForegroundColorSpan(Color.WHITE), 0, 1, 0)
         }
-        row.setPadding(dp(12), dp(10), dp(12), dp(10))
+        row.setTextColor(if (selected) Color.WHITE else 0xB8FFFFFF.toInt())
+        row.setPadding(dp(16), dp(13), dp(16), dp(13))
         if (action != null) {
-            button(row, if (selected) 0x20E11D48 else 0)
+            button(row, if (selected) 0x17FFFFFF else 0)
             row.setOnClickListener { action() }
         }
         options.addView(row)

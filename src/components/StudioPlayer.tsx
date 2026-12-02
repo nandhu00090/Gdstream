@@ -53,13 +53,13 @@ export function StudioSettings({tab, select, closing, dismiss, closed, Button, c
     transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [12, 0]})}]}]}>
     <View style={styles.heading}>
       <View accessibilityRole="tablist" style={styles.tabs} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
-        {tabs.map(key => <Button touchScaleOnly key={key} focusId={'studio_tab_' + key} accessibilityRole="tab"
+        {tabs.map(key => <Button catalog touchScaleOnly key={key} focusId={'studio_tab_' + key} accessibilityRole="tab"
           accessibilityState={{selected: tab === key}} onPress={() => select(key)} style={styles.tab}>
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tabText, tab === key && {color: '#FFFFFF'}]}>{studioTabs[key]}</Text>
         </Button>)}
-        <Animated.View pointerEvents="none" style={[styles.underline, {width: width / 3, transform: [{translateX: indicator}]}]} />
+        <Animated.View testID="settings-tab-indicator" pointerEvents="none" style={[styles.underline, {width: width / 3, transform: [{translateX: indicator}]}]} />
       </View>
-      <Button touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close settings" onPress={dismiss} style={styles.close}>
+      <Button catalog touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close settings" onPress={dismiss} style={styles.close}>
         <Icon name="close" size={22} color="white" /></Button>
     </View>
     {children}
@@ -74,7 +74,7 @@ const styles = StyleSheet.create({
   heading: {flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)', marginBottom: 10},
   tabs: {flex: 1, maxWidth: 570, flexDirection: 'row'},
   tab: {flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44},
-  tabText: {fontFamily: 'PlusJakartaSans-SemiBold', color: '#ADB3BF', fontSize: 14},
-  underline: {position: 'absolute', bottom: 0, height: 2, backgroundColor: '#E11D48'},
+  tabText: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.52)', fontSize: 14},
+  underline: {position: 'absolute', bottom: 0, height: 2, backgroundColor: '#FFFFFF'},
   close: {marginLeft: 'auto', padding: 10, borderRadius: 24},
 });

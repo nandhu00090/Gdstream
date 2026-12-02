@@ -58,8 +58,20 @@ class TrailerStudioHudTest {
         assertEquals("Tamil", selected)
         hud.closeSettings()
         assertFalse(hud.settingsOpen)
-        hud.language.performClick()
-        assertTrue(hud.settingsOpen)
-        assertFalse(hud.showingQuality())
+        assertFalse(texts(hud.controls).any { it.text == "Language" || it.text == "Quality" })
+    }
+
+    @Test fun timelineStaysBelowTransportInLandscape() {
+        val hud = TrailerStudioHud(RuntimeEnvironment.getApplication(), "Trailer")
+        val exact = View.MeasureSpec.EXACTLY
+        hud.controls.measure(View.MeasureSpec.makeMeasureSpec(1280, exact), View.MeasureSpec.makeMeasureSpec(720, exact))
+        hud.controls.layout(0, 0, 1280, 720)
+        fun bounds(view: View) = android.graphics.Rect(0, 0, view.width, view.height).also {
+            hud.controls.offsetDescendantRectToMyCoords(view, it)
+        }
+        assertTrue(bounds(hud.back).bottom < bounds(hud.play).top)
+        assertTrue(bounds(hud.play).bottom < bounds(hud.seek).top)
+        assertTrue(bounds(hud.seek).centerY() > 600)
+        assertTrue(hud.seek.width > 900)
     }
 }

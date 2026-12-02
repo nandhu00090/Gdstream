@@ -88,7 +88,7 @@ test('both trailer engines use the studio HUD and the same Android arc as the mo
   expect(vault).toContain('TrailerStudioHud(activity, title)');
   expect(vault).toContain('hud.onQuality = ::openQualitySheet');
   expect(vault).toContain('for (i in streams.indices) hud.option');
-  expect(hud).toContain('openSettings(false, language)');
+  expect(hud).toContain('openSettings(false, opener)');
   expect(hud).toContain('openSettings(true, gear)');
   expect(hud).toContain('OnyxStudioArc(context)');
   expect(vault).not.toContain('ProgressBar(activity)');

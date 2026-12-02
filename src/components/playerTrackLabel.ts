@@ -37,17 +37,36 @@ export function playerTrackLabel(track: Track, index: number, audio: boolean, sp
   const matches = specs.filter(s => language && s.language?.toLowerCase() === language.toLowerCase());
   // ExoPlayer and MediaInfo can enumerate tracks in different orders.
   const spec = matches.length === 1 ? matches[0] : undefined;
-  const channels = ({1: '1.0', 2: '2.0', 6: '5.1 ch', 8: '7.1 ch'} as Record<number,string>)[track.channelCount || 0]
-    || (track.channelCount && track.channelCount > 0 ? track.channelCount + ' ch' : spec?.channels);
-  const kbps = track.bitrate && track.bitrate > 0 ? Math.round(track.bitrate / 1000) : spec?.bitrateKbps;
-  const title = track.title?.trim() || '';
-  const details = audio ? [spec?.codec || codec, channels].filter(Boolean).join(' ')
-    .replace(/Dolby Digital Plus|E-AC-3/ig, 'DD+').replace(/Dolby Digital/ig, 'DD') : spec?.format || codec;
-  const normalized = (value = '') => value.toLowerCase().replace(/e-ac-3/g, 'dd+').replace(/ac-3/g, 'dd').replace(/lpcm/g, 'pcm').trim();
-  const languageCode = track.language?.toLowerCase().split(/[-_]/)[0];
-  const extra = title.split(/\s*•\s*/).filter(part => part && !/^(?:default|unknown|track \d+)$/i.test(part)
-    && part.toLowerCase() !== languageCode && !languages[part.toLowerCase()]
-    && part.toLowerCase() !== language.toLowerCase() && !normalized(details).includes(normalized(part)));
-  return [language || (audio ? 'Audio ' : 'Subtitle ') + (index + 1), ...extra,
-    track.forced && !/forced/i.test(title) && 'Forced', details, audio && !!kbps && kbps + 'k'].filter(Boolean).join(' • ');
+  const title = track.title || '';
+  const flags = [track.forced || /\bforced\b/i.test(title) ? 'Forced' : '',
+    /\bcommentary\b/i.test(title) ? 'Commentary' : '', !audio && /\b(SDH|hearing impaired)\b/i.test(title) ? 'SDH' : ''];
+  const parts = [language || (audio ? 'Audio ' : 'Subtitle ') + (index + 1), ...flags];
+  if (!audio) {
+    parts.push(codec || spec?.format || title.match(/\b(SRT|ASS|SSA|PGS|VobSub|WebVTT)\b/i)?.[0].toUpperCase() || '');
+    return parts.filter(Boolean).join(' • ');
+  }
+
+  const namedCodec = (name: string) => {
+    if (/true[ -]?hd/i.test(name)) return 'TrueHD';
+    if (/dts[ .-]*hd.*(?:ma\b|master)/i.test(name)) return 'DTS-HD MA';
+    if (/dts[ .-]*hd/i.test(name)) return 'DTS-HD';
+    if (/\bdts/i.test(name)) return 'DTS';
+    if (/e[ -]?ac[ -]?3|ddp|dd\+|dolby digital plus/i.test(name)) return 'DD+';
+    if (/ac[ -]?3|dolby digital|\bdd\b/i.test(name)) return 'DD';
+    return name.match(/\b(AAC|FLAC|Opus|PCM|MP3|Vorbis)\b/i)?.[0].toUpperCase() || '';
+  };
+  const trusted = namedCodec(codec || '') || namedCodec(spec?.codec || '');
+  const descriptors = [spec?.codec, title].filter(Boolean).join(' ');
+  const authored = namedCodec(descriptors);
+  const base = trusted.startsWith('DTS') && authored.startsWith('DTS') && authored.length > trusted.length
+    ? authored : trusted || authored;
+  const atmos = /atmos/i.test([codec, descriptors].join(' ')) && (!base || ['DD+', 'TrueHD'].includes(base));
+  const layout = ({1: '1.0', 2: '2.0', 6: '5.1', 8: '7.1'} as Record<number, string>)[track.channelCount || 0]
+    || (track.channelCount && track.channelCount > 0 ? track.channelCount + ' ch' :
+      (spec?.channels || title).match(/\b[1-9]\.[01]\b/)?.[0] || spec?.channels);
+  const bitrate = track.bitrate && track.bitrate > 0 ? Math.round(track.bitrate / 1000) :
+    spec?.bitrateKbps || Number(title.match(/\b(\d+)\s*k(?:bps)?\b/i)?.[1]);
+  parts.push([base, atmos && 'Atmos', layout].filter(Boolean).join(' '));
+  if (bitrate > 0) parts.push(bitrate + 'k');
+  return parts.filter(Boolean).join(' • ');
 }

@@ -12,6 +12,8 @@ import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
+import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {HeroCarousel, WatchPeek, WatchTray, type StudioCard} from './src/components/StudioRails';
 import {StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {PlayerPanel, FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
@@ -739,6 +741,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [activeSeason, setActiveSeason] = useState<SeasonFolderItem | null>(null);
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
   const seasonPicker = useChoiceModal();
+  const specsPicker = useChoiceModal();
   const {visible: showSeasonModal, show: openSeasonModal, close: closeSeasonModal} = seasonPicker;
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
@@ -790,6 +793,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   
   const [folderClassifications, setFolderClassifications] = React.useState<Record<string, FolderClassification>>({});
+  const seriesRefresh = useRef<number | undefined>(undefined);
   const checkedFolderPaths = useRef(new Set<string>());
 
   const folderPathForItem = useCallback((item: any): string => {
@@ -1140,7 +1144,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const timer = setTimeout(() => setFitHint(false), 1100);
     return () => clearTimeout(timer);
   }, [fitHint, resizeMode]);
-  const [activeMenu, setActiveMenu] = useState<'settings' | 'episodes' | null>(null);
+  const [activeMenu, setActiveMenu] = useState<'settings' | 'episodes' | 'watch' | null>(null);
   const [settingsTab, setSettingsTab] = useState<StudioTab>('tracks');
   const [closingPanel, setClosingPanel] = useState(false);
   const menuOpener = useRef('');
@@ -1153,6 +1157,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     setClosingPanel(false);
     setActiveMenu(menu === 'episodes' ? menu : 'settings');
   };
+  const openWatch = useCallback(() => {
+    clearTimeout(singleTapTimer.current);
+    menuOpener.current = 'player_watch';
+    initialPanelFocus.current = 'watch_close';
+    setClosingPanel(false);
+    setActiveMenu('watch');
+  }, []);
   const dismissPanel = useCallback(() => setClosingPanel(true), []);
   const finishPanel = useCallback(() => { setActiveMenu(null); setClosingPanel(false); }, []);
   useEffect(() => {
@@ -1628,6 +1639,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         return true;
       }
       if (showSeasonModal) { closeSeasonModal(); return true; }
+      if (specsPicker.visible) { specsPicker.close(); return true; }
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (playMode === 'internal') {
         if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return true; }
@@ -1652,7 +1664,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [playMode, selectedFile, pathStack, activeMenu, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   const searchTmdbTv = useCallback(async (
     key: string,
@@ -1901,10 +1913,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
 
     const inspectFolders = async () => {
+      const refreshAt = currentPath === '/0:/' ? seriesRefresh.current : undefined;
       const toFetch: any[] = [];
       const cachedBatch: Record<string, FolderClassification> = {};
 
       try {
+        const snapshots = await readStoragePairs(pendingFolders.map(f => scope + 'studio.catalog.' + folderPathForItem(f)));
+        if (cancelled) return;
+        snapshots.forEach(([, raw]) => {
+          if (!raw) return;
+          try {
+            const snapshot = JSON.parse(raw);
+            if (Array.isArray(snapshot.episodes) || Array.isArray(snapshot.catalogItems)) cachedBatch[snapshot.folderPath] = snapshot;
+          } catch {}
+        });
         const dirKeys = pendingFolders.map(f => directoryKey(folderPathForItem(f)));
         const cachedPairs = await readStoragePairs(dirKeys);
         if (cancelled) return;
@@ -1921,8 +1943,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   ? parsed.seasons.map((season: SeasonFolderItem) => ({name: season.folderName, mimeType: 'folder'}))
                   : parsed.files;
                 const classified = classifyFolderContents(String(item.name), rows, subPath);
-                applyClassified(item, subPath, classified, cachedBatch);
-                if (classified.kind !== 'series') {
+                if (!cachedBatch[subPath]) applyClassified(item, subPath, classified, cachedBatch);
+                if (classified.kind === 'movie' && refreshAt === undefined) {
                   checkedFolderPaths.current.add(subPath);
                   continue;
                 }
@@ -1960,9 +1982,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const subPath = folderPathForItem(item);
           if (checkedFolderPaths.current.has(subPath)) continue;
           try {
-            const subFiles = await requestRawDirectory(subPath);
+            const subFiles = await requestRawDirectory(subPath, refreshAt);
             if (cancelled || checkedFolderPaths.current.has(subPath) || !Array.isArray(subFiles)) continue;
             const classified = classifyFolderContents(String(item.name), subFiles, subPath);
+            if (classified.kind !== 'movie' && currentPath === '/0:/') {
+              // Publish the folder immediately, even if a season listing is slow or offline.
+              if (!cachedBatch[subPath]?.episodes && !cachedBatch[subPath]?.catalogItems) setFolderClassifications(prev => ({...prev, [subPath]: classified}));
+              const complete = await indexCatalogFolder(classified, subFiles, child => requestRawDirectory(child, refreshAt), () => cancelled);
+              if (cancelled) return;
+              void AsyncStorage.setItem(scope + 'studio.catalog.' + subPath, JSON.stringify(complete)).catch(() => {});
+              checkedFolderPaths.current.add(subPath);
+              setFolderClassifications(prev => ({...prev, [subPath]: complete}));
+              continue;
+            }
             const singleBatch: Record<string, FolderClassification> = {};
             applyClassified(item, subPath, classified, singleBatch);
             checkedFolderPaths.current.add(subPath);
@@ -1973,6 +2005,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         }
       };
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, () => runWorker()));
+      if (!cancelled && seriesRefresh.current === refreshAt) seriesRefresh.current = undefined;
     };
     void inspectFolders();
     return () => { cancelled = true; };
@@ -1986,7 +2019,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       await loadSavedTimesForFiles(activeRawFiles);
       if (cancelled) return;
 
-      const orderedItems = [...activeRawFiles].sort((a, b) => {
+      const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
+      const orderedItems = catalogItems.sort((a, b) => {
         const ma = a?.modifiedTime ? Date.parse(a.modifiedTime) || 0 : 0;
         const mb = b?.modifiedTime ? Date.parse(b.modifiedTime) || 0 : 0;
         return mb - ma;
@@ -1996,7 +2030,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       for (const item of orderedItems) {
         if (!item?.name) continue;
         const itemKey = item.name;
-        const classified = item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined;
+        const classified: FolderClassification | undefined = item._studioInfo || (item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined);
         if (isAmbiguousDriveFolder(item)) {
           if (!classified || classified.kind === 'collection') continue;
         }
@@ -2200,13 +2234,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [searchQuery, activeCategory, sortBy, mediaInfoMap, watchlist, folderClassifications]);
 
   const homeDisplayedFiles = useMemo(() => buildProcessedList(homeFiles, false, '/0:/'), [homeFiles, buildProcessedList]);
-  const featured = useMemo(() => {
-    if (isInsideFolder || searchQuery || activeCategory !== 'all') return undefined;
-    // A folder/archive requires a title choice. Feature a playable library entry when possible.
-    return homeDisplayedFiles.find(canPlayFromCatalog)
-      ?? homeDisplayedFiles[0];
-  }, [isInsideFolder, searchQuery, activeCategory, homeDisplayedFiles]);
-  const hasFeatured = !!featured;
+  const library = useMemo(() => studioLibrary(processCatalogItems({rawList: homeFiles, isEpFolder: false, searchQuery: '',
+    activeCategory: 'all', sortBy: 'newest', folderClassifications, getFolderPath: item => '/0:/' + encodeLibraryName(item.name) + '/'}), folderClassifications),
+    [homeFiles, folderClassifications]);
+  const recentUploads = useMemo(() => recentHero(library), [library]);
+  const hasFeatured = !isInsideFolder && !searchQuery && activeCategory === 'all' && recentUploads.length > 0;
   const folderDisplayedFiles = useMemo(() => {
     const isEp = seasonFolders.length > 0 || (folderFiles.length > 1 && folderFiles.every(f => parseMediaFilename(f.name, false).episodeNum > 0));
     return buildProcessedList(folderFiles, isEp, currentPath);
@@ -2599,7 +2631,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const currentActiveLayer = updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
+  const currentActiveLayer = specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
     : showSeasonModal
     ? 'seasonModal'
@@ -2674,14 +2706,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return () => { clearTimeout(t1); clearTimeout(t2); };
     }
 
+    if (currentActiveLayer === 'specs') {
+      lastFocusedScreenKeyRef.current = 'specs';
+      requestInitialScreenFocus('specs_close');
+      return;
+    }
     if (currentActiveLayer === 'detail' && selectedFile) {
       const screenKey = `detail:${selectedFile.name}:${detailFocusId}`;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
+      const target = lastFocusedScreenKeyRef.current === 'specs' ? 'detail_specs_btn' : detailFocusId;
       lastFocusedScreenKeyRef.current = screenKey;
 
-      requestInitialScreenFocus(detailFocusId);
+      requestInitialScreenFocus(target);
       const t1 = setTimeout(() => {
-        if (pendingInitialFocusId === detailFocusId) focusById(detailFocusId);
+        if (pendingInitialFocusId === target) focusById(target);
       }, 70);
       return () => clearTimeout(t1);
     }
@@ -2794,8 +2832,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             if (versionGroup.length > 1) focusById('detail_ver_0');
             else focusById(detailFocusId);
           }, 5);
-        } else if (keyCode === 20 && sourceId === 'detail_source_btn') {
-          setTimeout(() => focusById('detail_source_btn'), 5);
+        } else if (keyCode === 20 && sourceId === 'detail_specs_btn') {
+          setTimeout(() => focusById('detail_specs_btn'), 5);
         }
       }
 
@@ -2837,6 +2875,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (keyCode === 90) { triggerStepSeek(true); return; }
       if (isLocked) { lockHint.reveal(); return; }
       if (activeMenu) return;
+      if (showControls && keyCode === 20 && ['player_play_btn', 'player_watch', 'player_menu_episodes', 'player_next'].includes(currentFocusedId)) { openWatch(); return; }
       if (!showControls) {
         if (keyCode === 21) triggerStepSeek(false);
         else if (keyCode === 22) triggerStepSeek(true);
@@ -2928,6 +2967,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (isPullRefresh) {
       setRefreshing(true);
       setSyncingCatalog(true);
+      if (isRoot) seriesRefresh.current = Date.now();
       fetchedKeysRef.current.clear();
       for (const k of Array.from(checkedFolderPaths.current)) {
         if (k.startsWith(path)) checkedFolderPaths.current.delete(k);
@@ -2975,8 +3015,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         // Navigation has the complete parent listing, even when the screen will show just one season.
         const folderName = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
         const classified = classifyFolderContents(folderName, incomingFiles, path);
-        checkedFolderPaths.current.add(path);
-        setFolderClassifications(prev => ({...prev, [path]: classified}));
+        if (classified.kind !== 'series') checkedFolderPaths.current.add(path);
+        setFolderClassifications(prev => ({...prev, [path]: {...prev[path], ...classified}}));
         const subFolders = incomingFiles.filter((f: any) => f.mimeType?.includes('folder'));
         const videoFiles = incomingFiles.filter((f: any) => !f.mimeType?.includes('folder'));
         const detectedSeasons: SeasonFolderItem[] = [];
@@ -3262,7 +3302,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
     if (item.mimeType?.includes('folder')) {
       lastFolderCardIdRef.current = 'fcard_0';
-      const newPath = `${currentPath}${encodeLibraryName(item.name)}/`;
+      const newPath = `${item._parentPath || currentPath}${encodeLibraryName(item.name)}/`;
       setPathStack([...pathStack, newPath]);
       setCurrentPath(newPath);
       fetchDirectory(newPath, false, false);
@@ -3635,17 +3675,37 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     } catch {}
   };
 
-  const nextEpisodeFile = useMemo(() => {
-    if (!selectedFile) return null;
-    const currentIndex = playableFolderEpisodes.findIndex(f => f.name === selectedFile.name);
-    if (currentIndex !== -1 && currentIndex + 1 < playableFolderEpisodes.length) {
-      return playableFolderEpisodes[currentIndex + 1];
-    }
-    return null;
-  }, [selectedFile, playableFolderEpisodes]);
+  const currentEntry = useMemo(() => library.find(entry => currentTitle(entry, selectedFile)), [library, selectedFile]);
+  const knownNext = useMemo(() => {
+    const episodes = currentEntry?.episodes || [];
+    const current = episodes.find(file => file.name === selectedFile?.name &&
+      (!selectedFile?._parentPath || file._parentPath === selectedFile._parentPath)) || selectedFile;
+    return followingEpisode(current, [...episodes, ...playableFolderEpisodes]);
+  }, [currentEntry, selectedFile, playableFolderEpisodes]);
+  const [seasonSuccessor, setSeasonSuccessor] = useState<{from: any; file: any} | null>(null);
+  useEffect(() => {
+    if (playMode !== 'internal' || !selectedFile || knownNext || !activeSeason || !seasonFolders.length) return;
+    const current = seasonFolders.find(f => f.path === selectedFile._parentPath) || activeSeason;
+    const next = seasonFolders.filter(f => f.seasonNum > current.seasonNum).sort((a,b) => a.seasonNum - b.seasonNum)[0];
+    if (!next || !parseMediaFilename(selectedFile.name, false).episodeNum) return;
+    let cancelled = false;
+    void requestRawDirectory(next.path).then(files => {
+      const first = files.find(f => parseMediaFilename(f.name, false).episodeNum === 1);
+      if (!cancelled && first) setSeasonSuccessor({from: selectedFile, file: {...first, _parentPath: next.path, _seriesSeason: next.seasonNum}});
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [playMode, selectedFile, knownNext, activeSeason, seasonFolders]);
+  const nextEpisodeFile = knownNext || (seasonSuccessor?.from === selectedFile ? seasonSuccessor?.file : null);
+  const [recommendations, setRecommendations] = useState<{session: string; entries: StudioEntry[]} | null>(null);
+  useEffect(() => {
+    if (playbackIdentity && library.length && recommendations?.session !== playbackIdentity)
+      setRecommendations({session: playbackIdentity, entries: watchNext(library, selectedFile)});
+  }, [playbackIdentity, library, selectedFile, recommendations]);
 
   const playEpisode = (file: any) => {
     if (selectedFile?._archiveSiblings) file = {...file, _archiveSiblings: selectedFile._archiveSiblings};
+    setActiveMenu(null);
+    setClosingPanel(false);
     setPlayMode(null);
     openFile(file);
     handlePlayInAppPress(file, activeHdrMode);
@@ -3786,12 +3846,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [activeRawFiles, vaultReady, playMode, getStreamUrl, fetchZipRawJsonFast]);
 
   const playerEpisodes = useMemo(() => {
+    if (currentEntry?.episodes.length && selectedFile && parseMediaFilename(selectedFile.name).episodeNum > 0) {
+      return currentEntry.episodes.filter(file => parseMediaFilename(file.name).episodeNum > 0);
+    }
     if (playableFolderEpisodes.length) return playableFolderEpisodes;
     return selectedFile && parseMediaFilename(selectedFile.name, false).episodeNum > 0 ? [selectedFile] : [];
-  }, [playableFolderEpisodes, selectedFile]);
+  }, [currentEntry, playableFolderEpisodes, selectedFile]);
 
-  const renderFloatingMenu = (canSwitchDvHdr: boolean) => {
+  const renderFloatingMenu = (canSwitchDvHdr: boolean, cards: StudioCard[]) => {
     if (!activeMenu) return null;
+    if (activeMenu === 'watch') return <FocusLayerContext.Provider value="playerMenu">
+      <WatchTray Button={FocusableButton} cards={cards} closing={closingPanel} close={dismissPanel} closed={finishPanel} />
+    </FocusLayerContext.Provider>;
     if (activeMenu === 'episodes' && playerEpisodes.length > 0) {
       return (
         <FocusLayerContext.Provider value="playerMenu">
@@ -3823,7 +3889,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                     {isCurrent ? <MiniEqualizerPulse active={!isPaused} color="#FF5368" /> : <Icon name="play-circle-outline" size={20} color="#A8AFBF" />}
                     <View style={{ flex: 1, marginLeft: 10 }}>
                       <Text style={[styles.menuItemText, { marginLeft: 0 }, isCurrent && { color: '#FFFFFF', fontWeight: '800' }]} numberOfLines={1}>
-                        {episodeDisplayTitle(ep.name, episodeCardsMetaMap[ep.name]?.epTitle, activeSeason?.seasonNum, idx + 1)}
+                        {episodeDisplayTitle(ep.name, episodeCardsMetaMap[ep.name]?.epTitle, ep._seriesSeason || activeSeason?.seasonNum, idx + 1)}
                       </Text>
                     </View>
                     {(!!epInfo.resolution || Number(ep.size) > 0) &&
@@ -3844,36 +3910,36 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>
         {!isAudio && pgsHint}
         {!isAudio && (
-          <FocusableButton touchScaleOnly style={[styles.menuItem, isSubtitleDisabled && styles.trackActive]} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
-            <Icon name="check" size={20} color="#E11D48" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
-            <Text style={styles.menuItemText}>Off</Text>
+          <FocusableButton catalog touchScaleOnly style={[styles.menuItem, isSubtitleDisabled && styles.trackActive]} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
+            <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
+            <Text style={[styles.menuItemText, isSubtitleDisabled && styles.chosenText]}>Off</Text>
           </FocusableButton>
         )}
         {!isAudio && (
-          <FocusableButton touchScaleOnly style={[styles.menuItem, isExternalSubtitleSelected && styles.trackActive]} onPress={handlePickSubtitleFile}>
-            <Icon name={isExternalSubtitleSelected ? 'check' : 'folder-open'} size={20} color={isExternalSubtitleSelected ? '#E11D48' : 'white'} />
+          <FocusableButton catalog touchScaleOnly style={[styles.menuItem, styles.externalOption, isExternalSubtitleSelected && styles.trackActive]} onPress={handlePickSubtitleFile}>
+            <Icon name={isExternalSubtitleSelected ? 'check' : 'folder-open'} size={20} color="white" />
             <Text style={styles.menuItemText} numberOfLines={1}>
               {externalSubtitle ? `File: ${externalSubtitle.name}` : 'Load External Subtitle (.srt / .vtt)'}
             </Text>
           </FocusableButton>
         )}
         {isAudio && (
-          <FocusableButton touchScaleOnly
-            style={[styles.menuItem, isExternalAudioSelected && styles.trackActive]}
+          <FocusableButton catalog touchScaleOnly
+            style={[styles.menuItem, styles.externalOption, isExternalAudioSelected && styles.trackActive]}
             onPress={() => {
               setActiveMenu(null);
               setShowAudioBrowserModal(true);
             }}>
-            <Icon name={isExternalAudioSelected ? "check" : "folder-open"} size={20} color={isExternalAudioSelected ? '#E50914' : 'white'} />
+            <Icon name={isExternalAudioSelected ? "check" : "folder-open"} size={20} color="white" />
             <Text style={styles.menuItemText} numberOfLines={1}>
               {externalAudio ? `File: ${externalAudio.name}` : 'Load External Audio File'}
             </Text>
           </FocusableButton>
         )}
         {!isAudio && dvdTracks.map((label, index) => (
-          <FocusableButton touchScaleOnly key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
+          <FocusableButton catalog touchScaleOnly key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
             onPress={() => handleSelectTextTrack({ type: 'dvd', value: index })}>
-            <Icon name="check" size={20} color="#E11D48" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
+            <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
             <Text style={[styles.menuItemText, dvdSelected && selectedText.value === index && styles.chosenText]}>{label} • DVD Subpicture</Text>
           </FocusableButton>
         ))}
@@ -3887,16 +3953,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             ? !!track.selected && (isAudio ? !isExternalAudioSelected : subtitlesActive)
             : selection?.type === 'index' && String(selection.value) === indexStr;
           return (
-            <FocusableButton touchScaleOnly
+            <FocusableButton catalog touchScaleOnly
               key={index}
               style={[styles.menuItem, isSelected && styles.trackActive]}
               onPress={() => {
                 if (isAudio) { setSelectedAudio({ type: 'index', value: indexStr }); dismissPanel(); }
                 else handleSelectTextTrack({ type: 'index', value: indexStr });
               }}>
-              <Icon name="check" size={20} color="#E11D48" style={{ opacity: isSelected ? 1 : 0 }} />
+              <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSelected ? 1 : 0 }} />
               <Text style={[styles.menuItemText, isSelected && styles.chosenText]} numberOfLines={2}>{label}</Text>
-              {(track.isDefault || /(?:^|•)\s*default\s*(?:$|•)/i.test(track.title || '')) && <MicroPill label="Default" />}
+              {(track.isDefault || /(?:^|•)\s*default\s*(?:$|•)/i.test(track.title || '')) && <Text style={styles.defaultTrackBadge}>Default</Text>}
             </FocusableButton>
           );
         })}
@@ -3912,16 +3978,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const stepper = (label: string, value: string, decrease: () => void, increase: () => void) =>
       <View style={styles.adjustRow}><Text style={styles.adjustLabel}>{label}</Text>
         <View style={styles.stepper}>
-          <FocusableButton touchScaleOnly accessibilityLabel={'Decrease ' + label} style={styles.adjustBtn} onPress={decrease}><Icon name="remove" size={20} color="white" /></FocusableButton>
+          <FocusableButton catalog touchScaleOnly accessibilityLabel={'Decrease ' + label} style={styles.adjustBtn} onPress={decrease}><Icon name="remove" size={20} color="white" /></FocusableButton>
           <Text style={styles.adjustValue}>{value}</Text>
-          <FocusableButton touchScaleOnly accessibilityLabel={'Increase ' + label} style={styles.adjustBtn} onPress={increase}><Icon name="add" size={20} color="white" /></FocusableButton>
+          <FocusableButton catalog touchScaleOnly accessibilityLabel={'Increase ' + label} style={styles.adjustBtn} onPress={increase}><Icon name="add" size={20} color="white" /></FocusableButton>
         </View>
       </View>;
     return <FocusLayerContext.Provider value="playerMenu">
       <StudioSettings Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
         {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>}
         {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.settingsList}>
-          {canSwitchDvHdr && <FocusableButton style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
+          {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
             <Text style={styles.menuItemText}>Display format • {activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10'}</Text></FocusableButton>}
           {stepper('Sound Boost', Math.round(Math.max(1, volumeLevel) * 100) + '%', () => changeBoost(-0.2), () => changeBoost(0.2))}
           {stepper('Audio Sync', audioDelay.toFixed(2) + 's', () => setAudioDelay(d => d - 0.25), () => setAudioDelay(d => d + 0.25))}
@@ -3929,10 +3995,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           {stepper('Subtitle Size', subtitleSize + 'sp', () => setSubtitleSize(n => Math.max(10, n - 2)), () => setSubtitleSize(n => Math.min(40, n + 2)))}
         </ScrollView>}
         {settingsTab === 'speed' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.settingsList}>
-          {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
+          {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton catalog touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
             style={[styles.menuItem, rate === playbackRate && styles.trackActive]} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
             <Text style={[styles.menuItemText, rate === playbackRate && styles.chosenText]}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
-            {rate === playbackRate && <Icon name="check" size={20} color="#E11D48" />}
+            {rate === playbackRate && <Icon name="check" size={20} color="#FFFFFF" />}
           </FocusableButton>)}
         </ScrollView>}
       </StudioSettings>
@@ -3962,6 +4028,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     const loading = loadedPlayer !== playbackIdentity;
+    const cards = (recommendations?.session === playbackIdentity ? recommendations?.entries || [] : []).map(entry => studioCard(entry, true));
+    if (nextEpisodeFile) {
+      const epMeta = episodeCardsMetaMap[nextEpisodeFile.name];
+      const label = episodeDisplayTitle(nextEpisodeFile.name, epMeta?.epTitle, nextEpisodeFile._seriesSeason || activeSeason?.seasonNum);
+      const [code, ...name] = label.split(' • ');
+      cards.unshift({key: 'up-next', title: name.join(' • ') || 'Next episode', next: true, tags: ['UP NEXT • ' + code],
+        image: epMeta?.stillUrl || art?.backdrop || art?.poster, play: playNextEpisode});
+    }
     const toggleFit = () => {
       resetPlayerZoom(true);
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
@@ -4240,20 +4314,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 <Text style={styles.netflixTimeLabel}>-{formatTime(remainingTime)}</Text>
               </View>
 
+              <WatchPeek cards={cards} open={openWatch}>
               <View style={styles.netflixActionRow}>
                 <View style={styles.actionGroup}>
-                  {action('player_menu_tracks', 'Audio & Subtitles', 'subtitles', () => openPanel('tracks'))}
+                  {action('player_watch', 'Watch Next', 'expand-less', openWatch)}
                   {playerEpisodes.length > 0 && action('player_menu_episodes', 'Episodes', 'video-library', () => openPanel('episodes'))}
                 </View>
                 <View style={styles.actionGroup}>
-                  {action('player_menu_speed', 'Speed ' + playbackRate + 'x', 'speed', () => openPanel('speed'))}
                   {playerEpisodes.length > 0 && action('player_next', 'Next Episode', 'skip-next', playNextEpisode, !nextEpisodeFile)}
                 </View>
               </View>
+              </WatchPeek>
             </View>
         </StudioHud>
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
-        {renderFloatingMenu(canSwitchDvHdr)}
+        {renderFloatingMenu(canSwitchDvHdr, cards)}
       </View>
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -4509,7 +4584,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
           </StaggeredSection>}
-          <View style={styles.mediaInfoCard}>
+          <FocusableButton catalog touchScaleOnly activeScale={0.96} focusId="detail_specs_btn"
+            accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
+            <Text numberOfLines={1} style={styles.specSummary}>{[
+              vRes, metrics.mbps > 0 && metrics.label,
+              [vMi?.audioTracks?.[0]?.codec, vMi?.audioTracks?.[0]?.channels].filter(Boolean).join(' '),
+              Number(vMi?.totalBytes || vItem.size) > 0 && formatBytes(Number(vMi?.totalBytes || vItem.size)),
+            ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
+            <Text style={styles.specLink}>Specs</Text><Icon name="chevron-right" size={18} color="white" />
+          </FocusableButton>
+        </View>
+        </Animated.ScrollView>
+        {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet>
+          <View style={styles.specHandle} />
+          <FocusableButton catalog focusId="specs_close" accessibilityLabel="Close specs" hasTVPreferredFocus
+            onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>
+          <ScrollView showsVerticalScrollIndicator={false} style={{flexShrink: 1}} >
+
             <MediaSpecsCard key={vItem.name} filename={vItem.name}
               title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
               status={specStatus}
@@ -4650,9 +4741,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 );
               }}
             </MediaSpecsCard>
-          </View>
-        </View>
-        </Animated.ScrollView>
+          </ScrollView>
+        </ChoiceModal></FocusLayerContext.Provider>}
       </View>
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -4853,34 +4943,26 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     );
   };
 
-  const renderFeatured = () => {
-    if (!featured) return null;
-    const meta = metadataMap[featured.name] || metadataMap[featured._folderName];
-    const info = parseMediaFilename(featured.name, !!featured.mimeType?.includes('folder'));
-    const mi = featured.mediaInfo || mediaInfoMap[featured.name];
-    const title = catalogTitle(meta?.title, info.cleanTitle);
-    const image = meta?.backdrop || meta?.poster;
-    const choose = !canPlayFromCatalog(featured);
-    const resolution = highestResolutionLabel(featured, mediaInfoMap) || mi?.resolution || info.resolution;
-    return <View style={styles.feature}>
-      {!!image && <FadeInPoster source={{uri: image}} resizeMode="cover" style={styles.fillArt} />}
-      <ArtShade />
-      <View style={styles.featureContent}>
-        <View style={styles.featureMeta}>
-          {!!(meta?.year || info.year) && <Text style={styles.featureYear}>{meta?.year || info.year}</Text>}
-          <MicroPill label={resolution} />{(mi?.hasDV ?? info.hasDV) && <MicroPill label="Dolby Vision" />}
-        </View>
-        <Text accessibilityRole="header" style={styles.featureTitle} numberOfLines={2}>{title}</Text>
-        <FocusableButton catalog focusId="featured_play" accessibilityRole="button" disabled={!vaultReady}
-          onFocus={() => { lastHomeCardIdRef.current = 'featured_play'; }}
-          accessibilityLabel={(choose ? 'Browse ' : 'Play ') + title} style={styles.featurePlay}
-          onPress={() => onPlayCatalogCard(featured)}>
-          <Icon name={choose ? 'video-library' : 'play-arrow'} size={19} color="#151319" />
-          <Text style={styles.featurePlayText}>{choose ? 'Browse' : 'Play'}</Text>
-        </FocusableButton>
-      </View>
-    </View>;
+  const studioCard = (entry: StudioEntry, inPlayer = false): StudioCard => {
+    const file = entry.item;
+    const meta = metadataMap[file.name] || metadataMap[file._folderName];
+    const info = parseMediaFilename(file.name, !!file.mimeType?.includes('folder'));
+    const classification: FolderClassification | undefined = file._studioInfo || folderClassifications[(file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/'];
+    return {key: entry.key, title: catalogTitle(meta?.title, classification?.title || info.cleanTitle),
+      image: meta?.backdrop || meta?.poster, tags: [meta?.year || info.year,
+        highestResolutionLabel(file, mediaInfoMap) || info.resolution, entry.series && (formatOwnedSeasons(classification?.seasons || seasonNumbersInName(file.name)) || 'Series')].filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
+      details: () => onCatalogCardPress(file),
+      play: () => {
+        if (inPlayer) { closeInternalPlayer(); selectedFileRef.current = null; setSelectedFile(null); }
+        const first = entry.series && entry.episodes.length ? [...entry.episodes].sort((a,b) =>
+          (a._seriesSeason || parseMediaFilename(a.name).seasonNum) - (b._seriesSeason || parseMediaFilename(b.name).seasonNum) ||
+          parseMediaFilename(a.name).episodeNum - parseMediaFilename(b.name).episodeNum)[0] : null;
+        onPlayCatalogCard(first || file);
+      }};
   };
+  const renderFeatured = () => hasFeatured && <HeroCarousel Button={FocusableButton} cards={recentUploads.map(e => studioCard(e))}
+    active={currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics}
+    focused={() => { lastHomeCardIdRef.current = 'featured_play'; }} restoreFocus={() => focusById('featured_play')} />;
 
   const renderContinueWatchingHeader = () => {
     if (searchQuery || activeCategory !== 'all' || continueWatchingItems.length === 0) return null;
@@ -5380,7 +5462,11 @@ const styles = StyleSheet.create({
   primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
-  mediaInfoCard: {marginTop: 20, padding: 16, borderRadius: 18, backgroundColor: 'rgba(16,18,26,0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', overflow: 'hidden'},
+  specStrip: {marginTop: 18, paddingHorizontal: 14, paddingVertical: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(255,255,255,0.04)', flexDirection: 'row', alignItems: 'center', gap: 6},
+  specSummary: {flex: 1, color: '#C9CBD0', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, fontVariant: ['tabular-nums']},
+  specLink: {color: '#fff', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
+  specHandle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},
+  specClose: {alignSelf: 'flex-end', borderRadius: 18, padding: 7, backgroundColor: 'rgba(255,255,255,0.08)'},
   heartBurstWrap: {width: 18, height: 18, alignItems: 'center', justifyContent: 'center'},
   heartBurstRing: { position: 'absolute', width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#E50914' },
   miTileLabel: { color: '#78849A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8, marginBottom: 5 },
@@ -5468,7 +5554,7 @@ const styles = StyleSheet.create({
   netflixCenterRow: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 54 },
   netflixSeekCircleBtn: {width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center'},
   netflixMainPlayBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(15,15,20,0.68)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
-  netflixBottomContainer: { paddingHorizontal: 22, paddingBottom: 18, width: '100%' },
+  netflixBottomContainer: { paddingHorizontal: 22, paddingBottom: 0, width: '100%' },
   netflixScrubberRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
   netflixTimeLabel: { fontVariant: ['tabular-nums'], color: '#E6ECF5', fontSize: 12, fontWeight: '700', minWidth: 52, textAlign: 'center' },
   netflixProgressHitBox: { flex: 1, height: 28, justifyContent: 'center' },
@@ -5486,19 +5572,21 @@ const styles = StyleSheet.create({
   netflixActionText: {color: 'white', fontSize: 13, fontFamily: 'PlusJakartaSans-SemiBold'},
   trackHeading: {fontFamily: 'PlusJakartaSans-SemiBold', letterSpacing: 1.5, color: '#BCC3CF', fontSize: 12, paddingVertical: 8},
   columnDivider: {borderLeftWidth: 1, borderLeftColor: 'rgba(255,255,255,0.08)'},
-  chosenText: {color: 'white', fontFamily: 'PlusJakartaSans-Bold'},
+  chosenText: {color: 'white', fontFamily: 'PlusJakartaSans-SemiBold'},
   settingsList: {alignSelf: 'center', width: '100%', maxWidth: 560, paddingVertical: 6},
   floatingMenuHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#262C3A', paddingBottom: 10, marginBottom: 10 },
   floatingMenuTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   menuCloseBtn: { padding: 8, borderRadius: 18, backgroundColor: '#25262E' },
-  trackActive: {backgroundColor: 'rgba(225,29,72,0.12)', borderLeftWidth: 3, borderLeftColor: '#E11D48'},
+  trackActive: {backgroundColor: 'rgba(255,255,255,0.09)'},
   stepper: {flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.11)', borderRadius: 99},
-  menuItem: {marginBottom: 4, backgroundColor: 'rgba(255,255,255,0.035)', borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 8, borderRadius: 8 },
-  menuItemText: { color: 'white', fontSize: 14, marginLeft: 10, flex: 1 },
+  defaultTrackBadge: {marginLeft: 'auto', color: '#B9BAC2', fontFamily: 'PlusJakartaSans-Medium', fontSize: 10, paddingHorizontal: 6},
+  externalOption: {alignSelf: 'flex-start', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', paddingVertical: 7},
+  menuItem: {marginBottom: 3, flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingHorizontal: 9, borderRadius: 14},
+  menuItemText: {color: 'rgba(255,255,255,0.72)', fontFamily: 'PlusJakartaSans-Medium', fontSize: 14, marginLeft: 8, flexShrink: 1},
   adjustRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
-  adjustLabel: { color: '#AAA', fontSize: 13, flex: 1, fontWeight: '600' },
+  adjustLabel: { color: '#AAA', fontSize: 13, flex: 1, fontFamily: 'PlusJakartaSans-SemiBold' },
   adjustBtn: { width: 30, height: 30, borderRadius: 17, justifyContent: 'center', alignItems: 'center' },
-  adjustValue: { color: 'white', fontSize: 14, fontWeight: 'bold', width: 68, textAlign: 'center' },
+  adjustValue: { color: 'white', fontSize: 14, fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], width: 68, textAlign: 'center' },
 });
 
 export default function App() {

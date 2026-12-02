@@ -1,5 +1,19 @@
 # Onyx release notes
 
+## [1.9.4]
+
+### New
+- Browse the seven most recent uploads on Home. A new episode brings its series back into the spotlight.
+- Open Watch Next from the player for a shelf of movies and series, with the following episode first when available.
+- Tap Specs on Details for the full technical breakdown and source filename.
+
+### Improved
+- Player settings use platinum checkmarks and simpler track names that highlight language, format and channel layout.
+- Movie and series controls keep recommendations and episode navigation within reach. Audio, subtitles and speed stay together in Settings.
+
+### Fixed
+- Trailer controls keep the title at the top, transport in the center and timeline at the bottom. Language and quality are available from the gear.
+
 ## [1.9.3]
 
 ### New
