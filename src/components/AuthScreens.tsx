@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {brandType, LaunchLockup, OnyxLogo, tween} from './OnyxLogo';
-import {TheatreBackdrop} from './TheatreBackdrop';
+import {CinemaSpectrumBackdrop} from './CinemaSpectrumBackdrop';
 import {TactileSpringPressable} from '../../LoadingAnimations';
 
 export function displayName(username: string) {
@@ -65,7 +65,7 @@ export function CinemaSplash({intro, verificationComplete, homeReady, welcome, o
       opacity: tween(exit, [0, 1], [1, 0]), transform: [{scale: tween(exit, [0, 1], [1, 1.03])}],
     }]}>
     <StatusBar barStyle="light-content" />
-    <TheatreBackdrop />
+    <CinemaSpectrumBackdrop formation={intro ? formation : undefined} greeting={greeting} />
     {intro ? <LaunchLockup clock={formation} dissolve={dissolve} />
       : welcome ? <WelcomeOverlay {...welcome} phase={greeting} /> : <OnyxLogo size={46} />}
   </Animated.View>;
@@ -166,7 +166,7 @@ const s = StyleSheet.create({
   submitText: {color: 'white', fontSize: 16, fontWeight: '800'}, disabled: {opacity: 0.65},
   error: {color: '#FFABB9', marginTop: 12}, retry: {alignItems: 'center', justifyContent: 'center', minHeight: 44,
     marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: 'transparent'},
-  welcome: {backgroundColor: '#060608', paddingHorizontal: 28, zIndex: 100},
+  welcome: {backgroundColor: '#050508', paddingHorizontal: 28, zIndex: 100},
   greeting: {color: '#C3BCC7', fontSize: 14, letterSpacing: 2.6, textAlign: 'center'},
   name: {fontSize: 53, letterSpacing: -0.5, color: '#FFFCFE', textAlign: 'center', marginTop: 5},
   horizon: {width: 112, height: 2, borderRadius: 1, overflow: 'hidden', marginTop: 16,
