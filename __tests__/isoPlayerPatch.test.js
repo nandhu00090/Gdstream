@@ -44,8 +44,8 @@ new ProgressiveMediaSource.Factory(
   expect(patched.match(/getMethod\("attachDiscSubtitles"/g)).toHaveLength(1);
   expect(patched).toContain('player, exoPlayerView.getPlayerView().getSubtitleView()');
   expect(patched).toContain('gdDiscSubtitles.close();');
-  expect(patched).toContain('gdDiscBufferTarget(source.getUri())');
-  expect(patched).toContain('targetBytes == C.LENGTH_UNSET');
+  expect(patched).toMatch(/C\.LENGTH_UNSET,[^\n]*\n\s+true, \/\/ Load to the time minimum/);
+  expect(patched).not.toContain('gdDiscBufferTarget');
   expect(patched).toContain('bindAudioPlayer');
   expect(patched).toContain('player, themedReactContext, audioTrackType, audioTrackValue');
   expect(patched).not.toContain('gdRecoverExternalAudio');
@@ -59,4 +59,13 @@ new ProgressiveMediaSource.Factory(
   expect(patched.match(/gdArchiveExtractors\(uri\)/g)).toHaveLength(4);
   expect(patched).toContain('getMethod("archiveExtractors", String.class)');
   expect(() => patchIsoPlayer('incompatible dependency')).toThrow('anchor missing');
+});
+
+test('the installed primary player uses the time-first allocator policy', () => {
+  const java = require('fs').readFileSync(require.resolve(
+    'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
+  const constructor = java.split('public RNVLoadControl(')[1].split('runtime = Runtime.getRuntime()')[0];
+  expect(constructor).toMatch(/super\(allocator,[\s\S]*C\.LENGTH_UNSET,[^\n]*\n\s+true,/);
+  expect(java).toContain('.setLoadControl(loadControl)');
+  expect(java).not.toContain('gdDiscBufferTarget(');
 });

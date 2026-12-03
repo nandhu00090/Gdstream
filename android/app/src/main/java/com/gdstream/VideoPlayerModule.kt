@@ -1,5 +1,6 @@
 package com.gdstream
 
+import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.ContentUris
 import android.content.Context
@@ -63,14 +64,6 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     companion object {
         @Volatile
         private var instance: VideoPlayerModule? = null
-
-        @androidx.annotation.Keep
-        @JvmStatic
-        fun discBufferTarget(url: String): Int {
-            if (!SecurityVaultModule.isIsoStream(url) || Uri.parse(url).videoExtension !in setOf("m2ts", "ts"))
-                return androidx.media3.common.C.LENGTH_UNSET
-            return (Runtime.getRuntime().maxMemory() / 6).coerceIn(16L shl 20, 48L shl 20).toInt()
-        }
 
         private val audioSources = java.util.IdentityHashMap<ExoPlayer, PlayerExternalAudio>()
 
@@ -284,6 +277,11 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     }
 
     override fun getName(): String = "VideoPlayerManager"
+
+    override fun getConstants(): Map<String, Any> {
+        val memory = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return mapOf("useShortPlaybackBuffer" to (memory.isLowRamDevice || Runtime.getRuntime().maxMemory() <= (256L shl 20)))
+    }
 
     @ReactMethod
     fun setDvdDialogue(url: String, track: Int, delaySeconds: Double) {

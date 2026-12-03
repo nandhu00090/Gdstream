@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.6]
+
+### Fixed
+- High-bitrate Blu-ray ISOs keep loading until there is enough playable video to start or resume after a seek. Phones and Fire TV devices with smaller heaps use a shorter buffer window.
+
 ## [1.9.5]
 
 ### Improved

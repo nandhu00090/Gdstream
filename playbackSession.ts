@@ -1,17 +1,26 @@
 import { useRef } from 'react';
+import { NativeModules } from 'react-native';
 
 export const PLAYBACK_BUFFER_CONFIG = Object.freeze({
-  minBufferMs: 15000,
+  minBufferMs: 10000,
   maxBufferMs: 45000,
   bufferForPlaybackMs: 2000,
   bufferForPlaybackAfterRebufferMs: 4000,
 });
 
 const ARCHIVE_BUFFER_CONFIG = Object.freeze({
-  minBufferMs: 25000,
-  maxBufferMs: 60000,
+  minBufferMs: 9000,
+  maxBufferMs: 18000,
   bufferForPlaybackMs: 2500,
   bufferForPlaybackAfterRebufferMs: 5000,
+});
+
+// Bound queued media by time on small ART heaps, including high-bitrate direct remuxes.
+const SHORT_BUFFER_CONFIG = Object.freeze({
+  minBufferMs: 5000,
+  maxBufferMs: 6000,
+  bufferForPlaybackMs: 1800,
+  bufferForPlaybackAfterRebufferMs: 3000,
 });
 
 export function isArchiveProxyUrl(uri: string) {
@@ -20,7 +29,9 @@ export function isArchiveProxyUrl(uri: string) {
 
 /** Metadata, UI updates and completed-download notifications cannot change a playing source. */
 export function usePlaybackSource(uri: string, identity: string | null, archiveEntry = false) {
-  const bufferConfig = archiveEntry || isArchiveProxyUrl(uri) ? ARCHIVE_BUFFER_CONFIG : PLAYBACK_BUFFER_CONFIG;
+  const bufferConfig = NativeModules.VideoPlayerManager?.useShortPlaybackBuffer
+    ? SHORT_BUFFER_CONFIG
+    : archiveEntry || isArchiveProxyUrl(uri) ? ARCHIVE_BUFFER_CONFIG : PLAYBACK_BUFFER_CONFIG;
   const active = useRef({
     identity, source: { uri, bufferConfig },
   });

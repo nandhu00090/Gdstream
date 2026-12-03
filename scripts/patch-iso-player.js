@@ -1,6 +1,6 @@
 // Keep native ISO policy on the app side of the dependency boundary. The library cannot import app classes.
 function patchIsoPlayer(content) {
-  content = patchExternalAudio(patchDiscBuffer(content));
+  content = patchExternalAudio(patchPlaybackBuffer(content));
   content = content.replace(': 1500 , // ISO fast startup;', ': 2000 , // ISO fast startup;');
   content = content.replace(': DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,', ': 15000,');
   content = content.replace(': DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,', ': 45000,');
@@ -214,25 +214,21 @@ function patchExternalAudio(content) {
         } catch (Exception error) { DebugLog.e(TAG, "External audio detach: " + error); }`);
 }
 
-// A 25-second minimum at 100+ Mbps can consume another entire ART heap in Media3's allocator.
-function patchDiscBuffer(content) {
-  if (content.includes('gdDiscBufferTarget(')) return content;
-  const constructor = 'public RNVLoadControl(DefaultAllocator allocator, BufferConfig config)';
-  const policy = '                    -1,\n                    true,';
-  const config = '                source.getBufferConfig()\n        );';
-  if (![constructor, policy, config].every(anchor => content.includes(anchor))) {
-    throw new Error('Disc load control anchor missing');
+// RNV subclasses DefaultLoadControl: these are the constructor equivalents of
+// setTargetBufferBytes(C.LENGTH_UNSET) and setPrioritizeTimeOverSizeThresholds(true).
+function patchPlaybackBuffer(content) {
+  const upstream = '                    -1,\n                    true,';
+  const policy = '                    C.LENGTH_UNSET, // Media3 sizes the allocator for the selected tracks.\n                    true, // Load to the time minimum even when the byte target is reached.';
+  if (content.includes(policy)) return content;
+  // npm postinstall also runs against an existing, already-patched node_modules.
+  if (content.includes('gdDiscBufferTarget(')) {
+    content = content
+      .replace(/    private int gdDiscBufferTarget\(Uri uri\) \{[\s\S]*?\n    \}\n\n/, '')
+      .replace('BufferConfig config, int targetBytes)', 'BufferConfig config)')
+      .replace('source.getBufferConfig(), gdDiscBufferTarget(source.getUri())', 'source.getBufferConfig()')
+      .replace('                    targetBytes,\n                    targetBytes == C.LENGTH_UNSET,', upstream);
   }
-  return content.replace(constructor, 'public RNVLoadControl(DefaultAllocator allocator, BufferConfig config, int targetBytes)')
-    .replace(policy, '                    targetBytes,\n                    targetBytes == C.LENGTH_UNSET,')
-    .replace(config, '                source.getBufferConfig(), gdDiscBufferTarget(source.getUri())\n        );')
-    .replace('    private class RNVLoadControl', `    private int gdDiscBufferTarget(Uri uri) {
-        if (uri == null) return C.LENGTH_UNSET;
-        try {
-            return (Integer) Class.forName("com.gdstream.VideoPlayerModule")
-                    .getMethod("discBufferTarget", String.class).invoke(null, uri.toString());
-        } catch (Exception error) { return C.LENGTH_UNSET; }
-    }
-
-    private class RNVLoadControl`);
+  if (!content.includes(upstream) || !content.includes('public RNVLoadControl(DefaultAllocator allocator, BufferConfig config)') ||
+      content.includes('gdDiscBufferTarget(')) throw new Error('Player load control anchor missing');
+  return content.replace(upstream, policy);
 }
