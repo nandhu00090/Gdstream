@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, Keyboard, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, Dimensions, useWindowDimensions,
+  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
@@ -22,6 +22,7 @@ import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
+import {VersionCard, versionPresentation} from './src/components/VersionCard';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -45,7 +46,6 @@ import {
   CopySpecPill,
   MyListHeartButton,
   type TactileSpringPressableProps,
-  VersionOptionCard,
   AnimationActiveProvider,
   useIsAppActive,
   SeasonTriggerPill,
@@ -731,6 +731,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [sortBy, setSortBy] = useState<'newest' | 'az'>('newest');
   const [viewMode, setViewMode] = useState(initialViewMode);
   const {width, height} = useWindowDimensions();
+  // Native layout is authoritative in multi-window, during rotation and on return from PiP.
+  const playerBounds = useRef<{width: number; height: number} | null>(null);
+  const [compactPlayer, setCompactPlayer] = useState<boolean | null>(null);
+  const windowBounds = useRef({width, height});
+  windowBounds.current = {width, height};
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
   const [activeTab, setActiveTab] = useState<'catalog' | 'downloads'>('catalog');
 
@@ -1579,6 +1584,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [isPaused, playerVisible, selectedFile, persistPlaybackProgress]);
 
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
+    playerBounds.current = null;
+    setCompactPlayer(null);
     setFitHint(false);
     setIsPaused(true);
     // clearSrc stops ExoPlayer and clears its media items before the view drops.
@@ -3480,7 +3487,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     // PanResponder sets x0 when it grants the responder, after movement can already have crossed an edge.
     let touchStartX = 0;
     const centerStart = () => {
-      const width = Dimensions.get('window').width;
+      const width = (playerBounds.current ?? windowBounds.current).width;
       return touchStartX >= width * 0.22 && touchStartX <= width * 0.78;
     };
     const getPinchDistance = (touches: readonly any[]) => {
@@ -3491,7 +3498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     const clampPan = (pct: number, rawX: number, rawY: number) => {
       if (pct <= 0) return { x: 0, y: 0 };
-      const { width: sw, height: sh } = Dimensions.get('window');
+      const { width: sw, height: sh } = (playerBounds.current ?? windowBounds.current);
       const s = zoomPctToScale(pct);
       const maxX = Math.max(0, ((s - 1) * (sw || 800)) / 2);
       const maxY = Math.max(0, ((s - 1) * (sh || 400)) / 2);
@@ -3538,7 +3545,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           return;
         }
         pinchActiveRef.current = false;
-        const side = touchStartX < Dimensions.get('window').width / 2 ? 'left' : 'right';
+        const side = touchStartX < (playerBounds.current ?? windowBounds.current).width / 2 ? 'left' : 'right';
         clearTimeout(singleTapTimer.current);
         clearTimeout(multiTapTimer.current);
         panStartRef.current = { x: panXRef.current, y: panYRef.current };
@@ -3604,7 +3611,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         gestureStartRef.current.isSwiping = true;
         clearTimeout(gestureHideTimer.current);
         const { side, startVal } = gestureStartRef.current;
-        const height = Dimensions.get('window').height || 400;
+        const height = (playerBounds.current ?? windowBounds.current).height || 400;
         const brightness = side === 'left';
         const value = Math.max(0, Math.min(brightness ? 1 : 2,
           startVal - dy / (height * (brightness ? 0.65 : 0.42))));
@@ -4008,7 +4015,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   // 🔥 1. INTERNAL VIDEO PLAYER OVERLAY (Keeps Home & Series FlatLists mounted underneath!) 🔥
   const renderPlayerOverlay = () => {
     if (playMode === 'resuming') return <View style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}]}>
-      <StatusBar hidden /><StudioSpinner caption="Loading stream..." />
+      <StudioSpinner caption="Loading stream..." />
     </View>;
     if (!selectedFile || playMode !== 'internal') return null;
     const effectiveDisplayTime = isScrubbing ? scrubTime : currentTime;
@@ -4050,8 +4057,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <View style={styles.playerWrapper}>
-        <StatusBar hidden={true} />
+      <View testID="player-root" style={styles.playerWrapper} onLayout={({nativeEvent: {layout}}) => {
+        if (layout.width <= 0 || layout.height <= 0) return;
+        playerBounds.current = layout;
+        setCompactPlayer(layout.width < 600);
+      }}>
         <PlayerViewport style={styles.videoPlayer}>
         <Animated.View
           nativeID={'player_picture_' + playbackIdentity} collapsable={false}
@@ -4137,6 +4147,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           selectedAudioTrack={playerAudioTrack}
           subtitleStyle={subtitleStyle}
           selectedTextTrack={subtitlesActive ? selectedText : DISABLED_TRACK}
+          shutterColor="transparent"
           viewType={0}
           controls={false}
         />
@@ -4177,12 +4188,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
         {!IS_TV && (
           <View style={StyleSheet.absoluteFill} {...playerPanResponder.panHandlers}>
-            <Pressable
+            <Pressable testID="player-gesture-surface"
               unstable_pressDelay={0}
               style={StyleSheet.absoluteFill}
               onPress={evt => {
                 if (pinchActiveRef.current) return;
-                const screenW = Dimensions.get('window').width || 800;
+                const screenW = (playerBounds.current ?? windowBounds.current).width || 800;
                 handleZoneTapRef.current(evt.nativeEvent.pageX >= screenW / 2);
               }}
             />
@@ -4226,9 +4237,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           burstKey={seekOverlay.burstKey}
         />
 
-        {loading && <View pointerEvents="none" style={[StyleSheet.absoluteFill, {backgroundColor: '#000'}]} />}
         {(loading || isVideoBuffering) && !showControls && !isLocked && (
-          <View style={styles.playerBufferingOverlay} pointerEvents="none">
+          <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
             <StudioSpinner caption={loading ? 'Loading stream...' : 'Buffering...'} />
           </View>
         )}
@@ -4241,7 +4251,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusableButton>
         </LockHint>
 
-        <StudioHud visible={showControls && !isLocked && !activeMenu} style={styles.controlsOverlay}>
+        <StudioHud visible={showControls && !isLocked && !activeMenu} compact={compactPlayer ?? (width < 600)}>
             <View style={styles.netflixTopBar}>
               {utility('player_back', 'Back', 'arrow-back', closeInternalPlayer)}
               <View style={styles.studioTitleBox}>
@@ -4403,7 +4413,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
       <View style={styles.detailScreen}>
-        <StatusBar hidden={false} barStyle="light-content" />
         <View style={styles.detailStickyBar} pointerEvents="box-none">
           <Animated.View
             pointerEvents="none"
@@ -4470,39 +4479,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </StaggeredSection>
 
           {versionGroup.length > 1 && (
-            <View style={styles.versionSelectorBox}>
-              <Text style={styles.versionSelectorLabel}>
-                Versions ({versionGroup.length})
-              </Text>
-              <View style={styles.versionPillsRow}>
-                {versionGroup.map((vFile, vIdx) => {
-                  const isCurrentVer = vFile.name === selectedFile.name;
-                  const verMi = mediaInfoMap[vFile.name];
-                  return (
-                    <FocusableButton
-                      key={vFile.name || vIdx}
-                      focusId={`detail_ver_${vIdx}`}
-                      Component={VersionOptionCard}
-                      active={isCurrentVer}
-                      style={[styles.versionPillBtn, isCurrentVer && styles.versionPillBtnActive]}
-                      onPress={() => openFile(vFile)}
-                      renderRadioIcon={() => (
-                        <Icon
-                          name={isCurrentVer ? 'radio-button-checked' : 'radio-button-unchecked'}
-                          size={18}
-                          color={isCurrentVer ? '#E50914' : '#8A94A6'}
-                        />
-                      )}>
-                      <Text style={[styles.versionPillTitle, isCurrentVer && { color: '#FFF' }]}>
-                        {getVersionTag(vFile.name)}
-                      </Text>
-                      <Text style={[styles.versionPillSub, { marginLeft: 0 }]} numberOfLines={1}>
-                        {verMi?.totalBytes ? `${formatBytes(verMi.totalBytes)} • ` : ''}{vFile.name}
-                      </Text>
-                    </FocusableButton>
-                  );
-                })}
-              </View>
+            <View style={{marginTop: 18, gap: 8}}>
+              <Text accessibilityRole="header" style={styles.versionHeading}>{`VERSIONS • ${versionGroup.length}`}</Text>
+              {versionGroup.map((file, index) => {
+                const probe = file.mediaInfo ?? mediaInfoMap[file.name];
+                const bytes = Number(probe?.totalBytes || file.size);
+                const summary = versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index);
+                return <VersionCard key={file.id || file.name} Button={FocusableButton} index={index}
+                  selected={file.name === selectedFile.name} summary={summary} onPress={() => openFile(file)} />;
+              })}
             </View>
           )}
 
@@ -4755,7 +4740,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return (
       <FocusLayerContext.Provider value="downloads">
       <View style={styles.downloadsOverlayScreen}>
-        <StatusBar hidden={false} barStyle="light-content" />
         <View style={styles.topHeaderBar}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <FocusableButton catalog accessibilityLabel="Back to catalog" focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
@@ -5057,10 +5041,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     <HeaderFocusableContext.Provider value={headerFocusUnlocked}>
     <FocusLayerContext.Provider value="home">
     <View style={styles.container}>
-      <StatusBar hidden={false} barStyle="light-content" />
+      <StatusBar hidden={playerVisible || playMode === 'resuming'} barStyle="light-content" />
 
       <View
-        style={{ flex: 1 }}
+        style={styles.catalogViewport}
         importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
@@ -5332,7 +5316,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#07070B', paddingTop: IS_TV ? 16 : (StatusBar.currentHeight || 30) + 6 },
+  container: { flex: 1, backgroundColor: '#07070B' },
+  catalogViewport: { flex: 1, paddingTop: IS_TV ? 16 : (StatusBar.currentHeight || 30) + 6 },
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
@@ -5434,13 +5419,6 @@ const styles = StyleSheet.create({
   detailMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 9},
   detailYearText: { color: '#B0BAC9', fontSize: 14, fontWeight: '700' },
   detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: IS_TV ? 25 : 23},
-  versionSelectorBox: { marginTop: 18, backgroundColor: '#131722', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#262F42' },
-  versionSelectorLabel: { color: '#9BA6B8', fontSize: 11, fontWeight: '900', letterSpacing: 0.8, marginBottom: 8 },
-  versionPillsRow: { gap: 8 },
-  versionPillBtn: { backgroundColor: '#1A1F2E', paddingVertical: 10, paddingHorizontal: 12, borderRadius: 9, borderWidth: 1.5, borderColor: '#2B3346' },
-  versionPillBtnActive: { backgroundColor: 'rgba(229, 9, 20, 0.14)', borderColor: '#E50914' },
-  versionPillTitle: { color: '#D0D8E8', fontSize: 14, fontWeight: '800' },
-  versionPillSub: { color: '#7D899E', fontSize: 11, marginTop: 3, marginLeft: 22 },
   detailActionButtons: {marginTop: 22, gap: 9},
   detailPosterArt: {width: '100%', height: '100%', borderRadius: 12},
   inspectingButton: {backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0},
@@ -5524,9 +5502,10 @@ const styles = StyleSheet.create({
   dlBtnText: { color: 'white', fontSize: 13, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   downloadsOverlayScreen: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07070B', paddingTop: 38},
-  playerWrapper: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
+  versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
+  playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
-  playerBufferingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: '#000' },
+  playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
   externalSubtitleText: { color: '#FFFFFF', backgroundColor: 'transparent', fontWeight: '700', textAlign: 'center', textShadowColor: 'rgba(0, 0, 0, 0.95)', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 4 },
@@ -5537,14 +5516,13 @@ const styles = StyleSheet.create({
   gestureBarTrack: { width: 7, height: 105, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 4, overflow: 'hidden', justifyContent: 'flex-end' },
   gestureBarFill: { width: '100%', backgroundColor: '#E50914', borderRadius: 4 },
   gestureHudText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  controlsOverlay: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0, backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.86), transparent 38%, transparent 56%, rgba(0,0,0,0.9))', justifyContent: 'space-between' },
   lockIcon: {width: 29, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(237,45,68,0.17)'},
   unlockPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(16,18,26,0.88)', paddingVertical: 7, paddingLeft: 8, paddingRight: 18, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,124,137,0.36)' },
   unlockPillText: { color: 'white', fontSize: 14, fontWeight: '700' },
   seekOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center', paddingHorizontal: 60 },
   netflixSeekBubble: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.55)', width: 92, height: 92, borderRadius: 46 },
   seekText: { color: 'white', fontSize: 13, fontWeight: '800', marginTop: 2 },
-  netflixTopBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 18 },
+  netflixTopBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 18 },
   netflixCircleBtn: {width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center'},
   studioTitleBox: {flex: 1, paddingHorizontal: 12},
   studioMetadata: {color: '#BFC4CE', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, marginTop: 3},
@@ -5554,7 +5532,7 @@ const styles = StyleSheet.create({
   netflixCenterRow: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 54 },
   netflixSeekCircleBtn: {width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center'},
   netflixMainPlayBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(15,15,20,0.68)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
-  netflixBottomContainer: { paddingHorizontal: 22, paddingBottom: 0, width: '100%' },
+  netflixBottomContainer: { width: '100%' },
   netflixScrubberRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
   netflixTimeLabel: { fontVariant: ['tabular-nums'], color: '#E6ECF5', fontSize: 12, fontWeight: '700', minWidth: 52, textAlign: 'center' },
   netflixProgressHitBox: { flex: 1, height: 28, justifyContent: 'center' },

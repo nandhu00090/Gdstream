@@ -69,3 +69,11 @@ test('the installed primary player uses the time-first allocator policy', () => 
   expect(java).toContain('.setLoadControl(loadControl)');
   expect(java).not.toContain('gdDiscBufferTarget(');
 });
+
+test('the installed Android PlayerView retains its picture behind the transparent shutter', () => {
+  const kotlin = require('fs').readFileSync(require.resolve(
+    'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt'), 'utf8');
+  const init = kotlin.split('PlayerView(context).apply {')[1].split('\n    }')[0];
+  expect(init).toContain('setShutterBackgroundColor(Color.TRANSPARENT)');
+  expect(init).toContain('setKeepContentOnPlayerReset(true)');
+});

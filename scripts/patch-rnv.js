@@ -9,6 +9,15 @@ const targets = [
   ),
 ];
 
+// This is the PlayerView that owns the main playback SurfaceView.
+const pictureFile = path.join(path.dirname(targets[0]), 'ExoPlayerView.kt');
+const picture = fs.readFileSync(pictureFile, 'utf8');
+const shutter = 'setShutterBackgroundColor(Color.TRANSPARENT)';
+if (!picture.includes(shutter)) throw new Error('PlayerView transparent shutter anchor missing');
+if (!picture.includes('setKeepContentOnPlayerReset(true)')) {
+  fs.writeFileSync(pictureFile, picture.replace(shutter, shutter + '\n        setKeepContentOnPlayerReset(true)'));
+}
+
 const oldTrackSnippet = `                    for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {
                         TrackGroup group = groups.get(groupIndex);
                         for (int trackIndex = 0; trackIndex < group.length; trackIndex++) {

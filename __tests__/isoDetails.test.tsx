@@ -707,6 +707,58 @@ test('featured ISO Play uses the existing disc preparation path exactly once', a
 });
 
 
+test('landscape controls and scrim fill the root while a hidden HUD keeps the buffering video mounted', async () => {
+  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  await Renderer.act(async () => { await video.props.onLoad({duration: 600}); video.props.onBuffer({isBuffering: true}); });
+  const source = video.props.source;
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  for (const [width, height] of [[393, 852], [852, 393], [240, 135], [852, 369]]) {
+    await Renderer.act(async () => get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}}));
+    for (const id of ['player-root', 'player-hud', 'hud-scrim']) {
+      expect(StyleSheet.flatten(get(id).props.style)).toMatchObject({position: 'absolute', left: 0, top: 0, width: '100%', height: '100%'});
+    }
+    const safe = get('hud-safe-area');
+    const controls = safe.findByProps({testID: 'hud-controls'});
+    expect(StyleSheet.flatten(controls.props.style).paddingHorizontal).toBe(width < 600 ? 12 : 22);
+    expect(controls.findByProps({focusId: 'player_back'})).toBeTruthy();
+    expect(safe.findByProps({focusId: 'player_watch'})).toBeTruthy();
+    expect(safe.findAllByProps({testID: 'hud-scrim'})).toHaveLength(0);
+  }
+  await Renderer.act(async () => {
+    get('player-gesture-surface').props.onPress({nativeEvent: {pageX: 430}});
+    jest.advanceTimersByTime(320);
+  });
+  await Renderer.act(async () => { jest.advanceTimersByTime(200); });
+  expect(renderer.root.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
+  expect(StyleSheet.flatten(get('buffering-layer').props.style).backgroundColor).toBe('transparent');
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+  expect(video.props.source).toBe(source);
+  expect(video.props.shutterColor).toBe('transparent');
+}, 20000);
+
+test('selecting a platinum version card changes the Details source and checked edition', async () => {
+  const versions = ['Film.2024.Extended.Cut.2160p.REMUX.Multi.HEVC.mkv', 'Film.2024.1080p.WEB-DL.AVC.mkv']
+    .map((name, i) => ({name, id: 'ver-' + i, mimeType: 'video/x-matroska', size: '14645838479'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{...versions[0], _versions: versions}]}}));
+  await mount();
+  await pressControl('card_0');
+  const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
+  expect(renderedText(renderer.toJSON())).toContain('VERSIONS • 2');
+  expect(option(0).props.accessibilityLabel).toContain('Extended cut, 4K, REMUX, 13.64 GB, HEVC • Multi Audio');
+  expect(option(0).props.accessibilityState.checked).toBe(true);
+  await pressControl('detail_ver_1');
+  expect(option(1).props.accessibilityState.checked).toBe(true);
+  expect(option(0).props.accessibilityState.checked).toBe(false);
+  expect(StyleSheet.flatten(option(1).props.style)).toMatchObject({borderRadius: 14, borderColor: 'rgba(255,255,255,0.34)'});
+  await pressControl('detail_specs_btn');
+  expect(renderedText(renderer.toJSON())).toContain(versions[1].name);
+});
+
 test.each([false, true])('studio player routes movie and series actions (series=%s)', async series => {
   const files = (series ? ['The.Greatest.S01E01.1080p.mkv', 'The.Greatest.S01E02.1080p.mkv'] : ['Osthe.2011.480i.mkv'])
     .map((name, i) => ({name, id: String(i), modifiedTime: i ? '2026-11-01' : '2026-12-01', size: '30000000', mimeType: 'video/x-matroska'}));

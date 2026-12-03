@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps, type StyleProp, type ViewStyle} from 'react-native';
+import {Animated, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {SpinningIcon} from './OnyxHeaderBrand';
 
@@ -13,7 +14,7 @@ export function StudioSpinner({caption}: {caption?: string}) {
   </View>;
 }
 
-export function StudioHud({visible, style, children}: React.PropsWithChildren<{visible: boolean; style: StyleProp<ViewStyle>}>) {
+export function StudioHud({visible, compact, children}: React.PropsWithChildren<{visible: boolean; compact: boolean}>) {
   const phase = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
   useEffect(() => {
@@ -23,8 +24,13 @@ export function StudioHud({visible, style, children}: React.PropsWithChildren<{v
     return () => motion.stop();
   }, [visible, phase]);
   if (!visible && !mounted) return null;
-  return <Animated.View pointerEvents={visible ? 'box-none' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
-    style={[style, {opacity: phase, transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [6, 0]})}]}]}>{children}</Animated.View>;
+  return <Animated.View testID="player-hud" pointerEvents={visible ? 'box-none' : 'none'}
+    importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity: phase}]}>
+    <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />
+    <SafeAreaView testID="hud-safe-area" pointerEvents="box-none" style={{flex: 1}}>
+      <View testID="hud-controls" pointerEvents="box-none" style={[styles.controls, {paddingHorizontal: compact ? 12 : 22}]}>{children}</View>
+    </SafeAreaView>
+  </Animated.View>;
 }
 
 export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed'} as const;
@@ -66,6 +72,9 @@ export function StudioSettings({tab, select, closing, dismiss, closed, Button, c
   </Animated.View>;
 }
 const styles = StyleSheet.create({
+  viewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
+  scrim: {backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.86), transparent 38%, transparent 56%, rgba(0,0,0,0.9))'},
+  controls: {flex: 1, justifyContent: 'space-between'},
   loader: {alignItems: 'center', justifyContent: 'center', gap: 10},
   arc: {width: 30, height: 30},
   arcFallback: {borderWidth: 2, borderColor: 'transparent', borderTopColor: '#E11D48', borderRightColor: '#FFFFFF', borderRadius: 15},

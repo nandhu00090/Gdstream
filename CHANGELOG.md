@@ -2,7 +2,14 @@
 
 ## [1.9.6]
 
+### New
+- Compare movie editions in Versions. Each card shows the available format and size, with a platinum check on your selection.
+
+### Improved
+- Player controls follow the landscape viewport and leave room for camera cutouts and system bars after rotation or picture-in-picture.
+
 ### Fixed
+- The last video frame stays visible when controls fade during buffering.
 - High-bitrate Blu-ray ISOs keep loading until there is enough playable video to start or resume after a seek. Phones and Fire TV devices with smaller heaps use a shorter buffer window.
 
 ## [1.9.5]

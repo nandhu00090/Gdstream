@@ -1504,64 +1504,6 @@ export const SeriesCycleBadge: React.FC<{
 });
 
 // ---------------------------------------------------------------------------
-// 15. VersionOptionCard — Tactile Version Switcher with Radio Pop
-// ---------------------------------------------------------------------------
-export const VersionOptionCard: React.FC<
-  TactileSpringPressableProps & {
-    active: boolean;
-    renderRadioIcon: (radioScale: Animated.Value) => React.ReactNode;
-    children: React.ReactNode;
-  }
-> = ({ active, renderRadioIcon, children, style, ...rest }) => {
-  const radioScale = useRef(new Animated.Value(1)).current;
-  const activeBorderOpacity = useRef(new Animated.Value(active ? 1 : 0)).current;
-  const prevActiveRef = useRef(active);
-
-  useEffect(() => {
-    Animated.timing(activeBorderOpacity, {
-      toValue: active ? 1 : 0,
-      duration: 200,
-      useNativeDriver: true,
-    }).start();
-
-    if (active && !prevActiveRef.current) {
-      radioScale.setValue(0.5);
-      Animated.sequence([
-        Animated.spring(radioScale, { toValue: 1.18, speed: 36, bounciness: 10, useNativeDriver: true }),
-        Animated.spring(radioScale, { toValue: 1, speed: 24, bounciness: 8, useNativeDriver: true }),
-      ]).start();
-    }
-    prevActiveRef.current = active;
-  }, [active, activeBorderOpacity, radioScale]);
-
-  const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
-
-  return (
-    <TactileSpringPressable
-      {...rest}
-      activeScale={0.97}
-      glowColor="#E50914"
-      glowBorderRadius={9}
-      style={[resolvedStyle, { overflow: 'hidden', position: 'relative' }]}>
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          StyleSheet.absoluteFill,
-          styles.versionActiveBorderOverlay,
-          { opacity: activeBorderOpacity },
-        ]}
-      />
-      <View style={styles.versionOptionContentRow}>
-        <Animated.View style={{ transform: [{ scale: radioScale }] }}>
-          {renderRadioIcon(radioScale)}
-        </Animated.View>
-        <View style={{ flex: 1 }}>{children}</View>
-      </View>
-    </TactileSpringPressable>
-  );
-};
-
-// ---------------------------------------------------------------------------
 // 16. HeroPortraitPoster — Spring Entrance, Tier Rim, Periodic 4.5s Sheen
 // ---------------------------------------------------------------------------
 export const HeroPortraitPoster: React.FC<{
@@ -2203,17 +2145,6 @@ const styles = StyleSheet.create({
     color: '#F5C518',
     fontSize: 10,
     fontWeight: '800',
-  },
-  versionActiveBorderOverlay: {
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: '#F5C518',
-    backgroundColor: 'rgba(229, 9, 20, 0.08)',
-  },
-  versionOptionContentRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
   },
   heroPosterInnerImg: {
     width: '100%',
