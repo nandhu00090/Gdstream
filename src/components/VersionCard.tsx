@@ -14,14 +14,16 @@ export function versionPresentation(name: string, probe: VersionProbe | undefine
     : /\bweb[ -]?dl\b/i.test(tags) ? 'WEB-DL' : /\bwebrip\b/i.test(tags) ? 'WEBRip'
     : /\bdvd\b/i.test(tags) ? 'DVD' : '';
   const edition = tags.match(/\b(director['’]?s cut|extended(?: edition| cut)?|theatrical(?: cut)?|remastered|final cut|unrated)\b/i)?.[0];
-  const title = edition ? edition[0].toUpperCase() + edition.slice(1).toLowerCase()
-    : source === 'REMUX' ? 'Blu-ray remux' : source || `Version ${index + 1}`;
-  const codec = videoMetrics(probe || {}).codec || (info.badges.includes('HEVC') ? 'HEVC'
+  const editionName = edition && edition[0].toUpperCase() + edition.slice(1).toLowerCase();
+  const title = source || editionName || `Version ${index + 1}`;
+  const rawCodec = videoMetrics(probe || {}).codec || (info.badges.includes('HEVC') ? 'HEVC'
     : /\b(avc|x264|h[ .]?264)\b/i.test(tags) ? 'AVC' : '');
+  const codec = /^(hevc|h\.?265)$/i.test(rawCodec) ? 'HEVC (H.265)' : rawCodec;
   const audio = (probe?.languages?.length || 0) > 1 || info.badges.includes('Multi Audio') ? 'Multi Audio' : info.langName;
-  const pills = [probe?.resolution || info.resolution, source && title !== source ? source : '',
-    (probe?.hasDV ?? info.hasDV) && 'Dolby Vision', (probe?.hasHDR ?? info.hasHDR) && 'HDR', size].filter(Boolean) as string[];
-  return {title, pills, detail: [codec, audio].filter(Boolean).join(' • ')};
+  const quality = [probe?.resolution || info.resolution, (probe?.hasDV ?? info.hasDV) && 'DV',
+    (probe?.hasHDR ?? info.hasHDR) && 'HDR'].filter(Boolean).join(' • ');
+  const detail = [size, codec, audio, source && editionName].filter(Boolean).join(' • ');
+  return {title, quality, detail};
 }
 
 export function VersionCard({Button, index, selected, summary, onPress}: {
@@ -42,36 +44,37 @@ export function VersionCard({Button, index, selected, summary, onPress}: {
   }, [selected, choice]);
   return <Animated.View style={{opacity: enter, transform: [{translateY: enter.interpolate({inputRange: [0, 1], outputRange: [10, 0]})}]}}>
     <Button catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio" accessibilityState={{checked: selected}}
-      accessibilityLabel={[summary.title, ...summary.pills, summary.detail].filter(Boolean).join(', ')}
-      activeScale={0.97} glowBorderRadius={14} focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={onPress}>
+      accessibilityLabel={[summary.title, summary.quality, summary.detail].filter(Boolean).join(', ')}
+      activeScale={0.98} glowBorderRadius={12} focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={onPress}>
       <Animated.View pointerEvents="none" style={[s.specular, {opacity: choice}]} />
-      <View style={s.copy}>
-        <Text style={[s.title, selected && s.white]}>{summary.title}</Text>
-        {!!summary.pills.length && <View style={s.pills}>{summary.pills.map(label =>
-          <Text key={label} style={s.pill}>{label}</Text>)}</View>}
-        {!!summary.detail && <Text numberOfLines={2} style={s.detail}>{summary.detail}</Text>}
+      <View style={s.firstRow}>
+        <Text numberOfLines={1} style={[s.title, selected && s.white]}>{summary.title}</Text>
+        {!!summary.quality && <Text numberOfLines={1} style={s.pill}>{summary.quality}</Text>}
+        <View style={s.ring}>
+          <Animated.View style={[s.check, {opacity: choice, transform: [{scale: choice}]}]}>
+            <Icon name="check" size={13} color="#07080C" />
+          </Animated.View>
+        </View>
       </View>
-      <View style={s.ring}>
-        <Animated.View style={[s.check, {opacity: choice, transform: [{scale: choice}]}]}>
-          <Icon name="check" size={15} color="#07080C" />
-        </Animated.View>
-      </View>
+      {!!summary.detail && <Text numberOfLines={1} style={s.detail}>{summary.detail}</Text>}
     </Button>
   </Animated.View>;
 }
 
 const s = StyleSheet.create({
-  card: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, paddingVertical: 12, gap: 12,
-    borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.03)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)'},
+  card: {justifyContent: 'center', minHeight: 56, paddingHorizontal: 14, paddingVertical: 10, gap: 2,
+    borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.03)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)'},
   selected: {backgroundColor: 'rgba(255,255,255,0.09)', borderColor: 'rgba(255,255,255,0.34)'},
   focus: {borderColor: '#FFFFFF'},
   specular: {position: 'absolute', top: 0, left: 16, right: 16, height: 1,
     backgroundImage: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent)'},
-  copy: {flex: 1, gap: 6}, title: {color: '#CFD0D5', fontFamily: 'PlusJakartaSans-Bold', fontSize: 15},
-  white: {color: '#FFFFFF'}, pills: {flexDirection: 'row', flexWrap: 'wrap', gap: 6},
-  pill: {backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 9, paddingHorizontal: 8, paddingVertical: 2,
-    fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#E0E1E6', fontSize: 11},
-  detail: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, color: 'rgba(255,255,255,0.62)'},
-  ring: {width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)'},
+  firstRow: {flexDirection: 'row', alignItems: 'center', gap: 6},
+  title: {flexShrink: 1, fontSize: 14, lineHeight: 18, includeFontPadding: false, color: '#CFD0D5', fontFamily: 'PlusJakartaSans-Bold'},
+  white: {color: '#FFFFFF'},
+  pill: {flexShrink: 1, backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 8, paddingHorizontal: 7, lineHeight: 16,
+    includeFontPadding: false, fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#E0E1E6', fontSize: 11},
+  detail: {fontFamily: 'PlusJakartaSans-Medium', fontVariant: ['tabular-nums'], fontSize: 12, lineHeight: 15,
+    includeFontPadding: false, color: 'rgba(255,255,255,0.62)'},
+  ring: {marginLeft: 'auto', width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)'},
   check: {...StyleSheet.absoluteFill, backgroundColor: '#FFFFFF', borderRadius: 11, alignItems: 'center', justifyContent: 'center'},
 });

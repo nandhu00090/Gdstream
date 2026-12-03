@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [1.9.7]
+
+### Improved
+- Compare more versions at a glance. Each compact card pairs the format and quality with a single line for size, codec and audio.
+- Follow updates from check to installation with a platinum light sweep, a gently pulsing Onyx gem and a progress bar that tracks the download.
+
 ## [1.9.6]
 
 ### New

@@ -4479,7 +4479,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </StaggeredSection>
 
           {versionGroup.length > 1 && (
-            <View style={{marginTop: 18, gap: 8}}>
+            <View style={{marginTop: 18, gap: 6}}>
               <Text accessibilityRole="header" style={styles.versionHeading}>{`VERSIONS • ${versionGroup.length}`}</Text>
               {versionGroup.map((file, index) => {
                 const probe = file.mediaInfo ?? mediaInfoMap[file.name];

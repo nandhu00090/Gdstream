@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, Easing, Modal, PanResponder, Pressable, ScrollView,
+import {Animated, Easing, Modal, PanResponder, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, View} from 'react-native';
 import {OnyxLogo, brandType} from './OnyxLogo';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -59,26 +59,45 @@ function Beacon() {
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
-function Progress({percent, bytes, total, speed}: {speed: number; percent: number; bytes: number; total: number}) {
-  const level = useRef(new Animated.Value(0)).current;
-  const [width, setWidth] = useState(0);
-  const enter = useRef(new Animated.Value(0)).current;
+function ModalGem() {
+  const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    const fade = Animated.timing(enter, {toValue: 1, duration: 180, useNativeDriver: true});
-    fade.start(); return () => fade.stop();
-  }, [enter]);
-  useEffect(() => {
-    const animation = Animated.timing(level, {toValue: percent / 100, duration: 200, useNativeDriver: true});
-    animation.start(); return () => animation.stop();
-  }, [level, percent]);
-  return <Animated.View style={{opacity: enter, transform: [{translateY: enter.interpolate({inputRange: [0, 1], outputRange: [6, 0]})}]}}
-    accessibilityRole="progressbar" accessibilityValue={{min: 0, max: 100, now: percent}}>
-    <View style={s.stats}><Text style={s.stat}>{percent === 100 ? 'Verifying APK' : 'Downloading'}</Text><Text style={s.stat}>{percent}%</Text></View>
-    <View style={s.track} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
-      <Animated.View style={[s.fill, {transform: [{translateX: level.interpolate({inputRange: [0, 1], outputRange: [-width, 0]})}]}]}><Sweep /></Animated.View>
-    </View>
-    <Text style={s.sub}>{mb(bytes)} MB / {mb(total)} MB · {mb(speed)} MB/s</Text>
+    const pulse = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 2400,
+      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
+    pulse.start();
+    return () => pulse.stop();
+  }, [phase]);
+  const inputRange = [0, 0.5, 1];
+  return <Animated.View style={{opacity: phase.interpolate({inputRange, outputRange: [0.82, 1, 0.82]}),
+    transform: [{scale: phase.interpolate({inputRange, outputRange: [0.96, 1.03, 0.96]})}]}}>
+    <OnyxLogo size={38} wordmark={false} />
   </Animated.View>;
+}
+
+function PlatinumLoader({label, percent}: {label: string; percent?: number}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  const [width, setWidth] = useState(0);
+  const beam = width * 0.32;
+  useEffect(() => {
+    const indeterminate = percent === undefined;
+    if (indeterminate) phase.setValue(0);
+    const motion = indeterminate
+      ? Animated.loop(Animated.timing(phase, {toValue: 1, duration: 1350, easing: Easing.inOut(Easing.sin),
+        useNativeDriver: true, isInteraction: false}))
+      : Animated.timing(phase, {toValue: Math.min(100, Math.max(0, percent)) / 100, duration: 165,
+        easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [phase, percent]);
+  return <View testID="ota-progress" accessible accessibilityRole="progressbar" accessibilityLabel={label}
+    accessibilityValue={percent === undefined ? undefined : {min: 0, max: 100, now: percent}}
+    style={s.track} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+    {width > 0 && (percent === undefined
+      ? <Animated.View testID="ota-sweep" style={[s.beam, {width: beam, transform: [{translateX: phase.interpolate({
+        inputRange: [0, 1], outputRange: [-beam, width]})}]}]} />
+      : <Animated.View testID="ota-fill" style={[s.fill, {transform: [{translateX: phase.interpolate({
+        inputRange: [0, 1], outputRange: [-width, 0]})}]}]} />)}
+  </View>;
 }
 
 export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boolean}) {
@@ -96,6 +115,7 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
   const available = !!release?.updateAvailable && model.phase !== 'checking';
   const sections = changelogSections(release?.releaseNotes || '');
   const installing = model.phase === 'installing';
+  const checking = model.phase === 'checking';
   return <>
     {banner.mounted && release && <Animated.View {...swipe.panHandlers} pointerEvents={model.banner && !model.modal ? 'auto' : 'none'}
       style={[s.banner, {opacity: banner.value, transform: [{translateY: banner.value.interpolate({inputRange: [0, 1], outputRange: [-100, 0]})}]}]}>
@@ -114,14 +134,24 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
       <View style={s.center}>
         <Animated.View style={[s.back, {opacity: modal.value}]} pointerEvents="none" />
         <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={downloading ? undefined : dismiss} />
-        <Animated.View style={[s.card, {opacity: modal.value, transform: [{scale: modal.value.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
-          <View style={s.heading}><Beacon /><View style={s.copy}>
+        <Animated.View style={[s.card, {opacity: modal.value, transform: [{scale: modal.value.interpolate({inputRange: [0, 1], outputRange: [0.96, 1]})}]}]}>
+          <View style={s.heading}><ModalGem /><View style={s.copy}>
             <Text accessibilityRole="header" style={[s.title, brandType.bold]}>{installing ? 'Installing update…' : available ? 'Update Available' : 'Onyx Update'}</Text>
-            {model.current !== '' && <Text style={s.version}>{'v' + model.current + (available ? '  →  v' + release.latestVersion : '')}</Text>}
+            {model.current !== '' && <View style={s.versionPill}>
+              <Text style={[s.version, brandType.semibold]}>{'v' + model.current}{available &&
+                <Text style={s.targetVersion}>{' → v' + release.latestVersion}</Text>}</Text>
+            </View>}
           </View></View>
-          {model.phase === 'checking' ? <View style={s.heading}><ActivityIndicator color="#FF465B" /><Text style={s.sub}>Checking for updates…</Text></View>
-            : installing ? <ActivityIndicator color='#E11D48' />
-            : downloading ? <Progress speed={model.speed} percent={model.percent} bytes={model.bytes} total={model.total} />
+          {checking || installing ? <View style={s.progressGroup}>
+            {checking && <Text style={s.sub}>Checking for updates…</Text>}
+            <PlatinumLoader label={checking ? 'Checking for updates' : 'Installing update'} />
+          </View>
+            : downloading ? <View style={s.progressGroup}>
+              <View style={s.stats}><Text style={s.stat}>{model.percent === 100 ? 'Verifying APK' : 'Downloading'}</Text>
+                {model.total > 0 && <Text style={s.stat}>{model.percent}%</Text>}</View>
+              <PlatinumLoader label="Downloading update" percent={model.total > 0 ? model.percent : undefined} />
+              <Text style={s.sub}>{mb(model.bytes)} MB{model.total > 0 && ' / ' + mb(model.total) + ' MB'} · {mb(model.speed)} MB/s</Text>
+            </View>
             : model.phase === 'current' ? <Text style={s.note}>You’re running the latest version.</Text>
             : available && <>
               <Text style={[s.title, brandType.bold]}>What's New</Text>
@@ -156,17 +186,21 @@ const s = StyleSheet.create({
   close: {padding: 5, borderRadius: 12, borderWidth: 1, borderColor: 'transparent'},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18},
   back: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.65)'},
-  card: {width: '100%', maxWidth: 458, maxHeight: '94%', backgroundColor: 'rgba(14,15,20,0.96)', borderColor: 'rgba(255,255,255,0.10)', borderTopColor: '#7B273C',
+  card: {width: '100%', maxWidth: 458, maxHeight: '94%', backgroundColor: 'rgba(14,15,20,0.96)', borderColor: 'rgba(255,255,255,0.10)', borderTopColor: 'rgba(255,255,255,0.18)',
     borderWidth: 1, borderRadius: 22, padding: 22, gap: 16}, heading: {flexDirection: 'row', alignItems: 'center', gap: 12},
-  title: {fontSize: 22, color: '#FAFAFC'}, version: {alignSelf: 'flex-start', fontSize: 12, color: '#F3CBD1',
-    backgroundColor: '#33212B', paddingVertical: 3, paddingHorizontal: 10, borderRadius: 10},
+  title: {fontSize: 22, color: '#FAFAFC'},
+  versionPill: {alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)', paddingVertical: 3, paddingHorizontal: 10, borderRadius: 10},
+  version: {fontSize: 12, color: '#C5C7CF', fontVariant: ['tabular-nums']}, targetVersion: {color: '#FFFFFF'},
   notes: {flexShrink: 1, maxHeight: 240}, note: {color: '#E0E1E7', lineHeight: 21, fontSize: 14, marginBottom: 4},
   actions: {flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8},
   action: {paddingHorizontal: 16, paddingVertical: 9, borderRadius: 99, borderWidth: 1, borderColor: '#424552', backgroundColor: '#272A34'},
-  category: {alignSelf: 'flex-start', backgroundColor: '#37222D', color: '#FFD4DF', fontSize: 11, paddingHorizontal: 9, paddingVertical: 3, marginVertical: 6, borderRadius: 8},
-  primary: {backgroundColor: 'white', borderColor: 'white'}, focus: {borderColor: '#FF607C', borderWidth: 2}, actionText: {fontSize: 13, fontWeight: '800', color: 'white'},
-  stats: {flexDirection: 'row', justifyContent: 'space-between'}, stat: {fontSize: 14, fontWeight: '700', color: 'white'},
-  track: {height: 7, borderRadius: 8, marginVertical: 9, backgroundColor: '#30333F', overflow: 'hidden'},
-  fill: {...StyleSheet.absoluteFill, backgroundColor: '#E50932'}, error: {color: '#FFABB5'},
+  category: {alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.07)', color: '#E9EAF0', fontSize: 11, paddingHorizontal: 9, paddingVertical: 3, marginVertical: 6, borderRadius: 8},
+  primary: {backgroundColor: 'white', borderColor: 'white'}, focus: {borderColor: '#FFFFFF', boxShadow: '0 0 0 2px #777982'}, actionText: {fontSize: 13, fontWeight: '800', color: 'white'},
+  stats: {flexDirection: 'row', justifyContent: 'space-between'}, stat: {fontSize: 14, ...brandType.semibold, fontVariant: ['tabular-nums'], color: 'white'},
+  progressGroup: {gap: 9},
+  track: {height: 3, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.10)', overflow: 'hidden'},
+  beam: {height: 3, backgroundImage: 'linear-gradient(90deg, transparent, #FFFFFF, transparent)' },
+  fill: {...StyleSheet.absoluteFill, backgroundColor: '#FFFFFF', borderRadius: 999}, error: {color: '#FFABB5'},
   clip: {...StyleSheet.absoluteFill, overflow: 'hidden'}, sweep: {position: 'absolute', top: -12, bottom: -12, width: 32, backgroundColor: 'rgba(255,255,255,0.08)'},
 });

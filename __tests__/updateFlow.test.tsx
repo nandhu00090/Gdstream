@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {DeviceEventEmitter, NativeModules} from 'react-native';
+import {ActivityIndicator, DeviceEventEmitter, NativeModules, StyleSheet} from 'react-native';
 import {UpdateModal} from '../src/components/UpdateModal';
 import {useAppUpdates, type AppUpdates} from '../src/updates/useAppUpdates';
 
@@ -33,6 +33,19 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => tree.unmount()); });
 
+async function expectLoader(label: string, percent?: number) {
+  const track = tree.root.findByProps({testID: 'ota-progress'});
+  await act(async () => track.props.onLayout({nativeEvent: {layout: {width: 320}}}));
+  expect(track.props.accessibilityLabel).toBe(label);
+  expect(track.props.accessibilityValue?.now).toBe(percent);
+  expect(StyleSheet.flatten(track.props.style)).toMatchObject({height: 3, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.10)'});
+  const beam = track.findByProps({testID: percent === undefined ? 'ota-sweep' : 'ota-fill'});
+  const style = StyleSheet.flatten(beam.props.style);
+  if (percent === undefined) expect(style.backgroundImage).toContain('#FFFFFF');
+  else expect(style.backgroundColor).toBe('#FFFFFF');
+  expect(tree.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+}
+
 it('checks after login, offers the banner, and leaves startup usable when the network is offline', async () => {
   await act(async () => { tree = Renderer.create(<Gate active={false} />); });
   expect(native.checkForUpdate).not.toHaveBeenCalled();
@@ -62,7 +75,9 @@ it('the notification action starts one transfer, protects progress, and reuses t
   await act(async () => { DeviceEventEmitter.emit('UpdateDownloadProgress', {percent: 50, downloadedBytes: 1000, totalBytes: 2000}); });
   await act(async () => controller.dismiss());
   expect(controller.model).toMatchObject({phase: 'downloading', modal: true, bytes: 1000, percent: 50});
+  await expectLoader('Downloading update', 50);
   await act(async () => { DeviceEventEmitter.emit('UpdateTransferState', {phase: 'installing', release}); });
+  await expectLoader('Installing update');
   expect(controller.model.phase).toBe('installing');
   expect(tree.root.findAllByProps({label: 'Install Now'})).toHaveLength(0);
   await act(async () => controller.dismiss());
@@ -91,6 +106,7 @@ it('Later cancels a notification action while release metadata is still loading'
   native.checkForUpdate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await act(async () => { tree = Renderer.create(<Gate />); });
   expect(controller.model).toMatchObject({phase: 'checking', modal: true});
+  await expectLoader('Checking for updates');
   await act(async () => controller.dismiss());
   await act(async () => finish(release));
   expect(controller.model.modal).toBe(false);
