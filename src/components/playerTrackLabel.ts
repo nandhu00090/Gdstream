@@ -18,7 +18,7 @@ const formats: Record<string, string> = {
   'application/x-subrip': 'SRT', 'application/pgs': 'PGS', 'text/x-ssa': 'ASS', 'text/vtt': 'WebVTT',
   'application/vobsub': 'DVD Subpicture', 'application/ttml+xml': 'TTML', 'application/x-quicktime-tx3g': 'TX3G',
 };
-function languageOf(track: Track) {
+export function playerTrackLanguage(track: Track) {
   if (track.displayLanguage) return track.displayLanguage;
   const titleCode = track.title?.split('•')[0].trim().toLowerCase() || '';
   const code = track.language?.split(/[-_]/)[0].toLowerCase();
@@ -32,7 +32,7 @@ function languageOf(track: Track) {
 }
 
 export function playerTrackLabel(track: Track, index: number, audio: boolean, specs: Spec[] = []) {
-  const language = languageOf(track);
+  const language = playerTrackLanguage(track);
   const codec = formats[track.codecs || ''] || formats[track.type || ''];
   const matches = specs.filter(s => language && s.language?.toLowerCase() === language.toLowerCase());
   // ExoPlayer and MediaInfo can enumerate tracks in different orders.

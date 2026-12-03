@@ -109,6 +109,8 @@ test('uncached ISO opens details before inspection resolves; back rejects late c
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(true);
   expect(renderedText(renderer.toJSON())).toContain('Inspecting Blu-ray disc...');
   expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
+  expect(renderer.root.findAllByProps({accessibilityRole: 'header'}).some(n => n.props.children === 'MEDIAINFO')).toBe(true);
+  expect(renderedText(renderer.toJSON())).toContain('Full Specs');
   await pressControl('detail_specs_btn');
   expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('scanning');
   expect(renderedText(renderer.toJSON())).toContain('Scanning streams...');

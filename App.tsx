@@ -23,6 +23,8 @@ import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {VersionCard, versionPresentation} from './src/components/VersionCard';
+import {DetailDiscovery} from './src/components/DetailDiscovery';
+import {detailsTarget, loadTitleDetails, titleMeta, type DiscoveryMeta as MediaMetadata} from './src/components/titleDiscovery';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -98,19 +100,6 @@ const readStoragePairs = async (keys: string[]) => {
 const standaloneProbeCandidate = (file: any) => !file.isZipEntry && (!/\.(mkv|mp4|avi|mov|webm|m4v|iso)$/i.test(file.name) || /mp2t/i.test(file.mimeType || ''));
 
 let directoryAttempt = 0;
-
-interface MediaMetadata {
-  title?: string;
-  tmdbId?: number;
-  originalLanguage?: string;
-  mediaType?: 'movie' | 'tv';
-  poster?: string;
-  backdrop?: string;
-  rating?: string;
-  overview?: string;
-  year?: string;
-  cast?: string;
-}
 
 interface RealMediaInfo extends StreamHdrFlags {
   width: number;
@@ -862,10 +851,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const epMatch = rawName.match(/(?:[.\s_-]|\b)S(\d{1,2})[\s._-]*E(\d{1,3})\b/i)
         || (parsed.seasonEpisode ? parsed.seasonEpisode.match(/S(\d{1,2})E(\d{1,3})/i) : null);
 
-      const isSeriesEp = Boolean(epMatch || parsed.episodeNum > 0 || seasonFolders.length > 0);
-      const searchTitle = (isSeriesEp && seriesParentTitle)
+      const isSeriesEp = selectedFile?._discoverySeries ?? Boolean(epMatch || parsed.episodeNum > 0 || seasonFolders.length > 0);
+      const searchTitle = selectedFile?._discoveryTitle || ((isSeriesEp && seriesParentTitle)
         ? seriesParentTitle
-        : (parsed.searchTitle || parsed.cleanTitle || rawName.replace(/\.[^.]+$/, ''));
+        : (parsed.searchTitle || parsed.cleanTitle || rawName.replace(/\.[^.]+$/, '')));
       const year = parsed.year || selectedFile?._folderYear || '';
       const effectiveLangCode = parsed.langCode || selectedFile?._folderLangCode || '';
       const cacheKey = `${searchTitle}_${year}_${isSeriesEp ? 'tv' : 'mv'}`.toLowerCase();
@@ -877,6 +866,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
       const tmdbYtVideos: Array<{ key: string; lang: string; name: string; official: boolean }> = [];
       let imdbId = '';
+      const rememberMatch = (hit: any, mediaType: 'movie' | 'tv') => {
+        if (!hit?.id || cancelled) return;
+        setMetadataMap(prev => {
+          if (prev[rawName]?.tmdbId) return prev;
+          return {...prev, [rawName]: {...prev[rawName], title: hit.title || hit.name,
+            tmdbId: hit.id, mediaType, genreIds: hit.genre_ids, originalLanguage: hit.original_language,
+            overview: prev[rawName]?.overview || hit.overview,
+            year: prev[rawName]?.year || (hit.release_date || hit.first_air_date || '').slice(0, 4),
+            poster: prev[rawName]?.poster || (hit.poster_path && 'https://image.tmdb.org/t/p/w342' + hit.poster_path),
+            backdrop: prev[rawName]?.backdrop || (hit.backdrop_path && 'https://image.tmdb.org/t/p/w780' + hit.backdrop_path)}};
+        });
+      };
 
       try {
         if (tmdbKey && searchTitle) {
@@ -887,7 +888,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
             const tvHit = await searchTmdbTv(tmdbKey.trim(), searchTitle, parsed.year, parsed.yearExplicit, parsed.langCode);
             const tvId = tvHit?.id;
-            if (tvHit) propagateShowMetadataToParent(tvHit, searchTitle);
+            if (tvHit && !cancelled) {
+              rememberMatch(tvHit, 'tv');
+              if (!selectedFile?._discoveryTitle) propagateShowMetadataToParent(tvHit, searchTitle);
+            }
 
             if (tvId && !cancelled) {
               try {
@@ -904,11 +908,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               } catch (_e) {}
 
               try {
-                const tvDetailUrl = `https://api.themoviedb.org/3/tv/${tvId}?api_key=${encodeURIComponent(tmdbKey)}&append_to_response=videos,external_ids&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
-                const tvDetail = await catalogJson(tvDetailUrl);
-                const origLang = String(tvDetail?.original_language || tvHit?.original_language || parsed.langCode || '').toLowerCase();
+                const tvDetail = await loadTitleDetails('tv', tvId, tmdbKey);
+                const origLang = String(tvDetail?.language || tvHit?.original_language || parsed.langCode || '').toLowerCase();
                 imdbId = `${tvId}|tv|${origLang}`;
-                const vids = (tvDetail?.videos?.results || []).filter(
+                const vids = (tvDetail?.videos || []).filter(
                   (v: any) => v.site === 'YouTube' && v.key && (v.type === 'Trailer' || v.type === 'Teaser')
                 );
                 vids.sort((a: any, b: any) => {
@@ -934,17 +937,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             const mvSearchUrl = `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(searchTitle)}${year ? '&year=' + year : ''}`;
             const mvRes = await catalogJson(mvSearchUrl);
             const mvResults: any[] = mvRes?.results || [];
-            const mvHit = selectBestTmdbMovieMatch(mvResults, searchTitle, year, effectiveLangCode) ||
+            const verified = selectBestTmdbMovieMatch(mvResults, searchTitle, year, effectiveLangCode);
+            rememberMatch(verified, 'movie');
+            const mvHit = verified ||
               (effectiveLangCode ? mvResults.find(r => r.original_language === effectiveLangCode) : null) ||
               mvResults[0];
             const movieId = mvHit?.id;
             if (movieId && !cancelled) {
               try {
-                const mvDetailUrl = `https://api.themoviedb.org/3/movie/${movieId}?api_key=${encodeURIComponent(tmdbKey)}&append_to_response=videos,external_ids&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
-                const mvDetail = await catalogJson(mvDetailUrl);
-                const origLang = String(mvDetail?.original_language || mvHit?.original_language || parsed.langCode || '').toLowerCase();
+                const mvDetail = await loadTitleDetails('movie', movieId, tmdbKey);
+                const origLang = String(mvDetail?.language || mvHit?.original_language || parsed.langCode || '').toLowerCase();
                 imdbId = `${movieId}|movie|${origLang}`;
-                const vids = (mvDetail?.videos?.results || []).filter(
+                const vids = (mvDetail?.videos || []).filter(
                   (v: any) => v.site === 'YouTube' && v.key && (v.type === 'Trailer' || v.type === 'Teaser')
                 );
                 vids.sort((a: any, b: any) => {
@@ -1711,6 +1715,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const showMeta: MediaMetadata = {
       title: tvObj.name || tvObj.original_name || showTitle,
       tmdbId: tvObj.id,
+      genreIds: tvObj.genre_ids,
       originalLanguage: tvObj.original_language,
       mediaType: 'tv',
       poster: `https://image.tmdb.org/t/p/w342${tvObj.poster_path}`,
@@ -1808,6 +1813,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const meta: MediaMetadata = {
             title: match.title || match.name,
             tmdbId: match.id,
+            genreIds: match.genre_ids,
             originalLanguage: match.original_language,
             mediaType: isTvQuery ? 'tv' : 'movie',
             poster: match.poster_path ? `https://image.tmdb.org/t/p/w342${match.poster_path}` : undefined,
@@ -2387,7 +2393,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             )
           : [];
         const registered = archiveRows(entries, zipItem, effectiveBasePath, zipUrl);
-        const movie = isoMovieDetails({ ...zipItem, _parentPath: effectiveBasePath, outerUrl: zipUrl, outerSize: sizeHint, metadata: metadataMap[zipItem.name] }, registered);
+        const movie = isoMovieDetails({ ...zipItem, _parentPath: effectiveBasePath, outerUrl: zipUrl, outerSize: sizeHint, metadata: zipItem.metadata || metadataMap[zipItem.name] }, registered);
         if (movie) {
           if (movie.mediaInfo) {
             setMediaInfoMap(prev => ({ ...prev, [movie.name]: movie.mediaInfo }));
@@ -2742,7 +2748,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
     if (currentActiveLayer === 'detail' && selectedFile) {
-      const screenKey = `detail:${selectedFile.name}:${detailFocusId}`;
+      const screenKey = `detail:${selectedFile._detailEntryKey || selectedFile._parentPath || ''}:${selectedFile.name}:${detailFocusId}`;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
       const target = lastFocusedScreenKeyRef.current === 'specs' ? 'detail_specs_btn' : detailFocusId;
       lastFocusedScreenKeyRef.current = screenKey;
@@ -2853,7 +2859,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         if (target) setTimeout(() => focusById(target), 5);
       }
 
-      // Android routes between visible Details controls. Guard the top and bottom boundaries.
+      // Below Back, Android routes between the visible Details rows and rails.
       if (currentActiveLayer === 'detail') {
         if (keyCode === 19 && (sourceId === 'detail_back_btn')) {
           setTimeout(() => focusById(sourceId), 5);
@@ -2862,8 +2868,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             if (versionGroup.length > 1) focusById('detail_ver_0');
             else focusById(detailFocusId);
           }, 5);
-        } else if (keyCode === 20 && sourceId === 'detail_specs_btn') {
-          setTimeout(() => focusById('detail_specs_btn'), 5);
         }
       }
 
@@ -4285,7 +4289,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             <View style={styles.netflixTopBar}>
               {utility('player_back', 'Back', 'arrow-back', closeInternalPlayer)}
               <View style={styles.studioTitleBox}>
-                <Text style={styles.netflixMainTitle} numberOfLines={1}>{playerInfo.seasonEpisode ? seriesParentTitle || art?.title || playerInfo.cleanTitle : art?.title || playerInfo.cleanTitle}</Text>
+                <Text style={styles.netflixMainTitle} numberOfLines={1}>{playerInfo.seasonEpisode ? selectedFile?._discoveryTitle || seriesParentTitle || art?.title || playerInfo.cleanTitle : art?.title || playerInfo.cleanTitle}</Text>
                 <Text numberOfLines={1} style={styles.studioMetadata}>{[playerInfo.seasonEpisode, realMi?.resolution || playerInfo.resolution, episodeCardsMetaMap[selectedFile.name]?.epTitle,
                   (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ')}</Text>
               </View>
@@ -4375,11 +4379,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     );
   };
 
+  const openRelatedDetails = (entry: StudioEntry) => {
+    const file = detailsTarget(entry);
+    if (!file) return;
+    const meta = titleMeta(entry.item, metadataMap);
+    const title = meta.title || parseMediaFilename(entry.item.name, !!entry.item.mimeType?.includes('folder')).cleanTitle;
+    const target = {...file, metadata: meta, _detailEntryKey: entry.key, _discoveryTitle: title, _discoverySeries: entry.series,
+      _parentPath: file._parentPath || entry.item._parentPath || '/0:/'};
+    detailScrollY.setValue(0);
+    selectEdition(target, entry.item._versions || [target]);
+  };
+
   // 🔥 2. MOVIE / EPISODE DETAIL OVERLAY (Keeps Catalog FlatLists mounted underneath!) 🔥
   const renderDetailOverlay = () => {
     if (!selectedFile || (playMode !== null && playMode !== 'external')) return null;
     const info = parseMediaFilename(selectedFile.name, false);
-    const meta = metadataMap[selectedFile.name] || (selectedFile._folderName ? metadataMap[selectedFile._folderName] : undefined);
+    const meta: MediaMetadata = titleMeta(selectedFile, metadataMap);
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
@@ -4465,6 +4480,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         </View>
 
         <Animated.ScrollView
+          key={selectedFile._detailEntryKey || 'library-details'}
           focusable={false}
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingBottom: 40 }}
@@ -4605,15 +4621,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
           </StaggeredSection>}
-          <FocusableButton catalog touchScaleOnly activeScale={0.96} focusId="detail_specs_btn"
+          <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
+          <FocusableButton catalog touchScaleOnly activeScale={0.98} focusId="detail_specs_btn"
             accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
             <Text numberOfLines={1} style={styles.specSummary}>{[
               vRes, metrics.mbps > 0 && metrics.label,
               [vMi?.audioTracks?.[0]?.codec, vMi?.audioTracks?.[0]?.channels].filter(Boolean).join(' '),
               entryBytes > 0 && formatBytes(entryBytes),
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
-            <Text style={styles.specLink}>Specs</Text><Icon name="chevron-right" size={18} color="white" />
+            <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
+          <DetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+            apiKey={vaultRef.current.tmdbKey} Button={FocusableButton} open={openRelatedDetails} />
         </View>
         </Animated.ScrollView>
         {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet>
@@ -5470,7 +5489,7 @@ const styles = StyleSheet.create({
   primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
-  specStrip: {marginTop: 18, paddingHorizontal: 14, paddingVertical: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(255,255,255,0.04)', flexDirection: 'row', alignItems: 'center', gap: 6},
+  specStrip: {marginTop: 8, paddingHorizontal: 14, paddingVertical: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(255,255,255,0.04)', flexDirection: 'row', alignItems: 'center', gap: 6},
   specSummary: {flex: 1, color: '#C9CBD0', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, fontVariant: ['tabular-nums']},
   specLink: {color: '#fff', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
   specHandle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},

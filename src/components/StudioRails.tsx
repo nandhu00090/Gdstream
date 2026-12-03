@@ -18,6 +18,12 @@ function Dot({active}: {active: boolean}) {
     transform: [{scaleX: phase.interpolate({inputRange: [0, 1], outputRange: [1, 2.5]})}]}} />;
 }
 
+export function heroPosition(slot: number, count: number) {
+  if (count < 2) return {real: 0, canonical: 0};
+  const real = (Math.max(0, Math.min(count + 1, slot)) - 1 + count) % count;
+  return {real, canonical: real + 1};
+}
+
 export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {cards: StudioCard[]; active: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const [width, setWidth] = useState(useWindowDimensions().width || 360);
@@ -26,53 +32,87 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
   const [dragging, setDragging] = useState(false);
   const [tvFocus, setTvFocus] = useState(false);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const index = Math.min(page, cards.length - 1);
-  const go = useCallback((i: number, animated = true) => {
-    setPage(i);
-    scroll.current?.scrollTo({x: i * width, animated});
-  }, [width]);
+  const count = cards.length;
+  const loop = count > 1;
+  const firstSlot = loop ? 1 : 0;
+  const slots = loop ? [cards[count - 1], ...cards, cards[0]] : cards;
+  const scrollX = useRef(new Animated.Value(firstSlot * width)).current;
+  const real = useRef(0);
+  const movingTo = useRef<number | null>(null);
+  const current = cards[Math.min(page, count - 1)];
+  const settle = (slot: number) => {
+    const position = heroPosition(slot, count);
+    movingTo.current = null;
+    real.current = position.real;
+    setPage(position.real);
+    if (slot !== position.canonical) scroll.current?.scrollTo({x: position.canonical * width, animated: false});
+  };
+  React.useLayoutEffect(() => {
+    real.current = Math.max(0, Math.min(real.current, count - 1));
+    setPage(real.current);
+    movingTo.current = null;
+    scroll.current?.scrollTo({x: (firstSlot + real.current) * width, animated: false});
+  }, [width, count, firstSlot]);
+  const step = useCallback((direction: number) => {
+    if (count < 2 || movingTo.current !== null) return;
+    const slot = real.current + 1 + direction;
+    movingTo.current = slot;
+    real.current = heroPosition(slot, count).real;
+    setPage(real.current);
+    scroll.current?.scrollTo({x: slot * width, animated: true});
+  }, [count, width]);
   useEffect(() => {
-    scroll.current?.scrollTo({x: Math.max(0, index) * width, animated: false});
-  }, [width]); // Preserve the page across rotations.
-  useEffect(() => {
-    if (page >= cards.length && cards.length) go(0, false);
-  }, [cards.length, page, go]);
-  useEffect(() => {
-    if (!active || touching || dragging || tvFocus || cards.length < 2) return;
-    const timer = setTimeout(() => go((index + 1) % cards.length), 5500);
+    if (!active || touching || dragging || tvFocus || !loop) return;
+    const timer = setTimeout(() => step(1), 5500);
     return () => clearTimeout(timer);
-  }, [active, touching, dragging, tvFocus, cards.length, index, go]);
+  }, [active, touching, dragging, tvFocus, loop, page, step]);
   useEffect(() => {
-    if (!Platform.isTV || !tvFocus || !active || cards.length < 2) return;
+    if (!Platform.isTV || !tvFocus || !active || !loop) return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', ({keyCode}) => {
       if (keyCode !== 21 && keyCode !== 22) return;
-      go((index + (keyCode === 22 ? 1 : -1) + cards.length) % cards.length);
+      step(keyCode === 22 ? 1 : -1);
       requestAnimationFrame(restoreFocus);
     });
     return () => sub.remove();
-  }, [active, tvFocus, cards.length, index, go, restoreFocus]);
+  }, [active, tvFocus, loop, step, restoreFocus]);
+  if (!current) return null;
   return <View style={s.hero} onLayout={e => { if (e.nativeEvent.layout.width) setWidth(e.nativeEvent.layout.width); }}>
-    <ScrollView horizontal pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll} showsHorizontalScrollIndicator={false}
+    <Animated.ScrollView horizontal focusable={false} pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll}
+      contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
       onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
-      onScrollBeginDrag={() => setDragging(true)} onScrollEndDrag={() => setDragging(false)}
-      onMomentumScrollEnd={e => setPage(Math.min(cards.length - 1, Math.max(0, Math.round(e.nativeEvent.contentOffset.x / width))))}>
-      {cards.map((card, i) => <View key={card.key} style={{width, aspectRatio: 16/9, justifyContent: 'flex-end'}}
-        importantForAccessibility={index === i ? 'auto' : 'no-hide-descendants'}>
-        <Pressable focusable={false} accessibilityLabel={'Details • ' + card.title} style={StyleSheet.absoluteFill} onPress={card.details}>
-          {!!card.image && <Image source={{uri: card.image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}<ArtShade />
-        </Pressable>
-        <View pointerEvents="box-none" style={s.content}>
-          <View pointerEvents="none" style={s.tags}>{card.tags.map(tag => <MicroPill key={tag} label={tag} />)}</View>
-          <Text onPress={card.details} numberOfLines={2} style={s.title}>{card.title}</Text>
-          <Button catalog touchScaleOnly disabled={i !== index} focusId={i === index ? 'featured_play' : undefined}
-            accessibilityLabel={'Play ' + card.title} accessibilityRole="button" activeScale={0.96} style={s.play}
-            onFocus={() => {focused(); setTvFocus(!!Platform.isTV);}} onBlur={() => setTvFocus(false)} onPress={card.play}>
-            <Icon name="play-arrow" size={18} color="#07080C" /><Text style={s.playLabel}>Play</Text>
-          </Button>
-        </View>
-      </View>)}
-    </ScrollView>
-    <View pointerEvents="none" style={s.dots}>{cards.map((card, i) => <Dot key={card.key} active={index === i} />)}</View>
+      onScrollBeginDrag={() => { movingTo.current = null; setDragging(true); }} onScrollEndDrag={() => setDragging(false)}
+      scrollEventThrottle={16} onScroll={Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
+        useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
+          // Some Android versions finish scrollTo without a momentum-end event.
+          const slot = movingTo.current;
+          if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
+        },
+      })}
+      onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
+      {slots.map((card, i) => {
+        const clone = loop && (i === 0 || i === count + 1);
+        const inputRange = [(i - 1) * width, i * width, (i + 1) * width];
+        return <Animated.View key={(clone ? 'edge-' + i : 'real') + card.key}
+          importantForAccessibility={!clone && i === real.current + firstSlot ? 'auto' : 'no-hide-descendants'}
+          style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
+            opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
+            transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
+          <Pressable focusable={false} accessibilityLabel={'Details • ' + card.title} style={StyleSheet.absoluteFill} onPress={card.details}>
+            {!!card.image && <Image source={{uri: card.image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}<ArtShade />
+          </Pressable>
+          <View pointerEvents="none" style={[s.content, {paddingBottom: 54}]}>
+            <View pointerEvents="none" style={s.tags}>{card.tags.map(tag => <MicroPill key={tag} label={tag} />)}</View>
+            <Text numberOfLines={2} style={s.title}>{card.title}</Text>
+          </View>
+        </Animated.View>;
+      })}
+    </Animated.ScrollView>
+    <Button catalog touchScaleOnly focusId="featured_play" accessibilityLabel={'Play ' + current.title} accessibilityRole="button"
+      activeScale={0.96} style={[s.play, {position: 'absolute', left: 18, bottom: 18}]}
+      onFocus={() => {focused(); setTvFocus(!!Platform.isTV);}} onBlur={() => setTvFocus(false)} onPress={current.play}>
+      <Icon name="play-arrow" size={18} color="#07080C" /><Text style={s.playLabel}>Play</Text>
+    </Button>
+    <View pointerEvents="none" style={s.dots}>{cards.map((card, i) => <Dot key={card.key} active={page === i} />)}</View>
   </View>;
 }
 

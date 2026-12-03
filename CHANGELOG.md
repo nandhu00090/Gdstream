@@ -1,5 +1,14 @@
 # Onyx release notes
 
+## [1.9.9]
+
+### New
+- Explore cast portraits, directing and creator credits, and a compact About panel on Details. More Like This links to related titles you can play from your library.
+
+### Improved
+- Swipe either way through Recently Uploaded, including straight from the last title to the first. The TV remote follows the same loop.
+- Open Full Specs from the labeled MediaInfo strip.
+
 ## [1.9.8]
 
 ### Improved
