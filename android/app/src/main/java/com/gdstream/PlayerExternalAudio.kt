@@ -19,7 +19,8 @@ internal class PlayerExternalAudio(
     private val primary: ExoPlayer,
     private val createPlayer: () -> ExoPlayer,
     private val createSource: (Uri) -> MediaSource,
-    private val onFallback: (String) -> Unit
+    private val onFallback: (String) -> Unit,
+    private val onBuffering: (Boolean) -> Unit = {}
 ) : Player.Listener {
     private val handler = Handler(primary.applicationLooper)
     private var externalAudioPlayer: ExoPlayer? = null
@@ -42,7 +43,7 @@ internal class PlayerExternalAudio(
         }
     }
 
-    init { primary.addListener(this) }
+    init { primary.addListener(this); onBuffering(primary.playbackState == Player.STATE_BUFFERING) }
 
     fun select(type: String?, value: String?): Boolean {
         if (type != "external") {
@@ -174,7 +175,10 @@ internal class PlayerExternalAudio(
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = synchronize()
     override fun onIsPlayingChanged(isPlaying: Boolean) = synchronize()
-    override fun onPlaybackStateChanged(playbackState: Int) = synchronize()
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        onBuffering(playbackState == Player.STATE_BUFFERING)
+        synchronize()
+    }
     override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) = synchronize()
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) =
         synchronize(seek = true)
@@ -208,6 +212,7 @@ internal class PlayerExternalAudio(
 
     fun close() {
         primary.removeListener(this)
+        onBuffering(false)
         clear()
     }
 }

@@ -25,6 +25,19 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
         addView(subtitlePlane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
     }
 
+    private var lastInsets: androidx.core.graphics.Insets? = null
+
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        val compat = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+        val edges = compat.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+            androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+        if (edges != lastInsets) {
+            lastInsets = edges
+            rootView.post { rootView.requestLayout() }
+        }
+        return super.onApplyWindowInsets(insets)
+    }
+
     fun fitSubtitles(size: VideoSize) {
         val aspect = if (size.width > 0 && size.height > 0) {
             size.width * size.pixelWidthHeightRatio / size.height

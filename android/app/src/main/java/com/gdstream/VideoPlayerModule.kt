@@ -90,11 +90,14 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 ProgressiveMediaSource.Factory(
                     DefaultDataSource.Factory(app), ExternalAudioExtractors())
                     .createMediaSource(MediaItem.fromUri(uri))
-            }) { path ->
+            }, { path ->
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("EXTERNAL_AUDIO_FALLBACK", path)
-            }
+            }, { buffering ->
+                instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
+                    ?.getNativeModule(MediaInfoModule::class.java)?.previewBuffering(player, buffering)
+            })
             audioSources[player] = session
             session.select(type, value)
         }
@@ -281,6 +284,11 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     override fun getConstants(): Map<String, Any> {
         val memory = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         return mapOf("useShortPlaybackBuffer" to (memory.isLowRamDevice || Runtime.getRuntime().maxMemory() <= (256L shl 20)))
+    }
+
+    @ReactMethod
+    fun setPlayerWindowActive(active: Boolean) {
+        UiThreadUtil.runOnUiThread { (reactApplicationContext.currentActivity as? MainActivity)?.playerWindow(active) }
     }
 
     @ReactMethod

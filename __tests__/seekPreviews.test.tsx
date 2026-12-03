@@ -13,7 +13,7 @@ const clock = {current: 5};
 let preview: ReturnType<typeof useSeekPreviews>;
 let tree: Renderer.ReactTestRenderer;
 function Player({stable = true, id = 'movie'}: {stable?: boolean; id?: string}) {
-  preview = useSeekPreviews(id, 'http://127.0.0.1:1/zip/id/title', 7200, stable, clock);
+  preview = useSeekPreviews(id, 'http://127.0.0.1:1/zip/id/title', stable, clock);
   return null;
 }
 beforeEach(() => {
@@ -43,23 +43,23 @@ test('scrub shows nearest immediately, coalesces targets, and drops an obsolete 
   expect(native.requestSeekPreview).toHaveBeenCalledTimes(2);
 });
 
-test('background decoding yields during buffering and seeks; old media cannot publish', async () => {
+test('ordinary playback is network silent; release and buffering cancel even an active decode', async () => {
   let finish!: (uri: string) => void;
   native.previewIndex.mockResolvedValue([]);
   native.requestSeekPreview.mockReturnValueOnce(new Promise(resolve => { finish = uri => resolve({uri, image: uri}); }));
   await act(async () => { tree = Renderer.create(<Player />); });
-  await act(async () => { jest.advanceTimersByTime(3300); });
-  expect(native.requestSeekPreview.mock.calls[0].slice(2)).toEqual([4, true]);
-  await act(async () => tree.update(<Player stable={false} />));
-  await act(async () => { finish('stale'); jest.advanceTimersByTime(24000); });
+  await act(async () => { jest.advanceTimersByTime(120000); });
+  expect(native.requestSeekPreview).not.toHaveBeenCalled();
+  await act(async () => { preview.request(40); preview.cancel(); jest.advanceTimersByTime(500); });
+  expect(native.requestSeekPreview).not.toHaveBeenCalled();
+  await act(async () => { preview.request(100); jest.advanceTimersByTime(50); });
+  native.cancelSeekPreview.mockClear();
+  await act(async () => { preview.bufferingChanged(true); preview.request(110); finish('stale'); jest.advanceTimersByTime(12000); });
+  expect(native.cancelSeekPreview).toHaveBeenCalledTimes(1);
   expect(preview.uri).toBeUndefined();
   expect(native.requestSeekPreview).toHaveBeenCalledTimes(1);
-  await act(async () => tree.update(<Player />));
-  await act(async () => { preview.beginSeek(110); jest.advanceTimersByTime(24000); });
-  expect(native.requestSeekPreview).toHaveBeenCalledTimes(1);
-  await act(async () => { preview.observePosition(110.5); jest.advanceTimersByTime(12000); });
+  await act(async () => { preview.bufferingChanged(false); preview.request(120); jest.advanceTimersByTime(50); });
   expect(native.requestSeekPreview).toHaveBeenCalledTimes(2);
-  await act(async () => { preview.request(100); jest.advanceTimersByTime(50); });
   await act(async () => tree.update(<Player id="another movie" />));
   expect(preview.uri).toBeUndefined();
 });

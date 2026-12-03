@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, Keyboard, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Image, Modal, PanResponder, Pressable, useWindowDimensions,
+  Platform, DeviceEventEmitter, Dimensions, Image, Modal, PanResponder, Pressable, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
@@ -107,7 +107,6 @@ interface RealMediaInfo extends StreamHdrFlags {
   resolution: string;
   videoCodec: string;
   videoBitrateMbps?: number;
-  overallBitrateMbps?: number;
   frameRate: number;
   durationSec: number;
   totalBytes: number;
@@ -723,7 +722,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const {width, height} = useWindowDimensions();
   // Native layout is authoritative in multi-window, during rotation and on return from PiP.
   const playerBounds = useRef<{width: number; height: number} | null>(null);
-  const [compactPlayer, setCompactPlayer] = useState<boolean | null>(null);
+  const [hudFrame, setHudFrame] = useState<{width: number; height: number} | null>(null);
+  const syncPlayerFrame = useCallback(({width: w, height: h}: {width: number; height: number}) => {
+    if (w <= 0 || h <= 0) return;
+    playerBounds.current = {width: w, height: h};
+    setHudFrame(old => old?.width === w && old.height === h ? old : {width: w, height: h});
+  }, []);
   const windowBounds = useRef({width, height});
   windowBounds.current = {width, height};
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
@@ -1130,9 +1134,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const previewKey = playbackIdentity && selectedFile ? JSON.stringify([uid,
     historyKey(selectedFile, currentPath) || selectedFile.link || selectedFile.name, selectedFile.name,
     selectedFile.size, selectedFile.playlistId, selectedFile.selectedTitleId, selectedFile.vobGroup]) : '';
-  const {uri: previewFrameUri, request: requestPreviewAtTime, cancel: cancelPreview, beginSeek, observePosition, interruptWarm} =
-    useSeekPreviews(previewKey, playbackSource.uri, duration,
-      appInForeground && loadedPlayer === playbackIdentity && !isPaused && !isVideoBuffering && !isScrubbing, currentTimeRef);
+  const {uri: previewFrameUri, request: requestPreviewAtTime, cancel: cancelPreview, bufferingChanged} =
+    useSeekPreviews(previewKey, playbackSource.uri,
+      appInForeground && loadedPlayer === playbackIdentity && !isVideoBuffering, currentTimeRef);
 
   const videoRef = useRef<any>(null);
   const externalAudioRef = useRef<any>(null);
@@ -1520,7 +1524,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     try {
       const timeKeys = items.map(f => `${scope}time_${f.name}`);
       const durKeys = items.map(f => `${scope}dur_${f.name}`);
-      const miKeys = items.filter(f => !standaloneProbeCandidate(f)).map(f => `mediainfo_v8_${mediaInfoKey(f)}`);
+      const miKeys = items.filter(f => !standaloneProbeCandidate(f)).map(f => `mediainfo_v9_${mediaInfoKey(f)}`);
       const [timePairs, durPairs, miPairs] = await Promise.all([
         readStoragePairs(timeKeys),
         readStoragePairs(durKeys),
@@ -1555,7 +1559,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const nextMiMap: Record<string, RealMediaInfo> = {};
       miPairs.forEach(([k, val]) => {
         if (val) {
-          try { nextMiMap[k.replace(/^mediainfo_v8_/, '')] = JSON.parse(val); } catch {}
+          try { nextMiMap[k.replace(/^mediainfo_v9_/, '')] = JSON.parse(val); } catch {}
         }
       });
       if (Object.keys(nextMiMap).length > 0) {
@@ -1584,8 +1588,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const playerVisible = playMode === 'internal' && selectedFile != null;
   useEffect(() => {
-    if (playerVisible) return () => VideoPlayerManager?.resetWindowBrightness?.();
-  }, [playerVisible]);
+    if (!playerVisible) return;
+    VideoPlayerManager?.setPlayerWindowActive?.(true);
+    const subscription = Dimensions.addEventListener('change', ({window}: {window: {width: number; height: number}}) => {
+      windowBounds.current = window;
+      syncPlayerFrame(window);
+    });
+    return () => {
+      subscription.remove();
+      VideoPlayerManager?.setPlayerWindowActive?.(false);
+      VideoPlayerManager?.resetWindowBrightness?.();
+    };
+  }, [playerVisible, syncPlayerFrame]);
 
   useEffect(() => {
     if (isPaused && playerVisible && selectedFile?.name)
@@ -1594,7 +1608,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
     playerBounds.current = null;
-    setCompactPlayer(null);
+    setHudFrame(null);
     setFitHint(false);
     setIsPaused(true);
     // clearSrc stops ExoPlayer and clears its media items before the view drops.
@@ -2312,7 +2326,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     let cancelled = false;
     const isoFiles = [...homeFiles, ...folderFiles].filter((file: any) => /\.iso$/i.test(file.name || ''));
     void Promise.all(isoFiles.map(async (file: any) => {
-      const cached = await AsyncStorage.getItem(`iso_card_v2_${file.name}|${file.size || 0}`).catch(() => null);
+      const cached = await AsyncStorage.getItem(`iso_card_v3_${file.name}|${file.size || 0}`).catch(() => null);
       if (!cancelled && cached) {
         try { setMediaInfoMap(prev => ({ ...prev, [file.name]: JSON.parse(cached) })); } catch {}
       }
@@ -2397,7 +2411,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         if (movie) {
           if (movie.mediaInfo) {
             setMediaInfoMap(prev => ({ ...prev, [movie.name]: movie.mediaInfo }));
-            void AsyncStorage.setItem(`iso_card_v2_${zipItem.name}|${zipItem.size || 0}`, JSON.stringify(movie.mediaInfo)).catch(() => {});
+            void AsyncStorage.setItem(`iso_card_v3_${zipItem.name}|${zipItem.size || 0}`, JSON.stringify(movie.mediaInfo)).catch(() => {});
           }
           historyAliasesRef.current[movie.name] = [...new Set([
             ...(historyAliasesRef.current[movie.name] || []), ...watchAliases(movie),
@@ -2501,7 +2515,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           continue;
         }
         const discProbe = standaloneProbeCandidate(fileObj);
-        const cacheKey = discProbe ? `mediainfo_v11_${getStreamUrl(fileObj)}_${fileObj.size || 0}` : `mediainfo_v8_${specKey}`;
+        const cacheKey = discProbe ? `mediainfo_v12_${getStreamUrl(fileObj)}_${fileObj.size || 0}` : `mediainfo_v9_${specKey}`;
         try {
           const cached = await AsyncStorage.getItem(cacheKey);
           if (cached) {
@@ -2555,7 +2569,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
-    beginSeek(targetTime);
+    cancelPreview();
     videoRef.current?.seek(targetTime);
     setCurrentTime(targetTime);
     currentTimeRef.current = targetTime;
@@ -2568,7 +2582,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       externalAudioTimeRef.current = audioTarget;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [beginSeek, isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
+  }, [cancelPreview, isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
 
   const seekbarPanResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -3708,7 +3722,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (selectedFileRef.current !== selectedFile) return;
       if (savedTime > 0 && (explicit || progressPercent(savedTime, loadedDur) < 95)) {
         if (isIsoPlayback) SecurityVault.seekIsoPlayback?.(playbackSource.uri, savedTime);
-        beginSeek(savedTime);
+        cancelPreview();
         videoRef.current?.seek(savedTime);
         setCurrentTime(savedTime);
         currentTimeRef.current = savedTime;
@@ -4091,12 +4105,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <View testID="player-root" style={styles.playerWrapper} onLayout={({nativeEvent: {layout}}) => {
-        if (layout.width <= 0 || layout.height <= 0) return;
-        playerBounds.current = layout;
-        setCompactPlayer(layout.width < 600);
+      <View collapsable={false} testID="player-root" style={styles.playerWrapper} onLayout={({nativeEvent: {layout}}) => {
+        syncPlayerFrame(layout);
       }}>
-        <PlayerViewport style={styles.videoPlayer}>
+        <PlayerViewport style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
           nativeID={'player_picture_' + playbackIdentity} collapsable={false}
           pointerEvents="none"
@@ -4126,9 +4138,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           onLoadStart={() => setLoadedPlayer(null)}
           onLoad={meta => { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); }}
           onReadyForDisplay={capturePlaybackStill}
-          onSeek={event => observePosition(event.seekTime)}
           onBuffer={(b: any) => {
-            if (b?.isBuffering) interruptWarm();
+            bufferingChanged(!!b?.isBuffering);
             setIsVideoBuffering(!!b?.isBuffering);
           }}
           onAudioTracks={(data: any) => {
@@ -4140,7 +4151,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             if (Array.isArray(list)) setTextTracks(list);
           }}
           onProgress={(p: any) => {
-            observePosition(p.currentTime);
             if (p.currentTime !== currentTimeRef.current) isoProgressAtRef.current = Date.now();
             currentTimeRef.current = p.currentTime;
             if (showControls || isExternalSubtitleSelected) {
@@ -4285,7 +4295,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusableButton>
         </LockHint>
 
-        <StudioHud visible={showControls && !isLocked && !activeMenu} compact={compactPlayer ?? (width < 600)}>
+        <StudioHud key={`${hudFrame?.width ?? width}x${hudFrame?.height ?? height}`} visible={showControls && !isLocked && !activeMenu} compact={(hudFrame?.width ?? width) < 600}>
             <View style={styles.netflixTopBar}>
               {utility('player_back', 'Back', 'arrow-back', closeInternalPlayer)}
               <View style={styles.studioTitleBox}>
@@ -4418,7 +4428,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (effectiveHasHDR) topChips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
     else if ((realMi ?? info).hasHLG) topChips.push('HLG');
     const entryBytes = (selectedFile.isZipEntry && Number(selectedFile.size)) || realMi?.totalBytes || Number(selectedFile.size) || 0;
-    const metrics = videoMetrics({...realMi, totalBytes: entryBytes, durationSec: realMi?.durationSec || totalDur});
+    const metrics = videoMetrics(realMi || {});
     if (metrics.codec) topChips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
     else if (info.badges.includes('HEVC')) topChips.push('HEVC');
     info.badges.forEach(b => {
@@ -5552,7 +5562,7 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   downloadsOverlayScreen: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07070B', paddingTop: 38},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
-  playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black', overflow: 'hidden' },
+  playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },

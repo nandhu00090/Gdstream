@@ -319,7 +319,7 @@ class ArchiveProxyTest {
             assertTrue(profile.audio.drop(1).all { it.language != "tam" })
             assertEquals("Tamil", (SecurityVaultModule.isoMediaInfo(url)!!["languages"] as List<*>).first())
             assertTrue(profile.streams.any { it.audio && it.kbps > 0 })
-            assertTrue((SecurityVaultModule.isoMediaInfo(url)!!["videoBitrateMbps"] as Double) > 0)
+            assertEquals(0.0, SecurityVaultModule.isoMediaInfo(url)!!["videoBitrateMbps"] as Double, 0.0)
             val master = SecurityVaultModule.externalPlayerUrl(url)
             assertTrue(String(get(master)).contains("#EXT-X-MEDIA:TYPE=AUDIO"))
             val video = get(master.replace("index.m3u8", "seg_0.ts"))

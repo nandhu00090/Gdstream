@@ -26,15 +26,17 @@ import java.util.concurrent.Executors
 
 /** One decoder and one replaceable pending target, independent of the playback player and socket. */
 internal class SeekThumbnails(private val context: Context) : AutoCloseable {
-    private data class Job(val key: String, val url: String, val sec: Long, val warm: Boolean, val promise: Promise,
+    private data class Job(val key: String, val url: String, val sec: Long, val promise: Promise,
                            val session: IsoReadSession = IsoReadSession())
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); task.run() }, "SeekThumbnail")
     }
     private val directory = File(context.cacheDir, "seek-previews")
     // Framework extractors re-read container headers and cue tables on each independent seek.
-    private val indexPages = LruCache<Long, ByteArray>(8)
-    private var indexedSource: Pair<String, String>? = null
+    private data class ContainerIndex(val base: Long, val size: Long,
+        val headerPages: MutableMap<Long, ByteArray> = HashMap(), val tailPages: LruCache<Long, ByteArray> = LruCache(6))
+    // Accessed only on the thumbnail executor. Pin the first MiB separately from seek/tail pages.
+    private val indexes = LruCache<Pair<String, String>, ContainerIndex>(3)
     init {
         executor.execute { directory.listFiles()?.filter { it.extension != "jpg" }?.forEach { it.delete() } }
     }
@@ -61,9 +63,19 @@ internal class SeekThumbnails(private val context: Context) : AutoCloseable {
         }
     }
 
-    @Synchronized fun request(key: String, url: String, seconds: Long, warm: Boolean, promise: Promise) {
+    private val bufferingPlayers = mutableSetOf<Any>()
+
+    @Synchronized fun buffering(owner: Any, buffering: Boolean) {
+        if (buffering) {
+            bufferingPlayers.add(owner)
+            cancel()
+        } else bufferingPlayers.remove(owner)
+    }
+
+    @Synchronized fun request(key: String, url: String, seconds: Long, promise: Promise) {
         cancel()
-        pending = Job(key, url, seconds.coerceAtLeast(0), warm, promise)
+        if (bufferingPlayers.isNotEmpty()) { promise.resolve(null); return }
+        pending = Job(key, url, seconds.coerceAtLeast(0), promise)
         if (!draining) {
             draining = true
             executor.execute(::drain)
@@ -116,25 +128,26 @@ internal class SeekThumbnails(private val context: Context) : AutoCloseable {
         if (entry != null && entry.compressionMethod != 0 && entry.segments == null) return null
         val tmp = File.createTempFile("frame-", ".part", directory)
         try {
-            PreviewBytes(context, origin, entry, job.warm, job.session).use { bytes ->
+            PreviewBytes(context, origin, entry, job.session).use { bytes ->
                 if (entry?.segments != null) {
                     if (!discFrame(entry, bytes, job, tmp)) return null
                 } else {
-                    val base = when {
-                        entry == null -> 0L
-                        entry.dataStartOffset >= 0 -> entry.dataStartOffset
-                        entry.archiveFormat == "ZIP" -> {
-                            val header = bytes.read(entry.localHeaderOffset, 30)
-                            if (!header.copyOfRange(0, 4).contentEquals(byteArrayOf(80, 75, 3, 4))) return null
-                            fun u16(at: Int) = (header[at].toInt() and 255) + ((header[at + 1].toInt() and 255) shl 8)
-                            entry.localHeaderOffset + 30 + u16(26) + u16(28)
-                        }
-                        else -> return null
-                    }
-                    val size = entry?.uncompressedSize ?: bytes.length()
                     val identity = job.key to origin
-                    if (identity != indexedSource) { indexPages.evictAll(); indexedSource = identity }
-                    val source = PreviewDataSource(bytes, base, size, indexPages)
+                    val index = indexes.get(identity) ?: run {
+                        val base = when {
+                            entry == null -> 0L
+                            entry.dataStartOffset >= 0 -> entry.dataStartOffset
+                            entry.archiveFormat == "ZIP" -> {
+                                val header = bytes.read(entry.localHeaderOffset, 30)
+                                if (!header.copyOfRange(0, 4).contentEquals(byteArrayOf(80, 75, 3, 4))) return null
+                                fun u16(at: Int) = (header[at].toInt() and 255) + ((header[at + 1].toInt() and 255) shl 8)
+                                entry.localHeaderOffset + 30 + u16(26) + u16(28)
+                            }
+                            else -> return null
+                        }
+                        ContainerIndex(base, entry?.uncompressedSize ?: bytes.length()).also { indexes.put(identity, it) }
+                    }
+                    val source = PreviewDataSource(bytes, index.base, index.size, index.headerPages, index.tailPages)
                     if (!fileFrame(source, job, tmp)) return null
                 }
             }
@@ -227,7 +240,7 @@ internal class SeekThumbnails(private val context: Context) : AutoCloseable {
 }
 
 private class PreviewBytes(context: Context, val url: String, val entry: SecurityVaultModule.ArchiveEntryTarget?,
-                           val warm: Boolean, val owner: IsoReadSession) : AutoCloseable {
+                           val owner: IsoReadSession) : AutoCloseable {
     private val uri = Uri.parse(url)
     private val asset = if (uri.scheme == "content") context.contentResolver.openAssetFileDescriptor(uri, "r") else null
     private val file = when (uri.scheme) {
@@ -255,7 +268,6 @@ private class PreviewBytes(context: Context, val url: String, val entry: Securit
         val end = start + count - 1
         if (entry?.archiveFormat == "ISO") {
             SecurityVaultModule.cachedPreviewRange(entry, start, end)?.let { return it }
-            if (warm) throw IOException("Uncached disc preview")
         }
         val ranges = checkNotNull(SecurityVaultModule.previewRanges?.invoke(url))
         val conn = ranges.open(url, "bytes=$start-$end", 2500, 2500, owner)
@@ -274,7 +286,7 @@ private class PreviewBytes(context: Context, val url: String, val entry: Securit
 
 /** MediaMetadataRetriever frequently asks for a few bytes. Coalesce nearby reads but keep offsets 64-bit. */
 private class PreviewDataSource(val source: PreviewBytes, val base: Long, val length: Long,
-                                val indexPages: LruCache<Long, ByteArray>) : MediaDataSource() {
+                                val headerPages: MutableMap<Long, ByteArray>, val indexPages: LruCache<Long, ByteArray>) : MediaDataSource() {
     private var page = ByteArray(0)
     private var pageStart = -1L
     override fun getSize() = length
@@ -285,10 +297,11 @@ private class PreviewDataSource(val source: PreviewBytes, val base: Long, val le
         if (position < pageStart || position >= pageStart + page.size) {
             val pageBytes = 256L * 1024
             val start = position / pageBytes * pageBytes
-            val remember = start < 2 * pageBytes || length - start <= 6 * pageBytes
-            page = (if (remember) indexPages.get(start) else null)
+            val header = start < 4 * pageBytes
+            val remember = length - start <= 6 * pageBytes
+            page = (if (header) headerPages[start] else if (remember) indexPages.get(start) else null)
                 ?: source.read(base + start, minOf(pageBytes, length - start).toInt()).also {
-                    if (remember) indexPages.put(start, it)
+                    if (header) headerPages[start] = it else if (remember) indexPages.put(start, it)
                 }
             pageStart = start
         }

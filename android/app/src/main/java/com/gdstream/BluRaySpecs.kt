@@ -104,7 +104,7 @@ internal fun BluRayProfile.mediaInfo(totalBytes: Long): Map<String, Any> {
     val knownLangs = audioStreams.map { bluRayLanguage(it.language) }.filter { it != "Unknown" }.distinct()
     return mapOf("width" to when (height) { 2160 -> 3840; 1080 -> 1920; 720 -> 1280; 480, 576 -> 720; else -> 0 },
         "height" to height, "resolution" to if (height == 0) "Unknown" else "${height}${if (main?.format in listOf(1, 2, 4)) "i" else "p"}", "videoCodec" to (main?.codec ?: "Unknown"),
-        "videoBitrateMbps" to if (durationUs > 0) (totalBytes * 8.0 / durationUs - audioStreams.sumOf { it.sampledKbps.takeIf { rate -> rate > 0 } ?: it.kbps } / 1000.0).coerceAtLeast(0.0) else 0.0,
+        "videoBitrateMbps" to ((main?.kbps ?: 0) / 1000.0),
         "frameRate" to when (main?.rate) { 1 -> 23.976; 2 -> 24.0; 3 -> 25.0; 4 -> 29.97; 6 -> 50.0; 7 -> 59.94; else -> 0.0 },
         "durationSec" to durationUs / 1_000_000.0, "totalBytes" to totalBytes.toDouble(), "hasDV" to dv, "hasHDR" to hdr,
         "dvProfile" to if (dv && hdr) 7 else -1, "hasAtmos" to false, "audioTracks" to audioInfo,

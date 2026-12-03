@@ -1766,7 +1766,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val remoteConn = openRangeConnection(entry.archiveUrl, "bytes=$remoteStart-$remoteEnd")
                 remoteConnToClean.set(remoteConn)
                 val upstreamCode = remoteConn.responseCode
-                if (upstreamCode !in 200..299) {
+                // A metadata seek must never walk gigabytes if the origin ignores or shifts Range.
+                val badProbeRange = userAgent == MEDIA_PROBE_USER_AGENT && remoteStart > 0 &&
+                    (upstreamCode != 206 || !remoteConn.getHeaderField("Content-Range").orEmpty()
+                        .startsWith("bytes $remoteStart-$remoteEnd/", ignoreCase = true))
+                if (upstreamCode !in 200..299 || badProbeRange) {
                     out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
                     out.flush()
                     return

@@ -750,7 +750,11 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
     for (const id of ['player-root', 'player-hud', 'hud-scrim']) {
       expect(StyleSheet.flatten(get(id).props.style)).toMatchObject({position: 'absolute', left: 0, top: 0, width: '100%', height: '100%'});
     }
+    expect(get('player-hud').props.collapsable).toBe(false);
+    expect(StyleSheet.flatten(get('player-root').props.style).overflow).not.toBe('hidden');
     const safe = get('hud-safe-area');
+    expect(safe.props.mode).toBe('padding');
+    expect(safe.props.edges).toEqual(expect.arrayContaining(['left', 'right']));
     const controls = safe.findByProps({testID: 'hud-controls'});
     expect(StyleSheet.flatten(controls.props.style).paddingHorizontal).toBe(width < 600 ? 12 : 22);
     expect(controls.findByProps({focusId: 'player_back'})).toBeTruthy();

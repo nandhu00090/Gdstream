@@ -272,18 +272,12 @@ internal class DvdTitleInfo private constructor(private val ifo: ByteArray) {
         val pal = u(0x200) and 0x10 != 0
         val picture = (u(0x201) ushr 2) and 3
         val height = (if (pal) 576 else 480) / if (picture == 3) 2 else 1
-        val average =
-            if (title.duration > 0)
-                bytes * 8.0 / title.duration / 1e6 -
-                    audio.sumOf { it["bitrateKbps"] as Int } / 1000.0
-            else 0.0
         return mapOf(
             "durationSec" to title.duration,
             "totalBytes" to bytes.toDouble(),
             "videoCodec" to if (u(0x200) ushr 6 == 0) "MPEG-1" else "MPEG-2",
             "videoBitrateMbps" to
-                if (average > 0) average
-                else if (videoRate in 1 until 0x3ffff) videoRate * 0.0004 else 0.0,
+                if (videoRate in 1 until 0x3ffff) videoRate * 0.0004 else 0.0,
             "width" to intArrayOf(720, 704, 352, 352)[picture],
             "height" to height,
             "resolution" to "${height}i",

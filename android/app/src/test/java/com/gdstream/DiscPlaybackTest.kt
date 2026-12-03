@@ -181,7 +181,7 @@ class DiscPlaybackTest {
         assertEquals(DiscAudio("2.0 ch", 192), DiscAudio.probe(eac3, 0x84))
         val profile = BluRayProfile(10_000_000, emptyList(), emptyList(), listOf(audio))
         val info = profile.mediaInfo(31_800_000)
-        assertEquals(24.8, info["videoBitrateMbps"] as Double, 0.000001)
+        assertEquals(0.0, info["videoBitrateMbps"] as Double, 0.000001)
         assertEquals(
             "Tamil • AC-3 • 5.1 ch • 640 kbps",
             (info["audioTracks"] as List<Map<*, *>>).single()["summary"],

@@ -1,5 +1,14 @@
 # Onyx release notes
 
+## [1.9.10]
+
+### Improved
+- Seek previews load when you scrub. Regular playback keeps the connection free for the movie.
+- Technical Specs reports the video track’s recorded bitrate, including tags near the end of archived MKV files. An unavailable rate appears as a dash.
+
+### Fixed
+- Landscape controls and their edge-to-edge shading now follow window changes when rotating or returning from picture-in-picture.
+
 ## [1.9.9]
 
 ### New

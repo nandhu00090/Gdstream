@@ -24,13 +24,13 @@ export function StudioHud({visible, compact, children}: React.PropsWithChildren<
     return () => motion.stop();
   }, [visible, phase]);
   if (!visible && !mounted) return null;
-  return <Animated.View testID="player-hud" pointerEvents={visible ? 'box-none' : 'none'}
-    importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity: phase}]}>
-    <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />
-    <SafeAreaView testID="hud-safe-area" pointerEvents="box-none" style={{flex: 1}}>
-      <View testID="hud-controls" pointerEvents="box-none" style={[styles.controls, {paddingHorizontal: compact ? 12 : 22}]}>{children}</View>
+  return <View collapsable={false} testID="player-hud" pointerEvents={visible ? 'box-none' : 'none'}
+    importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'} style={styles.viewport}>
+    <Animated.View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim, {opacity: phase}]} />
+    <SafeAreaView testID="hud-safe-area" mode="padding" edges={['left', 'right', 'top', 'bottom']} pointerEvents="box-none" style={styles.viewport}>
+      <Animated.View testID="hud-controls" pointerEvents="box-none" style={[styles.controls, {paddingHorizontal: compact ? 12 : 22, opacity: phase}]}>{children}</Animated.View>
     </SafeAreaView>
-  </Animated.View>;
+  </View>;
 }
 
 export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed'} as const;

@@ -94,7 +94,7 @@ internal class IsoIndexDiskCache(private val directory: File, private val legacy
     }
 
     companion object {
-        const val VERSION = 9
+        const val VERSION = 10
         private const val MAX_ENTRY_BYTES = 8L * 1024 * 1024
         fun key(url: String, size: Long, variant: String = ""): String {
             val id = identity(url)

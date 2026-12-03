@@ -72,7 +72,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
         val hasDoviRecord: Boolean,
         val dvProfile: Int,
         val dvHasHdr10Base: Boolean,
-        val transportStream: Boolean = false
+        val transportStream: Boolean = false,
+        val mp4VideoBps: Long? = null
     )
 
     private class BitReader(private val data: ByteArray, startByte: Int, private val limitByte: Int) {
@@ -554,111 +555,6 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
     }
 
     /**
-     * Parses Matroska Tags (0x1254C367) to extract mkvmerge's exact per-track BPS (bitrate).
-     */
-    private fun parseMkvTagsIntoMap(buf: ByteArray, start: Int, limit: Int, bpsByUid: MutableMap<Long, Long>) {
-        fun parseSimpleTag(sStart: Int, sLimit: Int): Pair<String, String> {
-            var p = sStart
-            var k = ""
-            var v = ""
-            while (p < sLimit) {
-                val idPair = readEbmlId(buf, p, sLimit) ?: break
-                p += idPair.second
-                val sizePair = readEbmlSize(buf, p, sLimit) ?: break
-                p += sizePair.second
-                val sz = sizePair.first.toInt()
-                if (sz < 0 || p + sz > sLimit) break
-                when (idPair.first) {
-                    0x45A3L -> k = readEbmlString(buf, p, sz)
-                    0x4487L -> v = readEbmlString(buf, p, sz)
-                }
-                p += sz
-            }
-            return Pair(k, v)
-        }
-
-        fun parseSingleTag(tStart: Int, tLimit: Int) {
-            var p = tStart
-            var targetUid = 0L
-            var bpsVal = 0L
-            while (p < tLimit) {
-                val idPair = readEbmlId(buf, p, tLimit) ?: break
-                p += idPair.second
-                val sizePair = readEbmlSize(buf, p, tLimit) ?: break
-                p += sizePair.second
-                val sz = sizePair.first.toInt()
-                if (sz < 0 || p + sz > tLimit) break
-                when (idPair.first) {
-                    0x63C0L -> { // Targets
-                        var tp = p
-                        val tEnd = p + sz
-                        while (tp < tEnd) {
-                            val tid = readEbmlId(buf, tp, tEnd) ?: break
-                            tp += tid.second
-                            val tszPair = readEbmlSize(buf, tp, tEnd) ?: break
-                            tp += tszPair.second
-                            val tsz = tszPair.first.toInt()
-                            if (tsz < 0 || tp + tsz > tEnd) break
-                            if (tid.first == 0x63C5L) { // TargetTrackUID
-                                targetUid = readEbmlUint(buf, tp, tsz)
-                            }
-                            tp += tsz
-                        }
-                    }
-                    0x67C8L -> { // SimpleTag
-                        val (k, v) = parseSimpleTag(p, p + sz)
-                        if (k.equals("BPS", ignoreCase = true) || k.startsWith("BPS-", ignoreCase = true)) {
-                            bpsVal = v.toLongOrNull() ?: 0L
-                        }
-                    }
-                }
-                p += sz
-            }
-            if (targetUid != 0L && bpsVal > 0L) {
-                bpsByUid[targetUid] = bpsVal
-            }
-        }
-
-        var p = start
-        while (p < limit) {
-            val idPair = readEbmlId(buf, p, limit) ?: break
-            p += idPair.second
-            val sizePair = readEbmlSize(buf, p, limit) ?: break
-            p += sizePair.second
-            val sz = sizePair.first.toInt()
-            if (sz < 0 || p + sz > limit) break
-            if (idPair.first == 0x7373L) { // Tag
-                parseSingleTag(p, p + sz)
-            }
-            p += sz
-        }
-    }
-
-    /**
-     * Scans a buffer (e.g., tail 64 KB of an MKV file) for the Tags master element (0x1254C367).
-     */
-    private fun scanBufferForMkvTags(buf: ByteArray, bpsByUid: MutableMap<Long, Long>) {
-        var i = 0
-        val end = buf.size - 8
-        while (i < end) {
-            if ((buf[i].toInt() and 0xFF) == 0x12 &&
-                (buf[i + 1].toInt() and 0xFF) == 0x54 &&
-                (buf[i + 2].toInt() and 0xFF) == 0xC3 &&
-                (buf[i + 3].toInt() and 0xFF) == 0x67
-            ) {
-                val sizePair = readEbmlSize(buf, i + 4, buf.size)
-                if (sizePair != null && sizePair.first > 0) {
-                    val contentStart = i + 4 + sizePair.second
-                    val contentEnd = minOf(buf.size.toLong(), contentStart.toLong() + sizePair.first).toInt()
-                    parseMkvTagsIntoMap(buf, contentStart, contentEnd, bpsByUid)
-                    break
-                }
-            }
-            i++
-        }
-    }
-
-    /**
      * Inspects actual audio packets inside an MKV Cluster (0x1F43B675) to extract
      * real bitstream codecs, Atmos JOC flags, channels, and bitrates per track.
      */
@@ -737,11 +633,10 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
 
     private fun parseMkvHeaderAndClusters(
         buf: ByteArray,
-        tailBuf: ByteArray?,
+        bpsByUid: Map<Long, Long>,
         totalBytes: Long
     ): HeaderParseResult {
         val tracks = mutableListOf<MkvTrack>()
-        val bpsByUid = mutableMapOf<Long, Long>()
         var timestampScale = 1_000_000L
         var rawDuration = 0.0
 
@@ -928,7 +823,6 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                         if (t.trackNumber > 0) trackByNum[t.trackNumber] = t
                     }
                 }
-                0x1254C367L -> parseMkvTagsIntoMap(buf, pos, elemEnd, bpsByUid)
                 0x1F43B675L -> {
                     // Inspect real audio frames inside the Cluster!
                     parseClusterAudioFrames(buf, pos, elemEnd, trackByNum)
@@ -941,9 +835,6 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
             pos += sz.toInt()
         }
 
-        if (tailBuf != null) {
-            scanBufferForMkvTags(tailBuf, bpsByUid)
-        }
 
         for (t in tracks) {
             if (t.realBitrateBps <= 0L && t.trackUid != 0L) {
@@ -1012,22 +903,23 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
             val f = File(urlStr.removePrefix("file://"))
             val len = if (f.exists()) f.length() else 0L
             val headBuf = ByteArray(minOf(len, maxHeaderBytes.toLong()).toInt())
-            var tailBuf: ByteArray? = null
-            try {
-                FileInputStream(f).use { it.read(headBuf) }
-                if (len > maxHeaderBytes + tailBytesSize) {
-                    tailBuf = ByteArray(tailBytesSize)
-                    RandomAccessFile(f, "r").use { raf ->
-                        raf.seek(len - tailBytesSize)
-                        raf.readFully(tailBuf)
+            return RandomAccessFile(f, "r").use { raf ->
+                raf.readFully(headBuf)
+                val read: (Long, Int) -> ByteArray? = { at, n ->
+                    if (at < 0 || n <= 0 || at > len - n) null else {
+                        raf.seek(at)
+                        ByteArray(n).also(raf::readFully)
                     }
                 }
-            } catch (_: Exception) {}
-            val mkvRes = parseMkvHeaderAndClusters(headBuf, tailBuf, len)
-            if (mkvRes.tracks.isNotEmpty()) return mkvRes
-            val tsRes = parseMpegTsHeader(headBuf, tailBuf, len, fileNameHint.ifBlank { urlStr }, originalLanguage)
-            if (tsRes.tracks.isNotEmpty()) return tsRes
-            return mkvRes
+                val mp4 = Mp4VideoRate.read(headBuf, len, read)
+                if (mp4 != null) return@use HeaderParseResult(len, 0.0, emptyList(), false, -1, false, mp4VideoBps = mp4)
+                val rates = MkvStatistics.read(headBuf, len, read)
+                val mkv = parseMkvHeaderAndClusters(headBuf, rates, len)
+                if (mkv.tracks.isNotEmpty()) mkv else {
+                    val tail = if (StandaloneBdav.matches(headBuf) && len > headBuf.size && len >= tailBytesSize) read(len - tailBytesSize, tailBytesSize) else null
+                    parseMpegTsHeader(headBuf, tail, len, fileNameHint.ifBlank { urlStr }, originalLanguage)
+                }
+            }
         }
 
         var conn: HttpURLConnection? = null
@@ -1074,34 +966,28 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
             }
             val headBytes = out.toByteArray()
 
-            // Also fetch last 64 KB for MKV Tags (BPS table) if needed
-            var tailBytes: ByteArray? = null
-            val acceptRanges = conn.getHeaderField("Accept-Ranges") ?: ""
-            if (!urlStr.contains("127.0.0.1") && totalBytes > maxHeaderBytes + tailBytesSize) {
-                var tailConn: HttpURLConnection? = null
-                try {
-                    val tailStart = totalBytes - tailBytesSize
-                    tailConn = openRangeConnection(urlStr, "bytes=$tailStart-${totalBytes - 1}")
-                    if (tailConn != null && tailConn.responseCode in 200..299) {
-                        val tailOut = ByteArrayOutputStream()
-                        tailConn.inputStream.use { input ->
-                            val tmp = ByteArray(16 * 1024)
-                            var read = 0
-                            while (tailOut.size() < tailBytesSize && input.read(tmp).also { read = it } != -1) {
-                                tailOut.write(tmp, 0, read)
-                            }
-                        }
-                        tailBytes = tailOut.toByteArray()
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    tailConn?.disconnect()
-                }
+            // Proxy ranges address the uncompressed member, not the enclosing archive.
+            val length = SecurityVaultModule.archiveEntrySize(urlStr) ?: totalBytes
+            fun read(at: Long, count: Int): ByteArray? {
+                if (at < 0 || count <= 0 || at > length - count) return null
+                if (at <= headBytes.size.toLong() - count)
+                    return headBytes.copyOfRange(at.toInt(), at.toInt() + count)
+                val end = at + count - 1
+                val part = openRangeConnection(urlStr, "bytes=$at-$end") ?: return null
+                return try {
+                    if (part.responseCode != 206 || !part.getHeaderField("Content-Range").orEmpty().trim()
+                        .equals("bytes $at-$end/$length", ignoreCase = true)) null
+                    else ByteArray(count).also { dst -> java.io.DataInputStream(part.inputStream).use { it.readFully(dst) } }
+                } catch (_: java.io.IOException) { null } finally { part.disconnect() }
             }
-
-            val mkvRes = parseMkvHeaderAndClusters(headBytes, tailBytes, totalBytes)
+            val mp4 = Mp4VideoRate.read(headBytes, length, ::read)
+            if (mp4 != null) return HeaderParseResult(length, 0.0, emptyList(), false, -1, false, mp4VideoBps = mp4)
+            val rates = MkvStatistics.read(headBytes, length, ::read)
+            val mkvRes = parseMkvHeaderAndClusters(headBytes, rates, length)
             if (mkvRes.tracks.isNotEmpty()) return mkvRes
-            val tsRes = parseMpegTsHeader(headBytes, tailBytes, totalBytes, fileNameHint.ifBlank { urlStr }, originalLanguage)
+            val tail = if (!isLocalProxy && StandaloneBdav.matches(headBytes) && length > maxHeaderBytes + tailBytesSize)
+                read(length - tailBytesSize, tailBytesSize) else null
+            val tsRes = parseMpegTsHeader(headBytes, tail, length, fileNameHint.ifBlank { urlStr }, originalLanguage)
             if (tsRes.tracks.isNotEmpty()) return tsRes
             return mkvRes
         } catch (_: Exception) {
@@ -1128,7 +1014,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 var width = 0
                 var height = 0
                 var videoCodec = ""
-                var videoBitrateBps = 0L
+                var videoBitrateBps = parsed.mp4VideoBps ?: 0L
                 var frameRate = 0.0
                 var durationSec = parsed.durationSec
                 var hasDV = parsed.hasDoviRecord
@@ -1223,7 +1109,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                                 durationSec = format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
                             }
                             if (mime.startsWith("video/")) {
-                                if (videoBitrateBps == 0L && format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                                if (parsed.mp4VideoBps == null && !fileName.endsWith(".mp4", true) && !fileName.endsWith(".mkv", true) && videoBitrateBps == 0L && format.containsKey(MediaFormat.KEY_BIT_RATE)) {
                                     videoBitrateBps = format.getInteger(MediaFormat.KEY_BIT_RATE).toLong().coerceAtLeast(0L)
                                 }
                                 if (mime == "video/dolby-vision") hasDV = true
@@ -1340,9 +1226,6 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     putDouble("frameRate", frameRate)
                     putDouble("durationSec", durationSec)
                     putDouble("totalBytes", streamBytes.toDouble())
-                    if (streamBytes > 0 && durationSec.isFinite() && durationSec > 0) {
-                        putDouble("overallBitrateMbps", streamBytes * 8.0 / durationSec / 1_000_000.0)
-                    }
                     putBoolean("hasDV", hasDV)
                     putBoolean("hasHDR", hasHDR10 || hasHLG)
                     putBoolean("hasHDR10", hasHDR10)
@@ -1397,12 +1280,14 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    internal fun previewBuffering(owner: Any, buffering: Boolean) = previews.buffering(owner, buffering)
+
     @ReactMethod
     fun previewIndex(mediaKey: String, promise: Promise) = previews.index(mediaKey, promise)
 
     @ReactMethod
-    fun requestSeekPreview(mediaKey: String, url: String, seconds: Double, warm: Boolean, promise: Promise) =
-        previews.request(mediaKey, url, seconds.toLong(), warm, promise)
+    fun requestSeekPreview(mediaKey: String, url: String, seconds: Double, promise: Promise) =
+        previews.request(mediaKey, url, seconds.toLong(), promise)
 
     @ReactMethod
     fun cancelSeekPreview() = previews.cancel()
