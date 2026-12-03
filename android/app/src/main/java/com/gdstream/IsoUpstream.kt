@@ -221,6 +221,43 @@ internal fun isoFailureDetails(error: Throwable): String = generateSequence(erro
     "${it.javaClass.name}: $message"
 }
 
+/** One retry budget per uninterrupted failing range. ZIP and ISO must survive the same handover. */
+internal class UpstreamRangeRetry {
+    private var failures = 0
+    private var handover = false
+    private companion object {
+        private val handoverRetryMs = longArrayOf(500, 1200, 2300, 3500, 4500)
+        private val transientRetryMs = longArrayOf(400, 900, 1800, 3000)
+        private val missingLinkRetryMs = longArrayOf(400, 1000, 2000)
+    }
+
+    fun reset() { failures = 0; handover = false }
+
+    fun nextDelay(status: Int?, error: Throwable): Long? {
+        failures++
+        val causes = generateSequence(error) { it.cause }.take(12).toList()
+        if (status == 403 || status == 410) return null
+        handover = handover || causes.any {
+            val message = it.message.orEmpty()
+            it is UnknownHostException || it is SocketException || message.contains("EAI_NODATA") || message.contains("EAI_AGAIN")
+        }
+        val retryable = status in listOf(408, 429, 500, 502, 503, 504) || causes.any {
+            it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException ||
+                (it is IOException && (it.message.orEmpty().contains("unexpected end of stream", ignoreCase = true) ||
+                    it.message.orEmpty().startsWith("stream was reset", ignoreCase = true)))
+        }
+        // A 404 can be a stale signed redirect. Keep its existing refresh budget.
+        val delays = when {
+            status == 404 -> missingLinkRetryMs
+            handover && (retryable || status == null) -> handoverRetryMs
+            retryable -> transientRetryMs
+            else -> return null
+        }
+        val baseDelay = delays.getOrNull(failures - 1) ?: return null
+        return if (status == 404) baseDelay else baseDelay + kotlin.random.Random.nextLong(baseDelay / 4 + 1)
+    }
+}
+
 internal object IsoRangeReader {
     internal const val WINDOW_BYTES = 8 * 1024 * 1024
     internal const val MAX_CONCURRENT_READS = 2
@@ -229,11 +266,6 @@ internal object IsoRangeReader {
     private val upstreamSlots = Semaphore(PLAYBACK_LANES, true)
     private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
     private val sources = HashMap<String, SourceReads>()
-    // A mobile handover can leave DNS unavailable for ten seconds. Keep the range and its
-    // published prefix, but release both network permits while waiting (12–15 s total jittered).
-    private val handoverRetryMs = longArrayOf(500, 1200, 2300, 3500, 4500)
-    private val transientRetryMs = longArrayOf(400, 900, 1800, 3000)
-    private val missingLinkRetryMs = longArrayOf(400, 1000, 2000)
     private val activeReads = java.util.concurrent.ConcurrentHashMap<Any, IsoReadSession>()
     fun cancelAll(reason: String) { activeReads.values.toSet().forEach { it.cancel(reason) } }
 
@@ -318,7 +350,7 @@ internal object IsoRangeReader {
         val result = session.blockBuffer((end - start + 1).toInt())
         var filled = 0
         var failures = 0
-        var handover = false
+        val retry = UpstreamRangeRetry()
         var requests = 0
         while (filled < result.size) {
             session.checkActive()
@@ -349,7 +381,7 @@ internal object IsoRangeReader {
                 }
                 filled = offset + count
                 failures = 0
-                handover = false
+                retry.reset()
             } catch (e: Exception) {
                 if (session.isCancelled || Thread.currentThread().isInterrupted || e is InterruptedException ||
                     (e is InterruptedIOException && e !is SocketTimeoutException)) {
@@ -363,29 +395,8 @@ internal object IsoRangeReader {
                     conn?.url?.toString() ?: connectionError?.endpoint ?: url, failures, e)
                 session.log("ISO_UPSTREAM_ERR", isoFailureDetails(failure))
                 onFailure(failure)
-                val causes = generateSequence<Throwable>(e) { it.cause }.take(12).toList()
-                if (failure.status == 403 || failure.status == 410) throw failure
-                handover = handover || causes.any {
-                    val message = it.message.orEmpty()
-                    it is UnknownHostException || message.contains("EAI_NODATA") || message.contains("EAI_AGAIN") ||
-                        (it is SocketException && (message.contains("connection abort", ignoreCase = true) ||
-                            message.contains("ECONNABORTED")))
-                }
-                val retryable = failure.status in listOf(408, 429, 500, 502, 503, 504) || causes.any {
-                    it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException ||
-                        (it is IOException && (it.message.orEmpty().contains("unexpected end of stream", ignoreCase = true) ||
-                            it.message.orEmpty().startsWith("stream was reset", ignoreCase = true)))
-                }
-                // A 404 can be a stale signed redirect. Keep its existing refresh budget.
-                val delays = when {
-                    failure.status == 404 -> missingLinkRetryMs
-                    handover && (retryable || failure.status == null) -> handoverRetryMs
-                    retryable -> transientRetryMs
-                    else -> throw failure
-                }
-                val baseDelay = delays.getOrNull(failures - 1) ?: throw failure
                 if (requests > 4096) throw failure
-                delay = if (failure.status == 404) baseDelay else baseDelay + kotlin.random.Random.nextLong(baseDelay / 4 + 1)
+                delay = retry.nextDelay(failure.status, e) ?: throw failure
             } finally {
                 try { conn?.let { session.disconnect(it) } } finally { permit?.close(); sourcePermit?.close() }
             }
@@ -399,35 +410,5 @@ internal object IsoRangeReader {
             }
         }
         return result
-    }
-}
-
-/** Detect seeks in client byte coordinates. Fetch blocks on the physical BDAV grid. */
-internal class M2tsReadCursor {
-    private var request = 0L
-    private var nextByte = 0L
-    @Synchronized fun begin(id: Long, target: Long): Boolean {
-        if (id < request) return false
-        request = id
-        val seek = kotlin.math.abs(target - nextByte) > 4L * 1024 * 1024
-        nextByte = target
-        return seek
-    }
-    @Synchronized fun advance(id: Long, next: Long): Boolean {
-        if (request != id) return false
-        nextByte = next
-        return true
-    }
-
-    fun seekBlocks(target: Long, size: Long): List<LongRange> {
-        val block = IsoChunkCache.BLOCK_BYTES.toLong()
-        val start = target / block * block
-        return listOf(start, start + block).filter { it < size }.map { it until minOf(it + block, size) }
-    }
-
-    fun playbackWindow(position: Long, size: Long): LongRange {
-        val block = IsoChunkCache.BLOCK_BYTES.toLong()
-        val start = (position / block + 1) * block
-        return start until minOf(size, start + IsoRangeReader.MAX_CONCURRENT_READS * block)
     }
 }

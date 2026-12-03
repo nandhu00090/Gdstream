@@ -223,7 +223,7 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
         }
     }
 
-    fun master(sidecars: List<String> = emptyList()): ByteArray = buildString {
+    fun master(sidecars: List<String> = emptyList(), avc: StandaloneBdav.Avc? = null): ByteArray = buildString {
         append("#EXTM3U\n#EXT-X-VERSION:3\n")
         audio.forEachIndexed { i, track ->
             val language = track.language.takeIf { it.length == 3 && it.all { c -> c in 'a'..'z' } && it != "und" } ?: "und"
@@ -252,13 +252,14 @@ internal class BluRayHls private constructor(val segments: List<Segment>, val au
         append("#EXT-X-STREAM-INF:BANDWIDTH=$peak")
         if (audio.isNotEmpty()) append(",AUDIO=\"audio\"")
         if (sidecars.isNotEmpty()) append(",SUBTITLES=\"subs\"")
-        if (videoCodec != null) {
+        val codec = avc?.codec ?: videoCodec
+        if (codec != null) {
             val codecs = audio.map { track -> when {
                 transcodes(track.pid) || track.type in listOf(0x81, 0x83) -> "ac-3"
                 track.type in listOf(0x84, 0xa1) -> "ec-3"
                 else -> null
             } }
-            if (codecs.all { it != null }) append(",CODECS=\"" + (listOf(videoCodec) + codecs.distinct()).joinToString(",") + "\"")
+            if (codecs.all { it != null }) append(",CODECS=\"" + (listOf(codec) + codecs.distinct()).joinToString(",") + "\"")
         }
         append("\nvideo.m3u8\n")
     }.toByteArray()

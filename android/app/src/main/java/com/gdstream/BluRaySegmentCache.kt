@@ -96,7 +96,7 @@ internal class BluRaySegmentCache {
     // Called with the cache lock held so a second socket always joins the same producer.
     private fun start(key: Key, directory: File?, executor: Executor, load: HlsLoad): Entry {
         val entry = Entry(directory)
-        val lease = try { ArchiveProxyStreams.registry.register(key.id, false, entry.owner::cancel) }
+        val lease = try { ArchiveProxyStreams.registry.register(key.id, false, true, entry.owner::cancel) }
             catch (e: Throwable) { entry.video.close(); entry.audio.close(); throw e }
         flights[key] = entry
         try {

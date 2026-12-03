@@ -28,15 +28,14 @@ export function isArchiveProxyUrl(uri: string) {
 }
 
 /** Metadata, UI updates and completed-download notifications cannot change a playing source. */
-export function usePlaybackSource(uri: string, identity: string | null, archiveEntry = false) {
+export function usePlaybackSource(uri: string, identity: string | null, archiveEntry = false, startPositionMs = 0) {
   const bufferConfig = NativeModules.VideoPlayerManager?.useShortPlaybackBuffer
     ? SHORT_BUFFER_CONFIG
     : archiveEntry || isArchiveProxyUrl(uri) ? ARCHIVE_BUFFER_CONFIG : PLAYBACK_BUFFER_CONFIG;
-  const active = useRef({
-    identity, source: { uri, bufferConfig },
-  });
+  const source = {uri, bufferConfig, startPosition: startPositionMs > 0 ? startPositionMs : undefined};
+  const active = useRef({identity, source});
   if (active.current.identity !== identity) {
-    active.current = { identity, source: { uri, bufferConfig } };
+    active.current = {identity, source};
   }
   return active.current.source;
 }

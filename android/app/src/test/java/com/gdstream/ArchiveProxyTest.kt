@@ -12,11 +12,24 @@ import java.util.zip.Deflater
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.mockito.Mockito.mock
 
-/** Exercise the real SecurityVaultModule routing and legacy ZIP/RAR body writers over loopback. */
+/** Exercise the real SecurityVaultModule routing and ZIP/RAR body writers over loopback. */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
 class ArchiveProxyTest {
+    @Before fun startSession() {
+        WorkerAccess.setToken("fixture")
+        ArchiveProxyStreams.registry.resume()
+    }
+    @After fun endSession() { WorkerAccess.setToken(null) }
+
     private fun field(module: SecurityVaultModule, name: String): Any =
         requireNotNull(SecurityVaultModule::class.java.getDeclaredField(name).apply { isAccessible = true }.get(module))
 
@@ -60,6 +73,7 @@ class ArchiveProxyTest {
             val bytes = Socket(bind, local.localPort).use { socket ->
                 socket.soTimeout = 5000
                 socket.getOutputStream().write("GET /zip/fixture/movie.mp4?probe=1 HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\nRange: bytes=17-2000\r\n\r\n".toByteArray())
+                socket.shutdownOutput()
                 socket.getInputStream().readBytes()
             }
             upstreamJob.get(5, TimeUnit.SECONDS)
@@ -200,7 +214,7 @@ class ArchiveProxyTest {
                 .put("isBdavM2ts", true).put("segments", JSONArray("[[1000,200],[2000,184]]"))
             target.put("bluRay", BluRayProfile(5_000_000, listOf(BluRayPoint(0, 0), BluRayPoint(2_000_000, 188)),
                 emptyList()).toJson())
-            val item = JSONObject().put("id", "disc").put("name", "Movie.m2ts").put("link", "http://127.0.0.1:1111/zip/obsolete/Movie.m2ts")
+            val item = JSONObject().put("id", "disc").put("name", "Movie.m2ts").put("playlistId", "00001.mpls").put("link", "http://127.0.0.1:1111/zip/obsolete/Movie.m2ts")
             val cache = JSONObject().put("rawJson", JSONArray().put(item).toString()).put("targets", JSONArray().put(target))
             assertNull(restore.invoke(module, cache.toString(), "https://example/disc.iso"))
             cache.put("isoIndexVersion", IsoIndexDiskCache.VERSION)
@@ -294,10 +308,15 @@ class ArchiveProxyTest {
             }
         }
         val module = SecurityVaultModule(mock(ReactApplicationContext::class.java))
-        val promise = mock(com.facebook.react.bridge.Promise::class.java)
         val ready = java.util.concurrent.CompletableFuture<String>()
-        org.mockito.Mockito.doAnswer { ready.complete(it.getArgument(0)); null }
-            .`when`(promise).resolve(org.mockito.Mockito.any())
+        val promise = mock(com.facebook.react.bridge.Promise::class.java) { call ->
+            when (call.method.name) {
+                "resolve" -> ready.complete(call.getArgument(0))
+                "reject" -> ready.completeExceptionally(call.arguments.filterIsInstance<Throwable>().firstOrNull()
+                    ?: AssertionError(call.arguments.contentToString()))
+            }
+            null
+        }
         ArchiveProxyStreams.registry.resume()
         fun get(url: String) = java.net.URL(url).openConnection(java.net.Proxy.NO_PROXY).apply {
             connectTimeout = 5000; readTimeout = 5000; setRequestProperty("Connection", "close")

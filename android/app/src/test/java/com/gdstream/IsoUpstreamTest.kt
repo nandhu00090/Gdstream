@@ -46,7 +46,7 @@ class IsoUpstreamTest {
         }, onFailure = { failures.add(it) }, pause = { pauses.add(it) })
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), data)
         assertEquals(4, pauses.size)
-        for ((delay, base) in pauses.zip(listOf(400L, 900L, 1800L, 3000L))) {
+        for ((delay, base) in pauses.zip(listOf(500L, 1200L, 2300L, 3500L))) {
             assertTrue(delay in base..(base + base / 4))
         }
         assertEquals(listOf(206, 206, 206, 206), failures.map { it.status })

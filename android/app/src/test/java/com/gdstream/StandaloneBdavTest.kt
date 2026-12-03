@@ -120,11 +120,24 @@ class StandaloneBdavTest {
         assertFalse(hls.transcodes(4352))
     }
 
-    @Test fun externalSeekWarmsExactlyThreePhysicalBlocksAndClipsAtEof() {
-        val block = IsoChunkCache.BLOCK_BYTES.toLong()
-        val position = (10 * block + block / 2) / 192 * 188
-        assertEquals(10 * block until 13 * block, StandaloneBdav.readAhead(position, 20 * block))
-        assertEquals(10 * block until 11 * block + 192, StandaloneBdav.readAhead(position, 11 * block + 192))
+    @Test fun sixInteriorAnchorsShareOneWaveAndSlowProbesCannotBlockOpen() {
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        val entered = java.util.concurrent.CountDownLatch(6)
+        val offsets = java.util.concurrent.ConcurrentSkipListSet<Long>()
+        val size = 41_000_000_000L
+        val start = System.nanoTime()
+        try {
+            StandaloneBdav.sampleAnchors(size, pool) { offset, length, session ->
+                assertEquals(64 * 1024, length)
+                offsets.add(offset)
+                entered.countDown()
+                session.awaitRetry(60_000)
+            }
+            assertEquals(0L, entered.count)
+            assertEquals(6, offsets.size)
+            assertTrue(offsets.all { it % 192 == 0L && it in 1 until size })
+            assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 5)
+        } finally { pool.shutdownNow() }
     }
 
     @Test fun virtualPlaylistCoversEveryPacketOfLargeVariableDurationFile() {

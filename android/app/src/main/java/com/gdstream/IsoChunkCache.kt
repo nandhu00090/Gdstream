@@ -53,6 +53,12 @@ internal class IsoChunkCaches {
         idle.takeLast(2).forEach { it.value.chunks.retainStartupBlock() }
     }
 
+    fun stopPlayback(url: String, size: Long) {
+        val cache = synchronized(this) { discs[Source(canonicalIsoSourceUrl(url), size)]?.chunks }
+        cache?.cancelOrphans()
+        IsoFetchBuffers.trim()
+    }
+
     @Synchronized
     fun evict() { store.evict(); IsoFetchBuffers.trim() }
 
@@ -212,6 +218,7 @@ internal class IsoChunkCache(
         val warmers = HashMap<IsoReadSession, AutoCloseable>()
         var scheduled = false
         var foreground = false
+        var stopWhenUnused = false
         var retireAfterDemand = false
         var discSeek = false
         fun abort(reason: String) {
@@ -422,7 +429,8 @@ internal class IsoChunkCache(
             if (warmer) flight.warmers.remove(session) else flight.readers--
             releaseBuffer(flight)
             if (flight.readers != 0 || flights[key] !== flight) return
-            if ((flight.retireAfterDemand && !blocks.pinned(key)) || (session.cancelOrphanedReads && session.isCancelled && flight.warmers.isEmpty())) {
+            val stop = flight.warmers.isEmpty() && (flight.stopWhenUnused || session.cancelOrphanedReads && session.isCancelled)
+            if (stop || flight.retireAfterDemand && !blocks.pinned(key)) {
                 flights.remove(key)
                 return@synchronized
             }
@@ -440,7 +448,7 @@ internal class IsoChunkCache(
             }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
             return
         }
-        flight.abort("abandoned demand after ISO seek")
+        flight.abort(if (flight.stopWhenUnused) "player stopped" else "last proxy client closed")
     }
 
     fun read(start: Long, end: Long, extentStart: Long, extentEnd: Long,
@@ -511,6 +519,16 @@ internal class IsoChunkCache(
     internal fun cachedBytes() = blocks.bytes(this)
     fun evict() = blocks.evict()
     fun retainStartupBlock() = blocks.remove(this, keepStartup = true)
+
+    fun cancelOrphans() {
+        val orphans = synchronized(lock) {
+            // A socket's cancellation callback may still be detaching when stop arrives.
+            flights.values.forEach { it.stopWhenUnused = true }
+            flights.filterValues { it.readers == 0 && it.warmers.isEmpty() }
+                .also { flights.keys.removeAll(it.keys) }.values
+        }
+        orphans.forEach { it.abort("player stopped") }
+    }
 
     fun cancelFlights() {
         val active = synchronized(lock) {

@@ -338,41 +338,109 @@ class IsoChunkCacheTest {
         } finally { cache.clear() }
     }
 
-    @Test fun twoPlaybackBlocksStartTogetherWhenOneRangeStalls() {
-        val cache = IsoChunkCache()
-        val client = IsoReadSession()
-        val release = CountDownLatch(1)
-        val started = CountDownLatch(2)
-        val window = M2tsReadCursor().playbackWindow(5 * block + 192, 12 * block)
+    @Test fun stoppingDvdPlaybackWakesDetachedRangeRetriesAndPreservesAnotherReader() {
+        val caches = IsoChunkCaches()
+        val url = "https://media.test/dvd.iso"
+        val player = "http://localhost/hls/retrying/dvd.m3u8"
+        val size = 2 * block
+        val owner = IsoReadSession()
+        val other = IsoReadSession()
+        val cache = caches.acquire(url, owner, size)
+        val waiting = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val otherWaiting = CountDownLatch(1)
+        val othersReady = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        ArchiveProxyStreams.prepare(player)
+        val lease = ArchiveProxyStreams.registry.register("retrying", false, true, owner::cancel)
         try {
-            val futures = cache.prefetch(listOf(window), 12 * block, client) { from, to, _ ->
-                started.countDown()
-                if (from == window.first) assertTrue(release.await(5, TimeUnit.SECONDS))
-                ByteArray((to - from + 1).toInt())
+            cache.prefetch(listOf(0L until block), size, owner) { from, to, flight ->
+                try {
+                    IsoRangeReader.readFully(url, from, to, open = { _, _ ->
+                        attempts.incrementAndGet()
+                        throw java.net.UnknownHostException("EAI_AGAIN")
+                    }, pause = { waiting.countDown(); flight.awaitRetry(30_000) }, session = flight)
+                } finally { stopped.countDown() }
             }
-            assertTrue(started.await(3, TimeUnit.SECONDS))
-            futures.drop(1).forEach { assertEquals(block, it.get(3, TimeUnit.SECONDS).toLong()) }
-            assertFalse(futures.first().isDone)
+            val shared = cache.prefetch(listOf(block until size), size, other) { from, to, flight ->
+                otherWaiting.countDown()
+                othersReady.await()
+                flight.checkActive()
+                flight.blockBuffer((to - from + 1).toInt())
+            }
+            assertTrue(waiting.await(3, TimeUnit.SECONDS))
+            assertTrue(otherWaiting.await(3, TimeUnit.SECONDS))
+            val oldView = requireNotNull(ArchiveProxyStreams.bindPlayer(player) { caches.stopPlayback(url, size) })
+            val currentView = requireNotNull(ArchiveProxyStreams.bindPlayer(player) { caches.stopPlayback(url, size) })
+            oldView.close()
+            assertFalse(owner.isCancelled)
+            currentView.close()
+            assertTrue(stopped.await(500, TimeUnit.MILLISECONDS))
+            assertEquals(1, attempts.get())
+            assertThrows(java.io.InterruptedIOException::class.java) {
+                ArchiveProxyStreams.registry.register("retrying", false, true) { }
+            }
+            val restoredView = requireNotNull(ArchiveProxyStreams.bindPlayer(player) { })
+            ArchiveProxyStreams.registry.register("retrying", false, true) { }.close()
+            ArchiveProxyStreams.stop(player)
+            assertNull(ArchiveProxyStreams.bindPlayer(player) { })
+            restoredView.close()
+            othersReady.countDown()
+            assertEquals(block.toInt(), shared.single().get(3, TimeUnit.SECONDS))
         } finally {
-            release.countDown()
-            client.cancel()
-            cache.clear()
+            othersReady.countDown()
+            lease.close()
+            ArchiveProxyStreams.stop(player)
+            owner.cancel()
+            other.cancel()
+            caches.clear()
         }
     }
 
-    @Test fun m2tsCursorUsesDeliveredOffsetsAndClipsPriorityWindowAtEof() {
-        val cursor = M2tsReadCursor()
-        assertFalse(cursor.begin(1, 0))
-        cursor.advance(1, block)
-        assertFalse(cursor.begin(2, block - 4 * 1024 * 1024))
-        assertTrue(cursor.begin(3, 5 * block + 192))
-        assertFalse(cursor.advance(2, block))
-        val size = 7 * block + 512
-        assertEquals(listOf(5 * block until 6 * block, 6 * block until 7 * block),
-            cursor.seekBlocks(5 * block + 192, size))
-        assertEquals(6 * block until size, cursor.playbackWindow(5 * block + 192, size))
-        assertEquals(2 * block until 4 * block, cursor.playbackWindow(block, size))
-        assertTrue(cursor.playbackWindow(7 * block, size).isEmpty())
+    @Test fun lastReaderDetachingAfterStopCancelsItsBackoffImmediately() {
+        val cache = IsoChunkCache()
+        val session = IsoReadSession()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val waiting = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        try {
+            executor.submit {
+                cache.read(0, 1, 0, block - 1, session) { _, _, flight ->
+                    waiting.countDown()
+                    try { flight.awaitRetry(30_000); error("retry survived stop") }
+                    finally { cancelled.countDown() }
+                }
+            }
+            assertTrue(waiting.await(3, TimeUnit.SECONDS))
+            cache.cancelOrphans()
+            assertEquals(1, cache.activeReaders())
+            session.cancel("player stopped")
+            assertTrue(cancelled.await(500, TimeUnit.MILLISECONDS))
+        } finally { session.cancel(); cache.clear(); executor.shutdownNow() }
+    }
+
+    @Test fun standaloneM2tsUsesAllSixOriginLanesAtThePlaybackPosition() {
+        val cache = IsoChunkCache()
+        val client = IsoReadSession()
+        val release = CountDownLatch(1)
+        val started = CountDownLatch(6)
+        val size = 100 * block
+        val file = IsoVirtualFile(listOf(0L to size), true)
+        val offset = 8 * block / 192 * 188 + 188
+        val starts = java.util.concurrent.ConcurrentSkipListSet<Long>()
+        try {
+            val work = cache.prefetchPlayback(file, offset, size, client, seek = true) { from, to, owner ->
+                IsoRangeReader.readFully("https://media.test/movie.m2ts", from, to, open = { first, _ ->
+                    starts.add(first)
+                    started.countDown()
+                    release.await()
+                    throw java.io.IOException("end fixture")
+                }, session = owner, playbackWindow = true)
+            }
+            assertEquals(6, work.size)
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            assertEquals((8L..13L).map { it * block }, starts.toList())
+        } finally { release.countDown(); client.cancel(); cache.clear() }
     }
 
     @Test fun cacheIsLruBoundedCopySafeAndDoesNotRetainFailures() {

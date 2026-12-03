@@ -57,7 +57,8 @@ new ProgressiveMediaSource.Factory(
   expect(patched).toContain('getMethod("selectTextTrackFromCatalog"');
   expect(patched).toContain('setSelectedTrack(C.TRACK_TYPE_TEXT, type, value);');
   expect(patched.match(/gdArchiveExtractors\(uri\)/g)).toHaveLength(4);
-  expect(patched).toContain('getMethod("archiveExtractors", String.class)');
+  expect(patched).toContain('getMethod("archiveExtractors", String.class, long.class)');
+  expect(patched).toContain('source.getMinLoadRetryCount(), gdDiscStartPositionMs()');
   expect(() => patchIsoPlayer('incompatible dependency')).toThrow('anchor missing');
 });
 
@@ -68,6 +69,14 @@ test('the installed primary player uses the time-first allocator policy', () => 
   expect(constructor).toMatch(/super\(allocator,[\s\S]*C\.LENGTH_UNSET,[^\n]*\n\s+true,/);
   expect(java).toContain('.setLoadControl(loadControl)');
   expect(java).not.toContain('gdDiscBufferTarget(');
+});
+
+test('the installed player applies the disc start before prepare and wires the progressive retry policy', () => {
+  const java = require('fs').readFileSync(require.resolve(
+    'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
+  const init = java.split('private void initializePlayerSource(Source runningSource)')[1].split('player.prepare();')[0];
+  expect(init).toContain('player.setMediaSource(mediaSource, runningSource.getStartPositionMs());');
+  expect(java).toMatch(/setLoadErrorHandlingPolicy\(\s*archiveHttp != null \? archiveHttp\.second/);
 });
 
 test('the installed Android PlayerView retains its picture behind the transparent shutter', () => {

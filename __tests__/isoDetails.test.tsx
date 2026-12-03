@@ -216,6 +216,33 @@ test('a direct stream scan reveals the bento before its tracks and cached Detail
   } finally { layout.mockRestore(); }
 }, 20000);
 
+test('reopening the same archive member while its native MediaInfo scan is pending joins that scan', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Series.zip', size: '3000000000', mimeType: 'application/zip'},
+  ]}}));
+  const name = 'Series.S01E01.mkv';
+  const url = 'http://127.0.0.1:42/zip/member/episode.mkv';
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([
+    {name, link: url, size: '1200000000', isZipEntry: true, archiveFormat: 'ZIP', mimeType: 'video/x-matroska'},
+  ]));
+  let finish!: (info: any) => void;
+  const inspect = NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('fcard_0');
+  await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+  expect(inspect).toHaveBeenCalledWith(url, name, '');
+  await pressControl('detail_back_btn');
+  await pressControl('fcard_0');
+  await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+  expect(inspect).toHaveBeenCalledTimes(1);
+  await Renderer.act(async () => finish({width: 1920, height: 1080, totalBytes: 1200000000,
+    durationSec: 1800, videoCodec: 'AVC', audioTracks: [{codec: 'AC-3', language: 'Tamil'}]}));
+  await pressControl('detail_specs_btn');
+  expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('ready');
+  expect(inspect).toHaveBeenCalledTimes(1);
+}, 20000);
+
 test('X removes outer and persisted inner progress and remains removed after remount with stale native history', async () => {
   const inner = 'Example.2009 [Main Movie - 2h].m2ts';
   const times = { 'Example.2009.iso': 100, [inner]: 120, 'http://127.0.0.1:42/zip/inner/movie.m2ts': 150 };
@@ -665,7 +692,7 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
 });
 
-test('a cloud-only DVD card stays in the player during a cold scan and seeks the recovered title', async () => {
+test('a cloud-only DVD card starts the recovered title at the saved position on the first load', async () => {
   const oldFetch = globalThis.fetch;
   const vault = NativeModules.SecurityVault;
   const row = {mediaKey: 'dvd', updatedAt: 10, fileName: 'Osthe.iso', title: 'Osthe',
@@ -678,7 +705,8 @@ test('a cloud-only DVD card stays in the player during a cold scan and seeks the
   const url = 'http://127.0.0.1:77/zip/new/Osthe.vob';
   let finish!: (value: string) => void;
   vault.listSavedIsoTitle = jest.fn(() => new Promise<string>(resolve => { finish = resolve; }));
-  vault.dvdPlaybackUrl.mockResolvedValueOnce(url);
+  const playlist = 'http://127.0.0.1:77/hls/new/dvd.m3u8';
+  vault.dvdPlaybackUrl.mockResolvedValueOnce(playlist);
   vault.seekIsoPlayback = jest.fn();
   try {
     await Renderer.act(async () => {
@@ -691,9 +719,9 @@ test('a cloud-only DVD card stays in the player during a cold scan and seeks the
     await Renderer.act(async () => finish(JSON.stringify([{name: 'Osthe [DVD Main].vob',
       isZipEntry: true, selectedTitleId: 2, vobGroup: '01', link: url}])));
     const player = renderer.root.findByType('Video' as any);
-    expect(player.props.source.uri).toBe(url);
+    expect(player.props.source).toMatchObject({uri: playlist, startPosition: 41250});
     await Renderer.act(async () => player.props.onLoad({duration: 0}));
-    expect(vault.seekIsoPlayback).toHaveBeenCalledWith(url, 41.25);
+    expect(vault.seekIsoPlayback).not.toHaveBeenCalled();
     await Renderer.act(async () => player.props.onProgress({currentTime: 42}));
     const local = JSON.parse((await AsyncStorage.getItem('gdstream.userData.restored.watchHistory'))!);
     expect(local[0]).toMatchObject({mediaKey: 'dvd', positionMs: 42000, durationMs: 60000});

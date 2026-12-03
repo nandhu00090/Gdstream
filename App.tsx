@@ -58,6 +58,7 @@ import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { MediaInfoProbes } from './mediaInfoProbe';
 import { usePlaybackSource } from './playbackSession';
 import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, discInspectionErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
@@ -745,6 +746,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
+  const [mediaProbes] = useState(() => new MediaInfoProbes<RealMediaInfo | null>());
   const mediaInspection = useRef<AbortController | null>(null);
   const [specProbe, setSpecProbe] = useState<{file: object; phase: 'scanning' | 'finished'} | null>(null);
   const [savedTimesMap, setSavedTimesMap] = useState<Record<string, number>>({});
@@ -1110,10 +1112,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
   }, [downloads, currentPath]);
 
+  const discStartMs = useRef(0);
   const [preparedUrl, setPreparedUrl] = useState('');
   const preparingFile = useRef<any>(null);
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
-  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO');
+  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO', discStartMs.current);
 
   const appInForeground = useIsAppActive();
   const [playbackStill, setPlaybackStill] = useState<{id: string; uri: string}>();
@@ -2541,16 +2544,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const streamUrl = await resolvePlaybackUrl(fileObj);
           if (signal.aborted) break;
           const originalLanguage = discProbe ? fileObj.metadata?.originalLanguage ?? metadataMap[fName]?.originalLanguage ?? '' : '';
-          const res: RealMediaInfo | null = await MediaInfoModule.inspectMedia(streamUrl, fName, originalLanguage);
+          const probeKey = JSON.stringify([scope, cacheKey, fileObj.outerPath || streamUrl, originalLanguage]);
+          const cacheable = (value: RealMediaInfo | null) => !!value && value.totalBytes > 0 && !!value.audioTracks?.length;
+          const res = await mediaProbes.inspect(probeKey, async () => {
+            const info: RealMediaInfo | null = await MediaInfoModule.inspectMedia(streamUrl, fName, originalLanguage);
+            if (cacheable(info)) await AsyncStorage.setItem(cacheKey, JSON.stringify(info)).catch(() => {});
+            return info;
+          }, cacheable);
           if (res && !signal.aborted && (res.width > 0 || res.audioTracks?.length > 0 || (res.durationSec > 0 && (res.totalBytes > 0 || !!res.videoCodec)))) {
             setMediaInfoMap(prev => ({ ...prev, [specKey]: res }));
             if (res.durationSec > 0) {
               savedDurationsRef.current[fName] = res.durationSec;
               setSavedDurationsMap({ ...savedDurationsRef.current });
               AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
-            }
-            if (res.totalBytes > 0 && res.audioTracks && res.audioTracks.length > 0) {
-              await AsyncStorage.setItem(cacheKey, JSON.stringify(res));
             }
           }
         } catch {} finally {
@@ -2565,7 +2571,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       clearTimeout(miTimer);
       setSpecProbe(null);
     };
-  }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl]);
+  }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -3200,6 +3206,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     setSelectedFile(file);
   };
 
+  const savedPlaybackSeconds = async (file: any, record: WatchEntry | undefined, durationSec: number, explicit: number | null) => {
+    let seconds = explicit ?? (record ? (record.deleted || record.progressPct >= 95 ? 0 : record.positionMs / 1000)
+      : savedTimesRef.current[file?.name] || 0);
+    if (explicit === null && !record && seconds <= 3 && file?.name) {
+      const legacy = await AsyncStorage.getItem(`${scope}time_${file.name}`).catch(() => null);
+      if (legacy) seconds = Number(legacy);
+    }
+    return Number.isFinite(seconds) && seconds > 0 && (explicit !== null || progressPercent(seconds, durationSec) < 95) ? seconds : 0;
+  };
+
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
     if (!file || file.isoPending || preparingFile.current === file) return;
     preparingFile.current = file;
@@ -3209,10 +3225,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const source = await resolvePlaybackUrl(file);
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
       if (selectedFileRef.current !== file) return;
+      let startMs = 0;
+      if (file.archiveFormat === 'ISO') {
+        const record = history.rows.find(row => row.mediaKey === historyKey(file, currentPath));
+        const durationSec = playbackDuration(file, 0, (record?.durationMs || 0) / 1000 || savedDurationsRef.current[file.name]);
+        startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, resumePosition.current) * 1000);
+      }
+      if (selectedFileRef.current !== file) return;
       await SecurityVault?.prepareArchivePlayback?.(url);
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (selectedFileRef.current !== file) return;
       mediaInspection.current?.abort();
+      discStartMs.current = startMs;
       setPreparedUrl(url);
     } catch (error) {
       if (selectedFileRef.current !== file) return;
@@ -3289,6 +3313,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (selectedFileRef.current !== selectedFile) return;
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(nextMode);
+    if (isIsoPlayback) discStartMs.current = Math.round(modePosition * 1000);
     hdrResume.current = { uri: playbackSource.uri, time: modePosition };
     setPlayerInstanceKey(k => k + 1);
   };
@@ -3706,22 +3731,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     hasRestoredResumeRef.current = true;
     const modeSeek = hdrResume.current;
     hdrResume.current = null;
+    if (isIsoPlayback) {
+      resumePosition.current = null;
+      const seconds = (playbackSource.startPosition ?? 0) / 1000;
+      setCurrentTime(seconds);
+      currentTimeRef.current = seconds;
+      return;
+    }
     if (modeSeek && modeSeek.uri === playbackSource.uri) {
       seekBothPlayers(modeSeek.time);
       return;
     }
     try {
-      let savedTime = resumePosition.current ?? (record ? (record.deleted || record.progressPct >= 95 ? 0 : record.positionMs / 1000)
-        : savedTimesRef.current[selectedFile?.name] || 0);
-      const explicit = resumePosition.current !== null;
+      const explicit = resumePosition.current;
       resumePosition.current = null;
-      if (!explicit && !record && savedTime <= 3 && selectedFile?.name) {
-        const savedTimeStr = await AsyncStorage.getItem(`${scope}time_${selectedFile.name}`);
-        if (savedTimeStr) savedTime = parseFloat(savedTimeStr);
-      }
+      const savedTime = await savedPlaybackSeconds(selectedFile, record, loadedDur, explicit);
       if (selectedFileRef.current !== selectedFile) return;
-      if (savedTime > 0 && (explicit || progressPercent(savedTime, loadedDur) < 95)) {
-        if (isIsoPlayback) SecurityVault.seekIsoPlayback?.(playbackSource.uri, savedTime);
+      if (savedTime > 0) {
         cancelPreview();
         videoRef.current?.seek(savedTime);
         setCurrentTime(savedTime);

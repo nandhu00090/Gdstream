@@ -576,11 +576,11 @@ internal class DvdSegmentCache {
     private var lastRequest: Pair<String, Int>? = null
     private var sequence = 0L
 
-    fun cancelPrefetch(id: String) {
+    fun cancelPrefetch(id: String, reason: String = "DVD timeline seek") {
         val owner = synchronized(cache) {
             pending?.takeIf { it.first.first == id }?.also { pending = null }?.second
         }
-        owner?.cancel("DVD timeline seek")
+        owner?.cancel(reason)
     }
 
     fun segment(id: String, index: Int, last: Int, session: IsoReadSession, prefetch: Boolean,
@@ -639,7 +639,7 @@ internal class DvdSegmentCache {
             session.checkActive()
             if (sequence == requestSequence && lastRequest == key && next !in cache && pending?.first != next) {
                 val owner = IsoReadSession()
-                val lease = ArchiveProxyStreams.registry.register(id, false, owner::cancel)
+                val lease = ArchiveProxyStreams.registry.register(id, false, true, owner::cancel)
                 pending = next to owner
                 worker.execute {
                     try { get(index + 1, owner) }

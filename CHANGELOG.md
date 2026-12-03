@@ -1,5 +1,12 @@
 # Onyx release notes
 
+## [1.9.12]
+
+- Direct MKV/MP4 and ZIP/RAR playback retries brief mobile network outages. Archive streams reconnect at the interrupted byte.
+- Standalone M2TS playback uses six concurrent reads and bounds startup PCR sampling.
+- Continue Watching opens indexed Blu-ray and DVD titles at the saved position. Stopping playback cancels pending disc reads and retries.
+- Concurrent MediaInfo inspections share one header and tail scan per archive entry.
+
 ## [1.9.11]
 
 ### Fixed

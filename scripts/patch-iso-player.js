@@ -143,14 +143,14 @@ function patchIsoTextCatalog(content) {
 }
 
 function patchArchiveHttp(content) {
-  if (content.includes('GD_ARCHIVE_HTTP')) return content;
+  if (content.includes('GD_ARCHIVE_HTTP')) return patchDiscResume(content);
   const anchor = 'config.setDisableDisconnectError(this.disableDisconnectError);';
   const retry = 'config.buildLoadErrorHandlingPolicy(source.getMinLoadRetryCount())';
   const factory = 'case CONTENT_TYPE_OTHER:';
   for (const required of [anchor, retry, factory]) {
     if (!content.includes(required)) throw new Error('Archive HTTP patch anchor missing: ' + required);
   }
-  return content.replace(anchor, anchor + `
+  content = content.replace(anchor, anchor + `
         // GD_ARCHIVE_HTTP
         android.util.Pair<DataSource.Factory, androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy> archiveHttp = null;
         try {
@@ -166,6 +166,27 @@ function patchArchiveHttp(content) {
                 }`).replace('new HlsMediaSource.Factory(\n                        dataSourceFactory',
                 'new HlsMediaSource.Factory(\n                        archiveHttp != null ? archiveHttp.first : dataSourceFactory')
     .replace(retry, 'archiveHttp != null ? archiveHttp.second : ' + retry);
+  return patchDiscResume(content);
+}
+
+// Use the same initial position as initializePlayerSource, including RNV lifecycle restores.
+function patchDiscResume(content) {
+  if (content.includes('long gdDiscStartPositionMs()')) return content;
+  const extractor = '.getMethod("archiveExtractors", String.class).invoke(null, uri.toString())';
+  const http = '.getMethod("archiveHttp", String.class, java.util.Map.class, int.class)';
+  const invoke = '.invoke(null, uri.toString(), source.getHeaders(), source.getMinLoadRetryCount())';
+  const anchor = '    private androidx.media3.extractor.ExtractorsFactory gdArchiveExtractors(Uri uri) {';
+  for (const required of [extractor, http, invoke, anchor]) {
+    if (!content.includes(required)) throw new Error('Disc resume anchor missing: ' + required);
+  }
+  return content.replace(anchor, `    private long gdDiscStartPositionMs() {
+        return resumeWindow != C.INDEX_UNSET ? resumePosition : source.getStartPositionMs();
+    }
+
+` + anchor)
+    .replace(extractor, '.getMethod("archiveExtractors", String.class, long.class).invoke(null, uri.toString(), gdDiscStartPositionMs())')
+    .replace(http, '.getMethod("archiveHttp", String.class, java.util.Map.class, int.class, long.class)')
+    .replace(invoke, '.invoke(null, uri.toString(), source.getHeaders(), source.getMinLoadRetryCount(), gdDiscStartPositionMs())');
 }
 
 // Attach to the same SubtitleView that renders embedded SRT, after PlayerView's own listener.

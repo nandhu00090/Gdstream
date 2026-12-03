@@ -2,11 +2,37 @@ package com.gdstream
 
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
 
 /** Endpoints are aligned to the same BDAV packet grid before inspecting PES timestamps. */
 internal object StandaloneBdav {
     const val HLS_TARGET_PACKETS = 8 * 1024 * 1024 / 188
+
+    /** The endpoint clocks already form a seek map. Spend at most two more seconds on one
+     * parallel wave of interior anchors. The extractor refines a sparse VBR seek on demand. */
+    fun sampleAnchors(rawSize: Long, executor: ExecutorService,
+                      sample: (Long, Int, IsoReadSession) -> Unit) {
+        val length = 64 * 1024
+        val lanes = IsoRangeReader.PLAYBACK_LANES
+        if (rawSize < (lanes + 1L) * length) return
+        val probes = IsoReadSession()
+        try {
+            val tasks = (1..lanes).map { n ->
+                Callable {
+                    val offset = rawSize / 192 / (lanes + 1) * n * 192
+                    try { sample(offset, length, probes) }
+                    catch (error: java.io.IOException) {
+                        if (!probes.isCancelled && !Thread.currentThread().isInterrupted)
+                            probes.log("BDAV_PCR_PROBE", isoFailureDetails(error))
+                    }
+                }
+            }
+            executor.invokeAll(tasks, 2, TimeUnit.SECONDS)
+        } finally { probes.cancel("PCR sampling complete") }
+    }
 
     fun matches(head: ByteArray) = head.size >= 3 * 192 &&
         (0..2).all { head[it * 192 + 4] == 0x47.toByte() }
@@ -155,13 +181,6 @@ internal object StandaloneBdav {
             val end = boundary(segment.end, size, read)
             return segment.copy(start = first.offset, end = end.offset) to (psi + prefixes[first.cc])
         }
-    }
-
-    /** Physical ranges for the block containing this segment and the next two blocks. */
-    fun readAhead(position: Long, rawSize: Long): LongRange {
-        val block = IsoChunkCache.BLOCK_BYTES.toLong()
-        val start = position / 188 * 192 / block * block
-        return start until minOf(rawSize, start + 3 * block)
     }
 
     fun ac3Segment(segment: BluRayHls.Segment, dtsPrefix: ByteArray, ac3Prefix: ByteArray,

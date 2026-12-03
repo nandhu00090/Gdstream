@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.ts.PsExtractor
@@ -65,6 +66,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile
         private var instance: VideoPlayerModule? = null
 
+        private val discLifetimes = java.util.IdentityHashMap<ExoPlayer, AnalyticsListener>()
         private val audioSources = java.util.IdentityHashMap<ExoPlayer, PlayerExternalAudio>()
 
         @androidx.annotation.Keep
@@ -128,8 +130,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 .addInterceptor(DirectMediaRetryInterceptor())
                 .addNetworkInterceptor { chain ->
                     val response = chain.proceed(chain.request())
-                    // OkHttp otherwise follows a 503 with Retry-After: 0 internally,
-                    // before the application interceptor can count or delay it.
+                    // Let Media3 schedule 503s, including Retry-After: 0, on its load budget.
                     if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L)
                         response.newBuilder().removeHeader("Retry-After").build() else response
                 }
@@ -170,12 +171,18 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun archiveHttp(url: String, headers: Map<String, String>, retryCount: Int):
+        @JvmOverloads
+        fun archiveHttp(url: String, headers: Map<String, String>, retryCount: Int, startPositionMs: Long = 0):
             android.util.Pair<DataSource.Factory, LoadErrorHandlingPolicy>? {
             if (!SecurityVaultModule.isIsoStream(url)) {
                 val uri = Uri.parse(url)
-                if (uri.scheme !in listOf("http", "https") || ArchiveProxyStreams.streamId(url) != null ||
+                if (uri.scheme !in listOf("http", "https") ||
                     Util.inferContentType(uri) != C.CONTENT_TYPE_OTHER) return null
+                if (ArchiveProxyStreams.streamId(url) != null) {
+                    val proxy = DefaultHttpDataSource.Factory().setReadTimeoutMs(25_000)
+                        .setUserAgent("GDStream").setDefaultRequestProperties(headers)
+                    return android.util.Pair(proxy, DirectMediaLoadPolicy())
+                }
                 val http = OkHttpDataSource.Factory(directClient).setDefaultRequestProperties(headers)
                 if (headers.keys.none { it.equals("User-Agent", true) }) http.setUserAgent("GDStream")
                 return android.util.Pair(http, DirectMediaLoadPolicy())
@@ -184,7 +191,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 .setUserAgent("GDStream").setDefaultRequestProperties(headers)
             val indexedTs = Uri.parse(url).videoExtension in setOf("m2ts", "ts") &&
                 SecurityVaultModule.bluRayProfile(url)?.let { it.pcrIndex == null && it.durationUs > 0 && it.points.size >= 2 } == true
-            val source = if (indexedTs) DataSource.Factory { BluRaySeekDataSource(http.createDataSource()) } else http
+            val resume = discResumeMap(url, startPositionMs) != null
+            val source = DataSource.Factory {
+                val network = http.createDataSource()
+                val ranges = if (indexedTs || resume) BluRaySeekDataSource(network) else network
+                if (resume) DiscResumeDataSource(ranges) else ranges
+            }
             val retry = object : DefaultLoadErrorHandlingPolicy(retryCount) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
                     if (info.exception is BluRaySeekException ||
@@ -196,7 +208,8 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun archiveExtractors(url: String?): ExtractorsFactory {
+        @JvmOverloads
+        fun archiveExtractors(url: String?, startPositionMs: Long = 0): ExtractorsFactory {
             if (url == null) return DefaultExtractorsFactory()
             if (!SecurityVaultModule.isIsoStream(url)) return HybridMatroskaExtractors(
                 preferredHdrMode == "hdr" || preferredHdrMode in setOf("sdr", "auto") &&
@@ -205,8 +218,26 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("MKV_HDR10_BASE_LAYER", url)
             }
-            return isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv",
+            val regular = isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv",
                 discSubtitles?.takeIf { it.url == url }?.bufferedPgs)
+            val map = discResumeMap(url, startPositionMs) ?: return regular
+            val point = map.getSeekPoints(startPositionMs * 1000).first
+            return ExtractorsFactory {
+                val extractor = if (map is DvdTitleSeekMap) IndexedDvdExtractor(map) else regular.createExtractors().single()
+                arrayOf(DiscResumeExtractor(extractor, point, startPositionMs * 1000))
+            }
+        }
+
+        private fun discResumeMap(url: String, startPositionMs: Long): SeekMap? {
+            if (startPositionMs <= 0) return null
+            val entry = SecurityVaultModule.archiveEntry(url) ?: return null
+            val map = when (Uri.parse(url).videoExtension) {
+                "ts", "m2ts" -> entry.bluRay?.takeIf { it.pcrIndex == null && it.durationUs > 0 && it.points.size >= 2 }
+                    ?.let(::BluRaySeekMap)
+                "vob" -> entry.dvdPlaylist.takeIf { it.isNotEmpty() }?.let { DvdTitleSeekMap(it, entry.dvdStartsUs) }
+                else -> null
+            }
+            return map?.takeIf { it.getSeekPoints(startPositionMs * 1000).first.position > 0 }
         }
 
         @androidx.annotation.Keep
@@ -239,7 +270,23 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             // The same stateless listener can follow successive sources on this player.
             player.removeAnalyticsListener(VideoFormatDiagnostics)
             player.addAnalyticsListener(VideoFormatDiagnostics)
+            discLifetimes.remove(player)?.let(player::removeAnalyticsListener)
             if (url == null || !SecurityVaultModule.isIsoStream(url)) return null
+            instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)?.bindPlayback(url)?.let { lease ->
+                val listener = object : AnalyticsListener {
+                    private fun stop() {
+                        lease.close()
+                        player.removeAnalyticsListener(this)
+                        discLifetimes.remove(player, this)
+                    }
+                    override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) = stop()
+                    override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                        if (state == androidx.media3.common.Player.STATE_IDLE && player.playbackState == state && player.playerError == null) stop()
+                    }
+                }
+                discLifetimes[player] = listener
+                player.addAnalyticsListener(listener)
+            }
             when (Uri.parse(url).videoExtension) {
                 "vob" -> {
                     val listener = DvdDiagnostics {
@@ -679,17 +726,28 @@ internal class DirectMediaRetryInterceptor(
     }
 
     private companion object {
-        val retryableStatus = setOf(404, 408, 429, 500, 502, 503, 504)
+        val retryableStatus = setOf(404, 408, 429, 500, 504)
     }
 }
 
-internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(directRetryDelaysMs.size) {
+private val handoverLoadDelaysMs = longArrayOf(1000, 1500, 2500, 3500, 4000, 4000)
+
+internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(handoverLoadDelaysMs.size) {
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        // HTTP responses have already spent their retry budget in OkHttp. Media3 can
-        // resume an interrupted body at its last byte using a new range request.
-        if (info.exception is HttpDataSource.InvalidResponseCodeException ||
-            super.getRetryDelayMsFor(info) == C.TIME_UNSET) return C.TIME_UNSET
-        return directRetryDelaysMs.getOrNull(info.errorCount - 1) ?: C.TIME_UNSET
+        val error = info.exception
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(12)
+        val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        // The interceptor revalidates stale links. Media3 owns gateway and connection
+        // retries so an interrupted progressive load can retain its current byte position.
+        if (status != null && status != 502 && status != 503) return C.TIME_UNSET
+        if (super.getRetryDelayMsFor(info) == C.TIME_UNSET) return C.TIME_UNSET
+        val transient = status != null || causes.any { it is java.net.UnknownHostException ||
+            it is java.net.SocketException || it is java.net.SocketTimeoutException ||
+            it is HttpDataSource.HttpDataSourceException && (it.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                it.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                it.reason == PlaybackException.ERROR_CODE_IO_UNSPECIFIED) }
+        return (if (transient) handoverLoadDelaysMs else directRetryDelaysMs)
+            .getOrNull(info.errorCount - 1) ?: C.TIME_UNSET
     }
 }
 

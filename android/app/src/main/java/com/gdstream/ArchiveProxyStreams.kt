@@ -57,15 +57,22 @@ internal class ProxyStreamRegistry {
     private data class Active(val streamId: String, val primary: Boolean, val cancel: (String) -> Unit)
     private val lock = Any()
     private val active = LinkedHashMap<Any, Active>()
+    private val stopped = LinkedHashSet<String>()
     @Volatile private var accepting = true
 
     fun resume() { synchronized(lock) { accepting = true } }
     fun checkActive() { if (!accepting) throw InterruptedIOException("Archive playback stopped") }
 
-    fun register(streamId: String, primary: Boolean, cancel: (String) -> Unit): AutoCloseable {
+    fun resumePlayback(id: String) { synchronized(lock) { stopped.remove(id) } }
+
+    fun register(streamId: String, primary: Boolean, cancel: (String) -> Unit): AutoCloseable =
+        register(streamId, primary, false, cancel)
+
+    fun register(streamId: String, primary: Boolean, playback: Boolean, cancel: (String) -> Unit): AutoCloseable {
         val key = Any()
         val stale = synchronized(lock) {
             checkActive()
+            if (playback && streamId in stopped) throw InterruptedIOException("Archive player stopped")
             val previous = active.filterValues { primary && it.primary && it.streamId == streamId }
             previous.keys.forEach { active.remove(it) }
             active[key] = Active(streamId, primary, cancel)
@@ -83,8 +90,12 @@ internal class ProxyStreamRegistry {
         }
     }
 
-    fun cancelStream(streamId: String, reason: String) {
+    fun cancelStream(streamId: String, reason: String, stopPlayback: Boolean = false) {
         val old = synchronized(lock) {
+            if (stopPlayback) {
+                stopped.add(streamId)
+                if (stopped.size > 128) stopped.remove(stopped.first())
+            }
             val matching = active.filterValues { it.streamId == streamId }
             matching.keys.forEach { active.remove(it) }
             matching.values.toList()
@@ -111,6 +122,9 @@ internal object ArchiveProxyStreams {
 
     @Volatile private var lastPlayback: String? = null
 
+    private var preparedEntry: String? = null
+    private var playerOwner: Any? = null
+
     fun ownsEntry(id: String) = lastPlayback == id
 
     fun skipMediaProbe(url: String): Boolean =
@@ -121,18 +135,44 @@ internal object ArchiveProxyStreams {
         val next = streamId(url)
         val previous = lastPlayback
         lastPlayback = next
-        previous?.takeIf { it != next }?.let { registry.cancelStream(it, "playback source changed") }
+        preparedEntry = next
+        playerOwner = null
+        next?.let(registry::resumePlayback)
+        previous?.takeIf { it != next }?.let { registry.cancelStream(it, "playback source changed", stopPlayback = true) }
         next?.let { registry.cancelStream(it, "new playback / external handoff") }
     }
-    @Synchronized fun stop(url: String) {
+    /** A released view may have been replaced by another player for the same entry. */
+    @Synchronized fun bindPlayer(url: String, cleanup: (String) -> Unit): AutoCloseable? {
+        val id = streamId(url) ?: return null
+        if (preparedEntry != id) return null
+        // RNV can release and recreate a view while the same title is still selected.
+        lastPlayback = id
+        registry.resumePlayback(id)
+        val owner = Any()
+        playerOwner = owner
+        return AutoCloseable {
+            synchronized(this) { if (playerOwner === owner) release(id, cleanup) }
+        }
+    }
+
+    @Synchronized fun stop(url: String, cleanup: (String) -> Unit = {}) {
         val id = streamId(url) ?: return
+        if (preparedEntry == id) preparedEntry = null
+        release(id, cleanup)
+    }
+
+    private fun release(id: String, cleanup: (String) -> Unit) {
         if (id == lastPlayback) {
             lastPlayback = null
+            playerOwner = null
         }
-        registry.cancelStream(id, "player stopped")
+        registry.cancelStream(id, "player stopped", stopPlayback = true)
+        cleanup(id)
     }
     @Synchronized fun stopAll(reason: String) {
         lastPlayback = null
+        preparedEntry = null
+        playerOwner = null
         registry.stopAll(reason)
     }
 }
