@@ -386,6 +386,32 @@ test('Home exposes logs through its existing title and device specs inside Logs'
   expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
 });
 
+test('Continue Watching appears only on Home and returns after leaving a series folder', async () => {
+  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  const show = {name: 'Show.S01', id: 'show', mimeType: 'folder'};
+  await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({times: {[file.name]: 80}, durations: {[file.name]: 800}}));
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const initial = list.getMockImplementation();
+  list.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ? [file, show] :
+    [{name: 'Show.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
+  const rail = () => renderer.root.findAllByProps({focusId: 'cw_play_0'}).length;
+  try {
+    await mount();
+    expect(rail()).toBeGreaterThan(0);
+    await pressControl('hdr_search');
+    expect(rail()).toBe(0);
+    await pressControl('search_close');
+    await pressControl('chip_series');
+    expect(rail()).toBe(0);
+    await pressControl('chip_all');
+    await pressControl('card_0');
+    expect(rail()).toBe(0);
+    expect(renderedText(renderer.toJSON())).not.toContain('Continue Watching');
+    await pressControl('f_back');
+    await pressControl('chip_all');
+    expect(rail()).toBeGreaterThan(0);
+  } finally { list.mockImplementation(initial); }
+});
 test('the season sheet marks the selected folder and switches to the chosen season path', async () => {
   const list = NativeModules.SecurityVault.securePostDirectory;
   const original = list.getMockImplementation();
@@ -741,6 +767,23 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   expect(video.props.shutterColor).toBe('transparent');
 }, 20000);
 
+test('inspecting a BD50 ISO preserves its direct MKV sibling and switching starts the chosen file', async () => {
+  const disc = '2012.2009.1080p.BD50.MULTI.DTS-HDMA+DD.5.1-BCUDISQ.iso';
+  const direct = '2012.2009.1080p.JIO.WEB-DL.MULTI.DDP5.1.H.264-STR.mkv';
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'web', name: direct}, {id: 'disc', name: disc, size: '50000000000'}]}}));
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{name: 'feature.m2ts',
+    isZipEntry: true, link: 'http://127.0.0.1:8080/zip/disc/feature.m2ts', durationSec: 9000}]));
+  await mount();
+  await pressControl('card_0');
+  const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
+  expect(option(0).props.accessibilityLabel).toContain('Blu-ray');
+  expect(option(0).props.accessibilityState.checked).toBe(true);
+  await pressControl('detail_ver_1');
+  expect(option(1).props.accessibilityState.checked).toBe(true);
+  await pressControl('detail_play_btn');
+  expect(renderer.root.findByType('Video' as any).props.source.uri).toContain(direct);
+});
 test('selecting a platinum version card changes the Details source and checked edition', async () => {
   const versions = ['Film.2024.Extended.Cut.2160p.REMUX.Multi.HEVC.mkv', 'Film.2024.1080p.WEB-DL.AVC.mkv']
     .map((name, i) => ({name, id: 'ver-' + i, mimeType: 'video/x-matroska', size: '14645838479'}));

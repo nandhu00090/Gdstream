@@ -1,5 +1,15 @@
 # Onyx release notes
 
+## [1.9.8]
+
+### Improved
+- Drag up from the Watch Next handle to browse over the video. Tap a poster or use the TV remote to choose what plays next.
+- Browse matching disc, archive and direct-file editions together in Versions, ordered by quality.
+
+### Fixed
+- Technical Specs can show an average bitrate from a movie’s size and runtime when its archive entry has no bitrate tag.
+- Continue Watching appears on Home and clears when you enter a folder, search or filter.
+
 ## [1.9.7]
 
 ### Improved

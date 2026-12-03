@@ -1037,12 +1037,13 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 return HeaderParseResult(0L, 0.0, emptyList(), false, -1, false)
             }
 
+            if (conn.responseCode !in 200..299) return HeaderParseResult(0L, 0.0, emptyList(), false, -1, false)
             var totalBytes = 0L
             val contentRange = conn.getHeaderField("Content-Range")
             if (!contentRange.isNullOrEmpty() && contentRange.contains("/")) {
                 totalBytes = contentRange.substringAfter("/").trim().toLongOrNull() ?: 0L
             }
-            if (totalBytes <= 0L) {
+            if (totalBytes <= 0L && conn.responseCode == HttpURLConnection.HTTP_OK) {
                 totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
             }
 
@@ -1318,6 +1319,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     else -> ""
                 }
 
+                val streamBytes = SecurityVaultModule.archiveEntrySize(url) ?: parsed.totalBytes
                 val finalVideoCodecLabel = if (videoBitrateBps > 0L) {
                     "$videoCodec @ ${formatBitrate(videoBitrateBps)}"
                 } else {
@@ -1337,7 +1339,10 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                     putDouble("videoBitrateMbps", videoBitrateBps / 1_000_000.0)
                     putDouble("frameRate", frameRate)
                     putDouble("durationSec", durationSec)
-                    putDouble("totalBytes", parsed.totalBytes.toDouble())
+                    putDouble("totalBytes", streamBytes.toDouble())
+                    if (streamBytes > 0 && durationSec.isFinite() && durationSec > 0) {
+                        putDouble("overallBitrateMbps", streamBytes * 8.0 / durationSec / 1_000_000.0)
+                    }
                     putBoolean("hasDV", hasDV)
                     putBoolean("hasHDR", hasHDR10 || hasHLG)
                     putBoolean("hasHDR10", hasHDR10)

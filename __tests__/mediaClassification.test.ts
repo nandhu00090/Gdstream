@@ -307,3 +307,25 @@ test('owned seasons include compact episodes and pack ranges, and preserve gaps'
   expect(parseMediaFilename(files[0].name).seasonNum).toBe(3);
   expect(formatOwnedSeasons([])).toBe('');
 });
+
+test('numeric movies keep their release year and every matching disc, file and archive edition', () => {
+  const names = ['2012.2009.1080p.JIO.WEB-DL.MULTI.DDP5.1.H.264-STR.mkv',
+    '2012.2009.1080p.BD50.MULTI.DTS-HDMA+DD.5.1-BCUDISQ.iso', '2012.2009.720p.zip',
+    '2012.2009.720p.rar', '2012.2009.480p.mp4'];
+  const rawList = names.map(name => ({name}));
+  const options = {rawList, isEpFolder: false, searchQuery: '', activeCategory: 'all', sortBy: 'az' as const,
+    folderClassifications: {}, getFolderPath: () => ''};
+  for (const name of names) expect(parseMediaFilename(name)).toMatchObject({cleanTitle: '2012', year: '2009'});
+  expect(parseMediaFilename('300.[2006].720p.mp4')).toMatchObject({cleanTitle: '300', year: '2006'});
+  expect(processCatalogItems({...options, rawList: rawList.slice(0, 2)})[0]._versions.map((v: any) => v.name))
+    .toEqual([names[1], names[0]]);
+  const results = processCatalogItems({...options, searchQuery: 'WEB-DL'});
+  expect(results).toHaveLength(1);
+  expect(results[0]._versions).toHaveLength(5);
+  expect(classifyFolderContents('2012 (2009)', rawList, '/0:/2012/').versions).toHaveLength(5);
+  const alias = {name: 'Alternative.Name.2009.4K.mkv'};
+  const cards = processCatalogItems({...options, rawList: [...rawList, alias],
+    metadataMap: {[names[0]]: {tmdbId: 14161}, [alias.name]: {tmdbId: 14161}}});
+  expect(cards).toHaveLength(1);
+  expect(cards[0]._versions[0]).toBe(alias);
+});

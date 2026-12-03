@@ -70,20 +70,26 @@ export async function indexCatalogFolder(info: FolderClassification, rows: any[]
 }
 
 export type StudioEntry = {key: string; item: any; upload: number; series: boolean; episodes: any[]};
-export function studioLibrary(items: any[], classifications: Record<string, FolderClassification>) {
+export function studioLibrary(items: any[], classifications: Record<string, FolderClassification>, metadataMap: Record<string, {tmdbId?: number; mediaType?: string}> = {}) {
   const titles = new Map<string, StudioEntry>();
   const candidates = items.flatMap(item => {
     const path = (item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/';
     return classifications[path]?.catalogItems || [item];
   });
-  for (const item of candidates) {
+  // Collection indexing can expose the same movie from several parent directories.
+  const entries = processCatalogItems({rawList: candidates, isEpFolder: false, activeCategory: 'all', searchQuery: '',
+    sortBy: 'newest', folderClassifications: classifications, metadataMap,
+    getFolderPath: item => (item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/'});
+  for (const item of entries) {
     const folder = !!item.mimeType?.includes('folder');
     const info = parseMediaFilename(item.name, folder);
     const classified: FolderClassification | undefined = item._studioInfo || classifications[(item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/'];
     if (folder && (!classified && !isSeriesContainerItem(item) || classified?.kind === 'collection')) continue;
     if (!folder && !isVideoFileItem(item) && !/\.(zip|rar)$/i.test(item.name)) continue;
     const series = folder ? classified?.kind === 'series' || isSeriesContainerItem(item, classified) : !!info.seasonEpisode;
-    const key = (series ? 'series:' : 'movie:') + (classified?.searchTitle || info.searchTitle).toLowerCase() + '|' + (info.year || '');
+    const titleKey = (classified?.searchTitle || info.searchTitle).toLowerCase() + '|' + (info.year || '');
+    const tmdb = item.tmdbId || item.metadata?.tmdbId || metadataMap[item.name]?.tmdbId;
+    const key = (series ? 'series:' : 'movie:') + (tmdb ? 'tmdb:' + tmdb : titleKey);
     const episodes = classified?.episodes || (info.episodeNum > 0 ? [item] : []);
     const upload = Math.max(uploadTime(item), uploadTime(item._uploadParent), classified?.latestUpload || 0,
       ...(item._versions || []).map(uploadTime));

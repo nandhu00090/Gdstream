@@ -201,6 +201,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             private set
         @Volatile internal var previewRanges: ((String) -> RangeConnections)? = null
             private set
+        internal fun archiveEntrySize(url: String): Long? =
+            ArchiveProxyStreams.streamId(url)?.let { previewEntry?.invoke(it)?.uncompressedSize }?.takeIf { it > 0 }
         internal fun cachedPreviewRange(entry: ArchiveEntryTarget, from: Long, to: Long) =
             isoChunkCaches.peek(entry.archiveUrl, entry.sourceSize, from, to)
         private val isoChunkCaches = IsoChunkCaches()

@@ -10,7 +10,7 @@ export function versionPresentation(name: string, probe: VersionProbe | undefine
   const tags = name.replace(/[._]/g, ' ');
   const info = parseMediaFilename(name);
   const source = /\bremux\b/i.test(tags) ? 'REMUX'
-    : /\b(blu[ -]?ray|bdrip|brrip|bdmv)\b/i.test(tags) ? 'Blu-ray'
+    : /\b(blu[ -]?ray|bdrip|brrip|bdmv|bd25|bd50|bd66|bd100)\b/i.test(tags) ? 'Blu-ray'
     : /\bweb[ -]?dl\b/i.test(tags) ? 'WEB-DL' : /\bwebrip\b/i.test(tags) ? 'WEBRip'
     : /\bdvd\b/i.test(tags) ? 'DVD' : '';
   const edition = tags.match(/\b(director['’]?s cut|extended(?: edition| cut)?|theatrical(?: cut)?|remastered|final cut|unrated)\b/i)?.[0];

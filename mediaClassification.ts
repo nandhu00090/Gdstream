@@ -111,7 +111,7 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   const withoutExt = isFolder ? name : name.replace(MEDIA_EXT_STRIP_RE, '');
   const normalized = withoutExt
     .replace(/[._]+/g, ' ')
-    .replace(/\[.*?\]/g, ' ')
+    .replace(/\[((?:19|20)\d{2})\]/g, ' $1 ').replace(/\[.*?\]/g, ' ')
     .replace(/\((?!19\d{2}|20\d{2}).*?\)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -215,7 +215,7 @@ export const isSeriesContainerItem = (item: any, classified?: FolderClassificati
     return hasExplicitSeriesFolderMarker(String(item.name || ''));
   }
   const n = String(item.name || '');
-  if (/\.(zip|rar)$/i.test(n)) return true;
+  if (/\.(zip|rar)$/i.test(n)) return hasExplicitSeriesFolderMarker(n);
   return false;
 };
 
@@ -227,7 +227,7 @@ const qualityScore = (name: string): number => {
   else if (/\b720P\b/.test(n)) score += 200;
   else if (/\b480P\b/.test(n)) score += 100;
   if (/\bREMUX\b/.test(n)) score += 40;
-  else if (/\b(BLURAY|BLU-RAY)\b/.test(n)) score += 30;
+  else if (/\b(BLURAY|BLU-RAY|BD25|BD50|BD66|BD100)\b/.test(n)) score += 30;
   else if (/\b(WEB-DL|WEBDL|WEB\s*DL)\b/.test(n)) score += 20;
   else if (/\bWEBRIP\b/.test(n)) score += 10;
   if (/\b(DV|DOVI|DOLBY\s*VISION)\b/.test(n)) score += 8;
@@ -240,13 +240,20 @@ export const sortMovieVersionsByQuality = <T extends { name?: string }>(versions
 
 const RESOLUTION_RANK: Record<string, number> = { '4K': 4, '1080p': 3, '720p': 2, '480p': 1 };
 
+// Separate equal member names in different archives while keeping existing direct-file and ISO keys.
+export function mediaInfoKey(file: any): string {
+  if (file?.isZipEntry && /^(zip|rar)$/i.test(file.archiveFormat) && file.outerPath)
+    return JSON.stringify([file.outerPath, file.archiveEntryPath || file.innerName || file.name, file.size]);
+  return file?.name || '';
+}
+
 export const highestResolutionLabel = (item: any, mediaInfoMap: Record<string, any> = {}): string => {
   const candidates = Array.isArray(item?._versions) && item._versions.length > 0 ? item._versions : [item];
   let best = '';
   let bestRank = 0;
   for (const v of candidates) {
     if (!v?.name) continue;
-    const mi = v.mediaInfo ?? mediaInfoMap[v.name];
+    const mi = v.mediaInfo ?? mediaInfoMap[mediaInfoKey(v)];
     const res = mi?.resolution || parseMediaFilename(String(v.name), false).resolution;
     const rank = RESOLUTION_RANK[res] || 0;
     if (rank > bestRank) {
@@ -261,7 +268,7 @@ const normalizeComparisonTitle = (raw: string): string =>
   raw
     .replace(EDITION_WORDS_RE, ' ')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -279,7 +286,7 @@ export const classifyFolderContents = (
   const folderBase = normalizeComparisonTitle(folderInfo.cleanTitle);
   const subFolders = subFiles.filter(f => f?.mimeType?.includes('folder'));
   const significantSubFolders = subFolders.filter(sf => !AUXILIARY_SUBFOLDER_RE.test(String(sf.name || '').trim()));
-  const rawVideos = subFiles.filter(isVideoFileItem);
+  const rawVideos = subFiles.filter(f => isVideoFileItem(f) || (!f.mimeType?.includes('folder') && /\.(zip|rar)$/i.test(f.name)));
   const nonSampleVideos = rawVideos.filter(f => !/\b(sample|trailer)\b/i.test(String(f.name || '')));
   const videos = nonSampleVideos.length > 0 ? nonSampleVideos : rawVideos;
 
@@ -368,7 +375,7 @@ export const classifyFolderContents = (
     };
   }
 
-  if (videos.length >= 2 && sameTitleGroup && significantSubFolders.length === 0) {
+  if (videos.length >= 2 && sameTitleGroup && uniqueYears.length <= 1 && significantSubFolders.length === 0) {
     const inferredYear = folderInfo.year || uniqueYears[0] || '';
     const langMatch = parsedVideos.find(({ info }) => Boolean(info.langCode))?.info;
     const inferredLangCode = folderInfo.langCode || langMatch?.langCode || '';
@@ -501,7 +508,7 @@ export const selectBestTmdbTvMatch = (
   const normalize = (val: string) =>
     String(val || '')
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   const variants = buildTvSearchQueries(searchTitle).map(normalize).filter(Boolean);
@@ -552,7 +559,7 @@ export const selectBestTmdbMovieMatch = (
   const normalize = (val: string) =>
     String(val || '')
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   const cleanTarget = normalize(searchTitle);
@@ -599,6 +606,7 @@ export interface ProcessCatalogOptions {
   folderClassifications: Record<string, FolderClassification>;
   getFolderPath: (item: any) => string;
   mediaInfoMap?: Record<string, any>;
+  metadataMap?: Record<string, {tmdbId?: number; mediaType?: string}>;
   watchlist?: Record<string, boolean>;
 }
 
@@ -611,6 +619,7 @@ export const processCatalogItems = ({
   folderClassifications,
   getFolderPath,
   mediaInfoMap = {},
+  metadataMap = {},
   watchlist = {},
 }: ProcessCatalogOptions): any[] => {
   const q = searchQuery.trim().toLowerCase();
@@ -685,9 +694,60 @@ export const processCatalogItems = ({
     originalIndex,
   }));
 
-  const filtered = resolvedEntries.filter((entry) => {
+  // Resolve identities before filtering so searching for a single format still offers every edition.
+  type Entry = typeof resolvedEntries[number];
+  const movieIdentity = (entry: Entry) => {
+    if (isEpFolder || entry.isSeriesItem || entry.isCollectionFolder || entry.isPendingAmbiguous ||
+        entry.info.seasonEpisode || !(isVideoFileItem(entry.item) || /\.(zip|rar)$/i.test(entry.item.name))) return null;
+    const meta = entry.item.metadata ?? metadataMap[entry.item.name] ?? metadataMap[entry.rawName];
+    const id = entry.item.tmdbId || (meta?.mediaType !== 'tv' && meta?.tmdbId);
+    const title = normalizeComparisonTitle(entry.info.searchTitle);
+    return {id, fallback: title + '|' + (entry.info.year || entry.item._folderYear || '')};
+  };
+  const identities = resolvedEntries.map(movieIdentity);
+  const known = new Map<string, Set<number>>();
+  for (const identity of identities) {
+    if (!identity?.id) continue;
+    const ids = known.get(identity.fallback) || new Set<number>();
+    ids.add(identity.id);
+    known.set(identity.fallback, ids);
+  }
+  const groups = new Map<string, Entry>();
+  const catalog: Entry[] = [];
+  for (const entry of resolvedEntries) {
+    const identity = identities[entry.originalIndex];
+    if (!identity) {
+      catalog.push(entry);
+      continue;
+    }
+    const ids = known.get(identity.fallback);
+    const id = identity.id || (ids?.size === 1 && ids.values().next().value);
+    const key = id ? 'tmdb:' + id : 'name:' + identity.fallback;
+    const group = groups.get(key);
+    if (!group) {
+      const first = {...entry, versions: [...(entry.versions || [entry.item])]};
+      catalog.push(first);
+      groups.set(key, first);
+      continue;
+    }
+    for (const file of entry.versions || [entry.item]) {
+      if (!group.versions!.some(v => v.name === file.name && v._parentPath === file._parentPath && v.id === file.id)) {
+        group.versions!.push(file);
+      }
+    }
+    if (entry.isMovieFolder && !group.isMovieFolder) Object.assign(group, {...entry, versions: group.versions});
+  }
+  for (const entry of groups.values()) {
+    if (!entry.versions || entry.versions.length < 2) continue;
+    const versions = sortMovieVersionsByQuality(entry.versions);
+    entry.versions = versions;
+    const primary = entry.isMovieFolder ? entry.item : versions[0];
+    entry.item = {...primary, _versions: versions, versions, files: versions};
+  }
+
+  const filtered = catalog.filter((entry) => {
     const { item, rawName, isSeriesItem, isCollectionFolder, isPendingAmbiguous, info, versions } = entry;
-    const realMi = item.mediaInfo ?? mediaInfoMap[item.name];
+    const realMi = item.mediaInfo ?? mediaInfoMap[mediaInfoKey(item)];
 
     if (q) {
       const titleLower = info.cleanTitle.toLowerCase();
@@ -713,10 +773,10 @@ export const processCatalogItems = ({
         return isSeriesItem || !!info.seasonEpisode;
       case '4k':
         return (realMi?.resolution || info.resolution) === '4K' ||
-          Boolean(versions?.some((v: any) => (mediaInfoMap[v.name]?.resolution || parseMediaFilename(String(v.name || ''), false).resolution) === '4K'));
+          Boolean(versions?.some((v: any) => (mediaInfoMap[mediaInfoKey(v)]?.resolution || parseMediaFilename(String(v.name || ''), false).resolution) === '4K'));
       case 'dv':
         return (realMi ? realMi.hasDV : info.hasDV) ||
-          Boolean(versions?.some((v: any) => (mediaInfoMap[v.name] ? mediaInfoMap[v.name].hasDV : parseMediaFilename(String(v.name || ''), false).hasDV)));
+          Boolean(versions?.some((v: any) => (mediaInfoMap[mediaInfoKey(v)] ? mediaInfoMap[mediaInfoKey(v)].hasDV : parseMediaFilename(String(v.name || ''), false).hasDV)));
       case 'watchlist':
         return Boolean(
           watchlist[item.name] ||
@@ -730,7 +790,7 @@ export const processCatalogItems = ({
 
   const indexed = filtered.map((entry) => ({
     ...entry,
-    modMs: entry.item?.modifiedTime ? Date.parse(entry.item.modifiedTime) || 0 : 0,
+    modMs: Math.max(Date.parse(entry.item?.modifiedTime) || 0, ...(entry.versions || []).map(v => Date.parse(v.modifiedTime) || 0)),
   }));
 
   if (isEpFolder && sortBy === 'newest') {
@@ -752,45 +812,5 @@ export const processCatalogItems = ({
     });
   }
 
-  const groupedMap = new Map<string, any[]>();
-  const mergedOrder: any[] = [];
-  for (const entry of indexed) {
-    const { item, info, isSeriesItem, isCollectionFolder, isMovieFolder, versions } = entry;
-    if (isSeriesItem || isCollectionFolder || info.seasonEpisode || info.episodeNum > 0) {
-      mergedOrder.push(item);
-    } else {
-      const key = `${info.cleanTitle.toLowerCase()}|${info.year}`;
-      const addedVersions = versions && versions.length > 0 ? versions : [item];
-      if (!groupedMap.has(key)) {
-        groupedMap.set(key, [...addedVersions]);
-        mergedOrder.push(item);
-      } else {
-        const list = groupedMap.get(key)!;
-        for (const v of addedVersions) {
-          if (!list.some(existing => existing.name === v.name && existing._parentPath === v._parentPath)) {
-            list.push(v);
-          }
-        }
-        if (isMovieFolder && !mergedOrder.some(m => `${parseMediaFilename(String(m.name || ''), false).cleanTitle.toLowerCase()}|${parseMediaFilename(String(m.name || ''), false).year}` === key && m._movieFolder)) {
-          const idx = mergedOrder.findIndex(m => `${parseMediaFilename(String(m.name || ''), false).cleanTitle.toLowerCase()}|${parseMediaFilename(String(m.name || ''), false).year}` === key);
-          if (idx >= 0) mergedOrder[idx] = { ...item, _versions: list, versions: list, files: list };
-        }
-      }
-    }
-  }
-
-  return mergedOrder.map(item => {
-    const isSeriesItem = isSeriesContainerItem(item);
-    const info = parseMediaFilename(String(item?.name || ''), isSeriesItem);
-    const isCollection = Boolean(item?.mimeType?.includes('folder') && !isSeriesItem);
-    if (isSeriesItem || isCollection || info.seasonEpisode || info.episodeNum > 0) return item;
-    const effectiveYear = info.year || item._folderYear || '';
-    const key = `${info.cleanTitle.toLowerCase()}|${effectiveYear}`;
-    const rawVers = groupedMap.get(key) || item._versions || [item];
-    const vers = sortMovieVersionsByQuality(rawVers);
-    if (item._movieFolder) {
-      return { ...item, _versions: vers, versions: vers, files: vers };
-    }
-    return vers.length > 1 ? { ...item, _versions: vers } : item;
-  });
+  return indexed.map(entry => entry.item);
 };
