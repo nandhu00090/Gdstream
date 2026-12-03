@@ -11,18 +11,15 @@ import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput
 import androidx.media3.extractor.ts.*
 
 internal class BluRaySeekMap(private val profile: BluRayProfile) : SeekMap {
+    val clpi = BluRayClpiSeek(profile.points)
     override fun isSeekable() = profile.points.size >= 2 && profile.durationUs > 0
     override fun getDurationUs() = profile.durationUs
     override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
         val points = profile.points
-        var low = 0; var high = points.lastIndex
-        while (low < high) {
-            val middle = (low + high + 1) ushr 1
-            if (points[middle].timeUs <= timeUs) low = middle else high = middle - 1
-        }
-        val point = points[low]
+        val index = clpi.floorIndex(timeUs)
+        val point = points[index]
         val first = SeekPoint(point.timeUs, point.position)
-        val next = points.getOrNull(low + 1)
+        val next = points.getOrNull(index + 1)
         return if (next != null && point.timeUs < timeUs) SeekMap.SeekPoints(first, SeekPoint(next.timeUs, next.position)) else SeekMap.SeekPoints(first)
     }
 }
@@ -42,6 +39,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
         override fun getSeekPoints(timeUs: Long) =
             SeekMap.SeekPoints(SeekPoint(timeUs, pcr.estimate(timeUs).position))
     } else profile?.let { BluRaySeekMap(it) }?.takeIf { it.isSeekable }
+    private val clpi = (indexed as? BluRaySeekMap)?.clpi
     private var checkSeekUs = 0L
     private var remainingProbes = 0
     private var inputLength = C.LENGTH_UNSET.toLong()
@@ -175,6 +173,11 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     }
 
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+        clpi?.requiredReopen(input.position)?.let { target ->
+            DebugLogger.log("ISO_CLPI_REOPEN", "requestedUs=$checkSeekUs opened=${input.position} target=$target")
+            seekPosition.position = target
+            return Extractor.RESULT_SEEK
+        }
         inputLength = input.length
         if (pcr != null && remainingProbes > 0) {
             remainingProbes--
@@ -203,11 +206,13 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     override fun seek(position: Long, timeUs: Long) {
         checkSeekUs = timeUs
         remainingProbes = if (pcr != null && position > 0) 2 else 0
-        val pointTime = pcr?.estimate(timeUs)?.timeUs ?: profile?.points?.lastOrNull { it.position <= position }?.timeUs ?: timeUs
-        DebugLogger.log(if (pcr == null) "ISO_CLPI_SEEK" else "BDAV_PCR_SEEK", "position=$position requestedUs=$timeUs pointUs=$pointTime indexed=${indexed != null}")
+        val target = clpi?.begin(position, timeUs)
+        val pointTime = target?.timeUs ?: pcr?.estimate(timeUs)?.timeUs ?: timeUs
+        val targetPosition = target?.position ?: position
+        DebugLogger.log(if (pcr == null) "ISO_CLPI_SEEK" else "BDAV_PCR_SEEK", "position=$position requestedUs=$timeUs pointUs=$pointTime target=$targetPosition indexed=${indexed != null}")
         dv?.reset()
         subtitles?.resetSubtitleParsers()
-        delegate.seek(position, if (indexed != null) pointTime else timeUs)
+        delegate.seek(targetPosition, pointTime)
     }
     override fun release() = delegate.release()
 }

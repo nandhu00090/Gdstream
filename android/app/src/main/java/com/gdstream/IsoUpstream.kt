@@ -229,6 +229,9 @@ internal object IsoRangeReader {
     private val upstreamSlots = Semaphore(PLAYBACK_LANES, true)
     private class SourceReads(val slots: Semaphore = Semaphore(MAX_CONCURRENT_READS, true), var readers: Int = 0)
     private val sources = HashMap<String, SourceReads>()
+    // A mobile handover can leave DNS unavailable for ten seconds. Keep the range and its
+    // published prefix, but release both network permits while waiting (12–15 s total jittered).
+    private val handoverRetryMs = longArrayOf(500, 1200, 2300, 3500, 4500)
     private val transientRetryMs = longArrayOf(400, 900, 1800, 3000)
     private val missingLinkRetryMs = longArrayOf(400, 1000, 2000)
     private val activeReads = java.util.concurrent.ConcurrentHashMap<Any, IsoReadSession>()
@@ -315,6 +318,7 @@ internal object IsoRangeReader {
         val result = session.blockBuffer((end - start + 1).toInt())
         var filled = 0
         var failures = 0
+        var handover = false
         var requests = 0
         while (filled < result.size) {
             session.checkActive()
@@ -345,6 +349,7 @@ internal object IsoRangeReader {
                 }
                 filled = offset + count
                 failures = 0
+                handover = false
             } catch (e: Exception) {
                 if (session.isCancelled || Thread.currentThread().isInterrupted || e is InterruptedException ||
                     (e is InterruptedIOException && e !is SocketTimeoutException)) {
@@ -360,6 +365,12 @@ internal object IsoRangeReader {
                 onFailure(failure)
                 val causes = generateSequence<Throwable>(e) { it.cause }.take(12).toList()
                 if (failure.status == 403 || failure.status == 410) throw failure
+                handover = handover || causes.any {
+                    val message = it.message.orEmpty()
+                    it is UnknownHostException || message.contains("EAI_NODATA") || message.contains("EAI_AGAIN") ||
+                        (it is SocketException && (message.contains("connection abort", ignoreCase = true) ||
+                            message.contains("ECONNABORTED")))
+                }
                 val retryable = failure.status in listOf(408, 429, 500, 502, 503, 504) || causes.any {
                     it is SocketException || it is SocketTimeoutException || it is EOFException || it is UnknownHostException ||
                         (it is IOException && (it.message.orEmpty().contains("unexpected end of stream", ignoreCase = true) ||
@@ -368,6 +379,7 @@ internal object IsoRangeReader {
                 // A 404 can be a stale signed redirect. Keep its existing refresh budget.
                 val delays = when {
                     failure.status == 404 -> missingLinkRetryMs
+                    handover && (retryable || failure.status == null) -> handoverRetryMs
                     retryable -> transientRetryMs
                     else -> throw failure
                 }

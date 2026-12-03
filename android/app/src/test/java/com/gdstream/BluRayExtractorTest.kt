@@ -249,8 +249,15 @@ class BluRayExtractorTest {
         assertEquals(10009_000_000, capture.map!!.durationUs)
         val access = capture.map!!.getSeekPoints(9995_000_000).first
         assertEquals(41_360_000_000, access.position)
-        extractor.seek(access.position, 9995_000_000)
-        readAt(access.position) // One direct reopen at the EP; zero follow-up binary-search reopens.
+        // A failed DataSource.open can leave Media3's old byte cursor paired with the new time.
+        val stalePosition = 7_191_000L
+        extractor.seek(stalePosition, 9995_000_000)
+        val stale = DefaultExtractorInput({ _, _, _ -> error("must not read packets from the old cursor") },
+            stalePosition, 43_000_000_000L)
+        val holder = PositionHolder()
+        assertEquals(Extractor.RESULT_SEEK, extractor.read(stale, holder))
+        assertEquals(access.position, holder.position)
+        readAt(holder.position)
         extractor.release()
     }
 

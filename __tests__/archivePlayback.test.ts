@@ -19,6 +19,14 @@ test('shows Refresh Library for terminal native and player HTTP 404 errors', () 
   expect(playbackErrorMessage({ error: { errorStackTrace: 'Load failed at Player.java:404' } }, 'failed')).toBe('failed');
 });
 
+test.each([
+  'Blu-ray seek failed: could not reopen byte 10848465552\nCaused by: InvalidResponseCodeException: Response code: 502',
+  'Blu-ray seek failed: no nearby CLPI access point for requestedUs=2603919000 pointUs=4080355',
+])('shows a retry action for an exhausted ISO resume: %s', errorStackTrace => {
+  expect(playbackErrorMessage({ error: { errorStackTrace } }, 'Playback failed')).toBe(
+    'Unable to resume this disc at the requested position. Reopen the title to retry.');
+});
+
 test('disc inspection offers recovery without exposing native diagnostics', () => {
   expect(discInspectionErrorMessage(new Error('ISO9660: HTTP=429 bytes=0-1'))).toMatch(/reach the stream server/);
   expect(discInspectionErrorMessage(new Error('Unknown parser: https://example.net/private/file?sig=xyz'))).toBe(

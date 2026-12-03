@@ -54,6 +54,53 @@ class IsoUpstreamTest {
         assertFalse(isoFailureDetails(failures[0]).contains("token=secret"))
     }
 
+    @Test fun tenSecondMobileHandoverRetriesTheSameRangeUntil206() {
+        val rangeStart = 10_848_465_552L
+        for (dns in listOf(true, false)) {
+            var elapsedMs = 0L
+            val data = IsoRangeReader.readFully("http://origin/disc.iso", rangeStart, rangeStart + 3,
+                open = { from, to ->
+                    assertEquals(rangeStart, from)
+                    assertEquals(rangeStart + 3, to)
+                    if (elapsedMs < 10_000) {
+                        val error = if (dns) java.net.UnknownHostException("EAI_NODATA")
+                            else SocketException("Software caused connection abort")
+                        throw RangeConnectionException(null, "http://origin/disc.iso", error)
+                    }
+                    Connection(206, "bytes $from-$to/50000000000", byteArrayOf(1, 2, 3, 4))
+                }, pause = { elapsedMs += it })
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4), data)
+            assertTrue("retry window $elapsedMs", elapsedMs in 12_000L..15_000L)
+        }
+    }
+
+    @Test fun persistentDnsFailureSurfacesAndCancelledBackoffNeverReopens() {
+        for (cancel in listOf(false, true)) {
+            val session = IsoReadSession()
+            var elapsedMs = 0L
+            var opens = 0
+            try {
+                IsoRangeReader.readFully("http://origin/disc.iso", start, start + 3, open = { _, _ ->
+                    opens++
+                    throw java.net.UnknownHostException("EAI_AGAIN")
+                }, session = session, pause = {
+                    elapsedMs += it
+                    if (cancel) session.cancel()
+                })
+                fail("Expected failure")
+            } catch (e: IOException) {
+                if (cancel) {
+                    assertTrue(e is java.io.InterruptedIOException)
+                    assertEquals(1, opens)
+                } else {
+                    assertTrue(e is IsoRangeException && e.cause is java.net.UnknownHostException)
+                    assertEquals(6, opens)
+                    assertTrue(elapsedMs in 12_000L..15_000L)
+                }
+            }
+        }
+    }
+
     @Test fun partial206BodyTimesOutAndRetriesOnAnotherSocket() {
         val pool = Executors.newSingleThreadExecutor()
         ServerSocket(0).use { server ->

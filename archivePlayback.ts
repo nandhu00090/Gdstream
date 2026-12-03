@@ -32,6 +32,9 @@ export function playbackErrorMessage(error: any, fallback: string, retryOnScreen
     messages.some(value => typeof value === 'string' && /\b(?:HTTP(?:\/\d\.\d)?|response code|status code)[:=\s]+404\b/i.test(value))) {
     return FILE_NOT_FOUND_MESSAGE;
   }
+  if (messages.some(value => typeof value === 'string' && /Blu-ray seek failed:/i.test(value))) {
+    return 'Unable to resume this disc at the requested position. Reopen the title to retry.';
+  }
   if ([408, 429, 500, 502, 503, 504].includes(status) || messages.some(value => typeof value === 'string' &&
     /ISO upstream|\bHTTP[:=\s]+(?:unavailable|408|429|50[0234])\b|socket (?:closed|reset)|unexpected end of stream|timed? ?out|workers\.dev\b/i.test(value))) {
     return retryOnScreen ? 'Unable to reach the stream server right now. Tap Retry to try again.'

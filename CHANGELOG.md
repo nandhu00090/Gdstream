@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [1.9.11]
+
+### Fixed
+- Continue Watching and timeline seeks on indexed Blu-ray ISOs keep their place when the stream reconnects. If the requested position stays unavailable, Onyx shows a retry message.
+- Disc streaming gives brief mobile DNS outages more time to recover during playback.
+
 ## [1.9.10]
 
 ### Improved

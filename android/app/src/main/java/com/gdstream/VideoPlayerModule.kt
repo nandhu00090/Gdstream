@@ -182,12 +182,16 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             }
             val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(25_000).setReadTimeoutMs(25_000)
                 .setUserAgent("GDStream").setDefaultRequestProperties(headers)
+            val indexedTs = Uri.parse(url).videoExtension in setOf("m2ts", "ts") &&
+                SecurityVaultModule.bluRayProfile(url)?.let { it.pcrIndex == null && it.durationUs > 0 && it.points.size >= 2 } == true
+            val source = if (indexedTs) DataSource.Factory { BluRaySeekDataSource(http.createDataSource()) } else http
             val retry = object : DefaultLoadErrorHandlingPolicy(retryCount) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                    if ((info.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(404, 429, 503) ||
+                    if (info.exception is BluRaySeekException ||
+                        (info.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(404, 429, 503) ||
                         super.getRetryDelayMsFor(info) == C.TIME_UNSET) C.TIME_UNSET else 150L
             }
-            return android.util.Pair(http, retry)
+            return android.util.Pair(source, retry)
         }
 
         @androidx.annotation.Keep
