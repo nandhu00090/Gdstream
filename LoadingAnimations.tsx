@@ -271,6 +271,7 @@ export interface TactileSpringPressableProps extends Omit<PressableProps, 'style
   style?: StyleProp<ViewStyle> | ((state: { pressed: boolean }) => StyleProp<ViewStyle>);
   innerRef?: React.Ref<any>;
   activeScale?: number;
+  pressedOpacity?: number;
   scaleOnly?: boolean;
   focusScale?: number;
   glowColor?: string;
@@ -284,6 +285,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   style,
   innerRef,
   activeScale = 0.96,
+  pressedOpacity,
   scaleOnly = false,
   focusScale = 1,
   glowColor = 'rgba(229, 9, 20, 0.72)',
@@ -403,7 +405,9 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
       unstable_pressDelay={unstable_pressDelay}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
-      style={[resolvedStyle, { transform: [{ scale }] }]}
+      style={[resolvedStyle, { transform: [{ scale }] }, pressedOpacity != null && activeScale < 1 && {
+        opacity: scale.interpolate({inputRange: [activeScale, 1], outputRange: [pressedOpacity, 1], extrapolate: 'clamp'}),
+      }]}
       {...rest}>
       {children}
       {enableSheen && (

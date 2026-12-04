@@ -153,7 +153,8 @@ test('the Details action row preserves My List, expandable synopsis and source f
 });
 
 test('inspection completion enables playback and failures keep details with retry', async () => {
-  const trace = 'UDF: ISO upstream bytes=2048-4095 HTTP unavailable attempt=5 url=https://example.workers.dev/movie.iso';
+  const trace = Array.from({length: 15}, (_, i) =>
+    `ISO upstream bytes=2048-4095 HTTP unavailable attempt=${i + 1} url=https://example.workers.dev/movie.iso`).join('\n');
   NativeModules.SecurityVault.listZipMediaEntries.mockRejectedValueOnce(new Error(trace)).mockResolvedValueOnce(JSON.stringify([
     { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', videoCodec: 'HEVC @ 27.8 Mbps', audioSpecs: [], subtitleSpecs: [], languages: [] } },
   ]));
@@ -161,8 +162,9 @@ test('inspection completion enables playback and failures keep details with retr
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
   const screen = renderedText(renderer.toJSON());
   expect(screen).toContain('Retry disc inspection');
-  expect(screen).toContain('Unable to reach the stream server right now. Tap Retry to try again.');
-  expect(screen).not.toMatch(/workers\.dev|bytes=|attempt=/);
+  expect(renderer.root.findByProps({testID: 'disc-error-message'}).props.children).toBe(
+    "Couldn't load disc details right now. Check your connection and try again.");
+  expect(screen).not.toMatch(/workers\.dev|bytes=|attempt=|HTTP unavailable/);
   expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('APP_ARCHIVE_ERR', expect.stringContaining(trace));
   await pressControl('detail_specs_btn');
   expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
@@ -773,29 +775,52 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   await Renderer.act(async () => { await video.props.onLoad({duration: 600}); video.props.onBuffer({isBuffering: true}); });
   const source = video.props.source;
   const get = (testID: string) => renderer.root.findByProps({testID});
-  for (const [width, height] of [[393, 852], [852, 393], [240, 135], [852, 369]]) {
-    await Renderer.act(async () => get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}}));
-    for (const id of ['player-root', 'player-hud', 'hud-scrim']) {
-      expect(StyleSheet.flatten(get(id).props.style)).toMatchObject({position: 'absolute', left: 0, top: 0, width: '100%', height: '100%'});
+  const spinner = get('studio-spinner');
+  const bufferingLayer = get('buffering-layer');
+  const hud = get('player-hud');
+  expect(hud.findAllByProps({testID: 'studio-spinner'})).toHaveLength(0);
+  expect(renderedText(renderer.toJSON()).match(/Buffering\.\.\./g)).toHaveLength(1);
+  for (const [width, height, left, right] of [[393, 852, 0, 0], [852, 393, 40, 0], [240, 135, 0, 0], [852, 369, 0, 40]]) {
+    await Renderer.act(async () => {
+      get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}});
+      get('player-root').props.onChange({insets: {top: 0, bottom: 0, left, right}});
+    });
+    const fill = {position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, width: '100%', height: '100%'};
+    for (const id of ['player-root', 'player-hud', 'hud-controls', 'hud-scrim']) {
+      expect(StyleSheet.flatten(get(id).props.style)).toMatchObject(fill);
     }
-    expect(get('player-hud').props.collapsable).toBe(false);
-    expect(StyleSheet.flatten(get('player-root').props.style).overflow).not.toBe('hidden');
-    const safe = get('hud-safe-area');
-    expect(safe.props.mode).toBe('padding');
-    expect(safe.props.edges).toEqual(expect.arrayContaining(['left', 'right']));
-    const controls = safe.findByProps({testID: 'hud-controls'});
-    expect(StyleSheet.flatten(controls.props.style).paddingHorizontal).toBe(width < 600 ? 12 : 22);
-    expect(controls.findByProps({focusId: 'player_back'})).toBeTruthy();
-    expect(safe.findByProps({focusId: 'player_watch'})).toBeTruthy();
-    expect(safe.findAllByProps({testID: 'hud-scrim'})).toHaveLength(0);
+    expect(get('player-hud')).toBe(hud);
+    expect(StyleSheet.flatten(get('hud-scrim').props.style).backgroundImage).toContain('linear-gradient');
+    const edges = {paddingLeft: Math.max(left, 16) + (width > height ? 8 : 0), paddingRight: Math.max(right, 16) + (width > height ? 8 : 0)};
+    for (const id of ['hud-header', 'hud-bottom']) expect(StyleSheet.flatten(get(id).props.style)).toMatchObject(edges);
+    expect(StyleSheet.flatten(get('hud-header').findByProps({focusId: 'player_back'}).props.style)).toMatchObject({width: 44, height: 44});
   }
-  await Renderer.act(async () => {
-    get('player-gesture-surface').props.onPress({nativeEvent: {pageX: 430}});
-    jest.advanceTimersByTime(320);
-  });
-  await Renderer.act(async () => { jest.advanceTimersByTime(200); });
+  const toggleHud = async () => {
+    await Renderer.act(async () => {
+      get('player-gesture-surface').props.onPress({nativeEvent: {pageX: 430}});
+      jest.advanceTimersByTime(320);
+    });
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+  };
+  await toggleHud();
   expect(renderer.root.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
-  expect(StyleSheet.flatten(get('buffering-layer').props.style).backgroundColor).toBe('transparent');
+  expect(get('buffering-layer')).toBe(bufferingLayer);
+  expect(get('studio-spinner')).toBe(spinner);
+  expect(StyleSheet.flatten(bufferingLayer.props.style)).toMatchObject({
+    backgroundColor: 'transparent', justifyContent: 'center', alignItems: 'center', top: 0, bottom: 0, left: 0, right: 0,
+  });
+  await toggleHud();
+  expect(get('studio-spinner')).toBe(spinner);
+  expect(get('player-hud')).toBeTruthy();
+  await Renderer.act(async () => video.props.onBuffer({isBuffering: false}));
+  expect(renderer.root.findAllByProps({testID: 'buffering-layer'})).toHaveLength(0);
+  await pressControl('player_watch');
+  expect(StyleSheet.flatten(get('watch-heading').props.style)).toMatchObject({paddingLeft: 24, paddingRight: 48});
+  expect(get('player-hud').props.pointerEvents).toBe('none');
+  await Renderer.act(async () => get('watch-backdrop').props.onPress());
+  await Renderer.act(async () => { jest.advanceTimersByTime(1600); });
+  expect(renderer.root.findAllByProps({testID: 'watch-tray'})).toHaveLength(0);
+  expect(get('player-hud').props.pointerEvents).toBe('box-none');
   expect(renderer.root.findByType('Video' as any)).toBe(video);
   expect(video.props.source).toBe(source);
   expect(video.props.shutterColor).toBe('transparent');

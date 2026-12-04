@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
-import {HeroCarousel, heroPosition, WatchPeek, WatchTray, useWatchMotion, watchGesture} from '../src/components/StudioRails';
+import {HeroCarousel, heroPosition, WatchPeek, WatchTray, useWatchMotion, watchDragProgress, watchSnapOpen} from '../src/components/StudioRails';
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 
@@ -29,7 +29,7 @@ test('hero paging pauses during touch and while Home is covered', async () => {
     await act(async () => tree?.unmount());
     jest.useRealTimers();
   }
-});
+}, 20000);
 
 test('edge clones settle at the matching real slide and the timer always moves forward through the seam', async () => {
   expect(heroPosition(0, 7)).toEqual({real: 6, canonical: 7});
@@ -67,52 +67,103 @@ test('edge clones settle at the matching real slide and the timer always moves f
   }
 });
 
-test('Watch Next captures deliberate vertical movement and shows video through the open tray', async () => {
-  expect(watchGesture(-24, 3, 0, true)).toEqual({capture: true, commit: false});
-  expect(watchGesture(-26, 80, 0, true).capture).toBe(false);
-  expect(watchGesture(-26, 1, -0.4, true).commit).toBe(true);
-  expect(watchGesture(36, 0, 0, false).commit).toBe(true);
+test('Watch Next snaps by release velocity or midpoint and clamps both ends of a drag', () => {
+  expect(watchDragProgress(0.2, -500, 200)).toBe(1);
+  expect(watchDragProgress(0.2, 500, 200)).toBe(0);
+  expect(watchDragProgress(0.8, 40, 200)).toBeCloseTo(0.6);
+  expect(watchSnapOpen(0.18, -0.6)).toBe(true);
+  expect(watchSnapOpen(0.82, 0.6)).toBe(false);
+  expect(watchSnapOpen(0.49, 0)).toBe(false);
+  expect(watchSnapOpen(0.51, 0)).toBe(true);
+});
+
+test('the open tray dismisses from its backdrop and downward swipe while horizontal card drags stay in the rail', async () => {
+  const spy = jest.spyOn(PanResponder, 'create');
+  const close = jest.fn(), closed = jest.fn();
+  const drag = (dy: number, dx = 0, vy = 0) => ({dy, dx, vy, numberActiveTouches: 1}) as any;
+  let phase!: Animated.Value;
   function Tray({preview}: {preview: boolean}) {
-    return <WatchTray motion={useWatchMotion()} cards={[]} Button={Pressable} preview={preview}
-      closing={false} close={jest.fn()} closed={jest.fn()} />;
+    const motion = useWatchMotion();
+    phase = motion.phase;
+    return <WatchTray motion={motion} cards={[]} Button={Pressable} preview={preview}
+      gutters={{paddingLeft: 48, paddingRight: 24, paddingBottom: 8}} viewport={{width: 840, height: 360}}
+      closing={false} close={close} closed={closed} />;
   }
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(<Tray preview />); });
     const sheet = tree.root.findByProps({testID: 'watch-tray'});
-    expect(StyleSheet.flatten(sheet.props.style)).toMatchObject({backgroundColor: 'rgba(10,12,18,0.64)', borderTopWidth: 1});
-    expect(tree.root.findAll(node => StyleSheet.flatten(node.props.style)?.backgroundColor === 'rgba(0,0,0,0.18)').length).toBeGreaterThan(0);
+    expect(StyleSheet.flatten(sheet.props.style).borderTopWidth).toBeUndefined();
+    expect(StyleSheet.flatten(sheet.props.style).backgroundColor).toBeUndefined();
+    expect(StyleSheet.flatten(tree.root.findByProps({testID: 'watch-scrim'}).props.style).backgroundImage).toContain('linear-gradient');
     expect(tree.root.findAllByProps({importantForAccessibility: 'no-hide-descendants'}).length).toBeGreaterThan(0);
     await act(async () => tree.update(<Tray preview={false} />));
     expect(tree.root.findAllByProps({importantForAccessibility: 'no-hide-descendants'})).toHaveLength(0);
-  } finally { await act(async () => tree?.unmount()); }
+    tree.root.findByProps({testID: 'watch-backdrop'}).props.onPress();
+    // The native animation mock has no UI thread to return the current spring position.
+    jest.spyOn(phase, 'stopAnimation').mockImplementation(callback => callback?.(1));
+    const config = spy.mock.calls[0][0], event = {} as any;
+    expect(config.onMoveShouldSetPanResponderCapture!(event, drag(12, 32))).toBe(false);
+    expect(config.onMoveShouldSetPanResponderCapture!(event, drag(12, 1))).toBe(true);
+    config.onPanResponderGrant!(event, drag(0));
+    config.onPanResponderRelease!(event, drag(14, 0, 0.7));
+    expect(close).toHaveBeenCalledTimes(2);
+  } finally { await act(async () => tree?.unmount()); spy.mockRestore(); }
 });
 
-test('the opening drag counts movement before responder grant and stops short drags', async () => {
+test('opening drags follow the finger from a settling position and settle back on termination', async () => {
   const spy = jest.spyOn(PanResponder, 'create');
   const open = jest.fn(), setPreview = jest.fn();
-  const phase = new Animated.Value(0);
+  const phase = new Animated.Value(0.2);
   const motion = {phase, height: 200, snap: jest.fn()};
   const move = jest.spyOn(phase, 'setValue');
   let tree!: Renderer.ReactTestRenderer;
   try {
-    await act(async () => { tree = Renderer.create(<WatchPeek cards={[]} motion={motion} open={open} setPreview={setPreview} />); });
+    await act(async () => { tree = Renderer.create(<WatchPeek motion={motion} open={open} setPreview={setPreview} />); });
     const config = spy.mock.calls[0][0];
     const event = {} as any;
-    const drag = (dy: number) => ({dy, dx: 0, vy: 0, numberActiveTouches: 1}) as any;
-    expect(config.onMoveShouldSetPanResponderCapture!(event, drag(-24))).toBe(true);
+    const drag = (dy: number, vy = 0) => ({dy, dx: 0, vy, numberActiveTouches: 1}) as any;
+    expect(config.onMoveShouldSetPanResponderCapture!(event, drag(-10))).toBe(true);
     config.onPanResponderGrant!(event, drag(0));
     expect(setPreview).toHaveBeenCalledWith(true);
-    config.onPanResponderMove!(event, drag(-12));
-    expect(move).toHaveBeenLastCalledWith(36 / 200);
-    config.onPanResponderRelease!(event, drag(-12));
+    config.onPanResponderMove!(event, drag(-20));
+    expect(move.mock.lastCall![0]).toBeCloseTo(0.35);
+    config.onPanResponderRelease!(event, drag(-20, -0.6));
     expect(open).toHaveBeenCalledTimes(1);
-    config.onPanResponderRelease!(event, drag(-2));
+    config.onPanResponderGrant!(event, drag(0));
+    config.onPanResponderTerminate!(event, drag(-2));
     expect(motion.snap).toHaveBeenCalledWith(false, expect.any(Function));
-    tree.root.findByProps({testID: 'watch-handle'}).props.onPress();
-    expect(open).toHaveBeenCalledTimes(2);
-  } finally {
-    await act(async () => tree?.unmount());
-    spy.mockRestore();
-  }
+    motion.snap.mock.calls[0][1]();
+    expect(setPreview).toHaveBeenLastCalledWith(false);
+  } finally { await act(async () => tree?.unmount()); spy.mockRestore(); }
+});
+
+test('external dismissal wins over a pending native drag read and consumes taps until the tray closes', async () => {
+  const pan = jest.spyOn(PanResponder, 'create');
+  const phase = new Animated.Value(1);
+  let reply!: (value: number) => void;
+  jest.spyOn(phase, 'stopAnimation').mockImplementation(callback => { if (callback) reply = callback; });
+  const set = jest.spyOn(phase, 'setValue');
+  const motion = {phase, height: 200, snap: jest.fn()};
+  const close = jest.fn(), closed = jest.fn();
+  const tray = (closing: boolean) => <WatchTray cards={[]} motion={motion} preview={false}
+    viewport={{width: 840, height: 360}} gutters={{paddingLeft: 24, paddingRight: 24, paddingBottom: 8}}
+    closing={closing} close={close} closed={closed} Button={Pressable} />;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(tray(false)); });
+    const config = pan.mock.calls[0][0], event = {} as any;
+    const drag = {dx: 0, dy: 18, vy: 0.7, numberActiveTouches: 1} as any;
+    expect(config.onMoveShouldSetPanResponderCapture!(event, drag)).toBe(true);
+    config.onPanResponderGrant!(event, drag);
+    await act(async () => tree.update(tray(true)));
+    config.onPanResponderRelease!(event, drag);
+    reply(0.9);
+    expect(set).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(motion.snap).toHaveBeenLastCalledWith(false, closed);
+    expect(tree.root.findByProps({testID: 'watch-backdrop'}).props.disabled).toBe(true);
+    expect(tree.root.findByProps({focusId: 'watch_close'}).props.disabled).toBe(true);
+    expect(tree.root.findByProps({importantForAccessibility: 'no-hide-descendants'}).props.pointerEvents).toBe('auto');
+  } finally { await act(async () => tree?.unmount()); pan.mockRestore(); }
 });

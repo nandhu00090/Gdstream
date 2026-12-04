@@ -116,13 +116,14 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
   </View>;
 }
 
-export function watchGesture(dy: number, dx: number, vy: number, opening: boolean) {
-  const distance = opening ? -dy : dy;
-  return {capture: distance >= 24 && distance > Math.abs(dx) * 1.25,
-    commit: distance >= 36 || (distance >= 12 && (opening ? -vy : vy) >= 0.35)};
+export function watchDragProgress(start: number, dy: number, height: number) {
+  return Math.max(0, Math.min(1, start - dy / Math.max(1, height)));
 }
 
-// Peek and drawer share a value so crossing the release threshold continues from the finger.
+export function watchSnapOpen(progress: number, vy: number) {
+  return Math.abs(vy) >= 0.45 ? vy < 0 : progress >= 0.5;
+}
+
 export function useWatchMotion() {
   return React.useMemo(() => {
     const phase = new Animated.Value(0);
@@ -137,85 +138,108 @@ export function useWatchMotion() {
 }
 type WatchMotion = ReturnType<typeof useWatchMotion>;
 
-function WatchPoster({index, children}: React.PropsWithChildren<{index: number}>) {
-  const phase = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const motion = Animated.timing(phase, {toValue: 1, duration: 190, delay: Math.min(index, 5) * 30,
-      easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
-    motion.start();
-    return () => motion.stop();
-  }, [index, phase]);
-  return <Animated.View style={{opacity: phase, transform: [{translateY: phase.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>{children}</Animated.View>;
-}
-
-// RN resets dy on responder grant. Carry the distance traveled before capture
-// so a 36dp swipe doesn't need to travel another 36dp after the initial 24dp.
-function watchPan(opening: boolean, begin: () => void, move: (dy: number) => void,
-  commit: () => void, cancel: () => void) {
-  let captured = 0;
-  return PanResponder.create({
+// RN resets dy on grant. Keep the capture distance and pick up a running spring
+// at its current native position, including moves received before that value arrives.
+function watchPan(motion: WatchMotion, opening: boolean, begin: () => void, settle: (open: boolean) => void) {
+  let captured = 0, dy = 0, sequence = 0;
+  let dragging = false;
+  let start: number | undefined;
+  let releaseVelocity: number | undefined;
+  const invalidate = () => { ++sequence; dragging = false; };
+  const update = () => {
+    if (!dragging || start === undefined) return;
+    const progress = watchDragProgress(start, dy, motion.height);
+    motion.phase.setValue(progress);
+    if (releaseVelocity !== undefined) {
+      invalidate();
+      settle(watchSnapOpen(progress, releaseVelocity));
+    }
+  };
+  const responder = PanResponder.create({
     onMoveShouldSetPanResponderCapture: (_, g) => {
-      if (g.numberActiveTouches !== 1 || !watchGesture(g.dy, g.dx, g.vy, opening).capture) return false;
+      const distance = opening ? -g.dy : g.dy;
+      if (g.numberActiveTouches !== 1 || distance < 8 || distance < Math.abs(g.dx) * 1.3) return false;
       captured = g.dy;
       return true;
     },
-    onPanResponderGrant: () => { begin(); move(captured); },
-    onPanResponderMove: (_, g) => move(captured + g.dy),
-    onPanResponderRelease: (_, g) => watchGesture(captured + g.dy, g.dx, g.vy, opening).commit ? commit() : cancel(),
-    onPanResponderTerminate: cancel,
+    onPanResponderGrant: () => {
+      const gesture = ++sequence;
+      dragging = true;
+      start = releaseVelocity = undefined;
+      dy = captured;
+      begin();
+      motion.phase.stopAnimation(value => {
+        if (gesture !== sequence) return;
+        start = value;
+        update();
+      });
+    },
+    onPanResponderMove: (_, g) => { dy = captured + g.dy; update(); },
+    onPanResponderRelease: (_, g) => { dy = captured + g.dy; releaseVelocity = g.vy; update(); },
+    onPanResponderTerminate: () => {
+      if (dragging) { invalidate(); settle(!opening); }
+    },
   });
+  return {...responder, invalidate};
 }
 
-export function WatchTray({cards, motion, preview, closing, close, closed, Button}: {cards: StudioCard[];
-  motion: WatchMotion; preview: boolean; closing: boolean; close: () => void; closed: () => void; Button: ButtonType}) {
+export function WatchTray({cards, motion, preview, closing, close, closed, Button, gutters, viewport}: {
+  cards: StudioCard[]; motion: WatchMotion; preview: boolean; closing: boolean; close: () => void;
+  closed: () => void; Button: ButtonType; gutters: {paddingLeft: number; paddingRight: number; paddingBottom: number};
+  viewport: {width: number; height: number};
+}) {
   const {phase} = motion;
-  const {width} = useWindowDimensions();
-  const cardWidth = Math.max(142, Math.min(242, width * 0.255));
+  const cardWidth = Math.min(240, Math.max(132, viewport.width * 0.24), Math.max(96, (viewport.height - 78) * 16 / 9));
   const [height, setHeight] = useState(motion.height);
+  const translateY = React.useMemo(() => phase.interpolate({
+    inputRange: [0, 1], outputRange: [height, 0],
+  }), [phase, height]);
   useEffect(() => {
     if (!preview) motion.snap(!closing, closing ? closed : undefined);
   }, [motion, closing, closed, preview]);
   useEffect(() => () => { phase.stopAnimation(); phase.setValue(0); }, [phase]);
-  const swipe = React.useMemo(() => {
-    let start = 1;
-    return watchPan(false, () => phase.stopAnimation(v => { start = v; }),
-      dy => phase.setValue(Math.max(0, Math.min(1, start - dy / motion.height))), close, () => motion.snap(true));
-  }, [motion, phase, close]);
-  return <View style={s.overlay} pointerEvents={preview ? "none" : "auto"} importantForAccessibility={preview ? "no-hide-descendants" : "auto"}>
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, s.scrim, {opacity: phase}]} />
-    <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={close} />
-    <Animated.View {...swipe.panHandlers} testID="watch-tray" onLayout={e => {
+  const swipe = React.useMemo(() => watchPan(motion, false, () => {}, open => {
+    if (open) motion.snap(true);
+    else close();
+  }), [motion, close]);
+  React.useLayoutEffect(() => swipe.invalidate, [swipe, closing]);
+  const horizontal = {paddingLeft: gutters.paddingLeft, paddingRight: gutters.paddingRight};
+  return <View style={s.overlay} pointerEvents={preview ? 'none' : 'auto'}
+    importantForAccessibility={preview || closing ? 'no-hide-descendants' : 'auto'}>
+    <Animated.View testID="watch-scrim" pointerEvents="none" style={[StyleSheet.absoluteFill, s.scrim, {opacity: phase}]} />
+    <Pressable testID="watch-backdrop" accessible={false} focusable={false} style={StyleSheet.absoluteFill} disabled={closing} onPress={close} />
+    <Animated.View pointerEvents={closing ? 'none' : 'auto'} {...swipe.panHandlers} testID="watch-tray" onLayout={e => {
       const measured = e.nativeEvent.layout.height;
       if (measured > 0) { motion.height = measured; setHeight(measured); }
-    }} style={[s.tray, {transform: [{translateY: phase.interpolate({inputRange: [0,1], outputRange: [height,0]})}]}]}>
-      <View style={s.handle} /><View style={s.heading}><Text style={s.headingText}>Watch Next</Text>
-        <Button catalog touchScaleOnly focusId="watch_close" accessibilityLabel="Close Watch Next" onPress={close}><Icon name="close" size={23} color="white" /></Button></View>
-      {cards.length ? <FlatList horizontal showsHorizontalScrollIndicator={false} data={cards} keyExtractor={card => card.key}
-        renderItem={({item, index}) => <WatchPoster index={index}><Button catalog touchScaleOnly focusedStyle={s.focus} hasTVPreferredFocus={index === 0} focusId={'watch_card_' + index} accessibilityLabel={item.title}
-          activeScale={0.96} style={[s.poster, {width: cardWidth}]} onPress={item.play}>
+    }} style={[s.tray, {paddingBottom: gutters.paddingBottom,
+      transform: [{translateY}]}]}>
+      <View testID="watch-heading" style={[s.heading, horizontal]}><Text style={s.headingText}>Watch Next</Text>
+        <Button catalog touchScaleOnly disabled={closing} style={s.close} activeScale={0.92} focusId="watch_close" accessibilityLabel="Close Watch Next" onPress={close}>
+          <Icon name="close" size={22} color="white" /></Button></View>
+      {cards.length ? <FlatList horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={horizontal}
+        data={cards} keyExtractor={card => card.key}
+        renderItem={({item, index}) => <Button catalog touchScaleOnly disabled={closing} focusedStyle={s.focus} focusId={'watch_card_' + index}
+          accessibilityLabel={[item.title, ...item.tags].join(', ')} activeScale={0.96} pressedOpacity={0.84}
+          style={[s.poster, {width: cardWidth}]} onPress={item.play}>
           {!!item.image && <Image source={{uri: item.image}} style={StyleSheet.absoluteFill} />}<ArtShade />
           {item.next && <View style={s.badge}><Text style={s.badgeText}>{item.tags[0]}</Text></View>}
           <Text numberOfLines={1} style={s.cardTitle}>{item.title}</Text>
-          {!item.next && <Text numberOfLines={1} style={s.meta}>{item.tags.join(' • ')}</Text>}
-        </Button></WatchPoster>} /> : <Text style={s.meta}>No other titles available</Text>}
+          {!item.next && !!item.tags.length && <Text numberOfLines={1} style={s.meta}>{item.tags.join(' • ')}</Text>}
+        </Button>} /> : <Text style={[s.meta, horizontal]}>No other titles available</Text>}
     </Animated.View>
   </View>;
 }
-export function WatchPeek({cards, motion, open, setPreview, children}: React.PropsWithChildren<{
-  cards: StudioCard[]; motion: WatchMotion; open: () => void; setPreview: (value: boolean) => void;
+
+export function WatchPeek({motion, open, setPreview, children}: React.PropsWithChildren<{
+  motion: WatchMotion; open: () => void; setPreview: (value: boolean) => void;
 }>) {
-  const pan = React.useMemo(() => {
-    const move = (dy: number) => motion.phase.setValue(Math.max(0, Math.min(1, -dy / motion.height)));
-    const cancel = () => motion.snap(false, () => setPreview(false));
-    return watchPan(true, () => { motion.phase.stopAnimation(); setPreview(true); }, move, open, cancel);
-  }, [open, motion, setPreview]);
-  // Only the actions and this bottom strip capture vertical drags. The scrubber is a sibling.
-  return <View {...pan.panHandlers}>{children}<Pressable testID="watch-handle" accessible={false} focusable={false}
-    onPress={open} style={s.peek}><View style={s.handle} /><View style={s.peekCards}>
-    {cards.slice(0, 5).map(card => <View key={card.key} style={s.peekCard}>
-      {!!card.image && <Image source={{uri: card.image}} style={StyleSheet.absoluteFill} />}
-    </View>)}
-  </View></Pressable></View>;
+  const pan = React.useMemo(() => watchPan(motion, true, () => setPreview(true), opened => {
+    if (opened) open();
+    else motion.snap(false, () => setPreview(false));
+  }), [open, motion, setPreview]);
+  React.useLayoutEffect(() => pan.invalidate, [pan]);
+  // Leave the scrubber to its own responder and horizontal swipes to the card rail.
+  return <View {...pan.panHandlers}>{children}</View>;
 }
 const s = StyleSheet.create({
   hero: {borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C', marginHorizontal: 5, marginBottom: 16},
@@ -224,17 +248,15 @@ const s = StyleSheet.create({
   play: {backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 5, borderRadius: 24},
   playLabel: {fontFamily: 'PlusJakartaSans-SemiBold', color: '#07080C'}, dots: {position: 'absolute', bottom: 22, right: 15, flexDirection: 'row'},
   overlay: {...StyleSheet.absoluteFill, justifyContent: 'flex-end', zIndex: 155},
-  scrim: {backgroundColor: 'rgba(0,0,0,0.18)'},
-  tray: {backgroundColor: 'rgba(10,12,18,0.64)', padding: 14, borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.16)'},
-  handle: {width: 34, height: 3, backgroundColor: '#FFFFFF', alignSelf: 'center', borderRadius: 4},
+  scrim: {backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0) 0%, rgba(7,8,12,0.08) 18%, rgba(7,8,12,0.52) 55%, rgba(7,8,12,0.95) 100%)'},
+  tray: {paddingTop: 4},
+  close: {width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center'},
   focus: {borderColor: '#FFFFFF'},
-  heading: {flexDirection: 'row', marginVertical: 9, alignItems: 'center', justifyContent: 'space-between'},
+  heading: {flexDirection: 'row', marginBottom: 4, alignItems: 'center', justifyContent: 'space-between'},
   headingText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 18, color: 'white'},
   poster: {aspectRatio: 16/9, padding: 10, marginRight: 10, justifyContent: 'flex-end', overflow: 'hidden', borderRadius: 12,
     backgroundColor: '#101118', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)'},
   badge: {position: 'absolute', top: 8, left: 8, backgroundColor: 'white', borderRadius: 9, paddingHorizontal: 7, paddingVertical: 2},
   badgeText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 10, color: '#07080C'},
-  cardTitle: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'white'}, meta: {fontFamily: 'PlusJakartaSans-Medium', color: '#B8BAC1', fontSize: 11},
-  peek: {height: 34, gap: 6, paddingTop: 5, overflow: 'hidden'}, peekCards: {flexDirection: 'row', gap: 9}, peekCard: {width: '24%', aspectRatio: 16/9, borderRadius: 12, overflow: 'hidden', backgroundColor: '#16171D', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)'},
+  cardTitle: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: 'white'}, meta: {fontFamily: 'PlusJakartaSans-Medium', color: '#B8BAC1', fontSize: 11, fontVariant: ['tabular-nums'], marginTop: 2},
 });

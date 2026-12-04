@@ -1,36 +1,51 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import {Animated, Easing, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {SpinningIcon} from './OnyxHeaderBrand';
 
 // The Android trailer dialog and the React Native player instantiate the same arc view.
 const Arc = Platform.OS === 'android' ? requireNativeComponent<ViewProps>('OnyxStudioArc') : null;
-export function StudioSpinner({caption}: {caption?: string}) {
+export function StudioSpinner({caption, centered = false}: {caption?: string; centered?: boolean}) {
   return <View testID="studio-spinner" accessible accessibilityRole="progressbar" accessibilityLabel={caption || 'Buffering'}
-    pointerEvents="none" style={styles.loader}>
+    pointerEvents="none" style={[styles.loader, centered && styles.centeredLoader]}>
     {Arc ? <Arc style={styles.arc} /> : <SpinningIcon active><View style={[styles.arc, styles.arcFallback]} /></SpinningIcon>}
-    {caption && <Text style={styles.caption}>{caption}</Text>}
+    {caption && <Text style={[styles.caption, centered && styles.centeredCaption]}>{caption}</Text>}
   </View>;
 }
 
-export function StudioHud({visible, compact, children}: React.PropsWithChildren<{visible: boolean; compact: boolean}>) {
+export function StudioHud({visible, interactive, trayPhase, children}: React.PropsWithChildren<{
+  visible: boolean; interactive: boolean; trayPhase: Animated.Value;
+}>) {
   const phase = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
+  const opacity = React.useMemo(() => Animated.multiply(phase, trayPhase.interpolate({
+    inputRange: [0, 0.85, 1], outputRange: [1, 0, 0], extrapolate: 'clamp',
+  })), [phase, trayPhase]);
   useEffect(() => {
     if (visible) setMounted(true);
-    const motion = Animated.timing(phase, {toValue: visible ? 1 : 0, duration: visible ? 180 : 140, useNativeDriver: true});
+    const motion = Animated.timing(phase, {toValue: visible ? 1 : 0, duration: 220,
+      easing: Easing.inOut(Easing.cubic), useNativeDriver: true});
     motion.start(({finished}) => { if (finished && !visible) setMounted(false); });
     return () => motion.stop();
   }, [visible, phase]);
   if (!visible && !mounted) return null;
-  return <View collapsable={false} testID="player-hud" pointerEvents={visible ? 'box-none' : 'none'}
-    importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'} style={styles.viewport}>
-    <Animated.View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim, {opacity: phase}]} />
-    <SafeAreaView testID="hud-safe-area" mode="padding" edges={['left', 'right', 'top', 'bottom']} pointerEvents="box-none" style={styles.viewport}>
-      <Animated.View testID="hud-controls" pointerEvents="box-none" style={[styles.controls, {paddingHorizontal: compact ? 12 : 22, opacity: phase}]}>{children}</Animated.View>
-    </SafeAreaView>
-  </View>;
+  const enabled = visible && interactive;
+  return <Animated.View collapsable={false} testID="player-hud" pointerEvents={enabled ? 'box-none' : 'none'}
+    importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity}]}>
+    <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />
+    <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}>{children}</View>
+  </Animated.View>;
+}
+
+export function SeekThumb({percent, scrubbing}: {percent: number; scrubbing: boolean}) {
+  const scale = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const spring = Animated.spring(scale, {toValue: scrubbing ? 1.6 : 1, damping: 19, stiffness: 320,
+      useNativeDriver: true});
+    spring.start();
+    return () => spring.stop();
+  }, [scale, scrubbing]);
+  return <Animated.View pointerEvents="none" style={[styles.thumb, {left: `${percent}%`, transform: [{scale}]}]} />;
 }
 
 export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed'} as const;
@@ -73,9 +88,12 @@ export function StudioSettings({tab, select, closing, dismiss, closed, Button, c
 }
 const styles = StyleSheet.create({
   viewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
-  scrim: {backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.86), transparent 38%, transparent 56%, rgba(0,0,0,0.9))'},
-  controls: {flex: 1, justifyContent: 'space-between'},
+  scrim: {backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0.82) 0%, rgba(7,8,12,0.44) 14%, rgba(7,8,12,0) 36%, rgba(7,8,12,0) 56%, rgba(7,8,12,0.36) 76%, rgba(7,8,12,0.88) 100%)'},
+  controls: { justifyContent: 'space-between'},
   loader: {alignItems: 'center', justifyContent: 'center', gap: 10},
+  centeredLoader: {width: '100%', height: 30},
+  centeredCaption: {position: 'absolute', top: 40, textAlign: 'center'},
+  thumb: {position: 'absolute', top: 8, width: 12, height: 12, marginLeft: -6, borderRadius: 6, backgroundColor: '#FFFFFF'},
   arc: {width: 30, height: 30},
   arcFallback: {borderWidth: 2, borderColor: 'transparent', borderTopColor: '#E11D48', borderRightColor: '#FFFFFF', borderRadius: 15},
   caption: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: '#C8CCD5'},

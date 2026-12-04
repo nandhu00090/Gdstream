@@ -6,6 +6,7 @@ import {
   LayoutAnimation, StatusBar, RefreshControl, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
+import {SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
 import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
@@ -14,7 +15,7 @@ import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControl
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {HeroCarousel, WatchPeek, WatchTray, useWatchMotion, type StudioCard} from './src/components/StudioRails';
-import {StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
+import {SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {PlayerPanel, FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
@@ -60,7 +61,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaInfoProbes } from './mediaInfoProbe';
 import { usePlaybackSource } from './playbackSession';
-import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, discInspectionErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
+import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
   FolderClassification, mediaInfoKey,
@@ -729,6 +730,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     playerBounds.current = {width: w, height: h};
     setHudFrame(old => old?.width === w && old.height === h ? old : {width: w, height: h});
   }, []);
+  const [playerInsets, setPlayerInsets] = useState(initialWindowMetrics?.insets ?? {top: 0, bottom: 0, left: 0, right: 0});
+  const viewport = hudFrame ?? {width, height};
+  const landscape = viewport.width > viewport.height;
+  const horizontalGutters = {
+    paddingLeft: Math.max(playerInsets.left, 16) + (landscape ? 8 : 0),
+    paddingRight: Math.max(playerInsets.right, 16) + (landscape ? 8 : 0),
+  };
+  const bottomGutters = {...horizontalGutters, paddingBottom: Math.max(8, playerInsets.bottom)};
   const windowBounds = useRef({width, height});
   windowBounds.current = {width, height};
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
@@ -2339,12 +2348,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const archiveOpenRequestRef = useRef(0);
   const [openingIso, setOpeningIso] = useState(false);
-  const [isoInspectionError, setIsoInspectionError] = useState<string | null>(null);
+  const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
   const closeDetails = () => {
     archiveOpenRequestRef.current++;
     setOpeningIso(false);
-    setIsoInspectionError(null);
+    setIsoInspectionError(false);
     detailScrollY.setValue(0);
     selectedFileRef.current = null;
     setSelectedFile(null);
@@ -2377,7 +2386,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const isIso = /\.iso$/i.test(zipItem.name);
       const choosingEdition = editions.length > 1;
       setOpeningIso(isIso || choosingEdition);
-      setIsoInspectionError(null);
+      setIsoInspectionError(false);
       if (isIso || choosingEdition) {
         retryInspection.current = () => { void openZipArchiveFile(zipItem, effectiveBasePath, playOnOpen, editions); };
         const pending = { ...zipItem, isoPending: true };
@@ -2465,7 +2474,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     } catch (e: any) {
       if (requestId !== archiveOpenRequestRef.current) return;
       if (editions.length > 1 || /\.iso$/i.test(zipItem.name)) {
-        setIsoInspectionError(discInspectionErrorMessage(e));
+        setIsoInspectionError(true);
         SecurityVault?.writeDebugLog?.('APP_ARCHIVE_ERR', `${zipItem.name}: ${e?.message || e}`);
         return;
       }
@@ -3354,7 +3363,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
     archiveOpenRequestRef.current++;
     setOpeningIso(false);
-    setIsoInspectionError(null);
+    setIsoInspectionError(false);
     setVersionGroup(editions);
     openFile(file);
     if (play) handlePlayInAppPress(file);
@@ -3934,11 +3943,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return selectedFile && parseMediaFilename(selectedFile.name, false).episodeNum > 0 ? [selectedFile] : [];
   }, [currentEntry, playableFolderEpisodes, selectedFile]);
 
-  const renderFloatingMenu = (canSwitchDvHdr: boolean, cards: StudioCard[]) => {
+  const renderFloatingMenu = (canSwitchDvHdr: boolean, art?: MediaMetadata) => {
     if (!activeMenu && !watchPreview) return null;
-    if (activeMenu === 'watch' || (!activeMenu && watchPreview)) return <FocusLayerContext.Provider value="playerMenu">
-      <WatchTray motion={watchMotion} preview={watchPreview} Button={FocusableButton} cards={cards} closing={closingPanel} close={dismissPanel} closed={finishPanel} />
-    </FocusLayerContext.Provider>;
+    if (activeMenu === 'watch' || (!activeMenu && watchPreview)) {
+      const cards = (recommendations?.session === playbackIdentity ? recommendations?.entries || [] : []).map(entry => studioCard(entry, true));
+      if (nextEpisodeFile) {
+        const epMeta = episodeCardsMetaMap[nextEpisodeFile.name];
+        const label = episodeDisplayTitle(nextEpisodeFile.name, epMeta?.epTitle, nextEpisodeFile._seriesSeason || activeSeason?.seasonNum);
+        const [code, ...name] = label.split(' • ');
+        cards.unshift({key: 'up-next', title: name.join(' • ') || 'Next episode', next: true, tags: ['UP NEXT • ' + code],
+          image: epMeta?.stillUrl || art?.backdrop || art?.poster, play: playNextEpisode});
+      }
+      return <FocusLayerContext.Provider value="playerMenu">
+        <WatchTray gutters={bottomGutters} viewport={viewport} motion={watchMotion} preview={watchPreview}
+          Button={FocusableButton} cards={cards} closing={closingPanel} close={dismissPanel} closed={finishPanel} />
+      </FocusLayerContext.Provider>;
+    }
     if (activeMenu === 'episodes' && playerEpisodes.length > 0) {
       return (
         <FocusLayerContext.Provider value="playerMenu">
@@ -4089,7 +4109,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   // 🔥 1. INTERNAL VIDEO PLAYER OVERLAY (Keeps Home & Series FlatLists mounted underneath!) 🔥
   const renderPlayerOverlay = () => {
     if (playMode === 'resuming') return <View style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}]}>
-      <StudioSpinner caption="Loading stream..." />
+      <StudioSpinner centered caption="Loading stream..." />
     </View>;
     if (!selectedFile || playMode !== 'internal') return null;
     const effectiveDisplayTime = isScrubbing ? scrubTime : currentTime;
@@ -4109,29 +4129,26 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     const loading = loadedPlayer !== playbackIdentity;
-    const cards = (recommendations?.session === playbackIdentity ? recommendations?.entries || [] : []).map(entry => studioCard(entry, true));
-    if (nextEpisodeFile) {
-      const epMeta = episodeCardsMetaMap[nextEpisodeFile.name];
-      const label = episodeDisplayTitle(nextEpisodeFile.name, epMeta?.epTitle, nextEpisodeFile._seriesSeason || activeSeason?.seasonNum);
-      const [code, ...name] = label.split(' • ');
-      cards.unshift({key: 'up-next', title: name.join(' • ') || 'Next episode', next: true, tags: ['UP NEXT • ' + code],
-        image: epMeta?.stillUrl || art?.backdrop || art?.poster, play: playNextEpisode});
-    }
+    const busy = loading || isVideoBuffering;
+    const quality = realMi?.resolution || playerInfo.resolution;
+    const titleDetails = [playerInfo.seasonEpisode, episodeCardsMetaMap[selectedFile.name]?.epTitle,
+      (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
     const toggleFit = () => {
       resetPlayerZoom(true);
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
       setFitHint(true);
     };
     const utility = (id: string, label: string, icon: string, press: () => void) =>
-      <FocusableButton touchScaleOnly focusId={id} accessibilityLabel={label} style={styles.netflixCircleBtn} onPress={press}>
+      <FocusableButton catalog touchScaleOnly activeScale={0.92} glowBorderRadius={22} focusId={id} accessibilityRole="button" accessibilityLabel={label} style={styles.netflixCircleBtn} onPress={press}>
         <Icon name={icon} size={23} color="white" /></FocusableButton>;
     const action = (id: string, label: string, icon: string, press: () => void, disabled = false) =>
-      <FocusableButton touchScaleOnly disabled={disabled} accessibilityState={{disabled}} activeScale={0.95} focusId={id} style={[styles.studioAction, disabled && {opacity: 0.4}]} onPress={press}>
+      <FocusableButton catalog touchScaleOnly disabled={disabled} accessibilityRole="button" accessibilityState={{disabled}} activeScale={0.95} focusId={id} style={[styles.studioAction, disabled && {opacity: 0.4}]} onPress={press}>
         <Icon name={icon} size={19} color="white" /><Text style={styles.netflixActionText}>{label}</Text></FocusableButton>;
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <View collapsable={false} testID="player-root" style={styles.playerWrapper} onLayout={({nativeEvent: {layout}}) => {
+      <SafeAreaListener collapsable={false} testID="player-root" style={styles.playerWrapper}
+        onChange={({insets}) => setPlayerInsets(insets)} onLayout={({nativeEvent: {layout}}) => {
         syncPlayerFrame(layout);
       }}>
         <PlayerViewport style={[styles.videoPlayer, {overflow: 'hidden'}]}>
@@ -4307,12 +4324,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           burstKey={seekOverlay.burstKey}
         />
 
-        {(loading || isVideoBuffering) && !showControls && !isLocked && (
-          <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
-            <StudioSpinner caption={loading ? 'Loading stream...' : 'Buffering...'} />
-          </View>
-        )}
-
         <LockHint visible={isLocked && lockHintVisible}>
           <FocusableButton disabled={!isLocked || !lockHintVisible} focusId="player_unlock" style={styles.unlockPillBtn}
             onPress={() => { setIsLocked(false); setShowControls(true); lastPlayerActivityRef.current = Date.now(); }}>
@@ -4321,13 +4332,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusableButton>
         </LockHint>
 
-        <StudioHud key={`${hudFrame?.width ?? width}x${hudFrame?.height ?? height}`} visible={showControls && !isLocked && !activeMenu} compact={(hudFrame?.width ?? width) < 600}>
-            <View style={styles.netflixTopBar}>
+        <StudioHud visible={showControls && !isLocked && (!activeMenu || activeMenu === 'watch')}
+          interactive={!activeMenu} trayPhase={watchMotion.phase}>
+            <View testID="hud-header" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: Math.max(8, playerInsets.top)}]}>
               {utility('player_back', 'Back', 'arrow-back', closeInternalPlayer)}
               <View style={styles.studioTitleBox}>
                 <Text style={styles.netflixMainTitle} numberOfLines={1}>{playerInfo.seasonEpisode ? selectedFile?._discoveryTitle || seriesParentTitle || art?.title || playerInfo.cleanTitle : art?.title || playerInfo.cleanTitle}</Text>
-                <Text numberOfLines={1} style={styles.studioMetadata}>{[playerInfo.seasonEpisode, realMi?.resolution || playerInfo.resolution, episodeCardsMetaMap[selectedFile.name]?.epTitle,
-                  (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ')}</Text>
+                {!!(quality || titleDetails) && <View style={styles.titleMetadataRow}>
+                  {!!quality && <Text numberOfLines={1} style={styles.qualityBadge}>{quality}</Text>}
+                  {!!titleDetails && <Text numberOfLines={1} style={styles.studioMetadata}>{titleDetails}</Text>}
+                </View>}
               </View>
               <View style={styles.netflixTopRightRow}>
                 {!IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
@@ -4338,22 +4352,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>
 
             <View style={styles.netflixCenterRow} pointerEvents="box-none">
-              <FocusableButton touchScaleOnly glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
+              <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Rewind 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
                 <Icon name="replay-10" size={31} color="white" />
               </FocusableButton>
-              <FocusableButton touchScaleOnly glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
+              <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel={isPaused ? 'Play' : 'Pause'} glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
-              }} style={styles.netflixMainPlayBtn}>
-                {(loading || isVideoBuffering) && showControls ? <StudioSpinner /> : <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
-                {(loading || isVideoBuffering) && showControls && <Text style={styles.transportCaption}>{loading ? 'Loading stream...' : 'Buffering...'}</Text>}
+              }} style={[styles.netflixMainPlayBtn, busy && styles.bufferingPlayButton]}>
+                {!busy && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
               </FocusableButton>
-              <FocusableButton touchScaleOnly glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
+              <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Forward 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
                 <Icon name="forward-10" size={31} color="white" />
               </FocusableButton>
             </View>
 
-            <View style={styles.netflixBottomContainer}>
+            <View testID="hud-bottom" style={bottomGutters}>
               <View style={styles.netflixScrubberRow}>
                 <Text style={styles.netflixTimeLabel}>{formatTime(effectiveDisplayTime)}</Text>
                 <View
@@ -4382,19 +4395,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   )}
                   <View style={[styles.netflixProgressTrack, isScrubbing && { height: 6, borderRadius: 3 }]} pointerEvents="none" />
                   <View style={[styles.netflixProgressFill, { width: `${progressPercent}%` }, isScrubbing && { height: 6, borderRadius: 3 }]} pointerEvents="none" />
-                  <View
-                    style={[
-                      styles.netflixProgressThumb,
-                      { left: `${progressPercent}%` },
-                      isScrubbing && styles.netflixProgressThumbActive,
-                    ]}
-                    pointerEvents="none"
-                  />
+                  <SeekThumb percent={progressPercent} scrubbing={isScrubbing} />
                 </View>
                 <Text style={styles.netflixTimeLabel}>-{formatTime(remainingTime)}</Text>
               </View>
 
-              <WatchPeek motion={watchMotion} setPreview={setWatchPreview} cards={cards} open={openWatch}>
+              <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openWatch}>
               <View style={styles.netflixActionRow}>
                 <View style={styles.actionGroup}>
                   {action('player_watch', 'Watch Next', 'expand-less', openWatch)}
@@ -4407,9 +4413,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </WatchPeek>
             </View>
         </StudioHud>
+        {busy && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
+          <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
+        </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
-        {renderFloatingMenu(canSwitchDvHdr, cards)}
-      </View>
+        {renderFloatingMenu(canSwitchDvHdr, art)}
+      </SafeAreaListener>
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
@@ -4578,7 +4587,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>
           )}
 
-          {!!isoInspectionError && <Text accessibilityRole="alert" style={{ color: '#FCA5A5', marginBottom: 12 }}>{isoInspectionError}</Text>}
+          {isoInspectionError && <View style={styles.discErrorCard}>
+            <Icon name="info-outline" size={18} color="#D9DCE4" />
+            <Text testID="disc-error-message" numberOfLines={2} accessibilityRole="alert" style={styles.discErrorText}>
+              Couldn't load disc details right now. Check your connection and try again.
+            </Text>
+          </View>}
           <StaggeredSection delayMs={95} style={styles.detailActionButtons}>
             <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} activeScale={0.97} glowBorderRadius={28}
@@ -5587,6 +5601,9 @@ const styles = StyleSheet.create({
   dlBtnText: { color: 'white', fontSize: 13, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   downloadsOverlayScreen: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07070B', paddingTop: 38},
+  discErrorCard: {flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch', paddingHorizontal: 12, paddingVertical: 9,
+    marginBottom: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.12)'},
+  discErrorText: {flex: 1, fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, lineHeight: 18, color: '#E1E3E9'},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
@@ -5607,31 +5624,31 @@ const styles = StyleSheet.create({
   seekOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center', paddingHorizontal: 60 },
   netflixSeekBubble: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.55)', width: 92, height: 92, borderRadius: 46 },
   seekText: { color: 'white', fontSize: 13, fontWeight: '800', marginTop: 2 },
-  netflixTopBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 18 },
-  netflixCircleBtn: {width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center'},
-  studioTitleBox: {flex: 1, paddingHorizontal: 12},
-  studioMetadata: {color: '#BFC4CE', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, marginTop: 3},
-  transportCaption: {position: 'absolute', top: 70, width: 160, textAlign: 'center', color: '#BFC4CE', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12},
+  netflixTopBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  netflixCircleBtn: {width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center'},
+  studioTitleBox: {flex: 1, minWidth: 0, paddingHorizontal: 8},
+  titleMetadataRow: {flexDirection: 'row', alignItems: 'center', gap: 6},
+  qualityBadge: {color: '#FFFFFF', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 10, paddingHorizontal: 5, borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.38)', backgroundColor: 'rgba(255,255,255,0.08)'},
+  studioMetadata: {flexShrink: 1, color: '#BFC4CE', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12},
   netflixMainTitle: { color: '#FFFFFF', fontSize: 17, fontFamily: 'PlusJakartaSans-Bold', letterSpacing: 0.3 },
   netflixTopRightRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   netflixCenterRow: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 54 },
   netflixSeekCircleBtn: {width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center'},
   netflixMainPlayBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(15,15,20,0.68)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
-  netflixBottomContainer: { width: '100%' },
-  netflixScrubberRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
+  bufferingPlayButton: {backgroundColor: 'transparent', borderColor: 'transparent'},
+  netflixScrubberRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 2 },
   netflixTimeLabel: { fontVariant: ['tabular-nums'], color: '#E6ECF5', fontSize: 12, fontWeight: '700', minWidth: 52, textAlign: 'center' },
   netflixProgressHitBox: { flex: 1, height: 28, justifyContent: 'center' },
   netflixProgressTrack: { height: 3, backgroundColor: 'rgba(255,255,255,0.28)', borderRadius: 2 },
-  netflixProgressFill: { height: 3, backgroundColor: '#E11D48', borderRadius: 2, position: 'absolute' },
-  netflixProgressThumb: { position: 'absolute', width: 12, height: 12, borderRadius: 6, backgroundColor: '#FFFFFF', top: 8, marginLeft: -6, borderWidth: 1.5, borderColor: '#EF8198' },
-  netflixProgressThumbActive: { width: 22, height: 22, borderRadius: 11, top: 3, marginLeft: -11, borderWidth: 2.5, borderColor: '#FFFFFF', elevation: 6 },
+  netflixProgressFill: { height: 3, backgroundColor: '#FFFFFF', borderRadius: 2, position: 'absolute' },
   ytPreviewCard: { position: 'absolute', bottom: 30, width: 160, alignItems: 'center', zIndex: 110 },
   ytPreviewFrameBox: { width: 160, height: 90, borderRadius: 8, overflow: 'hidden', backgroundColor: 'rgba(30,33,45,0.20)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.48)', shadowOpacity: 0.25, shadowRadius: 5 },
   ytPreviewTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
   ytPreviewTimeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   netflixActionRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
   actionGroup: {flexDirection: 'row', gap: 12},
-  studioAction: {flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 8, paddingHorizontal: 6, borderRadius: 16},
+  studioAction: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingVertical: 8, borderRadius: 16},
   netflixActionText: {color: 'white', fontSize: 13, fontFamily: 'PlusJakartaSans-SemiBold'},
   trackHeading: {fontFamily: 'PlusJakartaSans-SemiBold', letterSpacing: 1.5, color: '#BCC3CF', fontSize: 12, paddingVertical: 8},
   columnDivider: {borderLeftWidth: 1, borderLeftColor: 'rgba(255,255,255,0.08)'},

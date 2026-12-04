@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [1.9.15]
+
+- Player controls fade edge to edge, align with the display cutout, and keep the buffering indicator centered. Transport buttons and the seek thumb respond with a gentle spring.
+- Swipe Watch Next over the picture or tap its chevron to browse. Swipe down or tap outside to return to playback.
+- Disc inspection failures show a short connection message and a retry button in Details.
+
 ## [1.9.14]
 
 - Direct MKV and MP4 playback now allows 80 seconds of retry backoff while mobile DNS recovers.
