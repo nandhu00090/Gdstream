@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.17]
+
+- Swipe up from the thumbnail strip to browse Watch Next and Episodes in one full-width player tray. Choose a season to see episode stills, descriptions, and saved progress. Episodes opens on the currently playing episode.
+
 ## [1.9.16]
 
 - Player controls and Watch Next use a full-screen overlay in Fit, Fill, and pinch zoom. Volume and brightness meters clear the camera cutout and animate smoothly during edge swipes.

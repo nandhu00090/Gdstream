@@ -608,7 +608,13 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     await Renderer.act(async () => { jest.advanceTimersByTime(800); });
     expect(get('player-level-osd').props.importantForAccessibility).toBe('no-hide-descendants');
     expect(get('player-overlay-viewport')).toBe(foreground);
+    const trayViewport = foreground.findByProps({testID: 'player-tray-viewport'});
+    const rail = trayViewport.findByProps({testID: 'tray-card-list'});
+    expect(trayViewport.findByProps({testID: 'tray-peek'})).toBeTruthy();
+    unscaled(trayViewport);
+    expect(StyleSheet.flatten(trayViewport.props.style)).toMatchObject({width: '100%', height: '100%', left: 0, right: 0});
     await pressControl('player_watch');
+    expect(trayViewport.findByProps({testID: 'tray-card-list'})).toBe(rail);
     expect(foreground.findByProps({testID: 'watch-tray'})).toBeTruthy();
     expect(media.findAllByProps({testID: 'watch-tray'})).toHaveLength(0);
     expect(video.props.source).toBe(source);
@@ -959,7 +965,7 @@ test('selecting a platinum version card changes the Details source and checked e
 });
 
 test.each([false, true])('studio player routes movie and series actions (series=%s)', async series => {
-  const files = (series ? ['The.Greatest.S01E01.1080p.mkv', 'The.Greatest.S01E02.1080p.mkv'] : ['Osthe.2011.480i.mkv'])
+  const files = (series ? ['The.Greatest.S01E01.1080p.mkv', 'The.Greatest.S01E02.1080p.mkv', 'The.Greatest.S02E01.The.Way.Things.Are.Now.2160p.mkv'] : ['Osthe.2011.480i.mkv', 'Another.Movie.2020.1080p.mkv'])
     .map((name, i) => ({name, id: String(i), modifiedTime: i ? '2026-11-01' : '2026-12-01', size: '30000000', mimeType: 'video/x-matroska'}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   await mount();
@@ -978,11 +984,18 @@ test.each([false, true])('studio player routes movie and series actions (series=
   await Renderer.act(async () => video.props.onBuffer({isBuffering: false}));
   expect(has('player_menu_episodes')).toBe(series);
   expect(has('player_next')).toBe(series);
+  expect(renderer.root.findByProps({testID: 'tray-peek'})).toBeTruthy();
+  const rail = renderer.root.findByProps({testID: 'tray-card-list'});
   await press('player_watch');
+  expect(renderer.root.findByProps({testID: 'tray-card-list'})).toBe(rail);
+  expect(renderer.root.findByProps({focusId: 'tray_tab_watch'}).props.accessibilityState.selected).toBe(true);
+  expect(has('tray_tab_episodes')).toBe(series);
   if (series) {
-    expect(renderedText(renderer.toJSON())).toContain('UP NEXT • S01E02');
+    expect(renderedText(renderer.toJSON())).toContain('Up Next');
+    expect(renderedText(renderer.toJSON())).toContain('S1 E02');
   } else {
-    expect(renderedText(renderer.toJSON())).toContain('No other titles available');
+    expect(rail.props.data).toHaveLength(1);
+    expect(renderer.root.findByProps({focusId: 'watch_card_0'}).findByProps({testID: 'tray-thumbnail'})).toBeTruthy();
   }
   await press('watch_close');
   await Renderer.act(async () => { jest.advanceTimersByTime(1400); });
@@ -1006,6 +1019,32 @@ test.each([false, true])('studio player routes movie and series actions (series=
   expect(video.props.rate).toBe(1.25);
   if (series) {
     await press('player_menu_episodes');
-    expect(renderer.root.findByProps({testID: 'player-drawer'})).toBeTruthy();
+    expect(renderer.root.findByProps({testID: 'watch-tray'})).toBeTruthy();
+    expect(renderer.root.findByProps({focusId: 'tray_tab_episodes'}).props.accessibilityState.selected).toBe(true);
+    expect(renderedText(renderer.toJSON())).toContain('Now Playing');
+    await press('episode_card_0');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1400); });
+    expect(renderer.root.findByType('Video' as any)).toBe(video);
+    await Renderer.act(async () => renderer.root.findByProps({testID: 'tray-peek-button'}).props.onPress());
+    expect(renderer.root.findByProps({focusId: 'tray_tab_episodes'}).props.accessibilityState.selected).toBe(true);
+    await press('tray_season_2');
+    const premiere = renderer.root.findByProps({focusId: 'episode_card_0'});
+    expect(premiere.props.accessibilityLabel).toContain('The Way Things Are Now, S2 E01, 4K');
+    expect(premiere.props.accessibilityLabel).not.toContain('Now Playing');
+    await press('episode_card_0');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S02E01');
   }
-});
+}, 20000);
+
+test('a single-episode library can browse its season from the Watch Next peek', async () => {
+  const file = {id: 'finale', name: 'Horizon.S02E10.Finale.mkv', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  await pressControl('player_watch');
+  expect(renderer.root.findByProps({focusId: 'watch_card_0'}).props.accessibilityLabel).toBe('Browse episodes');
+  await pressControl('watch_card_0');
+  expect(renderer.root.findByProps({focusId: 'tray_season_2'}).props.accessibilityState.selected).toBe(true);
+  expect(renderer.root.findByProps({focusId: 'episode_card_0'}).props.accessibilityLabel).toContain('Now Playing');
+}, 20000);

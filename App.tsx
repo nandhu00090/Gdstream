@@ -11,12 +11,13 @@ import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyL
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
-import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControls';
+import {episodeDisplayTitle, episodePresentation, lockHintTimer} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
-import {HeroCarousel, WatchPeek, WatchTray, useWatchMotion, type StudioCard} from './src/components/StudioRails';
+import {HeroCarousel, type StudioCard} from './src/components/StudioRails';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
-import {PlayerPanel, FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
+import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
+import {FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
@@ -102,6 +103,10 @@ const readStoragePairs = async (keys: string[]) => {
 const standaloneProbeCandidate = (file: any) => !file.isZipEntry && (!/\.(mkv|mp4|avi|mov|webm|m4v|iso)$/i.test(file.name) || /mp2t/i.test(file.mimeType || ''));
 
 let directoryAttempt = 0;
+
+interface EpisodeArtwork {
+  season: number; epTitle: string; stillUrl: string | null; runtimeMin: number; overview?: string; airDate?: string;
+}
 
 interface RealMediaInfo extends StreamHdrFlags {
   width: number;
@@ -831,11 +836,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     epTitle: string | null;
     code: string | null;
   } | null>(null);
-  const [episodeCardsMetaMap, setEpisodeCardsMetaMap] = React.useState<Record<string, {
-    epTitle: string;
-    stillUrl: string | null;
-    runtimeMin: number;
-  }>>({});
+  const [episodeCardsMetaMap, setEpisodeCardsMetaMap] = React.useState<Record<string, EpisodeArtwork>>({});
   const fetchedEpCardKeysRef = React.useRef<Set<string>>(new Set());
   const [subsExpanded, setSubsExpanded] = React.useState(false);
 
@@ -1174,30 +1175,33 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const timer = setTimeout(() => setFitHint(false), 1100);
     return () => clearTimeout(timer);
   }, [fitHint, resizeMode]);
-  const [activeMenu, setActiveMenu] = useState<'settings' | 'episodes' | 'watch' | null>(null);
+  const [activeMenu, setActiveMenu] = useState<'settings' | 'watch' | null>(null);
   const [settingsTab, setSettingsTab] = useState<StudioTab>('tracks');
   const [closingPanel, setClosingPanel] = useState(false);
   const menuOpener = useRef('');
   const initialPanelFocus = useRef('player_panel_close');
-  const openPanel = (menu: StudioTab | 'episodes', opener = 'player_menu_' + menu) => {
+  const openPanel = (menu: StudioTab, opener = 'player_menu_' + menu) => {
     clearTimeout(singleTapTimer.current);
     menuOpener.current = opener;
-    initialPanelFocus.current = menu === 'episodes' ? 'player_panel_close' : 'studio_tab_' + menu;
-    if (menu !== 'episodes') setSettingsTab(menu);
+    initialPanelFocus.current = 'studio_tab_' + menu;
+    setSettingsTab(menu);
     setClosingPanel(false);
-    setActiveMenu(menu === 'episodes' ? menu : 'settings');
+    setActiveMenu('settings');
   };
   const watchMotion = useWatchMotion();
   const [watchPreview, setWatchPreview] = useState(false);
-  useEffect(() => { setWatchPreview(false); }, [playbackIdentity]);
-  const openWatch = useCallback(() => {
+  const [trayTab, setTrayTab] = useState<PlayerTrayTab>('watch');
+  useEffect(() => { setWatchPreview(false); setTrayTab('watch'); }, [playbackIdentity]);
+  const openTray = useCallback((tab: PlayerTrayTab) => {
     clearTimeout(singleTapTimer.current);
-    menuOpener.current = 'player_watch';
-    initialPanelFocus.current = 'watch_close';
+    menuOpener.current = tab === 'episodes' ? 'player_menu_episodes' : 'player_watch';
+    initialPanelFocus.current = 'tray_tab_' + tab;
+    setTrayTab(tab);
     setClosingPanel(false);
     setWatchPreview(false);
     setActiveMenu('watch');
   }, []);
+  const openPeek = useCallback(() => openTray(trayTab), [openTray, trayTab]);
   const dismissPanel = useCallback(() => setClosingPanel(true), []);
   const finishPanel = useCallback(() => { setActiveMenu(null); setClosingPanel(false); }, []);
   useEffect(() => {
@@ -2227,7 +2231,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         propagateShowMetadataToParent(tvHit, primaryShow);
 
         const neededSeasons = Array.from(new Set(epEntries.map(e => e.sNum)));
-        const seasonLookup: Record<string, { epTitle: string; stillUrl: string | null; runtimeMin: number }> = {};
+        const seasonLookup: Record<string, EpisodeArtwork> = {};
 
         for (const sNum of neededSeasons) {
           if (cancelled) break;
@@ -2241,7 +2245,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 seasonLookup[`${sNum}_${epNo}`] = {
                   epTitle: String(ep?.name || '').trim(),
                   stillUrl: ep?.still_path ? `https://image.tmdb.org/t/p/w500${ep.still_path}` : null,
-                  runtimeMin: Number(ep?.runtime || 0),
+                  runtimeMin: Number(ep?.runtime || 0), season: sNum, overview: ep.overview, airDate: ep.air_date,
                 };
               }
             }
@@ -2249,11 +2253,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         }
 
         if (cancelled) return;
-        const updates: Record<string, { epTitle: string; stillUrl: string | null; runtimeMin: number }> = {};
+        const updates: Record<string, EpisodeArtwork> = {};
         for (const item of epEntries) {
           fetchedEpCardKeysRef.current.add(item.fileName);
           const hit = seasonLookup[`${item.sNum}_${item.eNum}`];
-          if (hit && (hit.epTitle || hit.stillUrl)) {
+          if (hit) {
             updates[item.fileName] = hit;
           }
         }
@@ -2302,11 +2306,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [historyRows]);
 
   const byMediaKey = useMemo(() => new Map(historyRows.map(row => [row.mediaKey, row])), [historyRows]);
-  const progressFor = (file: any) => {
+  const progressFor = useCallback((file: any) => {
     const row = byMediaKey.get(historyKey(file, currentPath) || '');
     return row ? {seconds: row.deleted || row.progressPct >= 95 ? 0 : row.positionMs / 1000, duration: row.durationMs / 1000}
       : {seconds: savedTimesMap[file.name] || 0, duration: savedDurationsMap[file.name] || 0};
-  };
+  }, [byMediaKey, currentPath, savedTimesMap, savedDurationsMap]);
 
   // Migrate old name-only progress as soon as the directory supplies a reconstructible path.
   useEffect(() => {
@@ -2942,7 +2946,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (keyCode === 90) { triggerStepSeek(true); return; }
       if (isLocked) { lockHint.reveal(); return; }
       if (activeMenu) return;
-      if (showControls && keyCode === 20 && ['player_play_btn', 'player_watch', 'player_menu_episodes', 'player_next'].includes(currentFocusedId)) { openWatch(); return; }
+      if (showControls && keyCode === 20 && ['player_play_btn', 'player_watch', 'player_menu_episodes', 'player_next'].includes(currentFocusedId)) {
+        openTray(currentFocusedId === 'player_menu_episodes' ? 'episodes' : currentFocusedId === 'player_watch' ? 'watch' : trayTab);
+        return;
+      }
       if (!showControls) {
         if (keyCode === 21) triggerStepSeek(false);
         else if (keyCode === 22) triggerStepSeek(true);
@@ -2950,7 +2957,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       }
     });
     return () => sub.remove();
-  }, [playMode, showControls, activeMenu, triggerStepSeek, isLocked, lockHint, updateModalOpen]);
+  }, [playMode, showControls, activeMenu, openTray, trayTab, triggerStepSeek, isLocked, lockHint, updateModalOpen]);
 
   const directoryKey = (path: string) =>
     JSON.stringify(['directory_v1', vaultRef.current.baseUrl, vaultRef.current.username, path]);
@@ -3792,8 +3799,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const nextEpisodeFile = knownNext || (seasonSuccessor?.from === selectedFile ? seasonSuccessor?.file : null);
   const [recommendations, setRecommendations] = useState<{session: string; entries: StudioEntry[]} | null>(null);
   useEffect(() => {
-    if (playbackIdentity && library.length && recommendations?.session !== playbackIdentity)
-      setRecommendations({session: playbackIdentity, entries: watchNext(library, selectedFile)});
+    if (!playbackIdentity || !library.length) return;
+    if (recommendations?.session === playbackIdentity &&
+        (recommendations.entries.length || !library.some(entry => !currentTitle(entry, selectedFile)))) return;
+    setRecommendations({session: playbackIdentity, entries: watchNext(library, selectedFile)});
   }, [playbackIdentity, library, selectedFile, recommendations]);
 
   const playEpisode = (file: any) => {
@@ -3939,75 +3948,65 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
   }, [activeRawFiles, vaultReady, playMode, getStreamUrl, fetchZipRawJsonFast]);
 
-  const playerEpisodes = useMemo(() => {
-    if (currentEntry?.episodes.length && selectedFile && parseMediaFilename(selectedFile.name).episodeNum > 0) {
-      return currentEntry.episodes.filter(file => parseMediaFilename(file.name).episodeNum > 0);
+  const episodeFiles = useMemo(() => {
+    const files = new Map<string, any>();
+    if (!playbackIdentity || !selectedFile || !parseMediaFilename(selectedFile.name).episodeNum) return files;
+    for (const file of [...(currentEntry?.episodes || []), ...playableFolderEpisodes, nextEpisodeFile, selectedFile]) {
+      if (!file || !parseMediaFilename(file.name).episodeNum) continue;
+      const key = historyKey(file, currentPath) || file.link || file.name;
+      if (!files.has(key)) files.set(key, file);
     }
-    if (playableFolderEpisodes.length) return playableFolderEpisodes;
-    return selectedFile && parseMediaFilename(selectedFile.name, false).episodeNum > 0 ? [selectedFile] : [];
-  }, [currentEntry, playableFolderEpisodes, selectedFile]);
+    return files;
+  }, [playbackIdentity, selectedFile, currentEntry, playableFolderEpisodes, nextEpisodeFile, currentPath]);
+  const seriesArt = titleMeta(currentEntry?.item, metadataMap);
+  const playingArt = titleMeta(selectedFile, metadataMap);
+  const trayArt = seriesArt.backdrop || playingArt.backdrop || seriesArt.poster || playingArt.poster;
+  const episodeCards = useMemo(() => {
+    const currentKey = historyKey(selectedFile, currentPath) || selectedFile?.link || selectedFile?.name;
+    return Array.from(episodeFiles, ([key, file]) => {
+      const info = parseMediaFilename(file.name);
+      const fallbackSeason = file._seriesSeason || info.seasonNum || activeSeason?.seasonNum || 1;
+      const {code, season, episode, title: filenameTitle} = episodePresentation(file.name, undefined, fallbackSeason, info.episodeNum);
+      const current = key === currentKey;
+      const cached = episodeCardsMetaMap[file.name];
+      const meta = cached?.season === season ? cached : undefined;
+      const detail = current && episodeTmdbMeta?.code === code ? episodeTmdbMeta : undefined;
+      const title = meta?.epTitle || detail?.epTitle || filenameTitle;
+      const art = titleMeta(file, metadataMap);
+      const mi = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
+      const res = mi?.resolution || info.resolution;
+      const saved = progressFor(file);
+      const runtime = meta?.runtimeMin || Math.round((mi?.durationSec || saved.duration) / 60);
+      const bytes = Number(file.size) || mi?.totalBytes;
+      const tags = [`S${season} E${String(episode).padStart(2, '0')}`, /^(2160p|4k|uhd)$/i.test(res) ? '4K' : res,
+        bytes > 0 && formatBytes(bytes), runtime > 0 && runtime + ' min', meta?.airDate].filter(Boolean) as string[];
+      return {key, season, episode, title, tags, image: meta?.stillUrl || file.stillUrl,
+        fallbackImage: art.backdrop || trayArt || art.poster, synopsis: meta?.overview || detail?.overview || file.overview || file.description,
+        current, badge: current ? 'Now Playing' : undefined, progress: progressPercent(saved.seconds, saved.duration)};
+    }).sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
+  }, [episodeFiles, selectedFile, currentPath, episodeCardsMetaMap, episodeTmdbMeta, activeSeason, metadataMap, mediaInfoMap, progressFor, trayArt]);
 
-  const renderFloatingMenu = (canSwitchDvHdr: boolean, art?: MediaMetadata) => {
-    if (!activeMenu && !watchPreview) return null;
-    if (activeMenu === 'watch' || (!activeMenu && watchPreview)) {
-      const cards = (recommendations?.session === playbackIdentity ? recommendations?.entries || [] : []).map(entry => studioCard(entry, true));
-      if (nextEpisodeFile) {
-        const epMeta = episodeCardsMetaMap[nextEpisodeFile.name];
-        const label = episodeDisplayTitle(nextEpisodeFile.name, epMeta?.epTitle, nextEpisodeFile._seriesSeason || activeSeason?.seasonNum);
-        const [code, ...name] = label.split(' • ');
-        cards.unshift({key: 'up-next', title: name.join(' • ') || 'Next episode', next: true, tags: ['UP NEXT • ' + code],
-          image: epMeta?.stillUrl || art?.backdrop || art?.poster, play: playNextEpisode});
-      }
-      return <FocusLayerContext.Provider value="playerMenu">
-        <WatchTray gutters={bottomGutters} viewport={viewport} motion={watchMotion} preview={watchPreview}
-          Button={FocusableButton} cards={cards} closing={closingPanel} close={dismissPanel} closed={finishPanel} />
-      </FocusLayerContext.Provider>;
+  const chooseTrayCard = (card: TrayCard) => {
+    if (card.current) return dismissPanel();
+    if (card.key === 'browse-episodes') {
+      if (IS_TV) focusById('tray_tab_episodes');
+      setTrayTab('episodes');
+      return;
     }
-    if (activeMenu === 'episodes' && playerEpisodes.length > 0) {
-      return (
-        <FocusLayerContext.Provider value="playerMenu">
-        <PlayerPanel wide closing={closingPanel} dismiss={dismissPanel} onClosed={finishPanel}>
-            <View style={styles.floatingMenuHeader}>
-              <Text style={styles.floatingMenuTitle}>Episodes ({playerEpisodes.length})</Text>
-              <FocusableButton touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close panel" style={styles.menuCloseBtn} onPress={dismissPanel}>
-                <Icon name="close" size={20} color="white" />
-              </FocusableButton>
-            </View>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              {playerEpisodes.map((ep, idx) => {
-                const epInfo = parseMediaFilename(ep.name, false);
-                const isCurrent = ep.name === selectedFile?.name;
-                return (
-                  <FocusableButton touchScaleOnly
-                    key={ep.id || ep.name || idx}
-                    hasTVPreferredFocus={isCurrent}
-                    style={[styles.menuItem, isCurrent && styles.trackActive]}
-                    onPress={() => {
-                      dismissPanel();
-                      if (!isCurrent) {
-                        if (selectedFile?.name && currentTimeRef.current > 0) {
-                          persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
-                        }
-                        playEpisode(ep);
-                      }
-                    }}>
-                    {isCurrent ? <MiniEqualizerPulse active={!isPaused} color="#FF5368" /> : <Icon name="play-circle-outline" size={20} color="#A8AFBF" />}
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={[styles.menuItemText, { marginLeft: 0 }, isCurrent && { color: '#FFFFFF', fontWeight: '800' }]} numberOfLines={1}>
-                        {episodeDisplayTitle(ep.name, episodeCardsMetaMap[ep.name]?.epTitle, ep._seriesSeason || activeSeason?.seasonNum, idx + 1)}
-                      </Text>
-                    </View>
-                    {(!!epInfo.resolution || Number(ep.size) > 0) &&
-                      <MicroPill label={[epInfo.resolution, Number(ep.size) > 0 && formatBytes(Number(ep.size))].filter(Boolean).join(' • ')} />}
-                  </FocusableButton>
-                );
-              })}
-            </ScrollView>
-        </PlayerPanel>
-        </FocusLayerContext.Provider>
-      );
+    if (card.key === 'up-next') return playNextEpisode();
+    const episode = episodeFiles.get(card.key);
+    if (episode) {
+      if (selectedFile?.name && currentTimeRef.current > 0)
+        persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
+      playEpisode(episode);
+    } else {
+      const entry = recommendations?.entries.find(item => item.key === card.key);
+      if (entry) studioCard(entry, true).play();
     }
+  };
 
+  const renderSettings = (canSwitchDvHdr: boolean) => {
+    if (activeMenu !== 'settings') return null;
     const column = (isAudio: boolean) => {
       const tracks = isAudio ? audioTracks : dvdTracks.length ? [] : textTracks;
       const isSubtitleDisabled = !selectedText || selectedText.type === 'disabled';
@@ -4342,7 +4341,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </FocusableButton>
             </View>
 
-            <View testID="hud-bottom" style={bottomGutters}>
+            <View testID="hud-bottom" style={[bottomGutters, {paddingBottom: bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
               <View style={styles.netflixScrubberRow}>
                 <Text style={styles.netflixTimeLabel}>{formatTime(effectiveDisplayTime)}</Text>
                 <View
@@ -4376,14 +4375,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 <Text style={styles.netflixTimeLabel}>-{formatTime(remainingTime)}</Text>
               </View>
 
-              <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openWatch}>
+              <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openPeek}>
               <View style={styles.netflixActionRow}>
                 <View style={styles.actionGroup}>
-                  {action('player_watch', 'Watch Next', 'expand-less', openWatch)}
-                  {playerEpisodes.length > 0 && action('player_menu_episodes', 'Episodes', 'video-library', () => openPanel('episodes'))}
+                  {action('player_watch', 'Watch Next', 'expand-less', () => openTray('watch'))}
+                  {episodeCards.length > 0 && action('player_menu_episodes', 'Episodes', 'video-library', () => openTray('episodes'))}
                 </View>
                 <View style={styles.actionGroup}>
-                  {playerEpisodes.length > 0 && action('player_next', 'Next Episode', 'skip-next', playNextEpisode, !nextEpisodeFile)}
+                  {episodeCards.length > 0 && action('player_next', 'Next Episode', 'skip-next', playNextEpisode, !nextEpisodeFile)}
                 </View>
               </View>
               </WatchPeek>
@@ -4395,7 +4394,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
-        {renderFloatingMenu(canSwitchDvHdr, art)}
+        {activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
+          <WatchTray key={playbackIdentity} motion={watchMotion} cards={watchCards} episodes={episodeCards} emptyImage={trayArt}
+            tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
+            openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
+            Button={FocusableButton} gutters={{...bottomGutters, paddingTop: playerInsets.top}} viewport={viewport} choose={chooseTrayCard} />
+        </FocusLayerContext.Provider>}
+        {renderSettings(canSwitchDvHdr)}
         </View>
       </SafeAreaListener>
       </AnimationActiveProvider>
@@ -5024,6 +5029,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         onPlayCatalogCard(first || file);
       }};
   };
+  const watchCards = useMemo<TrayCard[]>(() => {
+    if (!playbackIdentity) return [];
+    const entries = recommendations?.session === playbackIdentity ? recommendations.entries : [];
+    const cards: TrayCard[] = entries.map(entry => {
+      const {key, title, tags, image} = studioCard(entry);
+      const art = titleMeta(entry.item, metadataMap);
+      return {key, title, tags, image: image || art.backdrop, fallbackImage: art.poster};
+    });
+    if (nextEpisodeFile) {
+      const key = historyKey(nextEpisodeFile, currentPath) || nextEpisodeFile.link || nextEpisodeFile.name;
+      const next = episodeCards.find(card => card.key === key);
+      if (next) cards.unshift({...next, key: 'up-next', badge: 'Up Next'});
+    }
+    if (!cards.length && episodeCards.length) {
+      cards.push({key: 'browse-episodes', title: 'Browse episodes', tags: [], image: trayArt});
+    }
+    return cards;
+  }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications]);
   const renderFeatured = () => hasFeatured && <HeroCarousel Button={FocusableButton} cards={recentUploads.map(e => studioCard(e))}
     active={currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics}
     focused={() => { lastHomeCardIdRef.current = 'featured_play'; }} restoreFocus={() => focusById('featured_play')} />;
@@ -5630,9 +5653,6 @@ const styles = StyleSheet.create({
   columnDivider: {borderLeftWidth: 1, borderLeftColor: 'rgba(255,255,255,0.08)'},
   chosenText: {color: 'white', fontFamily: 'PlusJakartaSans-SemiBold'},
   settingsList: {alignSelf: 'center', width: '100%', maxWidth: 560, paddingVertical: 6},
-  floatingMenuHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#262C3A', paddingBottom: 10, marginBottom: 10 },
-  floatingMenuTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  menuCloseBtn: { padding: 8, borderRadius: 18, backgroundColor: '#25262E' },
   trackActive: {backgroundColor: 'rgba(255,255,255,0.09)'},
   stepper: {flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.11)', borderRadius: 99},
   defaultTrackBadge: {marginLeft: 'auto', color: '#B9BAC2', fontFamily: 'PlusJakartaSans-Medium', fontSize: 10, paddingHorizontal: 6},

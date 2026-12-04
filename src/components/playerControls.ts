@@ -13,7 +13,7 @@ export function lockHintTimer(setVisible: (value: boolean) => void) {
   };
 }
 
-export function episodeDisplayTitle(name: string, metadataTitle?: string, season = 1, ordinal = 1) {
+export function episodePresentation(name: string, metadataTitle?: string, season = 1, ordinal = 1) {
   const stem = name.split(/[\\/]/).pop()!.replace(/\.(mkv|mp4|ts|m2ts|webm|avi|mov|m4v)$/i, '');
   const episode = /(?:^|[\s._\[-])(?:s(\d{1,3})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3})|(?:ep(?:isode)?|e)[ ._-]*(\d{1,3}))(?=$|[^0-9])/i.exec(stem);
   const num = Number(episode?.[2] || episode?.[4] || episode?.[5] || ordinal);
@@ -22,5 +22,10 @@ export function episodeDisplayTitle(name: string, metadataTitle?: string, season
   const tail = episode ? stem.slice(episode.index + episode[0].length) : '';
   const clean = tail.split(/(?:^|[\s._\[(\-])(?:\d{3,4}[pi]|4k|uhd|hdr(?:10)?|dv|hs|web(?:[- .]?dl|rip)?|blu[- ]?ray|remux|multi|ddp?\d*|dts|aac|x26[45]|h[ .]?26[45]|hevc|amzn|nf|dsnp)(?=$|[^a-z])/i)[0]
     .replace(/[._]/g, ' ').replace(/^[\s\-[\]()]+|[\s\-[\]()]+$/g, '').trim();
-  return code + ' • ' + (metadataTitle?.trim() || clean || 'Episode ' + num);
+  return {code, season: series, episode: num, title: metadataTitle?.trim() || clean || 'Episode ' + num};
+}
+
+export function episodeDisplayTitle(name: string, metadataTitle?: string, season = 1, ordinal = 1) {
+  const episode = episodePresentation(name, metadataTitle, season, ordinal);
+  return episode.code + ' • ' + episode.title;
 }

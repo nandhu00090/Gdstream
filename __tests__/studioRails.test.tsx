@@ -1,7 +1,12 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
-import {HeroCarousel, heroPosition, WatchPeek, WatchTray, useWatchMotion, watchDragProgress, watchSnapOpen} from '../src/components/StudioRails';
+import {HeroCarousel, heroPosition} from '../src/components/StudioRails';
+
+import {WatchPeek, WatchTray, useWatchMotion, watchDragProgress, watchSnapOpen} from '../src/components/PlayerTray';
+
+const trayProps = {episodes: [], open: true, visible: true, tab: 'watch' as const,
+  selectTab: jest.fn(), choose: jest.fn(), openPeek: jest.fn(), setPreview: jest.fn()};
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 
@@ -85,7 +90,7 @@ test('the open tray dismisses from its backdrop and downward swipe while horizon
   function Tray({preview}: {preview: boolean}) {
     const motion = useWatchMotion();
     phase = motion.phase;
-    return <WatchTray motion={motion} cards={[]} Button={Pressable} preview={preview}
+    return <WatchTray {...trayProps} open={!preview} motion={motion} cards={[]} Button={Pressable} preview={preview}
       gutters={{paddingLeft: 48, paddingRight: 24, paddingBottom: 8}} viewport={{width: 840, height: 360}}
       closing={false} close={close} closed={closed} />;
   }
@@ -146,7 +151,7 @@ test('external dismissal wins over a pending native drag read and consumes taps 
   const set = jest.spyOn(phase, 'setValue');
   const motion = {phase, height: 200, snap: jest.fn()};
   const close = jest.fn(), closed = jest.fn();
-  const tray = (closing: boolean) => <WatchTray cards={[]} motion={motion} preview={false}
+  const tray = (closing: boolean) => <WatchTray {...trayProps} cards={[]} motion={motion} preview={false}
     viewport={{width: 840, height: 360}} gutters={{paddingLeft: 24, paddingRight: 24, paddingBottom: 8}}
     closing={closing} close={close} closed={closed} Button={Pressable} />;
   let tree!: Renderer.ReactTestRenderer;
