@@ -15,7 +15,7 @@ import {episodeDisplayTitle, lockHintTimer} from './src/components/playerControl
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {HeroCarousel, WatchPeek, WatchTray, useWatchMotion, type StudioCard} from './src/components/StudioRails';
-import {SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
+import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {PlayerPanel, FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
@@ -1077,7 +1077,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [gestureIndicator, setGestureIndicator] = useState<{ visible: boolean; type: 'brightness' | 'volume'; value: number }>({
     visible: false, type: 'volume', value: 0.8,
   });
-  const gestureHideTimer = useRef<any>(null);
+  const gestureHideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    setGestureIndicator(prev => prev.visible ? {...prev, visible: false} : prev);
+    return () => clearTimeout(gestureHideTimer.current);
+  }, [playMode]);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -4151,9 +4155,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         onChange={({insets}) => setPlayerInsets(insets)} onLayout={({nativeEvent: {layout}}) => {
         syncPlayerFrame(layout);
       }}>
-        <PlayerViewport style={[styles.videoPlayer, {overflow: 'hidden'}]}>
+        <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
-          nativeID={'player_picture_' + playbackIdentity} collapsable={false}
+          testID="player-picture" nativeID={'player_picture_' + playbackIdentity} collapsable={false}
           pointerEvents="none"
           style={[
             styles.videoPlayer,
@@ -4262,6 +4266,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           />
         )}
 
+        <View testID="player-overlay-viewport" collapsable={false} pointerEvents="box-none"
+          removeClippedSubviews={false} renderToHardwareTextureAndroid style={styles.playerOverlayViewport}>
         {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
@@ -4284,36 +4290,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 handleZoneTapRef.current(evt.nativeEvent.pageX >= screenW / 2);
               }}
             />
-          </View>
-        )}
-
-
-        {gestureIndicator.visible && (
-          <View style={[styles.gestureHudContainer, gestureIndicator.type === 'brightness' ? styles.gestureHudLeft : styles.gestureHudRight]} pointerEvents="none">
-            <View style={styles.gestureHudPill}>
-              <Icon
-                name={gestureIndicator.type === 'brightness' ? 'wb-sunny' : gestureIndicator.value === 0 ? 'volume-off' : 'volume-up'}
-                size={22}
-                color={gestureIndicator.type === 'volume' && gestureIndicator.value > 1.0 ? '#F5C518' : '#E50914'}
-              />
-              <View style={styles.gestureBarTrack}>
-                <View
-                  style={[
-                    styles.gestureBarFill,
-                    {
-                      height: `${Math.min(100, Math.round((gestureIndicator.type === 'volume' ? gestureIndicator.value / 2.0 : gestureIndicator.value) * 100))}%`,
-                      backgroundColor: gestureIndicator.type === 'volume' && gestureIndicator.value > 1.0 ? '#F5C518' : '#E50914',
-                    },
-                  ]}
-                />
-              </View>
-              <Text style={[styles.gestureHudText, gestureIndicator.type === 'volume' && gestureIndicator.value > 1.0 && { color: '#F5C518' }]}>
-                {Math.round(gestureIndicator.value * 100)}%
-              </Text>
-              {gestureIndicator.type === 'volume' && gestureIndicator.value > 1.0 && (
-                <Text style={{ color: '#F5C518', fontSize: 9, fontWeight: '900' }}>BOOST</Text>
-              )}
-            </View>
           </View>
         )}
 
@@ -4413,11 +4389,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </WatchPeek>
             </View>
         </StudioHud>
+        <PlayerLevelIndicator {...gestureIndicator} leftInset={horizontalGutters.paddingLeft}
+          rightInset={horizontalGutters.paddingRight} />
         {busy && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
           <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {renderFloatingMenu(canSwitchDvHdr, art)}
+        </View>
       </SafeAreaListener>
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -5606,18 +5585,15 @@ const styles = StyleSheet.create({
   discErrorText: {flex: 1, fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, lineHeight: 18, color: '#E1E3E9'},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
+  // Android uses drawing siblings to compute the transparent region above a SurfaceView.
+  // Keep a full-window drawable even between HUD fades; a transparent color alone is elided by RN.
+  playerOverlayViewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%', overflow: 'visible', zIndex: 1,
+    backgroundImage: Platform.OS === 'android' ? 'linear-gradient(180deg, transparent 0%, transparent 100%)' : undefined},
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
   externalSubtitleText: { color: '#FFFFFF', backgroundColor: 'transparent', fontWeight: '700', textAlign: 'center', textShadowColor: 'rgba(0, 0, 0, 0.95)', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 4 },
-  gestureHudContainer: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center' },
-  gestureHudLeft: { alignItems: 'flex-start', paddingLeft: 42 },
-  gestureHudRight: { alignItems: 'flex-end', paddingRight: 42 },
-  gestureHudPill: { width: 60, paddingVertical: 14, borderRadius: 30, backgroundColor: 'rgba(15, 17, 23, 0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', gap: 10 },
-  gestureBarTrack: { width: 7, height: 105, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 4, overflow: 'hidden', justifyContent: 'flex-end' },
-  gestureBarFill: { width: '100%', backgroundColor: '#E50914', borderRadius: 4 },
-  gestureHudText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   lockIcon: {width: 29, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(237,45,68,0.17)'},
   unlockPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(16,18,26,0.88)', paddingVertical: 7, paddingLeft: 8, paddingRight: 18, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,124,137,0.36)' },
   unlockPillText: { color: 'white', fontSize: 14, fontWeight: '700' },

@@ -37,6 +37,41 @@ export function StudioHud({visible, interactive, trayPhase, children}: React.Pro
   </Animated.View>;
 }
 
+export function PlayerLevelIndicator({visible, type, value, leftInset, rightInset}: {
+  visible: boolean; type: 'brightness' | 'volume'; value: number; leftInset: number; rightInset: number;
+}) {
+  const volume = type === 'volume';
+  const boosted = volume && value > 1;
+  const level = Math.max(0, Math.min(1, volume ? value / 2 : value));
+  const opacity = useRef(new Animated.Value(0)).current;
+  const fill = useRef(new Animated.Value(level)).current;
+  const color = boosted ? '#F5C518' : '#FFFFFF';
+  useEffect(() => {
+    const motion = Animated.timing(opacity, {toValue: visible ? 1 : 0, duration: visible ? 110 : 160,
+      easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [opacity, visible]);
+  useEffect(() => {
+    const motion = Animated.timing(fill, {toValue: level, duration: 85, easing: Easing.out(Easing.quad),
+      useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [fill, level]);
+  return <View testID="player-level-osd" pointerEvents="none" importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+    style={[styles.levelLayer, {alignItems: volume ? 'flex-end' : 'flex-start', paddingLeft: leftInset, paddingRight: rightInset}]}>
+    <Animated.View accessible={visible} accessibilityRole="progressbar" accessibilityLabel={volume ? 'Volume' : 'Brightness'}
+      accessibilityValue={{min: 0, max: volume ? 200 : 100, now: Math.round(value * 100)}} style={[styles.levelPill, {opacity}]}>
+      <Icon name={volume ? (value === 0 ? 'volume-off' : 'volume-up') : 'wb-sunny'} size={22} color={color} />
+      <View style={styles.levelTrack}>
+        <Animated.View testID="player-level-fill" style={[styles.levelFill, {backgroundColor: color, transform: [{scaleY: fill}]}]} />
+      </View>
+      <Text style={styles.levelText}>{Math.round(value * 100)}%</Text>
+      {boosted && <Text style={styles.boost}>BOOST</Text>}
+    </Animated.View>
+  </View>;
+}
+
 export function SeekThumb({percent, scrubbing}: {percent: number; scrubbing: boolean}) {
   const scale = useRef(new Animated.Value(1)).current;
   useEffect(() => {
@@ -94,6 +129,13 @@ const styles = StyleSheet.create({
   centeredLoader: {width: '100%', height: 30},
   centeredCaption: {position: 'absolute', top: 40, textAlign: 'center'},
   thumb: {position: 'absolute', top: 8, width: 12, height: 12, marginLeft: -6, borderRadius: 6, backgroundColor: '#FFFFFF'},
+  levelLayer: {...StyleSheet.absoluteFill, justifyContent: 'center'},
+  levelPill: {width: 60, paddingTop: 14, paddingBottom: 20, borderRadius: 30, alignItems: 'center', gap: 8,
+    backgroundColor: 'rgba(7,8,12,0.80)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)'},
+  levelTrack: {width: 7, height: 104, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.2)'},
+  levelFill: {...StyleSheet.absoluteFill, borderRadius: 4, transformOrigin: 'center bottom'},
+  levelText: {fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#FFFFFF', fontSize: 12},
+  boost: {position: 'absolute', bottom: 5, color: '#F5C518', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 9},
   arc: {width: 30, height: 30},
   arcFallback: {borderWidth: 2, borderColor: 'transparent', borderTopColor: '#E11D48', borderRightColor: '#FFFFFF', borderRadius: 15},
   caption: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: '#C8CCD5'},

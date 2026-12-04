@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.16]
+
+- Player controls and Watch Next use a full-screen overlay in Fit, Fill, and pinch zoom. Volume and brightness meters clear the camera cutout and animate smoothly during edge swipes.
+
 ## [1.9.15]
 
 - Player controls fade edge to edge, align with the display cutout, and keep the buffering indicator centered. Transport buttons and the seek thumb respond with a gentle spring.

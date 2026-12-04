@@ -526,6 +526,95 @@ test('zoomed gestures use the original touch zone even after crossing an edge', 
   } finally { create.mockRestore(); }
 });
 
+test('Fit, Fill and pinch zoom only move the picture while both edge meters and player controls use the full viewport', async () => {
+  const create = jest.spyOn(PanResponder, 'create');
+  const file = {name: 'Scene.2026.mkv', id: 'scene', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const root = get('player-root');
+    await Renderer.act(async () => {
+      root.props.onLayout({nativeEvent: {layout: {width: 904, height: 407}}});
+      root.props.onChange({insets: {top: 0, bottom: 0, left: 38, right: 0}});
+    });
+    const foreground = get('player-overlay-viewport'), media = get('player-media-viewport');
+    const picture = get('player-picture'), video = picture.findByType('Video' as any);
+    const source = video.props.source;
+    await Renderer.act(async () => {
+      await video.props.onLoad({duration: 7200, naturalSize: {width: 1920, height: 1080}});
+      video.props.onBuffer({isBuffering: true});
+    });
+    const gesture = create.mock.calls.map(([config]) => config).find(config => config.onStartShouldSetPanResponderCapture)!;
+    const event = (...xs: number[]) => ({nativeEvent: {touches: xs.map(pageX => ({pageX, pageY: 120}))}} as any);
+    const drag = {dx: 0, dy: -38} as any;
+    const unscaled = (node: Renderer.ReactTestInstance) => {
+      const style = StyleSheet.flatten(node.props.style) || {};
+      expect(style.transform).toBeUndefined();
+      expect(style.aspectRatio).toBeUndefined();
+      expect(style.overflow).not.toBe('hidden');
+    };
+    const checkOverlay = () => {
+      expect(get('player-overlay-viewport')).toBe(foreground);
+      expect(foreground.props).toMatchObject({collapsable: false, removeClippedSubviews: false, renderToHardwareTextureAndroid: true});
+      expect(StyleSheet.flatten(foreground.props.style)).toMatchObject({position: 'absolute', top: 0, left: 0, right: 0,
+        bottom: 0, width: '100%', height: '100%', backgroundImage: expect.any(String)});
+      expect(StyleSheet.flatten(media.props.style).overflow).toBe('hidden');
+      expect(media.findByType('Video' as any)).toBe(video);
+      expect(foreground.findAllByType('Video' as any)).toHaveLength(0);
+      unscaled(root);
+      for (const id of ['player-hud', 'hud-scrim', 'player-level-osd', 'buffering-layer', 'player-gesture-surface']) {
+        const layer = foreground.findByProps({testID: id});
+        expect(media.findAllByProps({testID: id})).toHaveLength(0);
+        for (let node = layer; node !== foreground; node = node.parent!) unscaled(node);
+      }
+      unscaled(foreground);
+    };
+    const swipeBothEdges = async () => {
+      for (const [x, label, align] of [[880, 'Volume', 'flex-end'], [8, 'Brightness', 'flex-start']] as const) {
+        await Renderer.act(async () => {
+          gesture.onStartShouldSetPanResponderCapture!(event(x), drag);
+          gesture.onPanResponderGrant!(event(x), drag);
+          gesture.onPanResponderMove!(event(x), drag);
+          gesture.onPanResponderRelease!(event(), drag);
+        });
+        const meter = foreground.findByProps({testID: 'player-level-osd'});
+        expect(StyleSheet.flatten(meter.props.style)).toMatchObject({alignItems: align, paddingLeft: 46, paddingRight: 24});
+        expect(meter.findByProps({accessibilityLabel: label}).props.accessibilityValue.now).toBeGreaterThan(0);
+        const fill = StyleSheet.flatten(meter.findByProps({testID: 'player-level-fill'}).props.style);
+        expect(fill.transformOrigin).toBe('center bottom');
+        expect(fill.transform[0]).toHaveProperty('scaleY');
+        expect(fill.height).toBeUndefined();
+      }
+    };
+    for (const mode of ['contain', 'cover']) {
+      if (mode === 'cover') await pressControl('player_menu_fit');
+      expect(video.props.resizeMode).toBe(mode);
+      checkOverlay();
+      await swipeBothEdges();
+    }
+    await Renderer.act(async () => {
+      gesture.onPanResponderGrant!(event(300, 400), drag);
+      gesture.onPanResponderMove!(event(250, 450), drag);
+      gesture.onPanResponderRelease!(event(), drag);
+    });
+    const transform = StyleSheet.flatten(picture.props.style).transform;
+    const scale = transform.find((item: any) => 'scale' in item).scale;
+    expect(typeof scale === 'number' ? scale : scale.__getValue()).toBe(2);
+    await swipeBothEdges();
+    checkOverlay();
+    await Renderer.act(async () => { jest.advanceTimersByTime(800); });
+    expect(get('player-level-osd').props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(get('player-overlay-viewport')).toBe(foreground);
+    await pressControl('player_watch');
+    expect(foreground.findByProps({testID: 'watch-tray'})).toBeTruthy();
+    expect(media.findAllByProps({testID: 'watch-tray'})).toHaveLength(0);
+    expect(video.props.source).toBe(source);
+  } finally { create.mockRestore(); }
+}, 20000);
+
 test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {
   const vault = NativeModules.SecurityVault;
   const url = 'http://127.0.0.1/zip/id/feature.m2ts';
