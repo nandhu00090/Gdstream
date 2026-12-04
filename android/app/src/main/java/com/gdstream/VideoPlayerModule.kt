@@ -185,7 +185,13 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 }
                 val http = OkHttpDataSource.Factory(directClient).setDefaultRequestProperties(headers)
                 if (headers.keys.none { it.equals("User-Agent", true) }) http.setUserAgent("GDStream")
-                return android.util.Pair(http, DirectMediaLoadPolicy())
+                // Workers can expose a movie under an opaque ID or a signed download.aspx path.
+                val extension = uri.lastPathSegment.orEmpty().substringAfterLast('.', "").lowercase()
+                val policy = when (extension) {
+                    "mkv", "mp4", "m4v", "", "aspx" -> DirectHttpLoadPolicy()
+                    else -> DirectMediaLoadPolicy()
+                }
+                return android.util.Pair(http, policy)
             }
             val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(25_000).setReadTimeoutMs(25_000)
                 .setUserAgent("GDStream").setDefaultRequestProperties(headers)
@@ -748,6 +754,46 @@ internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(handoverLo
                 it.reason == PlaybackException.ERROR_CODE_IO_UNSPECIFIED) }
         return (if (transient) handoverLoadDelaysMs else directRetryDelaysMs)
             .getOrNull(info.errorCount - 1) ?: C.TIME_UNSET
+    }
+}
+
+/** Direct progressive HTTP has no upstream proxy retry budget during a mobile handover. */
+internal class DirectHttpLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    private companion object {
+        val networkDelaysMs = longArrayOf(1000, 1500, 2500, 3500, 4000, 4500, 5000, 5500, 5500, 5500, 5500, 6000)
+    }
+
+    override fun getMinimumLoadableRetryCount(dataType: Int) = networkDelaysMs.size
+
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        var cause: Throwable? = info.exception
+        var transient: Throwable? = null
+        var gateway: Int? = null
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+        while (cause != null) {
+            if (!seen.add(cause)) return C.TIME_UNSET
+            when (cause) {
+                is HttpDataSource.InvalidResponseCodeException -> {
+                    if (cause.responseCode !in setOf(502, 503)) return C.TIME_UNSET
+                    gateway = cause.responseCode
+                }
+                is java.net.UnknownHostException, is java.net.SocketException,
+                is java.net.SocketTimeoutException, is java.io.EOFException -> transient = cause
+                is HttpDataSource.HttpDataSourceException -> if (cause.reason in setOf(
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED)) transient = cause
+                // Android wraps DNS failures in this non-SDK class.
+                else -> if (cause.javaClass.name == "android.system.GaiException") transient = cause
+            }
+            cause = cause.cause
+        }
+        if (super.getRetryDelayMsFor(info) == C.TIME_UNSET) return C.TIME_UNSET
+        val delays = if (gateway != null || transient != null) networkDelaysMs else directRetryDelaysMs
+        val delay = delays.getOrNull(info.errorCount - 1) ?: return C.TIME_UNSET
+        val reason = gateway?.let { "HTTP $it" } ?: (transient ?: info.exception).javaClass.simpleName
+        DebugLogger.log("EXO_LOAD_RETRY", "attempt=${info.errorCount} delayMs=$delay err=$reason")
+        return delay
     }
 }
 

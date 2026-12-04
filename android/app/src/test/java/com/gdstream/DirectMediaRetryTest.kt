@@ -7,6 +7,12 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+import java.io.EOFException
+import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.ExecutionException
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -21,17 +27,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class DirectMediaRetryTest {
-    @Test fun progressivePlayerHookRecoversAnExplicitRetryAfter503AndResumesAtTheRequestedByte() {
+    @Test fun progressivePlayerHookReopensTheSameByteAfterA47SecondGatewayOutage() {
         val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
         try {
             java.net.ServerSocket(0).use { server ->
                 server.soTimeout = 5000
+                val elapsedMs = java.util.concurrent.atomic.AtomicLong()
                 val requests = pool.submit<List<List<String>>> {
-                    List(2) { index ->
+                    List(13) {
                         server.accept().use { socket ->
                             val reader = socket.getInputStream().bufferedReader()
                             val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
-                            val reply = if (index == 0) "503 Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            val reply = if (elapsedMs.get() < 47_000L) "503 Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                             else "206 Partial Content\r\nContent-Range: bytes 89000000000-89000000003/90000000000\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA"
                             socket.getOutputStream().write("HTTP/1.1 $reply".toByteArray())
                             headers
@@ -40,14 +47,17 @@ class DirectMediaRetryTest {
                 }
                 val url = "http://127.0.0.1:${server.localPort}/Movie%20Name.mp4?sig=a%2Fb+c"
                 val hook = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3))
-                assertTrue(hook.second is DirectMediaLoadPolicy)
+                assertTrue(hook.second is DirectHttpLoadPolicy)
                 val spec = DataSpec.Builder().setUri(url).setPosition(89_000_000_000L).setLength(4).build()
-                val failure = assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
-                    DataSourceInputStream(hook.first.createDataSource(), spec).use { it.readBytes() }
+                for (attempt in 1..12) {
+                    val failure = assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+                        DataSourceInputStream(hook.first.createDataSource(), spec).use { it.readBytes() }
+                    }
+                    assertEquals(503, failure.responseCode)
+                    val delay = hook.second.getRetryDelayMsFor(loadError(spec, failure, attempt))
+                    assertEquals(networkDelays[attempt - 1], delay)
+                    elapsedMs.addAndGet(delay)
                 }
-                assertEquals(503, failure.responseCode)
-                val info = LoadErrorInfo(LoadEventInfo(0, spec, 0), MediaLoadData(C.DATA_TYPE_MEDIA), failure, 1)
-                assertEquals(1000L, hook.second.getRetryDelayMsFor(info))
                 val bytes = DataSourceInputStream(hook.first.createDataSource(), spec).use { it.readBytes() }
                 assertEquals("DATA", bytes.decodeToString())
                 val received = requests.get(5, java.util.concurrent.TimeUnit.SECONDS)
@@ -82,28 +92,87 @@ class DirectMediaRetryTest {
         val spec = DataSpec.Builder().setUri(url).build()
         val failure = HttpDataSource.InvalidResponseCodeException(404, "Not Found", null, emptyMap(), spec, byteArrayOf())
         val info = LoadErrorInfo(LoadEventInfo(0, spec, 0), MediaLoadData(C.DATA_TYPE_MEDIA), failure, 1)
-        assertEquals(C.TIME_UNSET, DirectMediaLoadPolicy().getRetryDelayMsFor(info))
+        assertEquals(C.TIME_UNSET, DirectHttpLoadPolicy().getRetryDelayMsFor(info))
     }
-    @Test fun media3KeepsDirectAndArchiveProgressiveLoadsAliveThroughMobileHandover() {
-        for (url in listOf("https://media.test/movie.mkv", "http://127.0.0.1:8888/zip/member/episode.mp4")) {
-            val policy = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3)).second
-            val spec = DataSpec.Builder().setUri(url).build()
-            val errors = listOf<java.io.IOException>(
-                java.net.UnknownHostException("EAI_NODATA"), java.net.SocketException("reset"),
-                java.net.SocketTimeoutException("read timeout"),
-                HttpDataSource.HttpDataSourceException(java.net.UnknownHostException(), spec,
-                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
-                HttpDataSource.InvalidResponseCodeException(502, "Bad Gateway", null, emptyMap(), spec, byteArrayOf()),
-                HttpDataSource.InvalidResponseCodeException(503, "Unavailable", null, emptyMap(), spec, byteArrayOf())
-            )
-            assertEquals(6, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
-            for (error in errors) {
-                val delays = (1..7).map { count -> policy.getRetryDelayMsFor(
-                    LoadErrorInfo(LoadEventInfo(1, spec, 0), MediaLoadData(C.DATA_TYPE_MEDIA), error, count)) }
-                assertEquals(listOf(1000L, 1500L, 2500L, 3500L, 4000L, 4000L, C.TIME_UNSET), delays)
-                assertEquals(12_500L, delays.take(5).sum())
-                assertEquals(16_500L, delays.take(6).sum())
-            }
+    private val networkDelays = listOf(1000L, 1500L, 2500L, 3500L, 4000L, 4500L, 5000L, 5500L, 5500L, 5500L, 5500L, 6000L)
+
+    private fun loadError(spec: DataSpec, error: IOException, attempt: Int) =
+        LoadErrorInfo(LoadEventInfo(1, spec, 0), MediaLoadData(C.DATA_TYPE_MEDIA), error, attempt)
+
+    @Test fun directOkHttpRetriesTheDeviceDnsChainUntilMobileRegistrationCompletes() {
+        val log = DebugLogStore(java.io.File.createTempFile("direct-retries", ".log").apply { deleteOnExit() })
+        DebugLogger.attach(log)
+        val url = "https://media.test/0:/Scene.2026.mkv?sig=private-fixture"
+        val spec = DataSpec.Builder().setUri(url).setPosition(4_500_000_000L).build()
+        val hook = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3))
+        assertTrue(hook.first.createDataSource() is androidx.media3.datasource.okhttp.OkHttpDataSource)
+        val policy = hook.second
+        assertEquals(12, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+        assertEquals(12, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA_PROGRESSIVE_LIVE))
+
+        // Android's non-SDK resolver exception is present in the device runtime.
+        val gai = Class.forName("android.system.GaiException")
+            .getConstructor(String::class.java, Int::class.javaPrimitiveType).newInstance("getaddrinfo", -5) as Throwable
+        val dns = UnknownHostException("private-host").apply { initCause(gai) }
+        val error = HttpDataSource.HttpDataSourceException.createForIOException(
+            IOException(ExecutionException(dns)), spec, HttpDataSource.HttpDataSourceException.TYPE_OPEN)
+        val delays = (1..12).map { policy.getRetryDelayMsFor(loadError(spec, error, it)) }
+        assertEquals(networkDelays, delays)
+        assertEquals(44_000L, delays.dropLast(1).sum())
+        assertEquals(50_000L, delays.sum())
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(loadError(spec, error, 13)))
+        val lines = log.snapshot().lines().filter { "[EXO_LOAD_RETRY]" in it }
+        assertEquals(delays.mapIndexed { i, d -> "attempt=${i + 1} delayMs=$d err=GaiException" },
+            lines.map { it.substringAfter("[EXO_LOAD_RETRY] ") })
+    }
+
+    @Test fun registeredArchivesAndOtherNamedFormatsKeepTheirExistingRetryWindow() {
+        for (url in listOf("https://media.test/feature.m2ts", "http://127.0.0.1:8888/zip/id/feature.mkv")) {
+            val hook = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3))
+            assertEquals(6, hook.second.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+        }
+        for (url in listOf("https://worker.test/0:/Movie.MP4", "https://worker.test/stream/42")) {
+            val hook = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3))
+            assertEquals(12, hook.second.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+        }
+    }
+
+    @Test fun directPolicyFindsDeepNetworkCausesAndKeepsPermanentFailuresTerminal() {
+        val url = "https://media.test/download.aspx?file=feature.mp4"
+        val policy = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3)).second
+        val spec = DataSpec.Builder().setUri(url).build()
+        fun deep(root: Throwable): IOException = (1..18).fold(IOException(root)) { cause, _ -> IOException(cause) }
+        fun status(code: Int) = HttpDataSource.InvalidResponseCodeException(code, "", null, emptyMap(), spec, byteArrayOf())
+        for (cause in listOf(UnknownHostException(), SocketException(), SocketTimeoutException(), EOFException(), status(502), status(503))) {
+            val error = deep(cause)
+            assertEquals(networkDelays, (1..12).map { policy.getRetryDelayMsFor(loadError(spec, error, it)) })
+            assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(loadError(spec, error, 13)))
+        }
+        for (error in listOf(deep(status(403)), deep(status(404)), java.io.FileNotFoundException())) {
+            assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(loadError(spec, error, 1)))
+        }
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(loadError(spec, IOException("other IO"), 5)))
+    }
+
+    @Test fun loopbackArchiveKeepsItsSixRetryHandoverWindow() {
+        val url = "http://127.0.0.1:8888/zip/member/episode.mp4"
+        val policy = requireNotNull(VideoPlayerModule.archiveHttp(url, emptyMap(), 3)).second
+        val spec = DataSpec.Builder().setUri(url).build()
+        val errors = listOf<java.io.IOException>(
+            java.net.UnknownHostException("EAI_NODATA"), java.net.SocketException("reset"),
+            java.net.SocketTimeoutException("read timeout"),
+            HttpDataSource.HttpDataSourceException(java.net.UnknownHostException(), spec,
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+            HttpDataSource.InvalidResponseCodeException(502, "Bad Gateway", null, emptyMap(), spec, byteArrayOf()),
+            HttpDataSource.InvalidResponseCodeException(503, "Unavailable", null, emptyMap(), spec, byteArrayOf())
+        )
+        assertEquals(6, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+        for (error in errors) {
+            val delays = (1..7).map { count -> policy.getRetryDelayMsFor(
+                LoadErrorInfo(LoadEventInfo(1, spec, 0), MediaLoadData(C.DATA_TYPE_MEDIA), error, count)) }
+            assertEquals(listOf(1000L, 1500L, 2500L, 3500L, 4000L, 4000L, C.TIME_UNSET), delays)
+            assertEquals(12_500L, delays.take(5).sum())
+            assertEquals(16_500L, delays.take(6).sum())
         }
     }
 
