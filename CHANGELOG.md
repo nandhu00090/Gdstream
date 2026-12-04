@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.14]
+
+- Direct MKV and MP4 playback now allows 80 seconds of retry backoff while mobile DNS recovers.
+- Android release builds cache Gradle task outputs between runs and skip release lint during APK assembly.
+
 ## [1.9.13]
 
 - Direct MKV and MP4 playback retries transient network failures for 50 seconds of backoff while mobile DNS recovers. Each scheduled retry appears in the debug log.

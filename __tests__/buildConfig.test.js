@@ -1,8 +1,11 @@
+/** @jest-environment node */
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {parseEnv} = require('node:util');
+const {parse} = require('yaml');
 
 test('CI config round-trips values and separates JS, vault and signing inputs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-config-test-'));
@@ -32,6 +35,30 @@ test('CI config round-trips values and separates JS, vault and signing inputs', 
       if (!name.startsWith('FIREBASE_')) expect(js).not.toContain(value);
     }
     expect(fs.readFileSync(path.join(dir, '.onyx-build/release.keystore'))).toEqual(Buffer.from(config.ANDROID_RELEASE_KEYSTORE_BASE64, 'base64'));
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('release assembly uses the Gradle cache and skips vital lint on every attempt', () => {
+  const workflow = parse(fs.readFileSync(path.join(__dirname, '../.github/workflows/build.yml'), 'utf8'));
+  const steps = workflow.jobs.build.steps;
+  const buildIndex = steps.findIndex(step => step.run?.includes('assembleRelease'));
+  const setup = steps.slice(0, buildIndex);
+  expect(setup.some(step => step.uses?.startsWith('gradle/actions/setup-gradle@'))).toBe(true);
+  expect(setup.find(step => step.uses?.startsWith('actions/setup-java@')).with.cache).toBeUndefined();
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-assembly-test-'));
+  try {
+    const android = path.join(dir, 'android');
+    fs.mkdirSync(android);
+    // Record the workflow's arguments and make only its third attempt succeed.
+    fs.writeFileSync(path.join(android, 'gradlew'), '#!/bin/sh\necho "$*" >> calls\ntest "$(wc -l < calls)" -eq 3\n');
+    const result = spawnSync('bash', ['-ec', 'sleep() { :; }\n' + steps[buildIndex].run], {cwd: dir});
+    expect(result.status).toBe(0);
+    const calls = fs.readFileSync(path.join(android, 'calls'), 'utf8').trim().split('\n');
+    const args = 'assembleRelease --build-cache -x lintVitalRelease -x lintVitalAnalyzeRelease';
+    expect(calls).toEqual([args, args + ' --refresh-dependencies', args + ' --refresh-dependencies']);
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }

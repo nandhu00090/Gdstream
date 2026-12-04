@@ -760,7 +760,10 @@ internal class DirectMediaLoadPolicy : DefaultLoadErrorHandlingPolicy(handoverLo
 /** Direct progressive HTTP has no upstream proxy retry budget during a mobile handover. */
 internal class DirectHttpLoadPolicy : DefaultLoadErrorHandlingPolicy() {
     private companion object {
-        val networkDelaysMs = longArrayOf(1000, 1500, 2500, 3500, 4000, 4500, 5000, 5500, 5500, 5500, 5500, 6000)
+        val networkDelaysMs = longArrayOf(
+            1000, 1500, 2500, 3500, 4000, 4500, 5000,
+            5500, 5500, 5500, 5500, 6000, 6000, 6000, 6000, 6000, 6000
+        )
     }
 
     override fun getMinimumLoadableRetryCount(dataType: Int) = networkDelaysMs.size

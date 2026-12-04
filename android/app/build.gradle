@@ -30,8 +30,8 @@ android {
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
-        versionCode 203
-        versionName "1.9.13"
+        versionCode 204
+        versionName "1.9.14"
     }
     signingConfigs {
         debug {

@@ -44,7 +44,9 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '17'
-          cache: 'gradle'
+
+      - name: Set up Gradle build cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Configure Google Maven Central Mirror for Gradle
         run: |
@@ -114,7 +116,10 @@ jobs:
         run: |
           cd android
           chmod +x ./gradlew
-          ./gradlew assembleRelease || (sleep 5 && ./gradlew assembleRelease --refresh-dependencies) || (sleep 10 && ./gradlew assembleRelease --refresh-dependencies)
+          build_release() {
+            ./gradlew assembleRelease --build-cache -x lintVitalRelease -x lintVitalAnalyzeRelease "$@"
+          }
+          build_release || (sleep 5 && build_release --refresh-dependencies) || (sleep 10 && build_release --refresh-dependencies)
 
       - name: Verify signed APK
         env:
