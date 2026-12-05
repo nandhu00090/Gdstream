@@ -1,0 +1,63 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {Image} from 'react-native';
+import {catalogJson} from '../catalogRequests';
+import {EpisodeMetadataCache, EPISODE_TTL, episodeIdentity} from '../src/components/episodeMetadata';
+
+jest.mock('../catalogRequests', () => ({catalogJson: jest.fn()}));
+jest.mock('@react-native-async-storage/async-storage', () => {
+  const rows = new Map<string, string>();
+  return {getAllKeys: async () => [...rows.keys()], getMany: async (keys: string[]) => Object.fromEntries(keys.map(k => [k, rows.get(k)])),
+    setItem: async (k: string, value: string) => { rows.set(k, value); }, clear: async () => rows.clear()};
+});
+const json = jest.mocked(catalogJson);
+const show = {title: 'North Coast', year: '2022'};
+const found = {id: 19, name: show.title, first_air_date: '2022-01-01', poster_path: '/show.jpg'};
+const season = (n: number) => ({season_number: n, episodes: [{episode_number: 1, name: 'Tide', still_path: '/tide.jpg',
+  overview: 'A storm arrives.', runtime: 51, vote_average: 8.3, air_date: '2023-02-03'}]});
+const live = () => false;
+
+test('season snapshots survive restart, prefetch stills and coalesce concurrent reads; stale data stays visible offline', async () => {
+  await AsyncStorage.clear();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+  const prefetch = jest.spyOn(Image, 'prefetch').mockResolvedValue(true);
+  try {
+    json.mockImplementation(async url => url.includes('search/tv') ? {results: [found]} : season(Number(url.match(/season\/(\d+)/)?.[1])));
+    const initial = new EpisodeMetadataCache();
+    await Promise.all([initial.load(show, [2, 1], 'test', live), initial.load(show, [2, 1], 'test', live)]);
+    expect(json).toHaveBeenCalledTimes(3);
+    expect(json.mock.calls.map(([url]) => url.match(/season\/(\d+)/)?.[1]).filter(Boolean)).toEqual(['2', '1']);
+    const restarted = new EpisodeMetadataCache();
+    await restarted.hydrate();
+    const id = {title: 'A local alias', tmdbId: 19};
+    const ep = restarted.season(id, 2)?.episodes[1];
+    expect(ep).toEqual({seasonNumber: 2, episodeNumber: 1, episodeTitle: 'Tide', stillUrl: 'https://image.tmdb.org/t/p/w500/tide.jpg',
+      overview: 'A storm arrives.', runtime: 51, rating: 8.3, airDate: '2023-02-03'});
+    expect(restarted.series(show)?.poster_path).toBe('/show.jpg');
+    await restarted.load({...show, title: 'NORTH.COAST'}, [2, 1], 'test', live);
+    expect(json).toHaveBeenCalledTimes(3);
+    expect(prefetch).toHaveBeenCalledTimes(2); // once per process, even across multiple season requests
+    clock.mockReturnValue(101 + EPISODE_TTL);
+    json.mockRejectedValue(new Error('offline'));
+    const refreshing = restarted.load(show, [2], 'test', live);
+    expect(restarted.season(show, 2)?.episodes[1]).toBe(ep);
+    await refreshing;
+    expect(restarted.season(show, 2)?.episodes[1]).toBe(ep);
+    json.mockImplementation(async url => url.includes('search/tv') ? {results: [found]} : {episodes: [{episode_number: 1, name: 'New tide'}]});
+    await restarted.load(show, [2], 'test', live);
+    expect(restarted.season(show, 2)?.episodes[1]).toMatchObject({episodeTitle: 'New tide', stillUrl: ep!.stillUrl, rating: 8.3});
+    expect(restarted.season(show, 1)?.episodes[1].episodeTitle).toBe('Tide');
+    expect(restarted.season({...show, tmdbId: 73}, 2)).toBeUndefined();
+  } finally { clock.mockRestore(); prefetch.mockRestore(); json.mockReset(); }
+});
+
+test('archive entry paths and standalone filenames resolve to the same season and episode', () => {
+  const direct = episodeIdentity({name: 'North.Coast.S02E01.Tide.mp4'});
+  const zip = episodeIdentity({name: 'E01.mkv', outerName: 'North.Coast.S01-S04.zip', archiveEntryPath: 'Season 2/E01.mkv'});
+  expect(zip?.show.title).toBe(direct?.show.title);
+  expect(zip?.code).toBe('S02E01');
+  expect(episodeIdentity({name: 'Episode 1.mkv', _parentPath: '/0:/North%20Coast/Season%202/'})?.code).toBe('S02E01');
+  expect(episodeIdentity({name: 'E01.mkv', _parentPath: '/0:/Harbor/Season%202/'})?.show.title).toBe('Harbor');
+  expect(episodeIdentity({name: 'E01.mkv', _parentPath: '/0:/Downloads/Season%202/', _historyKey: 'saved', metadata: {title: 'Harbor'}})?.show.title).toBe('Harbor');
+  expect(episodeIdentity({name: 'North.Coast.S02E01.en.srt'})).toBeUndefined();
+  expect(episodeIdentity({name: 'Film.2022.mkv'})).toBeUndefined();
+});

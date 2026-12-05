@@ -1048,3 +1048,93 @@ test('a single-episode library can browse its season from the Watch Next peek', 
   expect(renderer.root.findByProps({focusId: 'tray_season_2'}).props.accessibilityState.selected).toBe(true);
   expect(renderer.root.findByProps({focusId: 'episode_card_0'}).props.accessibilityLabel).toContain('Now Playing');
 }, 20000);
+
+function episodeTmdb(showTitle: string, id: number, beforeSeason?: (season: number) => Promise<void>) {
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.includes('/search/tv')) return {results: [{id, name: showTitle, poster_path: '/generic.jpg', backdrop_path: '/back.jpg'}]};
+    const season = url.match(/\/season\/(\d+)\?/);
+    if (!season) return {id, name: showTitle, poster_path: '/generic.jpg'};
+    const n = Number(season[1]);
+    await beforeSeason?.(n);
+    return {season_number: n, episodes: [{episode_number: 1, name: 'Chapter ' + n, still_path: '/season-' + n + '.jpg',
+      runtime: 43 + n, vote_average: 8.5, overview: 'The story of season ' + n, air_date: '2025-03-04'}]};
+  });
+  return api;
+}
+
+test.each(['direct', 'zip'])('Continue Watching hydrates the playing season first and all episode cards on a cold %s launch', async kind => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const show = kind === 'zip' ? 'Harbor' : 'Coast';
+  const seasons = [1, 2, 3, 4];
+  const filename = 'E01.mkv';
+  const archive = 'Downloads.zip';
+  const filePath = kind === 'zip' ? '/0:/' + archive : '/0:/TV/Season%203/' + filename;
+  const entryPath = (n: number) => 'Season ' + n + '/' + filename;
+  const row = {mediaKey: JSON.stringify([filePath, kind === 'zip' ? entryPath(3) : '']), title: show, isSeries: true,
+    fileName: filename, filePath, mediaType: kind, archiveEntryPath: kind === 'zip' ? entryPath(3) : '',
+    sourceSize: 10000, positionMs: 12000, durationMs: 110000, progressPct: 11, updatedAt: 10};
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  const folder = (name: string) => ({name, mimeType: 'application/vnd.google-apps.folder'});
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files:
+    path === '/0:/' ? [{name: 'Movie.2023.mkv'}] : path === '/0:/TV/' ? seasons.map(n => folder('Season ' + n)) :
+      [{name: filename, mimeType: 'video/x-matroska'}, {name: 'E01.en.srt'}]}}));
+  if (kind === 'zip') vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify(seasons.map(n => ({
+    name: filename, archiveEntryPath: entryPath(n), isZipEntry: true, link: 'http://127.0.0.1/zip/new/' + n,
+  }))));
+  const api = episodeTmdb(show, kind === 'zip' ? 411 : 412);
+  try {
+    await mount();
+    await pressControl('cw_play_0');
+    await pressControl('player_menu_episodes');
+    expect(renderer.root.findByProps({focusId: 'tray_season_3'}).props.accessibilityState.selected).toBe(true);
+    for (const n of seasons) {
+      await pressControl('tray_season_' + n);
+      const list = renderer.root.findByProps({testID: 'tray-card-list'});
+      expect(list.props.data).toHaveLength(1);
+      expect(list.props.data[0]).toMatchObject({title: 'Chapter ' + n, image: 'https://image.tmdb.org/t/p/w500/season-' + n + '.jpg',
+        synopsis: 'The story of season ' + n, tags: expect.arrayContaining([(43 + n) + ' min', '★ 8.5'])});
+    }
+    const calls = api.mock.calls.map(([url]) => String(url).match(/\/season\/(\d+)\?/)?.[1]).filter(Boolean);
+    expect(calls).toEqual(['3', '1', '2', '4']);
+    expect(api.mock.calls.some(([url]) => String(url).includes('/episode/'))).toBe(false);
+    await pressControl('episode_card_0');
+    await pressControl('player_menu_episodes');
+    expect(renderer.root.findByProps({focusId: 'tray_season_4'}).props.accessibilityState.selected).toBe(true);
+    expect(renderer.root.findByProps({testID: 'tray-card-list'}).props.data[0].title).toBe('Chapter 4');
+  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+}, 20000);
+
+test('Series cards use a skeleton on the first fetch and mount with the cached still and rating on revisit', async () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+    [{name: 'Summit', mimeType: 'application/vnd.google-apps.folder'}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
+  let release!: () => void;
+  const api = episodeTmdb('Summit', 413, () => new Promise<void>(resolve => { release = resolve; }));
+  const sources = () => renderer.root.findByProps({testID: 'series-episode-card'}).findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
+  try {
+    await mount();
+    await pressControl('card_0');
+    expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
+    expect(sources()).toEqual([]);
+    await Renderer.act(async () => release());
+    expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
+    const image = renderer.root.findByProps({testID: 'series-episode-card'}).findAll(n =>
+      typeof n.props.onLoadEnd === 'function' && n.props.source?.uri?.includes('/season-1.jpg'))[0];
+    await Renderer.act(async () => image.props.onLoadEnd());
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    expect(sources()).toContain('https://image.tmdb.org/t/p/w500/season-1.jpg');
+    expect(renderedText(renderer.toJSON())).toContain('Chapter 1');
+    expect(renderedText(renderer.toJSON())).toContain('★ 8.5');
+    await pressControl('f_back');
+    await pressControl('card_0');
+    expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    expect(sources()).toContain('https://image.tmdb.org/t/p/w500/season-1.jpg');
+    expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
+  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+}, 20000);

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.18]
+
+- Series and player episode cards remember stills, titles, ratings, and synopses across restarts. On a first visit, episode cards show a placeholder while artwork loads.
+- Continue Watching loads the playing season first, then the other available seasons, including episodes inside ZIP archives.
+
 ## [1.9.17]
 
 - Swipe up from the thumbnail strip to browse Watch Next and Episodes in one full-width player tray. Choose a season to see episode stills, descriptions, and saved progress. Episodes opens on the currently playing episode.

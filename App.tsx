@@ -11,6 +11,8 @@ import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyL
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
+import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
+import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation, lockHintTimer} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
@@ -79,9 +81,7 @@ import {
   legacyMetadataCacheKeys,
   isStaleMovieCache,
   isUsableCachedMetadata,
-  buildTvSearchQueries,
   selectBestTmdbMovieMatch,
-  selectBestTmdbTvMatch,
 } from './mediaClassification';
 
 import { linkedWatchKeys, watchAliases } from './watchHistory';
@@ -103,10 +103,6 @@ const readStoragePairs = async (keys: string[]) => {
 const standaloneProbeCandidate = (file: any) => !file.isZipEntry && (!/\.(mkv|mp4|avi|mov|webm|m4v|iso)$/i.test(file.name) || /mp2t/i.test(file.mimeType || ''));
 
 let directoryAttempt = 0;
-
-interface EpisodeArtwork {
-  season: number; epTitle: string; stillUrl: string | null; runtimeMin: number; overview?: string; airDate?: string;
-}
 
 interface RealMediaInfo extends StreamHdrFlags {
   width: number;
@@ -139,6 +135,13 @@ interface DownloadItem {
   progress: number;
   status: 'downloading' | 'paused' | 'completed' | 'error';
   threadsCount: number;
+}
+
+interface SeriesView {
+  files: any[]; displayPath: string; seasons: SeasonFolderItem[]; season: SeasonFolderItem | null; title: string;
+}
+function hasEpisodeRows(view: SeriesView) {
+  return Array.isArray(view?.files) && view.files.some(file => file?.name && !file.isZipEntry && parseMediaFilename(file.name).episodeNum > 0);
 }
 
 interface SeasonFolderItem {
@@ -505,7 +508,9 @@ interface CatalogCardItemProps {
   classified?: FolderClassification;
   meta?: MediaMetadata;
   realMi?: RealMediaInfo;
-  epCardMeta?: { stillUrl?: string | null; epTitle?: string; runtimeMin?: number };
+  epCardMeta?: EpisodeMetadata;
+  episodePending: boolean;
+  seasonResolved: boolean;
   cardRes: string;
   savedSec: number;
   totalDur: number;
@@ -528,7 +533,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   classified,
   meta,
   realMi,
-  epCardMeta,
+  epCardMeta, episodePending, seasonResolved,
   cardRes,
   savedSec,
   totalDur,
@@ -572,28 +577,40 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
   }, [onRecordFocus, isFolderCard, cardFocusId, onCardPress, item]);
 
   const isEpisode = !isFolder && info.episodeNum > 0;
-  const title = catalogTitle(isEpisode ? epCardMeta?.epTitle || meta?.title : meta?.title, info.cleanTitle);
+  const seriesCard = isFolderCard && isEpisode;
+  const title = seriesCard ? epCardMeta?.episodeTitle || episodePresentation(item.name, undefined, info.seasonNum, info.episodeNum).title :
+    catalogTitle(isEpisode ? epCardMeta?.episodeTitle || meta?.title : meta?.title, info.cleanTitle);
+  const Frame = seriesCard ? EpisodeCardFrame : WaveCascadeCard;
+  const Poster = seriesCard ? Image : FadeInPoster;
   const episode = isEpisode ? info.seasonEpisode || 'E' + String(info.episodeNum).padStart(2, '0') : '';
   const season = showSeriesBadge ? seriesBadgeSeasonText : episode;
   const hasDV = realMi?.hasDV ?? info.hasDV;
   const year = meta?.year || info.year;
   const canPlay = canPlayFromCatalog(item);
-  const imageUri = isEpisode ? epCardMeta?.stillUrl || meta?.backdrop || meta?.poster : meta?.poster || meta?.backdrop;
+  const imageUri = isEpisode ? epCardMeta?.stillUrl || ((!seriesCard || seasonResolved) && (meta?.backdrop || meta?.poster)) : meta?.poster || meta?.backdrop;
+  const [awaitImage, setAwaitImage] = useState(episodePending);
+  React.useLayoutEffect(() => {
+    if (episodePending) setAwaitImage(true);
+    else if (!imageUri) setAwaitImage(false);
+  }, [episodePending, imageUri]);
+  const resolving = episodePending || (awaitImage && !!imageUri);
+  const imageReady = awaitImage ? () => setAwaitImage(false) : undefined;
   const badges = <>
     {!!season && <MicroPill label={season} />}
     {!!cardRes && <MicroPill label={cardRes} />}
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
-  const rating = tmdbRating ? '★ ' + tmdbRating.toFixed(1) : '';
+  const score = seriesCard ? epCardMeta?.rating : tmdbRating;
+  const rating = score ? '★ ' + score.toFixed(1) : '';
   const fallbackIcon = isPhysicalFolder && !isMovieFolder ? 'folder-open' : 'local-movies';
 
   if (numColumns === 1) {
-    const tint = meta?.backdrop || imageUri;
-    return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey} style={styles.listCard}>
-      {!!tint && <View pointerEvents="none" style={styles.listTint}><FadeInPoster source={{uri: tint}} style={styles.fillArt} /></View>}
+    const tint = seriesCard ? imageUri : meta?.backdrop || imageUri;
+    return <Frame list={numColumns === 1} pending={resolving} index={index} transitionKey={catalogTransitionKey} style={styles.listCard}>
+      {!!tint && <View pointerEvents="none" style={styles.listTint}><Poster fadeDuration={seriesCard ? 0 : undefined} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog focusId={cardFocusId} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
         <View style={styles.listPosterFallback}><Icon name={fallbackIcon} size={20} color="#AA92A1" />
-          {!!imageUri && <FadeInPoster source={{uri: imageUri}} style={styles.fillArt} />}
+          {!!imageUri && <Poster fadeDuration={seriesCard ? 0 : undefined} source={{uri: imageUri}} onLoadEnd={imageReady} style={styles.fillArt} />}
         </View>
         <View style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
@@ -610,15 +627,15 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
           <Icon name={canPlay ? 'play-arrow' : 'chevron-right'} size={17} color="#191820" />
         </FocusableButton>
       </View>
-    </WaveCascadeCard>;
+    </Frame>;
   }
 
-  return <WaveCascadeCard index={index} transitionKey={catalogTransitionKey}
+  return <Frame list={numColumns === 1} pending={resolving} index={index} transitionKey={catalogTransitionKey}
     style={[styles.posterGridSlot, {width: `${100 / numColumns - 2.4}%`}]}>
     <FocusableButton catalog focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
       <View style={[styles.posterImageContainer, isFolderCard && isEpisode && {aspectRatio: 16 / 9}]}>
         <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>
-        {!!imageUri && <FadeInPoster source={{uri: imageUri}} style={styles.fillArt} resizeMode="cover" />}
+        {!!imageUri && <Poster fadeDuration={seriesCard ? 0 : undefined} source={{uri: imageUri}} onLoadEnd={imageReady} style={styles.fillArt} resizeMode="cover" />}
         <ArtShade subtle />
         <View style={styles.posterTopBadges}>{badges}</View>
         <View style={styles.posterBottomRow}>
@@ -635,7 +652,7 @@ const CatalogCardItem: React.FC<CatalogCardItemProps> = React.memo(({
             (realMi?.languages?.[0] || info.badges[0])].filter(Boolean).join(' • ')}</Text>
       </View>
     </FocusableButton>
-  </WaveCascadeCard>;
+  </Frame>;
 });
 
 type AccountProps = {homeVisible?: boolean; uid: string; idToken?: string; onLogout: () => void; onHomeReady?: (uid: string) => void};
@@ -657,7 +674,7 @@ export const AuthenticatedApp = (props: AccountProps) => {
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null)])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
@@ -702,6 +719,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   homeFilesRef.current = homeFiles;
   const [folderFiles, setFolderFiles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const seriesViews = useRef(new Map<string, SeriesView>()).current;
   const [folderLoading, setFolderLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
@@ -830,14 +848,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return byTitle;
   }, [homeFiles]);
 
-  const [episodeTmdbMeta, setEpisodeTmdbMeta] = React.useState<{
-    rating: string | null;
-    overview: string | null;
-    epTitle: string | null;
-    code: string | null;
-  } | null>(null);
-  const [episodeCardsMetaMap, setEpisodeCardsMetaMap] = React.useState<Record<string, EpisodeArtwork>>({});
-  const fetchedEpCardKeysRef = React.useRef<Set<string>>(new Set());
+  const episodeRevision = React.useSyncExternalStore(episodeMetadata.subscribe, episodeMetadata.snapshot);
   const [subsExpanded, setSubsExpanded] = React.useState(false);
 
   React.useEffect(() => {
@@ -855,8 +866,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   React.useEffect(() => {
     let cancelled = false;
     const rawName = (typeof selectedFile !== 'undefined' && selectedFile?.name) ? String(selectedFile.name) : '';
-    if (!rawName) {
-      setEpisodeTmdbMeta(null);
+    if (!rawName || selectedFile?.isoPending) {
       setTrailerState({ loading: false, available: false, cacheKey: '', bestQuality: '', title: '' });
       return;
     }
@@ -876,10 +886,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const cacheKey = `${searchTitle}_${year}_${isSeriesEp ? 'tv' : 'mv'}`.toLowerCase();
 
       setTrailerState({ loading: true, available: false, cacheKey, bestQuality: '', title: searchTitle || 'Official Trailer' });
-      if (!isSeriesEp) {
-        setEpisodeTmdbMeta(null);
-      }
-
       const tmdbYtVideos: Array<{ key: string; lang: string; name: string; official: boolean }> = [];
       let imdbId = '';
       const rememberMatch = (hit: any, mediaType: 'movie' | 'tv') => {
@@ -898,11 +904,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       try {
         if (tmdbKey && searchTitle) {
           if (isSeriesEp) {
-            const sNum = epMatch ? parseInt(epMatch[1], 10) : (activeSeason?.seasonNum || 1);
-            const eNum = epMatch ? parseInt(epMatch[2], 10) : (parsed.episodeNum || 1);
-            const codeStr = `S${String(sNum).padStart(2, '0')}E${String(eNum).padStart(2, '0')}`;
-
-            const tvHit = await searchTmdbTv(tmdbKey.trim(), searchTitle, parsed.year, parsed.yearExplicit, parsed.langCode);
+            const tvHit = selectedEpisode
+              ? await episodeMetadata.resolve(selectedEpisode.show, tmdbKey)
+              : await searchTmdbTv(tmdbKey.trim(), searchTitle, parsed.year, parsed.yearExplicit, parsed.langCode);
             const tvId = tvHit?.id;
             if (tvHit && !cancelled) {
               rememberMatch(tvHit, 'tv');
@@ -910,19 +914,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             }
 
             if (tvId && !cancelled) {
-              try {
-                const epUrl = `https://api.themoviedb.org/3/tv/${tvId}/season/${sNum}/episode/${eNum}?api_key=${encodeURIComponent(tmdbKey)}`;
-                const epData = await catalogJson(epUrl);
-                if (!cancelled && epData && (epData.vote_average || epData.overview || epData.name)) {
-                  setEpisodeTmdbMeta({
-                    rating: epData.vote_average > 0 ? Number(epData.vote_average).toFixed(1) : null,
-                    overview: epData.overview || null,
-                    epTitle: epData.name || null,
-                    code: codeStr,
-                  });
-                }
-              } catch (_e) {}
-
               try {
                 const tvDetail = await loadTitleDetails('tv', tvId, tmdbKey);
                 const origLang = String(tvDetail?.language || tvHit?.original_language || parsed.langCode || '').toLowerCase();
@@ -1023,7 +1014,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     const deferTimer = setTimeout(fetchEpisodeAndVerifiedTrailer, 350);
     return () => { cancelled = true; clearTimeout(deferTimer); };
-  }, [selectedFile?.id, selectedFile?.name]);
+  }, [selectedFile, vaultReady]);
 
   const selectedFileRef = useRef<any>(null);
   useEffect(() => { selectedFileRef.current = selectedFile; }, [selectedFile]);
@@ -1450,6 +1441,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         const cache = JSON.parse(raw);
         if (!Array.isArray(cache?.files) || cache.files.length === 0) return;
 
+        // Restore previously visited series alongside the root, before its cards become interactive.
+        const [, base, user] = lastRootKey.startsWith('[') ? JSON.parse(lastRootKey) : [];
+        const folders: string[] = cache.files.filter((file: any) => file.mimeType?.includes('folder') &&
+          episodeMetadata.series({title: parseMediaFilename(file.name, true).searchTitle})).map((file: any) =>
+          JSON.stringify(['directory_v1', base, user, (file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/']));
+        for (let i = 0; i < folders.length; i += 24) {
+          const pairs = await readStoragePairs(folders.slice(i, i + 24));
+          if (!mounted) return;
+          for (const [key, value] of pairs) {
+            if (!value) continue;
+            try {
+              const view = JSON.parse(value);
+              if (hasEpisodeRows(view)) seriesViews.set(key, view);
+            } catch {}
+          }
+        }
         setHomeFiles(cache.files);
         setLoading(false);
         setSyncingCatalog(true);
@@ -1723,25 +1730,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     yearExplicit = false,
     langCode = '',
   ): Promise<any | null> => {
-    const queries = buildTvSearchQueries(searchTitle);
-    for (let i = 0; i < queries.length; i++) {
-      const q = queries[i];
-      if (i === 0 && yearExplicit && year) {
-        try {
-          const withYearUrl = `https://api.themoviedb.org/3/search/tv?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(q)}&first_air_date_year=${encodeURIComponent(year)}`;
-          const yearRes = await catalogJson(withYearUrl);
-          const yearHit = selectBestTmdbTvMatch(yearRes?.results || [], searchTitle, year, true, langCode);
-          if (yearHit) return yearHit;
-        } catch {}
-      }
-      try {
-        const tvUrl = `https://api.themoviedb.org/3/search/tv?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(q)}`;
-        const res = await catalogJson(tvUrl);
-        const hit = selectBestTmdbTvMatch(res?.results || [], searchTitle, year, yearExplicit, langCode);
-        if (hit) return hit;
-      } catch {}
-    }
-    return null;
+    return await episodeMetadata.resolve({title: searchTitle, year: yearExplicit ? year : '', language: langCode}, key) || null;
   }, []);
 
   const propagateShowMetadataToParent = useCallback((tvObj: any, showTitle: string) => {
@@ -2199,77 +2188,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       setIsEnrichingMetadata(false);
     };
   }, [activeRawFiles, vaultReady, selectedFile, playMode, fetchSingleMetadata, loadSavedTimesForFiles, folderClassifications, folderPathForItem]);
-
-  React.useEffect(() => {
-    if (!vaultReady || playMode !== null || !isInsideFolder || !Array.isArray(folderFiles) || folderFiles.length === 0) return;
-    const tmdbKey = (vaultRef.current?.tmdbKey || '').trim();
-    if (tmdbKey.length < 20) return;
-
-    const epEntries: Array<{ fileName: string; sNum: number; eNum: number; showTitle: string }> = [];
-    for (const f of folderFiles) {
-      if (!f?.name || f?.mimeType?.includes('folder')) continue;
-      if (fetchedEpCardKeysRef.current.has(f.name)) continue;
-      const p = parseMediaFilename(f.name, false);
-      const m = f.name.match(/(?:[.\s_-]|\b)S(\d{1,2})[\s._-]*E(\d{1,3})\b/i)
-        || (p.seasonEpisode ? p.seasonEpisode.match(/S(\d{1,2})E(\d{1,3})/i) : null);
-      const sNum = m ? parseInt(m[1], 10) : (activeSeason?.seasonNum || p.seasonNum || 1);
-      const eNum = m ? parseInt(m[2], 10) : (p.episodeNum || 0);
-      const showTitle = (seriesParentTitle || p.searchTitle || p.cleanTitle || '').trim();
-      if (eNum > 0 && showTitle) {
-        epEntries.push({ fileName: f.name, sNum, eNum, showTitle });
-      }
-    }
-    if (epEntries.length === 0) return;
-
-    let cancelled = false;
-    const fetchEpisodeStills = async () => {
-      try {
-        const primaryShow = epEntries[0].showTitle;
-        const tvHit = await searchTmdbTv(tmdbKey, primaryShow);
-        const tvId = tvHit?.id;
-        if (!tvId || cancelled) return;
-        propagateShowMetadataToParent(tvHit, primaryShow);
-
-        const neededSeasons = Array.from(new Set(epEntries.map(e => e.sNum)));
-        const seasonLookup: Record<string, EpisodeArtwork> = {};
-
-        for (const sNum of neededSeasons) {
-          if (cancelled) break;
-          try {
-            const sUrl = `https://api.themoviedb.org/3/tv/${tvId}/season/${sNum}?api_key=${encodeURIComponent(tmdbKey)}`;
-            const sData = await catalogJson(sUrl);
-            const eps: any[] = Array.isArray(sData?.episodes) ? sData.episodes : [];
-            for (const ep of eps) {
-              const epNo = Number(ep?.episode_number || 0);
-              if (epNo > 0) {
-                seasonLookup[`${sNum}_${epNo}`] = {
-                  epTitle: String(ep?.name || '').trim(),
-                  stillUrl: ep?.still_path ? `https://image.tmdb.org/t/p/w500${ep.still_path}` : null,
-                  runtimeMin: Number(ep?.runtime || 0), season: sNum, overview: ep.overview, airDate: ep.air_date,
-                };
-              }
-            }
-          } catch {}
-        }
-
-        if (cancelled) return;
-        const updates: Record<string, EpisodeArtwork> = {};
-        for (const item of epEntries) {
-          fetchedEpCardKeysRef.current.add(item.fileName);
-          const hit = seasonLookup[`${item.sNum}_${item.eNum}`];
-          if (hit) {
-            updates[item.fileName] = hit;
-          }
-        }
-        if (Object.keys(updates).length > 0 && !cancelled) {
-          setEpisodeCardsMetaMap(prev => ({ ...prev, ...updates }));
-        }
-      } catch {}
-    };
-
-    fetchEpisodeStills();
-    return () => { cancelled = true; };
-  }, [isInsideFolder, folderFiles, seriesParentTitle, activeSeason, vaultReady, playMode]);
 
   const buildProcessedList = useCallback((rawList: any[], isEpFolder: boolean, parentPath: string) => {
     return processCatalogItems({
@@ -3032,7 +2950,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     let showingCache = false;
     const remember = (files: any[], displayPath = path, seasons: SeasonFolderItem[] = [],
       season: SeasonFolderItem | null = null, title = '') => {
-      void AsyncStorage.setItem(key, JSON.stringify({ files, displayPath, seasons, season, title })).catch(() => {});
+      const view = {files, displayPath, seasons, season, title};
+      if (!isRoot && hasEpisodeRows(view)) seriesViews.set(key, view);
+      else seriesViews.delete(key);
+      void AsyncStorage.setItem(key, JSON.stringify(view)).catch(() => {});
       if (isRoot) {
         void AsyncStorage.setItem('gdstream_last_root_dir_key_v1', key).catch(() => {});
       }
@@ -3058,22 +2979,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (homeFilesRef.current.length > 0) setSyncingCatalog(true);
       else setLoading(true);
     }
-    else setFolderLoading(true);
+    else setFolderLoading(!seriesViews.has(key));
 
     try {
       try {
-        const raw = await AsyncStorage.getItem(key);
+        const cache = seriesViews.get(key) || JSON.parse(await AsyncStorage.getItem(key) || 'null');
         if (!current()) return;
-        const cache = raw && JSON.parse(raw);
         if (Array.isArray(cache?.files)) {
           if (isRoot) setHomeFiles(cache.files);
-          else setFolderFiles(cache.files);
-          if (!isSeasonSwitch) {
-            setSeasonFolders(cache.seasons);
-            setActiveSeason(cache.season);
-            setSeriesParentTitle(cache.title);
+          else {
+            setFolderFiles(cache.files);
+            if (hasEpisodeRows(cache)) seriesViews.set(key, cache);
           }
-          setCurrentPath(cache.displayPath);
+          if (!isSeasonSwitch) {
+            setSeasonFolders(cache.seasons || []);
+            setActiveSeason(cache.season || null);
+            setSeriesParentTitle(cache.title || '');
+          }
+          setCurrentPath(cache.displayPath || path);
           setLoading(false);
           setFolderLoading(false);
           setSyncingCatalog(true);
@@ -3806,6 +3729,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [playbackIdentity, library, selectedFile, recommendations]);
 
   const playEpisode = (file: any) => {
+    if (selectedEpisode) file = {...file, _discoveryTitle: selectedEpisode.show.title};
     if (selectedFile?._archiveSiblings) file = {...file, _archiveSiblings: selectedFile._archiveSiblings};
     setActiveMenu(null);
     setClosingPanel(false);
@@ -3948,43 +3872,142 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
   }, [activeRawFiles, vaultReady, playMode, getStreamUrl, fetchZipRawJsonFast]);
 
+  const seriesArt = titleMeta(currentEntry?.item, metadataMap);
+  const playingArt = titleMeta(selectedFile, metadataMap);
+  const describeEpisode = useCallback((file: any, folderTitle = '', folderNumber = 1, parent = '') => {
+    const ep = episodeIdentity(file, folderTitle, folderNumber, parent);
+    if (!ep) return;
+    const namedArt = metadataMap[file.name];
+    const art = metadataMap[ep.show.title] || metadataMap[file.outerName] || file.metadata ||
+      (namedArt?.title && normalizeSeriesTitle(namedArt.title) === normalizeSeriesTitle(ep.show.title) ? namedArt : undefined);
+    if (art?.mediaType === 'tv' && art.tmdbId) ep.show.tmdbId = art.tmdbId;
+    return ep;
+  }, [metadataMap]);
+  const selectedEpisode = useMemo(() => {
+    if (selectedFile?.isoPending) return;
+    const ep = describeEpisode(selectedFile, selectedFile?._discoveryTitle || (isInsideFolder ? seriesParentTitle : ''),
+      activeSeason?.seasonNum, currentPath);
+    if (ep && currentEntry?.item.mimeType?.includes('folder') && seriesArt.mediaType === 'tv' && seriesArt.tmdbId) ep.show.tmdbId = seriesArt.tmdbId;
+    return ep;
+  }, [selectedFile, describeEpisode, isInsideFolder, seriesParentTitle, activeSeason, currentPath, currentEntry, seriesArt.mediaType, seriesArt.tmdbId]);
+  const cachedShow = selectedEpisode && episodeMetadata.series(selectedEpisode.show);
+  const trayArt = seriesArt.backdrop || playingArt.backdrop || (cachedShow?.backdrop_path && 'https://image.tmdb.org/t/p/w780' + cachedShow.backdrop_path)
+    || seriesArt.poster || playingArt.poster;
+  const selectedSeason = selectedEpisode && episodeMetadata.season(selectedEpisode.show, selectedEpisode.season);
+  const selectedMeta = selectedEpisode && selectedSeason?.episodes[selectedEpisode.episode];
+
+  // A cold resume can beat the background Home index. Read only the series' directory and season folders.
+  const [resumeEpisodes, setResumeEpisodes] = useState<{session: string; files: any[]}>();
+  const parent = selectedFile?._parentPath || currentPath;
+  const indexedFolder = currentEntry?.item.mimeType?.includes('folder') && currentEntry.episodes.length > 0;
+  const selectedShowTitle = selectedEpisode?.show.title;
+  useEffect(() => {
+    if (!playbackIdentity || !selectedShowTitle || indexedFolder || selectedFile?.isZipEntry ||
+        !/^\/\d+:\//.test(parent) || parent === '/0:/') return;
+    let cancelled = false;
+    const read = async () => {
+      const clean = parent.replace(/\/$/, '');
+      const leaf = decodeURIComponent(clean.slice(clean.lastIndexOf('/') + 1));
+      const ancestor = clean.slice(0, clean.lastIndexOf('/') + 1);
+      const root = extractSeasonNumberFromFolder(leaf) !== null && ancestor !== '/0:/' ? ancestor : parent;
+      const rows = await requestRawDirectory(root);
+      const seasonDirs = rows.filter(f => f.mimeType?.includes('folder') && extractSeasonNumberFromFolder(f.name) !== null);
+      const files = rows.filter(f => !f.mimeType?.includes('folder'));
+      for (const dir of seasonDirs) {
+        if (cancelled) return;
+        try {
+          const children = await requestRawDirectory(root + encodeLibraryName(dir.name) + '/');
+          files.push(...children);
+        } catch { /* Other season directories may still be available. */ }
+      }
+      if (!cancelled) setResumeEpisodes({session: playbackIdentity, files});
+    };
+    void read().catch(() => {});
+    return () => { cancelled = true; };
+  }, [playbackIdentity, parent, selectedShowTitle, selectedFile?.isZipEntry, indexedFolder]);
+
   const episodeFiles = useMemo(() => {
     const files = new Map<string, any>();
-    if (!playbackIdentity || !selectedFile || !parseMediaFilename(selectedFile.name).episodeNum) return files;
-    for (const file of [...(currentEntry?.episodes || []), ...playableFolderEpisodes, nextEpisodeFile, selectedFile]) {
-      if (!file || !parseMediaFilename(file.name).episodeNum) continue;
+    if (!playbackIdentity || !selectedShowTitle) return files;
+    const siblings = new Set([...(currentEntry?.episodes || []), ...(selectedFile?._archiveSiblings || []),
+      ...(resumeEpisodes?.session === playbackIdentity ? resumeEpisodes.files : []), selectedFile]);
+    const candidates = [...siblings, ...playableFolderEpisodes, ...(isInsideFolder ? folderFiles : homeFiles), nextEpisodeFile];
+    for (const file of candidates) {
+      if (!file || /\.(?:rar|zip|iso)$/i.test(file.name) || file.zipCompression === 'RAR_COMPRESSED') continue;
+      const sameArchive = file.outerPath && file.outerPath === selectedFile.outerPath;
+      const hint = siblings.has(file) || sameArchive ? selectedShowTitle : '';
+      const ep = episodeIdentity(file, hint, activeSeason?.seasonNum, currentPath);
+      if (!ep || normalizeSeriesTitle(ep.show.title) !== normalizeSeriesTitle(selectedShowTitle)) continue;
       const key = historyKey(file, currentPath) || file.link || file.name;
       if (!files.has(key)) files.set(key, file);
     }
     return files;
-  }, [playbackIdentity, selectedFile, currentEntry, playableFolderEpisodes, nextEpisodeFile, currentPath]);
-  const seriesArt = titleMeta(currentEntry?.item, metadataMap);
-  const playingArt = titleMeta(selectedFile, metadataMap);
-  const trayArt = seriesArt.backdrop || playingArt.backdrop || seriesArt.poster || playingArt.poster;
+  }, [playbackIdentity, selectedFile, selectedShowTitle, currentEntry, playableFolderEpisodes, nextEpisodeFile, currentPath,
+    isInsideFolder, folderFiles, homeFiles, resumeEpisodes, activeSeason]);
+
+  // Depend on the season identities, so progress ticks and individual season completions do not restart hydration.
+  const planKey = useMemo(() => {
+    const plans = new Map<string, {show: SeriesIdentity; seasons: number[]}>();
+    const addSeason = (show: SeriesIdentity, number: number) => {
+      const key = JSON.stringify([show.tmdbId, show.title, show.year]);
+      if (!plans.has(key)) plans.set(key, {show, seasons: []});
+      const seasons = plans.get(key)!.seasons;
+      if (!seasons.includes(number)) seasons.push(number);
+    };
+    if (selectedEpisode) {
+      addSeason(selectedEpisode.show, selectedEpisode.season);
+      for (const file of episodeFiles.values()) {
+        const ep = episodeIdentity(file, selectedShowTitle, activeSeason?.seasonNum, currentPath);
+        if (ep) addSeason(selectedEpisode.show, ep.season);
+      }
+    } else if (isInsideFolder && !playMode && !selectedFile) {
+      for (const file of folderFiles) {
+        const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
+        if (ep) addSeason(ep.show, ep.season);
+      }
+    }
+    return JSON.stringify(Array.from(plans.values(), ({show, seasons: [first, ...others]}) =>
+      ({show, seasons: [first, ...others.sort((a, b) => a - b)]})));
+  }, [selectedEpisode, episodeFiles, selectedShowTitle, activeSeason, currentPath, isInsideFolder, playMode,
+    selectedFile, folderFiles, describeEpisode, seriesParentTitle]);
+  const [finishedPlan, setFinishedPlan] = useState('');
+  useEffect(() => {
+    if (!vaultReady || planKey === '[]') { setFinishedPlan(''); return; }
+    let cancelled = false;
+    const load = async () => {
+      const requests: {show: SeriesIdentity; seasons: number[]}[] = JSON.parse(planKey);
+      for (const {show, seasons} of requests) {
+        if (cancelled) return;
+        await episodeMetadata.load(show, seasons, vaultRef.current.tmdbKey, () => cancelled);
+      }
+      if (!cancelled) setFinishedPlan(planKey);
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [planKey, vaultReady]);
+
   const episodeCards = useMemo(() => {
     const currentKey = historyKey(selectedFile, currentPath) || selectedFile?.link || selectedFile?.name;
     return Array.from(episodeFiles, ([key, file]) => {
       const info = parseMediaFilename(file.name);
-      const fallbackSeason = file._seriesSeason || info.seasonNum || activeSeason?.seasonNum || 1;
-      const {code, season, episode, title: filenameTitle} = episodePresentation(file.name, undefined, fallbackSeason, info.episodeNum);
+      const {season, episode, title: filenameTitle} = episodeIdentity(file, selectedShowTitle, activeSeason?.seasonNum, currentPath)!;
       const current = key === currentKey;
-      const cached = episodeCardsMetaMap[file.name];
-      const meta = cached?.season === season ? cached : undefined;
-      const detail = current && episodeTmdbMeta?.code === code ? episodeTmdbMeta : undefined;
-      const title = meta?.epTitle || detail?.epTitle || filenameTitle;
+      const seasonData = selectedEpisode && episodeMetadata.season(selectedEpisode.show, season);
+      const meta = seasonData?.episodes[episode];
+      const title = meta?.episodeTitle || filenameTitle;
       const art = titleMeta(file, metadataMap);
       const mi = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
       const res = mi?.resolution || info.resolution;
       const saved = progressFor(file);
-      const runtime = meta?.runtimeMin || Math.round((mi?.durationSec || saved.duration) / 60);
+      const runtime = meta?.runtime || Math.round((mi?.durationSec || saved.duration) / 60);
       const bytes = Number(file.size) || mi?.totalBytes;
       const tags = [`S${season} E${String(episode).padStart(2, '0')}`, /^(2160p|4k|uhd)$/i.test(res) ? '4K' : res,
-        bytes > 0 && formatBytes(bytes), runtime > 0 && runtime + ' min', meta?.airDate].filter(Boolean) as string[];
+        bytes > 0 && formatBytes(bytes), runtime > 0 && runtime + ' min', meta?.airDate, meta?.rating && '★ ' + meta.rating.toFixed(1)].filter(Boolean) as string[];
       return {key, season, episode, title, tags, image: meta?.stillUrl || file.stillUrl,
-        fallbackImage: art.backdrop || trayArt || art.poster, synopsis: meta?.overview || detail?.overview || file.overview || file.description,
+        fallbackImage: (seasonData || !vaultRef.current.tmdbKey) ? art.backdrop || trayArt || art.poster : undefined, synopsis: meta?.overview || file.overview || file.description,
         current, badge: current ? 'Now Playing' : undefined, progress: progressPercent(saved.seconds, saved.duration)};
     }).sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
-  }, [episodeFiles, selectedFile, currentPath, episodeCardsMetaMap, episodeTmdbMeta, activeSeason, metadataMap, mediaInfoMap, progressFor, trayArt]);
+  }, [episodeFiles, selectedFile, currentPath, episodeRevision, selectedShowTitle, selectedEpisode, activeSeason, metadataMap, mediaInfoMap, progressFor, trayArt]);
 
   const chooseTrayCard = (card: TrayCard) => {
     if (card.current) return dismissPanel();
@@ -4134,7 +4157,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const loading = loadedPlayer !== playbackIdentity;
     const busy = loading || isVideoBuffering;
     const quality = realMi?.resolution || playerInfo.resolution;
-    const titleDetails = [playerInfo.seasonEpisode, episodeCardsMetaMap[selectedFile.name]?.epTitle,
+    const titleDetails = [playerInfo.seasonEpisode, selectedMeta?.episodeTitle,
       (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
     const toggleFit = () => {
       resetPlayerZoom(true);
@@ -4429,9 +4452,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
-    const bannerImage = (info.episodeNum > 0 && episodeCardsMetaMap[selectedFile.name]?.stillUrl) || meta?.backdrop || meta?.poster;
-    const synopsis = episodeTmdbMeta?.overview || meta?.overview;
-    const rating = Number(episodeTmdbMeta?.rating || meta?.rating);
+    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || meta?.backdrop || meta?.poster;
+    const synopsis = selectedMeta?.overview || meta?.overview;
+    const rating = Number(selectedMeta?.rating || meta?.rating);
     const heroHeight = Math.min(IS_TV ? 380 : 410, Math.max(210, height * (height > width ? 0.40 : 0.48)));
     const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const isFav = !!watchlist[selectedFile.name];
@@ -4539,9 +4562,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>}
             <View style={{flex: 1}}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
-              {!!episodeTmdbMeta?.epTitle && (
+              {!!selectedMeta?.episodeTitle && (
                 <Text style={{ color: '#D1D5DB', fontSize: 14, fontWeight: '600', marginTop: 2, marginBottom: 4 }} numberOfLines={2}>
-                  {episodeTmdbMeta.code ? `${episodeTmdbMeta.code} • ` : ''}{episodeTmdbMeta.epTitle}
+                  {selectedEpisode?.code ? `${selectedEpisode?.code} • ` : ''}{selectedMeta.episodeTitle}
                 </Text>
               )}
               <View style={styles.detailMetaRow}>
@@ -4649,7 +4672,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               <View style={{flex: 1}}>
                 <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
                 <Text style={styles.detailActionLabel} numberOfLines={1}>
-                  {episodeDisplayTitle(nextEpisode.name, episodeCardsMetaMap[nextEpisode.name]?.epTitle, activeSeason?.seasonNum, episodeIndex + 2)}
+                  {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, activeSeason?.seasonNum, episodeIndex + 2)}
                 </Text>
               </View>
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
@@ -4868,7 +4891,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               const title = catalogTitle(meta?.title, item.title && item.title !== item.fileName
                 ? parseMediaFilename(item.title).cleanTitle : info.cleanTitle);
               const subtitle = info.episodeNum > 0
-                ? episodeDisplayTitle(item.fileName, episodeCardsMetaMap[item.fileName]?.epTitle, info.seasonNum || 1, info.episodeNum)
+                ? episodeDisplayTitle(item.fileName, episodeForFile({name: item.fileName})?.episodeTitle, info.seasonNum || 1, info.episodeNum)
                 : [meta?.year || info.year, info.resolution, ...info.badges].filter(Boolean).join(' • ');
               const poster = item.poster || meta?.poster;
               const tint = meta?.backdrop || poster;
@@ -4960,6 +4983,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, []);
   const catalogTransitionKey = `${activeCategory}|${sortBy}|${viewMode}|${currentPath}`;
 
+  const episodeForFile = (file: any) => {
+    const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
+    return ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode];
+  };
   const renderCatalogCard = ({ item, index, isFolderCard = false }: { item: any; index: number; isFolderCard?: boolean }) => {
     const parentPath = isFolderCard ? currentPath : '/0:/';
     const classified = item?.mimeType?.includes('folder')
@@ -4984,7 +5011,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const seasonText = showSeriesBadge
       ? formatOwnedSeasons(numbers ? [...numbers] : seasonNumbersInName(String(item.name))) || 'Series' : '';
     const rating = Number(meta?.rating);
-    const epCardMeta = !isFolder ? episodeCardsMetaMap[item.name] : undefined;
+    const ep = !isFolder && rawInfo.episodeNum > 0 && describeEpisode(item, isFolderCard ? seriesParentTitle : '', activeSeason?.seasonNum, parentPath);
+    const seasonData = ep ? episodeMetadata.season(ep.show, ep.season) : undefined;
+    const epCardMeta = ep ? seasonData?.episodes[ep.episode] : undefined;
+    const show = ep ? episodeMetadata.series(ep.show) : undefined;
+    const showArt = show && {poster: show.poster_path && 'https://image.tmdb.org/t/p/w342' + show.poster_path,
+      backdrop: show.backdrop_path && 'https://image.tmdb.org/t/p/w780' + show.backdrop_path};
 
     return (
       <CatalogCardItem
@@ -4994,9 +5026,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         numColumns={numColumns}
         isInsideFolder={isInsideFolder}
         classified={classified}
-        meta={meta}
+        meta={showArt ? {...meta, poster: meta?.poster || showArt.poster, backdrop: meta?.backdrop || showArt.backdrop} : meta}
         realMi={realMi}
         epCardMeta={epCardMeta}
+        seasonResolved={!!seasonData}
+        episodePending={!!ep && isFolderCard && !selectedFile && !playMode && !seasonData && (!vaultReady || (!!vaultRef.current.tmdbKey && finishedPlan !== planKey))}
         cardRes={cardRes}
         savedSec={savedSec}
         totalDur={totalDur}
@@ -5066,7 +5100,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             const cwSec = row.positionMs / 1000;
             const cwDur = row.durationMs / 1000;
             const cwPct = cwDur > 0 ? Math.min(98, Math.max(5, (cwSec / cwDur) * 100)) : 45;
-            const imgUri = row.backdropUrl || cwMeta?.backdrop || row.posterUrl || cwMeta?.poster;
+            const ep = row.isSeries && describeEpisode({name: row.fileName, _historyKey: row.mediaKey, metadata: {title: row.title}, archiveEntryPath: row.archiveEntryPath,
+              outerName: row.mediaType === 'direct' ? undefined : row.filePath?.split('/').pop()}, row.title, 1, row.filePath?.split('/').slice(0, -1).join('/'));
+            const still = ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode]?.stillUrl;
+            const imgUri = still || row.backdropUrl || cwMeta?.backdrop || row.posterUrl || cwMeta?.poster;
             const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
             return (
               <WaveCascadeCard index={idx} transitionKey={row.mediaKey} style={styles.cwCard}>
