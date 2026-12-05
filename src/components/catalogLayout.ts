@@ -1,3 +1,5 @@
+import {encodeLibraryName} from '../../archivePlayback';
+
 export type CatalogViewMode = 'grid2' | 'grid3' | 'list';
 
 export function restoreCatalogView(value: string | null): CatalogViewMode {
@@ -16,4 +18,43 @@ export function catalogColumns(mode: CatalogViewMode, width: number, height: num
   if (mode === 'list') return 1;
   const wide = isTV || (width >= 640 && width > height);
   return mode === 'grid2' ? (wide ? 4 : 2) : (wide ? 5 : 3);
+}
+
+// Grouped movie folders keep their directory identity when their best edition changes.
+// Legacy listings without Drive IDs are identified by their source filesystem path.
+export function catalogItemKey(item: any): string {
+  if (item._folderId != null) return 'id:' + item._folderId;
+  if (item._folderPath) return 'path:' + item._folderPath.replace(/\/$/, '');
+  if (item.isZipEntry) return JSON.stringify([item.outerPath || item.outerName, item.archiveEntryPath || item.innerName || item.name]);
+  if (item.id != null) return 'id:' + item.id;
+  return 'path:' + (item._parentPath || '/0:/') + encodeLibraryName(item.name);
+}
+
+type Identity = {tmdbId?: number; mediaType?: 'movie' | 'tv'};
+export function catalogIdentities(metadata: Record<string, Identity>, previous: Record<string, Identity>) {
+  const next: Record<string, Identity> = {};
+  let count = 0;
+  let changed = false;
+  for (const name of Object.keys(metadata)) {
+    const {tmdbId, mediaType} = metadata[name];
+    if (!tmdbId) continue;
+    count++;
+    next[name] = {tmdbId, mediaType};
+    if (previous[name]?.tmdbId !== tmdbId || previous[name]?.mediaType !== mediaType) changed = true;
+  }
+  return changed || count !== Object.keys(previous).length ? next : previous;
+}
+
+export const catalogWindow = {
+  initialNumToRender: 12, maxToRenderPerBatch: 14, windowSize: 13,
+  updateCellsBatchingPeriod: 30, removeClippedSubviews: false, strictMode: true,
+} as const;
+
+export function catalogRowMetrics(width: number, columns: number, fontScale: number) {
+  const scale = Math.max(1, fontScale || 1);
+  const footer = 9 + Math.ceil(50 * scale);
+  const listHeight = Math.max(90, footer + 30);
+  const artWidth = Math.max(0, width - 20) * (1 / columns - 0.024);
+  const row = columns === 1 ? listHeight + 10 : artWidth * 1.5 + footer + 15;
+  return {footer, listHeight, row};
 }

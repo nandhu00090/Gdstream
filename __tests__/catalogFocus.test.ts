@@ -33,3 +33,9 @@ test('the D-pad crosses only the visible Home search controls', () => {
   expect(catalogFocusTarget('chip_watchlist', 19, expanded)).toBe('search_close');
   expect(catalogFocusTarget('search_close', 19, expanded)).toBe('hdr_search');
 });
+
+test('the Home history behind a folder never receives TV focus', () => {
+  const folder = {...home, folder: true, hasSeasons: true, recentCount: 4};
+  expect(catalogFocusTarget('f_back', 20, folder)).toBe('fcard_0');
+  expect(catalogFocusTarget('fcard_0', 19, folder)).toBe('f_back');
+});

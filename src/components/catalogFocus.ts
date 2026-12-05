@@ -12,7 +12,8 @@ interface CatalogRows {
 /** Route only vertical boundaries. Android owns horizontal navigation and movement inside the grid. */
 export function catalogFocusTarget(source: string, keyCode: number, rows: CatalogRows): string | undefined {
   if (!source || (keyCode !== 19 && keyCode !== 20)) return;
-  const {folder, hasSeasons, hasFeatured, category, columns, recentCount, cardCount} = rows;
+  const {folder, hasSeasons, hasFeatured, category, columns, cardCount} = rows;
+  const recentCount = folder ? 0 : rows.recentCount;
   const prefix = folder ? 'f' : '';
   const chip = 'chip_' + category;
   const hero = 'featured_play';

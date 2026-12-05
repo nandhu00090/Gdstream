@@ -252,7 +252,9 @@ test('X removes outer and persisted inner progress and remains removed after rem
   await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({ times, durations: {} }));
   await AsyncStorage.setItem(`time_${inner}`, '120');
   await mount();
+  await Renderer.act(async () => renderer.root.findAllByType(FlatList)[0].props.onScroll({nativeEvent: {contentOffset: {y: 80}}}));
   await Renderer.act(async () => renderer.root.findAllByProps({ accessibilityLabel: 'Remove TMDB Movie Title from Continue Watching' })[0].props.onPress());
+  expect(renderer.root.findAllByProps({accessibilityLabel: 'Remove TMDB Movie Title from Continue Watching'})).toHaveLength(0);
   const saved = JSON.parse((await AsyncStorage.getItem('gdstream_cw_history_v2'))!);
   expect(saved.times).toEqual({});
   expect(saved.removed).toEqual(expect.arrayContaining(Object.keys(times)));
@@ -435,12 +437,14 @@ test('Continue Watching appears only on Home and returns after leaving a series 
     await pressControl('chip_series');
     expect(rail()).toBe(0);
     await pressControl('chip_all');
+    const headerCard = renderer.root.findByProps({focusId: 'cw_play_0'});
     await pressControl('card_0');
-    expect(rail()).toBe(0);
-    expect(renderedText(renderer.toJSON())).not.toContain('Continue Watching');
+    expect(renderer.root.findAllByProps({nativeID: 'cw_play_0'})).toHaveLength(0);
+    const hidden = renderer.root.findAllByProps({importantForAccessibility: 'no-hide-descendants', pointerEvents: 'none'});
+    expect(hidden.some(layer => layer.findAllByProps({focusId: 'cw_play_0'}).length > 0)).toBe(true);
     await pressControl('f_back');
-    await pressControl('chip_all');
-    expect(rail()).toBeGreaterThan(0);
+    expect(renderer.root.findByProps({focusId: 'cw_play_0'}) === headerCard).toBe(true);
+    expect(renderer.root.findAllByProps({nativeID: 'cw_play_0'}).length).toBeGreaterThan(0);
   } finally { list.mockImplementation(initial); }
 });
 test('the season sheet marks the selected folder and switches to the chosen season path', async () => {
@@ -701,6 +705,78 @@ test('a warm homepage renders its last listing while the worker is still pending
   expect(renderer.root.findAllByProps({ focusId: 'card_0' })).toHaveLength(0);
   expect(brand.props.accessibilityState.busy).toBe(false);
 });
+
+test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
+  const files = Array.from({length: 224}, (_, i) => ({
+    id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const storage = jest.mocked(AsyncStorage.getMany);
+  const original = storage.getMockImplementation()!;
+  const get = jest.mocked(AsyncStorage.getItem);
+  const originalGet = get.getMockImplementation()!;
+  // This movie has no metadata in either the batch or the per-title fallback.
+  get.mockImplementation(key => key.startsWith('meta_v8_movie220_') ? Promise.resolve(null) : originalGet(key));
+  let hydrate!: () => void;
+  storage.mockImplementation(async keys => {
+    if (keys.length !== files.length || !keys.every(key => key.startsWith('meta_v8_'))) return original(keys);
+    await new Promise<void>(resolve => { hydrate = resolve; });
+    return Object.fromEntries(keys.map(key => [key, /movie22[23]_/.test(key) ? JSON.stringify({
+      title: 'A longer hydrated title for two editions', poster: 'https://image/merged',
+      rating: '8.2', tmdbId: 321, mediaType: 'movie',
+    }) : null]));
+  });
+  try {
+    await mount();
+    const list = renderer.root.findAllByType(FlatList)[0];
+    const scroll = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
+    const card = (index: number) => renderer.root.findByProps({focusId: 'card_' + index});
+    const originalData = list.props.data;
+    const keys = () => list.props.data.map(list.props.keyExtractor);
+    expect(originalData).toHaveLength(224);
+    expect(new Set(keys()).size).toBe(224);
+    expect(list.props).toMatchObject({initialNumToRender: 12, maxToRenderPerBatch: 14,
+      windowSize: 13, updateCellsBatchingPeriod: 30, removeClippedSubviews: false});
+    const header = renderer.root.findByProps({focusId: 'featured_play'});
+    await Renderer.act(async () => {
+      list.props.onLayout({nativeEvent: {layout: {width: 390}}});
+      list.props.ListHeaderComponent.props.onLayout({nativeEvent: {layout: {height: 230}}});
+    });
+    const anchorIndex = 150;
+    const anchor = keys()[anchorIndex];
+    const row = Math.floor(anchorIndex / list.props.numColumns);
+    const frame = list.props.getItemLayout(originalData, row);
+    expect(frame.offset).toBeCloseTo(230 + frame.length * row);
+    await Renderer.act(async () => {
+      list.props.onScrollBeginDrag();
+      list.props.onScroll({nativeEvent: {contentOffset: {y: frame.offset}}});
+      list.props.onScrollEndDrag({nativeEvent: {contentOffset: {y: frame.offset}}});
+    });
+    const untouchedChildren = card(3).props.children;
+    await Renderer.act(async () => hydrate());
+    expect(renderedText(card(0))).toContain('A longer hydrated title');
+    expect(card(3).props.children === untouchedChildren).toBe(true);
+    expect(renderer.root.findByProps({focusId: 'featured_play'}) === header).toBe(true);
+    expect(list.props.data).toBe(originalData);
+    expect(keys()[anchorIndex]).toBe(anchor);
+    expect(list.props.getItemLayout(list.props.data, row)).toEqual(frame);
+    expect(scroll).not.toHaveBeenCalled();
+
+    await pressControl('chip_movies');
+    expect(list.props.data).toHaveLength(223);
+    expect(scroll.mock.calls).toEqual([[{offset: 0, animated: false}]]);
+    await pressControl('chip_movies');
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await pressControl('hdr_sort');
+    expect(scroll).toHaveBeenCalledTimes(2);
+    await pressControl('hdr_search');
+    await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Movie17'));
+    expect(scroll).toHaveBeenCalledTimes(3);
+    await pressControl('hdr_refresh');
+    expect(scroll).toHaveBeenCalledTimes(4);
+    expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(2);
+  } finally { storage.mockImplementation(original); get.mockImplementation(originalGet); }
+}, 30000);
 
 test('only an explicit refresh bypasses the library edge cache', async () => {
   const list = NativeModules.SecurityVault.securePostDirectory;

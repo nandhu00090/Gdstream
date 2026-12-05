@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.19]
+
+- Home keeps your place while posters, ratings and movie editions load. Changing a filter, sort order or search, or refreshing manually, returns the catalog to the top.
+- Fixed-height catalog rows stay visible during fast swipes, with more rows rendered ahead and a short poster fade.
+
 ## [1.9.18]
 
 - Series and player episode cards remember stills, titles, ratings, and synopses across restarts. On a first visit, episode cards show a placeholder while artwork loads.
