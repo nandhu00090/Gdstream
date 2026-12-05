@@ -7,7 +7,7 @@ import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
-import {BitrateMeterBar} from '../LoadingAnimations';
+import {BitrateMeterBar, SeekBurstOverlay} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
 jest.mock('react-native', () => {
@@ -626,7 +626,12 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
   } finally { create.mockRestore(); }
 }, 20000);
 
-test('locked Fill playback wakes an unscaled safe-area hold pill and only a completed hold restores controls', async () => {
+function displayTouch(x: number, y: number, count = 1) {
+  return {nativeEvent: {locationX: x, locationY: y, pageX: x, pageY: y,
+    touches: Array.from({length: count}, (_, i) => ({pageX: x + i * 32, pageY: y}))}};
+}
+
+test('a steady display hold locks Fill playback and a single right-edge orb tap restores the HUD immediately', async () => {
   const file = {name: 'Scene.2026.mkv', id: 'lock-scene', mimeType: 'video/x-matroska'};
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   const haptic = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => {});
@@ -637,48 +642,89 @@ test('locked Fill playback wakes an unscaled safe-area hold pill and only a comp
     await pressControl('card_0');
     await pressControl('detail_play_btn');
     await pressControl('player_menu_fit');
-    const media = get('player-media-viewport');
+    const media = get('player-media-viewport'), foreground = get('player-overlay-viewport');
     const video = media.findByType('Video' as any);
     expect(video.props.resizeMode).toBe('cover');
-    await Renderer.act(async () => get('player-root').props.onChange({insets: {top: 0, left: 38, right: 0, bottom: 24}}));
-    await pressControl('player_lock');
-    const layer = get('player-overlay-viewport').findByProps({testID: 'player-lock-layer'});
+    expect(get('hud-header').findAllByProps({focusId: 'player_lock'})).toHaveLength(0);
+    await Renderer.act(async () => {
+      get('player-root').props.onLayout({nativeEvent: {layout: {width: 904, height: 408}}});
+      get('player-root').props.onChange({insets: {top: 0, left: 0, right: 38, bottom: 16}});
+    });
+    const display = get('player-gesture-surface');
+    expect(display.findAllByProps({focusId: 'player_play_btn'})).toHaveLength(0);
+    for (const [x, side] of [[50, 'left'], [810, 'right']] as const) {
+      await Renderer.act(async () => {
+        for (let tap = 0; tap < 2; tap++) {
+          display.props.onResponderGrant(displayTouch(x, 120));
+          display.props.onResponderRelease(displayTouch(x, 120, 0));
+          jest.advanceTimersByTime(75);
+        }
+      });
+      expect(foreground.findByType(SeekBurstOverlay).props).toMatchObject({visible: true, position: side, time: 10});
+      await advance(350);
+    }
+    const touch = displayTouch(790, 123);
+    await Renderer.act(async () => display.props.onResponderGrant(touch));
+    await advance(139);
+    expect(foreground.findAllByProps({testID: 'lock-aura-charging'})).toHaveLength(0);
+    await advance(1);
+    expect(StyleSheet.flatten(get('lock-aura-charging').props.style)).toMatchObject({left: 758, top: 91});
+    await advance(359);
+    expect(foreground.findAllByProps({testID: 'player-lock-layer'})).toHaveLength(0);
+    await advance(1);
+    expect(haptic.mock.calls).toEqual([[15]]);
+    expect(get('lock-aura-pulse')).toBeTruthy();
+    expect(display.props.onStartShouldSetResponder()).toBe(false);
+    const layer = foreground.findByProps({testID: 'player-lock-layer'});
     expect(StyleSheet.flatten(layer.props.style)).toMatchObject({left: 0, right: 0, top: 0, bottom: 0});
     expect(StyleSheet.flatten(layer.props.style).transform).toBeUndefined();
-    expect(layer.findAll(n => StyleSheet.flatten(n.props.style)?.bottom === 34).length).toBeGreaterThan(0);
-    expect(media.findAllByProps({testID: 'player-lock-layer'})).toHaveLength(0);
-    const confirmation = () => layer.findAll(n => n.props.accessibilityLiveRegion === 'polite')[0];
-    expect(confirmation().props.importantForAccessibility).toBe('yes');
-    expect(get('lock-hold').props.disabled).toBe(true);
-    await advance(1800);
-    expect(confirmation().props.importantForAccessibility).toBe('no-hide-descendants');
-    await Renderer.act(async () => get('lock-wake').props.onPress());
-    expect(get('lock-hold').props.disabled).toBe(false);
-    await advance(3000);
-    expect(get('lock-hold').props.disabled).toBe(true);
-
+    expect(media.findAllByProps({testID: 'lock-orb'})).toHaveLength(0);
+    expect(StyleSheet.flatten(get('lock-orb-dock').props.style)).toMatchObject({right: 50, top: (408 - 16) * 0.56 - 30});
+    expect(layer.findAllByType(Text)).toHaveLength(0);
+    expect(renderedText(renderer.toJSON())).not.toMatch(/Tap to Unlock|Hold to Unlock|Screen Locked/);
+    // Releasing the finger that locked the display cannot wake or unlock it.
+    await Renderer.act(async () => display.props.onResponderRelease(touch));
+    await advance(1200);
+    expect(get('lock-orb').props.disabled).toBe(true);
+    expect(foreground.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
+    expect(foreground.findAllByProps({testID: 'tray-peek'})).toHaveLength(0);
+    const wakeTap = () => Renderer.act(async () => {
+      const shield = get('lock-wake').props;
+      shield.onTouchStart(displayTouch(20, 100));
+      shield.onPress();
+    });
+    await Renderer.act(async () => {
+      const shield = get('lock-wake').props;
+      shield.onTouchStart(displayTouch(20, 100));
+      shield.onTouchMove(displayTouch(20, 145));
+      shield.onPress();
+    });
+    expect(get('lock-orb').props.disabled).toBe(true);
     const paused = video.props.paused;
     await Renderer.act(async () => DeviceEventEmitter.emit('onTVRemoteKey', {keyCode: 85}));
     expect(video.props.paused).toBe(paused);
-    const press = () => Renderer.act(async () => get('lock-hold').props.onPressIn());
-    const release = () => Renderer.act(async () => get('lock-hold').props.onPressOut());
-    await press();
-    await advance(449);
-    await release();
-    await advance(400);
-    expect(haptic).not.toHaveBeenCalled();
-    expect(get('lock-hold').props.disabled).toBe(false);
-    await advance(2500); // The next hold crosses the idle deadline.
-    await press();
-    await advance(450);
-    expect(haptic).toHaveBeenCalledTimes(1);
-    expect(haptic).toHaveBeenCalledWith(15);
-    expect(layer.findAllByProps({children: 'Unlocked'}).length).toBeGreaterThan(0);
-    await release();
-    await advance(180);
-    expect(renderer.root.findAllByProps({testID: 'player-lock-layer'})).toHaveLength(0);
+    await wakeTap();
+    await advance(2499);
+    expect(get('lock-orb').props.disabled).toBe(false);
+    await advance(1);
+    expect(get('lock-orb').props.disabled).toBe(true);
+    await wakeTap();
+    await advance(2480);
+    await Renderer.act(async () => get('lock-orb').props.onPressIn());
+    await advance(60);
+    expect(get('lock-orb').props.disabled).toBe(false);
+    await Renderer.act(async () => {
+      get('lock-orb').props.onPressOut();
+      get('lock-orb').props.onPress();
+    });
+    expect(haptic.mock.calls).toEqual([[15], [15]]);
     expect(get('player-hud').props.pointerEvents).toBe('box-none');
+    expect(layer.props.pointerEvents).toBe('none');
+    expect(foreground.findAllByProps({testID: 'lock-wake'})).toHaveLength(0);
     expect(media.findByType('Video' as any)).toBe(video);
+    await pressControl('player_watch');
+    expect(display.props.onStartShouldSetResponder()).toBe(false);
+    expect(get('watch-tray')).toBeTruthy();
   } finally { haptic.mockRestore(); }
 }, 20000);
 
@@ -1157,7 +1203,9 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   }
   const toggleHud = async () => {
     await Renderer.act(async () => {
-      get('player-gesture-surface').props.onPress({nativeEvent: {pageX: 430}});
+      const surface = get('player-gesture-surface');
+      surface.props.onResponderGrant(displayTouch(430, 80));
+      surface.props.onResponderRelease(displayTouch(430, 80, 0));
       jest.advanceTimersByTime(320);
     });
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });

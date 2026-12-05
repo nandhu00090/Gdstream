@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.22]
+
+- Hold a clear spot on the video for half a second to lock. A crimson ring contracts around your fingertip, and the right-edge lock orb snaps shut. Tap the screen to reveal the orb, then tap it once to unlock.
+- On Fire TV, hold Select with the controls hidden to lock. Press Select to wake the orb and again to unlock.
+
 ## [1.9.21]
 
 - Tap the locked player to reveal Hold to Unlock. A short tap keeps playback locked, and a completed hold gives a light haptic pulse.

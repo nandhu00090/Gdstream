@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, TextInput, Keyboard, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Dimensions, Image, Modal, PanResponder, Pressable, useWindowDimensions,
+  Platform, DeviceEventEmitter, Dimensions, Image, Modal, PanResponder, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
@@ -26,7 +26,8 @@ import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
 import {FitHud, PreviewArtwork} from './src/components/PlayerGlass';
-import {PlayerLock, type PlayerLockHandle} from './src/components/PlayerLock';
+import {LockGestureSurface} from './src/components/LockGestureSurface';
+import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/components/PlayerLock';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
@@ -1012,7 +1013,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [showControls, setShowControls] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
   const lockControl = useRef<PlayerLockHandle>(null);
+  const isLockedRef = useRef(false);
+  React.useLayoutEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
   const unlockPlayer = useCallback(() => {
+    isLockedRef.current = false;
     setIsLocked(false);
     setShowControls(true);
     lastPlayerActivityRef.current = Date.now();
@@ -2805,7 +2809,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
-    if (!IS_TV || currentActiveLayer === 'updateModal') return;
+    if (!IS_TV || currentActiveLayer === 'updateModal' || currentActiveLayer === 'playerLock') return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode !== 19 && keyCode !== 20 && keyCode !== 21 && keyCode !== 22) return;
@@ -2873,8 +2877,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (playMode !== 'internal' || updateModalOpen) return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
-      if (isLocked) {
-        // Select down/up belongs to the hold control. Other remote keys can wake it.
+      if (isLockedRef.current) {
+        // Select is paired on key-up by the display. Other remote keys can wake the orb.
         if (!IS_TV || ![23, 66, 62].includes(keyCode)) lockControl.current?.wake();
         return;
       }
@@ -2889,7 +2893,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!showControls) {
         if (keyCode === 21) triggerStepSeek(false);
         else if (keyCode === 22) triggerStepSeek(true);
-        else if (keyCode === 23 || keyCode === 66 || keyCode === 19 || keyCode === 20) setShowControls(true);
+        else if ((!IS_TV && (keyCode === 23 || keyCode === 66)) || keyCode === 19 || keyCode === 20) setShowControls(true);
       }
     });
     return () => sub.remove();
@@ -3513,6 +3517,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
   };
 
+  const lockPlayer = useCallback(() => {
+    if (isLockedRef.current || isScrubbingRef.current || pinchActiveRef.current) return;
+    isLockedRef.current = true;
+    clearTimeout(singleTapTimer.current);
+    clearTimeout(multiTapTimer.current);
+    accumulatedSeek.current = 0;
+    seekBaseTime.current = null;
+    lastTapTime.current = 0;
+    lastTapDirection.current = null;
+    setSeekOverlay(prev => ({...prev, visible: false}));
+    setIsLocked(true);
+    setShowControls(false);
+    pulseLockHaptic();
+  }, []);
+
   const handleZoneTap = useCallback((isForward: boolean) => {
     if (isLocked) { lockControl.current?.wake(); return; }
     const now = Date.now();
@@ -3532,11 +3551,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [isLocked, triggerStepSeek]);
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
-  const handleZoneTapRef = useRef(handleZoneTap);
-  useEffect(() => { handleZoneTapRef.current = handleZoneTap; }, [handleZoneTap]);
-  const isLockedRef = useRef(isLocked);
-  useEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
-
   const playerPanResponder = useMemo(() => {
     // PanResponder sets x0 when it grants the responder, after movement can already have crossed an edge.
     let touchStartX = 0;
@@ -4339,19 +4353,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </View>
         )}
 
-        {!IS_TV && (
-          <View style={StyleSheet.absoluteFill} {...playerPanResponder.panHandlers}>
-            <Pressable testID="player-gesture-surface"
-              unstable_pressDelay={0}
-              style={StyleSheet.absoluteFill}
-              onPress={evt => {
-                if (pinchActiveRef.current) return;
-                const screenW = (playerBounds.current ?? windowBounds.current).width || 800;
-                handleZoneTapRef.current(evt.nativeEvent.pageX >= screenW / 2);
-              }}
-            />
-          </View>
-        )}
+        <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
+          enabled={!isLocked && !activeMenu && !watchPreview && !isScrubbing && !updateModalOpen}
+          controlsVisible={showControls} panHandlers={playerPanResponder.panHandlers} onLock={lockPlayer}
+          onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />
 
         <SeekBurstOverlay
           visible={seekOverlay.visible}
@@ -4362,29 +4367,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
         <StudioHud visible={showControls && !isLocked && (!activeMenu || activeMenu === 'watch')}
           interactive={!activeMenu} trayPhase={watchMotion.phase}>
-            <View testID="hud-header" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: Math.max(8, playerInsets.top)}]}>
+            <View testID="hud-header" pointerEvents="box-none" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: Math.max(8, playerInsets.top)}]}>
               {utility('player_back', 'Back', 'arrow-back', closeInternalPlayer)}
-              <View style={styles.studioTitleBox}>
+              <View pointerEvents="none" style={styles.studioTitleBox}>
                 <Text style={styles.netflixMainTitle} numberOfLines={1}>{playerInfo.seasonEpisode ? selectedFile?._discoveryTitle || seriesParentTitle || art?.title || playerInfo.cleanTitle : art?.title || playerInfo.cleanTitle}</Text>
                 {!!(quality || titleDetails) && <View style={styles.titleMetadataRow}>
                   {!!quality && <Text numberOfLines={1} style={styles.qualityBadge}>{quality}</Text>}
                   {!!titleDetails && <Text numberOfLines={1} style={styles.studioMetadata}>{titleDetails}</Text>}
                 </View>}
               </View>
-              <View style={styles.netflixTopRightRow}>
+              <View pointerEvents="box-none" style={styles.netflixTopRightRow}>
                 {!IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
-                {utility('player_lock', 'Lock', 'lock-open', () => {
-                  clearTimeout(singleTapTimer.current);
-                  clearTimeout(multiTapTimer.current);
-                  accumulatedSeek.current = 0;
-                  seekBaseTime.current = null;
-                  lastTapTime.current = 0;
-                  lastTapDirection.current = null;
-                  setSeekOverlay(prev => ({...prev, visible: false}));
-                  setIsLocked(true);
-                  setShowControls(false);
-                  setActiveMenu(null);
-                })}
                 {utility('player_settings', 'Settings', 'settings', () => openPanel('tracks', 'player_settings'))}
                 {utility('player_menu_fit', resizeMode === 'contain' ? 'Fit' : 'Zoom', resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free', toggleFit)}
               </View>
@@ -4405,8 +4398,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </FocusableButton>
             </View>
 
-            <View testID="hud-bottom" style={[bottomGutters, {paddingBottom: bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
-              <View style={styles.netflixScrubberRow}>
+            <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
+              <View pointerEvents="box-none" style={styles.netflixScrubberRow}>
                 <Text style={styles.netflixTimeLabel}>{formatTime(effectiveDisplayTime)}</Text>
                 <View
                   ref={progressBarRef}
@@ -4465,8 +4458,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             Button={FocusableButton} gutters={{...bottomGutters, paddingTop: playerInsets.top}} viewport={viewport} choose={chooseTrayCard} />
         </FocusLayerContext.Provider>}
         {renderSettings(canSwitchDvHdr)}
-        {isLocked && !updateModalOpen && <PlayerLock key={playbackIdentity} ref={lockControl}
-          bottomInset={playerInsets.bottom} onUnlock={unlockPlayer} />}
+        {!updateModalOpen && <PlayerLock key={'orb-' + playbackIdentity} ref={lockControl} locked={isLocked}
+          height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
         </View>
       </SafeAreaListener>
       </AnimationActiveProvider>

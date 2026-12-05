@@ -16,7 +16,7 @@ providers.exec {
 def localConfig = new File(repoRoot, '.onyx-build')
 def signing = new groovy.json.JsonSlurper().parse(new File(localConfig, 'signing.json'))
 
-// React Native's unlock pulse uses Android's install-time vibration permission.
+// The lock and unlock pulses use Android's install-time vibration permission.
 def unlockManifest = new File(localConfig, 'unlock-haptics.xml')
 def unlockPermission = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -43,8 +43,8 @@ android {
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
-        versionCode 211
-        versionName "1.9.21"
+        versionCode 212
+        versionName "1.9.22"
     }
     signingConfigs {
         debug {

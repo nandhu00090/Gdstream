@@ -1,150 +1,169 @@
-import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState} from 'react';
-import {Animated, AppState, DeviceEventEmitter, Easing, Platform, Pressable, StyleSheet, Text, Vibration, View} from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialIcons';
+import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState} from 'react';
+import {Animated, Easing, Platform, Pressable, StyleSheet, Vibration, View} from 'react-native';
 
-type Mode = 'confirmation' | 'hidden' | 'prompt' | 'unlocked';
-export type PlayerLockHandle = {wake: () => void};
-const HOLD_MS = 450;
+type Phase = 'idle' | 'snapping' | 'awake' | 'hidden' | 'opening';
+export type PlayerLockHandle = {wake: () => void; select: (down: boolean) => void};
+type Props = {locked: boolean; height: number; insets: {top: number; right: number; bottom: number}; onUnlock: () => void};
+const SIZE = 60;
 
-function useReveal(visible: boolean) {
-  const value = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const motion = visible
-      ? Animated.spring(value, {toValue: 1, speed: 22, bounciness: 4, useNativeDriver: true})
-      : Animated.timing(value, {toValue: 0, duration: 150, useNativeDriver: true});
-    motion.start();
-    return () => motion.stop();
-  }, [value, visible]);
-  return {opacity: value, transform: [
-    {translateY: value.interpolate({inputRange: [0, 1], outputRange: [6, 0]})},
-    {scale: value.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
-  ]};
+export function pulseLockHaptic() {
+  try { Vibration.vibrate(15); } catch {}
 }
 
-export const PlayerLock = forwardRef<PlayerLockHandle, {bottomInset: number; onUnlock: () => void}>(
-  function PlayerLock({bottomInset, onUnlock}, ref) {
-    const [mode, setMode] = useState<Mode>('confirmation');
-    const modeRef = useRef<Mode>('confirmation');
-    const change = useCallback((next: Mode) => { modeRef.current = next; setMode(next); }, []);
-    const [width, setWidth] = useState(200);
-    const [focused, setFocused] = useState(false);
-    const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const finish = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const keyDown = useRef(false);
-    const progress = useRef(new Animated.Value(0)).current;
-    const scale = useRef(new Animated.Value(1)).current;
-    const confirmation = useReveal(mode === 'confirmation');
-    const prompt = useReveal(mode === 'prompt');
+export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLock({locked, height, insets, onUnlock}, ref) {
+  const [phase, setPhase] = useState<Phase>('idle');
+  const current = useRef<Phase>('idle');
+  const [focused, setFocused] = useState(false);
+  const selectStartedOnOrb = useRef(false);
+  const wakeTouch = useRef<{x: number; y: number} | null>(null);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const slide = useRef(new Animated.Value(0)).current;
+  const shackle = useRef(new Animated.Value(0)).current;
+  const breath = useRef(new Animated.Value(0)).current;
+  const exit = useRef(new Animated.Value(0)).current;
+  const change = useCallback((next: Phase) => { current.current = next; setPhase(next); }, []);
+  const hideAfter = useCallback((ms: number) => {
+    clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => change('hidden'), ms);
+  }, [change]);
 
-    const hideAfter = useCallback((duration: number) => {
-      clearTimeout(idle.current);
-      idle.current = setTimeout(() => change('hidden'), duration);
-    }, [change]);
-    const wake = useCallback(() => {
-      if (hold.current !== undefined || modeRef.current === 'unlocked') return;
-      change('prompt');
-      hideAfter(3000);
-    }, [change, hideAfter]);
-    useImperativeHandle(ref, () => ({wake}), [wake]);
+  const wake = useCallback(() => {
+    if (!locked || current.current === 'opening') return;
+    change('awake');
+    hideAfter(2500);
+  }, [change, hideAfter, locked]);
+  const unlock = useCallback(() => {
+    if (!locked || (current.current !== 'snapping' && current.current !== 'awake')) return;
+    clearTimeout(idleTimer.current);
+    change('opening');
+    pulseLockHaptic();
+    onUnlock();
+  }, [change, locked, onUnlock]);
+  useImperativeHandle(ref, () => ({wake, select(down) {
+    if (down) {
+      selectStartedOnOrb.current = current.current === 'snapping' || current.current === 'awake';
+      wake();
+    } else if (selectStartedOnOrb.current) {
+      selectStartedOnOrb.current = false;
+      unlock();
+    }
+  }}), [wake, unlock]);
 
-    const cancelHold = useCallback(() => {
-      if (hold.current === undefined) return;
-      clearTimeout(hold.current);
-      hold.current = undefined;
-      Animated.spring(progress, {toValue: 0, speed: 28, bounciness: 0, useNativeDriver: true}).start();
-      Animated.spring(scale, {toValue: 1, useNativeDriver: true}).start();
-      hideAfter(3000);
-    }, [hideAfter, progress, scale]);
-    const beginHold = useCallback(() => {
-      if (modeRef.current !== 'prompt' || hold.current !== undefined) return;
-      clearTimeout(idle.current);
-      progress.setValue(0);
-      Animated.timing(progress, {toValue: 1, duration: HOLD_MS, easing: Easing.linear, useNativeDriver: true}).start();
-      Animated.spring(scale, {toValue: 0.96, speed: 28, bounciness: 0, useNativeDriver: true}).start();
-      hold.current = setTimeout(() => {
-        hold.current = undefined;
-        change('unlocked');
-        try { Vibration.vibrate(15); } catch {}
-        Animated.spring(scale, {toValue: 1.08, speed: 32, useNativeDriver: true}).start();
-        finish.current = setTimeout(onUnlock, 150);
-      }, HOLD_MS);
-    }, [change, onUnlock, progress, scale]);
+  useLayoutEffect(() => {
+    if (locked) {
+      slide.setValue(0);
+      exit.setValue(0);
+      shackle.setValue(0);
+      change('snapping');
+      hideAfter(1200);
+      const snap = Animated.spring(shackle, {toValue: 1, tension: 215, friction: 6, useNativeDriver: true});
+      snap.start();
+      return () => { clearTimeout(idleTimer.current); snap.stop(); };
+    }
+    if (current.current !== 'opening') change('idle');
+  }, [locked, change, hideAfter, exit, slide, shackle]);
 
-    useEffect(() => {
-      hideAfter(1800);
-      const interrupt = () => { keyDown.current = false; cancelHold(); };
-      const app = AppState.addEventListener('change', state => { if (state !== 'active') interrupt(); });
-      const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', interrupt) : undefined;
-      return () => {
-        clearTimeout(idle.current);
-        clearTimeout(hold.current);
-        clearTimeout(finish.current);
-        hold.current = undefined;
-        progress.stopAnimation();
-        scale.stopAnimation();
-        app.remove();
-        blur?.remove();
-      };
-    }, [hideAfter, cancelHold, progress, scale]);
-    useEffect(() => {
-      if (!Platform.isTV) return;
-      // The app's remote shortcut event only carries key-down. React Native also reports Select-up.
-      const sub = DeviceEventEmitter.addListener('onHWKeyEvent', ({eventType, eventKeyAction}) => {
-        if (eventType !== 'select') return;
-        if (eventKeyAction === 1) {
-          keyDown.current = false;
-          cancelHold();
-        } else if (eventKeyAction === 0 && !keyDown.current) {
-          keyDown.current = true;
-          if (modeRef.current === 'prompt') beginHold();
-          else wake();
-        }
-      });
-      return () => sub.remove();
-    }, [beginHold, cancelHold, wake]);
+  useEffect(() => {
+    if (phase === 'idle') return;
+    if (phase === 'opening') {
+      const open = Animated.parallel([
+        Animated.spring(shackle, {toValue: 0, speed: 28, bounciness: 6, useNativeDriver: true}),
+        Animated.timing(exit, {toValue: 1, duration: 285, easing: Easing.inOut(Easing.cubic), useNativeDriver: true}),
+      ], {stopTogether: false});
+      open.start(({finished}) => { if (finished && current.current === 'opening') change('idle'); });
+      return () => open.stop();
+    }
+    const motion = phase === 'hidden'
+      ? Animated.timing(slide, {toValue: 0, duration: 210, easing: Easing.in(Easing.cubic), useNativeDriver: true})
+      : Animated.spring(slide, {toValue: 1, speed: 21, bounciness: 5, useNativeDriver: true});
+    motion.start();
+    return () => motion.stop();
+  }, [phase, slide, exit, shackle, change]);
 
-    const enabled = mode === 'prompt';
-    return <View testID="player-lock-layer" style={StyleSheet.absoluteFill} pointerEvents="box-none">
-      <Pressable testID="lock-wake" style={StyleSheet.absoluteFill} focusable={false}
-        accessible={!enabled} accessibilityRole="button" accessibilityLabel="Show unlock control" onPress={wake} />
-      <View pointerEvents="box-none" style={[s.dock, {bottom: Math.max(16, bottomInset + 10)}]}>
-        <Animated.View pointerEvents="none" accessibilityLiveRegion="polite"
-          importantForAccessibility={mode === 'confirmation' ? 'yes' : 'no-hide-descendants'}
-          style={[s.confirmation, confirmation]}>
-          <Icon name="lock" size={15} color="white" /><Text style={s.label}>Screen Locked</Text>
-        </Animated.View>
-        <Animated.View pointerEvents={enabled ? 'auto' : 'none'}
-          importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={prompt}>
-          <Animated.View style={{transform: [{scale}]}}>
-            <Pressable testID="lock-hold" nativeID="player_unlock" disabled={!enabled} focusable={enabled}
-              hasTVPreferredFocus={!!Platform.isTV && enabled} accessibilityRole="button" accessibilityLabel="Hold to Unlock"
-              onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); cancelHold(); }}
-              onPressIn={Platform.isTV ? undefined : beginHold} onPressOut={Platform.isTV ? undefined : cancelHold}
-              onTouchCancel={cancelHold} onLayout={e => setWidth(e.nativeEvent.layout.width)}
-              style={[s.pill, focused && s.focused]}>
-              <Animated.View pointerEvents="none" style={[s.fill, {transform: [{translateX: progress.interpolate({
-                inputRange: [0, 1], outputRange: [-width, 0], extrapolate: 'clamp',
-              })}]}]} />
-              <Animated.View pointerEvents="none" style={[s.glow, {opacity: progress}]} />
-              <Icon name={mode === 'unlocked' ? 'lock-open' : 'lock-outline'} size={19} color="white" />
-              <Text style={s.label}>{mode === 'unlocked' ? 'Unlocked' : 'Hold to Unlock'}</Text>
-            </Pressable>
-          </Animated.View>
-        </Animated.View>
-      </View>
-    </View>;
-  });
+  useEffect(() => {
+    if (phase !== 'snapping' && phase !== 'awake') return;
+    breath.setValue(0);
+    const glow = Animated.loop(Animated.sequence([1, 0].map(toValue =>
+      Animated.timing(breath, {toValue, duration: 660, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false}))));
+    glow.start();
+    return () => glow.stop();
+  }, [breath, phase]);
+
+  if (phase === 'idle' && !locked) return null;
+  const awake = locked && (phase === 'snapping' || phase === 'awake');
+  const right = Math.max(18, insets.right + 12);
+  const top = Math.max(insets.top, Math.min(height - insets.bottom - SIZE,
+    insets.top + (height - insets.top - insets.bottom) * 0.56 - SIZE / 2));
+  const glyph = <>
+    <Animated.View style={[s.shackle, {transform: [
+      {translateY: shackle.interpolate({inputRange: [0, 1], outputRange: [-7, 0]})},
+      {rotate: shackle.interpolate({inputRange: [0, 1], outputRange: ['-15deg', '0deg']})},
+    ]}]} />
+    <View style={s.body}><View style={s.keyhole} /><View style={s.keyStem} /></View>
+    <Animated.View style={[s.keyPulse, {opacity: shackle.interpolate({
+      inputRange: [0, 0.78, 1, 1.15], outputRange: [0, 0, 0.32, 0.92], extrapolate: 'clamp',
+    }), transform: [{scale: shackle}]}]} />
+  </>;
+  const buttonProps = {
+    testID: 'lock-orb', nativeID: 'player_unlock', accessible: awake, accessibilityRole: 'button' as const,
+    accessibilityLabel: 'Unlock screen', focusable: awake, hasTVPreferredFocus: !!Platform.isTV && awake,
+    onFocus: () => setFocused(true), onBlur: () => setFocused(false),
+    style: [s.orb, focused && awake && s.focused],
+  };
+  return <View testID="player-lock-layer" pointerEvents={locked ? 'box-none' : 'none'} style={s.layer}>
+    {locked && <Pressable testID="lock-wake" accessible={!awake} accessibilityRole="button"
+      accessibilityLabel="Show unlock control" focusable={!!Platform.isTV && !awake}
+      hasTVPreferredFocus={!!Platform.isTV && !awake} style={StyleSheet.absoluteFill}
+      onTouchStart={({nativeEvent: e}) => { wakeTouch.current = e.touches.length === 1 ? {x: e.pageX, y: e.pageY} : null; }}
+      onTouchMove={({nativeEvent: e}) => {
+        const start = wakeTouch.current;
+        if (start && (e.touches.length !== 1 || Math.hypot(e.pageX - start.x, e.pageY - start.y) > 12)) wakeTouch.current = null;
+      }}
+      onTouchCancel={() => { wakeTouch.current = null; }}
+      onAccessibilityTap={wake} onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') wake(); }}
+      accessibilityActions={[{name: 'activate'}]} onPress={() => {
+        if (wakeTouch.current) wake();
+        wakeTouch.current = null;
+      }} />}
+    <Animated.View testID="lock-orb-dock" pointerEvents={awake ? 'auto' : 'none'}
+      importantForAccessibility={awake ? 'auto' : 'no-hide-descendants'}
+      style={[s.dock, {right, top, opacity: slide.interpolate({inputRange: [0, 0.65, 1], outputRange: [0, 0.88, 1], extrapolate: 'clamp'}),
+        transform: [{translateX: slide.interpolate({inputRange: [0, 1], outputRange: [right + SIZE + 12, 0]})}]}]}>
+      <Animated.View pointerEvents="none" style={[s.burst, {opacity: exit.interpolate({
+        inputRange: [0, 0.18, 1], outputRange: [0, 0.9, 0]}), transform: [{scale: exit.interpolate({
+        inputRange: [0, 1], outputRange: [0.88, 1.7]})}]}]} />
+      <Animated.View style={{opacity: exit.interpolate({inputRange: [0, 0.55, 1], outputRange: [1, 1, 0]}),
+        transform: [{scale: exit.interpolate({inputRange: [0, 0.42, 1], outputRange: [1, 1.15, 0]})}]}}>
+        {Platform.isTV
+          ? <View {...buttonProps} accessibilityActions={[{name: 'activate'}]}
+              onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') unlock(); }}>{glyph}</View>
+          : <Pressable {...buttonProps} disabled={!awake} onPressIn={() => clearTimeout(idleTimer.current)}
+              onPressOut={() => { if (current.current === 'awake' || current.current === 'snapping') hideAfter(2500); }}
+              onPress={unlock}>{glyph}</Pressable>}
+        <Animated.View pointerEvents="none" style={[s.rim, {opacity: breath.interpolate({
+          inputRange: [0, 1], outputRange: [0.22, 0.74]})}]} />
+        <Animated.View pointerEvents="none" style={[s.rim, s.silver, {opacity: exit.interpolate({
+          inputRange: [0, 0.18, 1], outputRange: [0, 1, 0]})}]} />
+      </Animated.View>
+    </Animated.View>
+  </View>;
+});
 
 const s = StyleSheet.create({
-  dock: {position: 'absolute', left: 0, right: 0, alignItems: 'center', justifyContent: 'center'},
-  confirmation: {position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 15,
-    paddingVertical: 8, borderRadius: 24, backgroundColor: 'rgba(7,8,12,0.84)', borderColor: 'rgba(255,255,255,0.16)', borderWidth: 1},
-  pill: {minWidth: 166, minHeight: 46, overflow: 'hidden', borderRadius: 28, paddingHorizontal: 18, paddingVertical: 8,
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, backgroundColor: 'rgba(13,14,20,0.90)',
-    borderColor: 'rgba(255,255,255,0.24)', borderWidth: 1},
-  fill: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(95deg, #78213B 0%, #A53551 76%, #EDACB9 100%)'},
-  glow: {...StyleSheet.absoluteFill, borderRadius: 28, borderWidth: 1, borderColor: 'rgba(255,235,240,0.90)'},
-  focused: {borderColor: '#FFFFFF'},
-  label: {color: '#FFFFFF', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 14},
+  layer: {...StyleSheet.absoluteFill, zIndex: 180},
+  dock: {position: 'absolute', width: SIZE, height: SIZE},
+  orb: {width: SIZE, height: SIZE, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#9C455B',
+    backgroundColor: 'rgba(7,8,12,0.88)', backgroundImage: 'linear-gradient(145deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03) 52%, rgba(169,46,76,0.14))',
+    alignItems: 'center', justifyContent: 'center'},
+  focused: {borderWidth: 2, borderColor: '#FFFFFF'},
+  rim: {...StyleSheet.absoluteFill, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#EF7895'},
+  silver: {borderColor: '#FFFFFF', borderWidth: 2},
+  burst: {...StyleSheet.absoluteFill, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#F2F4FF'},
+  shackle: {position: 'absolute', top: 16, width: 16, height: 17, borderWidth: 2.5, borderBottomWidth: 0,
+    borderTopLeftRadius: 9, borderTopRightRadius: 9, borderColor: '#F4F5FA'},
+  body: {position: 'absolute', top: 28, width: 23, height: 16, borderRadius: 4, alignItems: 'center',
+    justifyContent: 'center', backgroundColor: '#EBEDF4'},
+  keyhole: {width: 5, height: 5, borderRadius: 3, backgroundColor: '#561729'},
+  keyStem: {width: 2, height: 4, marginTop: -1, backgroundColor: '#561729'},
+  keyPulse: {position: 'absolute', top: 32, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E5426A'},
 });
