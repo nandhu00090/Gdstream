@@ -1,7 +1,10 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
+import {Animated, Image, Text, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
 import {HeroCarousel, heroPosition} from '../src/components/StudioRails';
+
+import {useTitleArtwork} from '../src/components/tmdbArtwork';
+jest.mock('../src/components/tmdbArtwork', () => ({useTitleArtwork: jest.fn()}));
 
 import {WatchPeek, WatchTray, useWatchMotion, watchDragProgress, watchSnapOpen} from '../src/components/PlayerTray';
 
@@ -171,4 +174,32 @@ test('external dismissal wins over a pending native drag read and consumes taps 
     expect(tree.root.findByProps({focusId: 'watch_close'}).props.disabled).toBe(true);
     expect(tree.root.findByProps({importantForAccessibility: 'no-hide-descendants'}).props.pointerEvents).toBe('auto');
   } finally { await act(async () => tree?.unmount()); pan.mockRestore(); }
+});
+
+test('Hero keeps the title slot filled while loading a PNG, on failure, and when TMDB has no logo', async () => {
+  const hook = jest.mocked(useTitleArtwork);
+  const art = {heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
+    logoUrl: 'tamil.png', logoAspectRatio: 4};
+  hook.mockReturnValue(art);
+  const card = {key: 'film', artTarget: 'movie/42', title: 'Example', tags: [], image: 'old-poster.jpg', play: jest.fn()};
+  const render = () => <HeroCarousel cards={[card]} active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(render()); });
+    const image = (uri: string) => tree.root.findAllByType(Image).find(node => (node.props.source as any).uri === uri);
+    const title = () => tree.root.findAllByType(Text).find(node => node.props.children === 'Example');
+    expect(image(art.heroBackdropUrl)).toBeDefined();
+    expect(image('old-poster.jpg')).toBeUndefined();
+    expect(title()).toBeDefined();
+    const logo = image('tamil.png')!;
+    expect(logo.props.resizeMode).toBe('contain');
+    await act(async () => logo.props.onLoad!({} as any));
+    expect(title()).toBeUndefined();
+    await act(async () => logo.props.onError!({} as any));
+    expect(title()).toBeDefined();
+    hook.mockReturnValue({...art, logoUrl: null});
+    await act(async () => tree.update(render()));
+    expect(image('tamil.png')).toBeUndefined();
+    expect(title()).toBeDefined();
+  } finally { await act(async () => tree?.unmount()); hook.mockReset(); }
 });

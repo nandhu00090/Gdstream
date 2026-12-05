@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.23]
+
+- Home features textless cinematic backdrops and original-language title logos when available. The grid uses titled posters, and Continue Watching uses landscape artwork.
+- Details opens on a different still when available. Tap the compact header to change scenes, or let it dissolve into the next one. Older cached artwork upgrades automatically.
+
 ## [1.9.22]
 
 - Hold a clear spot on the video for half a second to lock. A crimson ring contracts around your fingertip, and the right-edge lock orb snaps shut. Tap the screen to reveal the orb, then tap it once to unlock.

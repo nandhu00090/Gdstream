@@ -1,9 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Easing, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {useTitleArtwork} from './tmdbArtwork';
 import {ArtShade, MicroPill} from './CatalogArt';
 
-export type StudioCard = {key: string; title: string; image?: string; tags: string[]; play: () => void; details?: () => void};
+export type StudioCard = {key: string; title: string; image?: string; artTarget?: string; tags: string[]; play: () => void; details?: () => void};
 type ButtonType = React.ComponentType<any>;
 
 function Dot({active}: {active: boolean}) {
@@ -16,6 +17,31 @@ function Dot({active}: {active: boolean}) {
   return <Animated.View style={{marginHorizontal: 5, width: 6, height: 4, borderRadius: 3, backgroundColor: 'white',
     opacity: phase.interpolate({inputRange: [0, 1], outputRange: [0.35, 1]}),
     transform: [{scaleX: phase.interpolate({inputRange: [0, 1], outputRange: [1, 2.5]})}]}} />;
+}
+
+function HeroTitle({title, logo, aspect, width}: {title: string; logo?: string | null; aspect?: number | null; width: number}) {
+  const [loaded, setLoaded] = useState(false);
+  return <View style={{width, height: 52, justifyContent: 'center'}}>
+    {!loaded && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+    {!!logo && <Image accessible={false} source={{uri: logo}} resizeMode="contain"
+      onLoad={() => setLoaded(true)} onError={() => setLoaded(false)}
+      style={{position: 'absolute', left: 0, width: Math.min(width, 52 * (aspect || 3)), height: 52,
+        opacity: loaded ? 1 : 0, filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}
+  </View>;
+}
+
+function HeroArt({card, width}: {card: StudioCard; width: number}) {
+  const art = useTitleArtwork(card.artTarget || '');
+  const image = art?.heroBackdropUrl || card.image;
+  return <>
+    <Pressable focusable={false} accessibilityLabel={'Details • ' + card.title} style={StyleSheet.absoluteFill} onPress={card.details}>
+      {!!image && <Image source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}<ArtShade />
+    </Pressable>
+    <View pointerEvents="none" style={[s.content, {paddingBottom: 54}]}>
+      <View style={s.tags}>{card.tags.map(tag => <MicroPill key={tag} label={tag} />)}</View>
+      <HeroTitle key={art?.logoUrl || 'text'} title={card.title} logo={art?.logoUrl} aspect={art?.logoAspectRatio} width={width * 0.68} />
+    </View>
+  </>;
 }
 
 export function heroPosition(slot: number, count: number) {
@@ -97,13 +123,7 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
           style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
             opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
             transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
-          <Pressable focusable={false} accessibilityLabel={'Details • ' + card.title} style={StyleSheet.absoluteFill} onPress={card.details}>
-            {!!card.image && <Image source={{uri: card.image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}<ArtShade />
-          </Pressable>
-          <View pointerEvents="none" style={[s.content, {paddingBottom: 54}]}>
-            <View pointerEvents="none" style={s.tags}>{card.tags.map(tag => <MicroPill key={tag} label={tag} />)}</View>
-            <Text numberOfLines={2} style={s.title}>{card.title}</Text>
-          </View>
+          <HeroArt card={card} width={width} />
         </Animated.View>;
       })}
     </Animated.ScrollView>

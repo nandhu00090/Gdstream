@@ -1,0 +1,104 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {catalogJson} from '../catalogRequests';
+import {artworkTarget, selectArtwork, TitleArtworkCache} from '../src/components/tmdbArtwork';
+
+jest.mock('../catalogRequests', () => ({catalogJson: jest.fn()}));
+jest.mock('@react-native-async-storage/async-storage', () => {
+  const disk = new Map<string, string>();
+  return {getAllKeys: async () => [...disk.keys()],
+    getMany: async (keys: string[]) => Object.fromEntries(keys.map(key => [key, disk.get(key)])),
+    setItem: async (key: string, value: string) => { disk.set(key, value); }, clear: async () => disk.clear()};
+});
+
+function asset(path: string, lang: string | null, width = 1920, height = 1080, vote = 7) {
+  return {file_path: '/' + path, iso_639_1: lang, width, height, vote_average: vote, vote_count: 20};
+}
+const en = asset('english.jpg', 'en');
+const ta = asset('tamil.jpg', 'ta');
+const frame = asset('frame.jpg', null);
+const poster = asset('poster.jpg', 'ta', 1000, 1500);
+const logo = asset('title.png', 'ta', 900, 300);
+const artwork = {backdrops: [en, ta, frame], posters: [poster], logos: [logo]};
+const cdn = 'https://image.tmdb.org/t/p/';
+const request = jest.mocked(catalogJson);
+
+beforeEach(async () => { await AsyncStorage.clear(); request.mockReset(); });
+
+test('language, landscape geometry, resolution, votes and unique paths select repeatable Hero and Details stills', () => {
+  const best = asset('large.jpg', null, 3840, 2160);
+  const scenes = [en, ta, frame, best, {...best}, asset('vertical.jpg', null, 1000, 1500),
+    ...Array.from({length: 6}, (_, n) => asset('scene' + n + '.jpg', null, 1280, 720, n))];
+  const pick = (backdrops: typeof scenes) => selectArtwork({...artwork, backdrops}, 'ta');
+  expect(pick(scenes)).toEqual(pick([...scenes].reverse()));
+  expect(pick(scenes).heroBackdropUrl).toBe(cdn + 'w1280/large.jpg');
+  expect(pick(scenes).detailBackdrops.map(url => url.split('/').pop())).toEqual([
+    'frame.jpg', 'scene5.jpg', 'scene4.jpg', 'scene3.jpg', 'scene2.jpg', 'scene1.jpg']);
+  expect(pick([en, ta]).heroBackdropUrl).toBe(cdn + 'w1280/tamil.jpg');
+  expect(pick([en, asset('other.jpg', 'fr')]).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
+  expect(pick([frame, frame]).detailBackdrops).toEqual([cdn + 'w1280/frame.jpg']);
+  expect(pick([])).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
+});
+
+test('selects original, English, other titled, then textless posters and original/Tamil/English PNG logos', () => {
+  const posters = ['ta', 'en', 'hi', null].map(lang => asset('p-' + lang + '.jpg', lang, 800, 1200));
+  const logos = ['fr', 'ta', 'en'].map(lang => asset('l-' + lang + '.png', lang, 1000, 250));
+  const svg = asset('official.svg', 'fr');
+  for (let i = 0; i < posters.length; i++) {
+    const art = selectArtwork({backdrops: [], posters: [en, ...posters.slice(i).reverse()], logos: [svg]}, 'ta');
+    expect(art.posterUrl).toBe(cdn + 'w500' + posters[i].file_path);
+    expect(art.logoUrl).toBeNull();
+  }
+  for (let i = 0; i < logos.length; i++) {
+    const art = selectArtwork({...artwork, logos: [svg, ...logos.slice(i).reverse()]}, 'fr');
+    expect(art.logoUrl).toBe(cdn + 'w500' + logos[i].file_path);
+    expect(art.logoAspectRatio).toBe(4);
+  }
+});
+
+test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the fetch and reads artwork on restart', async kind => {
+  const oldPoster = cdn + 'w342/old.jpg';
+  const target = artworkTarget({tmdbId: 42, title: 'Example', poster: oldPoster, backdrop: oldPoster,
+    originalLanguage: 'ko', mediaType: kind}, kind === 'tv');
+  request.mockImplementation(async url => {
+    expect(url).toContain('/' + kind + '/42/images?');
+    if (url.includes('include_image_language')) {
+      expect(url).toContain('include_image_language=null,en,ta,hi,te,ml,kn,ko');
+      return {id: 42, backdrops: [], posters: [poster], logos: []};
+    }
+    return {id: 42, ...artwork};
+  });
+  const cache = new TitleArtworkCache();
+  const [first, second] = await Promise.all([cache.load(target, 'test'), cache.load(target, 'test')]);
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', logoUrl: cdn + 'w500/title.png',
+    detailBackdrops: [cdn + 'w1280/english.jpg', cdn + 'w1280/tamil.jpg']});
+  const boot = new TitleArtworkCache();
+  await boot.hydrate();
+  expect(boot.snapshot(target)).toEqual(first);
+  await boot.load(target, 'test');
+  expect(request).toHaveBeenCalledTimes(2);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 86400000);
+  try {
+    request.mockRejectedValue(new Error('offline'));
+    await boot.load(target, 'test');
+    expect(boot.snapshot(target)).toEqual(first);
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally { clock.mockRestore(); }
+});
+
+test('old name-only records find the canonical TMDB identity and cache a confirmed poster-only result', async () => {
+  const target = artworkTarget({title: 'Mookuthi Amman 2', year: '2026', poster: 'old'}, false);
+  request.mockImplementation(async url => {
+    if (url.includes('/search/movie?')) return {results: [{id: 42, title: 'Mookuthi Amman 2', poster_path: '/poster.jpg', release_date: '2026-03-04'}]};
+    const images = {backdrops: [], posters: [poster], logos: []};
+    return url.includes('append_to_response') ? {id: 42, original_language: 'ta', images} : {id: 42, ...images};
+  });
+  const cache = new TitleArtworkCache();
+  await cache.load(target, 'test');
+  const canonical = artworkTarget({tmdbId: 42}, false);
+  expect(cache.snapshot(target)).toEqual(cache.snapshot(canonical));
+  expect(cache.snapshot(target)).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', logoUrl: null});
+  await cache.load(target, 'test');
+  await cache.load(canonical, 'test');
+  expect(request).toHaveBeenCalledTimes(3);
+});

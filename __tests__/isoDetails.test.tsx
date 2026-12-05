@@ -6,6 +6,7 @@ import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
+import {DetailBackdrops} from '../src/components/DetailBackdrops';
 import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
 import {BitrateMeterBar, SeekBurstOverlay} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
@@ -1460,4 +1461,38 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
     expect(sources()).toContain('https://image.tmdb.org/t/p/w500/season-1.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+}, 20000);
+
+test('Home repairs a cached portrait and shares the chosen images across Hero, grid, Continue Watching and Details', async () => {
+  const title = 'Mookuthi Amman 2';
+  const file = {name: 'Mookuthi.Amman.2.2026.mkv', id: 'art-film', mimeType: 'video/x-matroska'};
+  const id = 812345;
+  await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify({
+    title, tmdbId: id, mediaType: 'movie', originalLanguage: 'ta', year: '2026', poster: '/old.jpg', backdrop: '/old.jpg',
+  }));
+  await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({times: {[file.name]: 80}, durations: {[file.name]: 800}}));
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const asset = (file_path: string, iso_639_1: string | null, aspect_ratio: number) => ({file_path, iso_639_1, aspect_ratio});
+  const images = {id, backdrops: [asset('/scene.jpg', 'ta', 1.78), asset('/hero.jpg', null, 1.78)],
+    posters: [asset('/portrait.jpg', 'ta', 0.67)], logos: [asset('/logo.png', 'ta', 3)]};
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.includes('/search/movie?')) return {results: [{id, title, release_date: '2026-10-02', original_language: 'ta', poster_path: '/old.jpg'}]};
+    return url.includes('/images?') ? images : {id, release_date: '2026-10-02'};
+  });
+  const uris = (node: Renderer.ReactTestInstance) => node.findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
+  try {
+    await mount();
+    const hero = renderer.root.findAllByProps({accessibilityLabel: 'Details • ' + title})[0];
+    expect(uris(hero)).toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'card_0'}))).toContain('https://image.tmdb.org/t/p/w500/portrait.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'cw_play_0'}))).toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
+    await Renderer.act(async () => hero.props.onPress());
+    const header = renderer.root.findByType(DetailBackdrops);
+    expect(uris(header)).toContain('https://image.tmdb.org/t/p/w1280/scene.jpg');
+    expect(uris(header)).not.toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
+    expect(api.mock.calls.filter(([url]) => String(url).includes('/' + id + '/images?'))).toHaveLength(2);
+  } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);

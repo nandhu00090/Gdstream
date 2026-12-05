@@ -2,7 +2,9 @@ import React, {useEffect, useMemo, useSyncExternalStore} from 'react';
 import {heroCandidates, heroEnrichmentPlan, heroReleases, selectHero} from './heroReleases';
 import {HeroCarousel, type StudioCard} from './StudioRails';
 import type {StudioEntry} from './studioCatalog';
-import type {DiscoveryMeta} from './titleDiscovery';
+import {parseMediaFilename} from '../../mediaClassification';
+import {artworkTarget} from './tmdbArtwork';
+import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
   library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>; apiKey: string; makeCard: (entry: StudioEntry) => StudioCard;
@@ -14,8 +16,11 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
   const releases = useSyncExternalStore(heroReleases.subscribe, heroReleases.snapshot);
   const cards = useMemo(() => selectHero(candidates, releases, today).map(({entry, badge, backdrop}) => {
     const card = makeCard(entry);
-    return {...card, image: backdrop || card.image, tags: badge ? [...card.tags, badge] : card.tags};
-  }), [candidates, releases, today, makeCard]);
+    const meta = titleMeta(entry.item, metadata);
+    const target = artworkTarget({...meta, tmdbId: meta.tmdbId || entry.item.tmdbId}, entry.series,
+      card.title, meta.year || parseMediaFilename(entry.item.name).year);
+    return {...card, artTarget: target, image: backdrop || card.image, tags: badge ? [...card.tags, badge] : card.tags};
+  }), [candidates, releases, today, makeCard, metadata]);
   // Poster and rating updates can leave the list of TMDB identities unchanged.
   const plan = useMemo(() => heroEnrichmentPlan(candidates, today).join(','), [candidates, today]);
   useEffect(() => {

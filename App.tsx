@@ -18,6 +18,8 @@ import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMeta
 import {episodeDisplayTitle, episodePresentation} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
+import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {FeaturedHero} from './src/components/FeaturedHero';
 import type {StudioCard} from './src/components/StudioRails';
@@ -518,13 +520,19 @@ function CatalogCardFrame({episode, pending, list, style, children}: React.Compo
     : <View style={style}>{children}</View>;
 }
 
+function ContinueWatchingArt({target, still, fallback}: {target: string; still?: string | null; fallback?: string}) {
+  const artwork = useTitleArtwork(still ? '' : target);
+  const uri = still || artwork?.heroBackdropUrl || fallback;
+  return uri ? <FadeInPoster source={{uri}} style={styles.cwImage} resizeMode="cover" /> : <View style={styles.cwFallback} />;
+}
+
 // Keep cell props scalar so React.memo's shallow comparison tracks exactly what
 // the cell displays. Actions resolve the current file/edition from its source key.
 interface CatalogCardItemProps {
   id: string; index: number; isFolderCard: boolean; numColumns: number;
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
-  fallbackIcon: string; canPlay: boolean; imageUri?: string; tint?: string;
+  fallbackIcon: string; canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
   onSelect: (id: string, folder: boolean, play: boolean) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
@@ -532,9 +540,12 @@ interface CatalogCardItemProps {
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
   id, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
-  progress, footer, listDetail, fallbackIcon, canPlay, imageUri, tint, seriesCard, episodePending,
+  progress, footer, listDetail, fallbackIcon, canPlay, artTarget, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
+  const artwork = useTitleArtwork(artTarget);
+  const imageUri = artwork?.posterUrl || fallbackImage;
+  const tint = artwork?.heroBackdropUrl || fallbackTint;
   const cardFocusId = (isFolderCard ? 'fcard_' : 'card_') + index;
   const handleFocus = useCallback(() => onRecordFocus(isFolderCard, cardFocusId),
     [onRecordFocus, isFolderCard, cardFocusId]);
@@ -628,7 +639,7 @@ export const AuthenticatedApp = (props: AccountProps) => {
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate(), heroReleases.hydrate()])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate(), heroReleases.hydrate(), titleArtwork.hydrate()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
@@ -1878,6 +1889,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             overview: match.overview || undefined,
             year: (match.release_date || match.first_air_date || '').slice(0, 4) || explicitYear,
           };
+          if (!needLanguage) void titleArtwork.load(artworkTarget(meta, isTvQuery), key);
           if (meta.poster) {
             await AsyncStorage.setItem(cacheKey, JSON.stringify(meta));
             return meta;
@@ -3937,6 +3949,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return ep;
   }, [selectedFile, describeEpisode, isInsideFolder, seriesParentTitle, activeSeason, currentPath, currentEntry, seriesArt.mediaType, seriesArt.tmdbId]);
   const cachedShow = selectedEpisode && episodeMetadata.series(selectedEpisode.show);
+  const detailActive = currentActiveLayer === 'detail' && playMode === null && appInForeground && homeVisible !== false;
+  const artworkKey = vaultReady ? vaultRef.current.tmdbKey.trim() : '';
+  const detailFile = playMode === null || playMode === 'external' ? selectedFile : null;
+  const detailInfo = useMemo(() => detailFile && parseMediaFilename(detailFile.outerName || detailFile.name), [detailFile]);
+  const detailTarget = detailFile ? artworkTarget(selectedEpisode ? {
+    mediaType: 'tv', title: selectedEpisode.show.title, tmdbId: selectedEpisode.show.tmdbId || cachedShow?.id,
+    year: selectedEpisode.show.year, originalLanguage: cachedShow?.original_language,
+    ...(playingArt.mediaType === 'tv' ? playingArt : {}),
+  } : playingArt, !!selectedEpisode, detailInfo?.searchTitle, detailInfo?.year) : '';
+  const detailArt = useTitleArtwork(detailTarget, detailActive ? artworkKey : '');
   const trayArt = seriesArt.backdrop || playingArt.backdrop || (cachedShow?.backdrop_path && 'https://image.tmdb.org/t/p/w780' + cachedShow.backdrop_path)
     || seriesArt.poster || playingArt.poster;
   const selectedSeason = selectedEpisode && episodeMetadata.season(selectedEpisode.show, selectedEpisode.season);
@@ -4488,10 +4510,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
-    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || meta?.backdrop || meta?.poster;
+    const poster = detailArt?.posterUrl || meta?.poster;
+    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || detailArt?.heroBackdropUrl || meta?.backdrop || poster;
     const synopsis = selectedMeta?.overview || meta?.overview;
     const rating = Number(selectedMeta?.rating || meta?.rating);
-    const heroHeight = Math.min(IS_TV ? 380 : 410, Math.max(210, height * (height > width ? 0.40 : 0.48)));
+    const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
     const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const isFav = !!watchlist[selectedFile.name];
 
@@ -4578,23 +4601,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             { useNativeDriver: true },
           )}>
         <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
-          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+          <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {
             transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
               outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
             opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
           }]}>
-            {bannerImage
-              ? <FadeInPoster source={{uri: bannerImage}} style={styles.detailBackdrop} resizeMode="cover" />
-              : <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
-                  {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>}
+            <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
+              stills={detailArt?.detailBackdrops} fallback={bannerImage || undefined} active={detailActive}
+              height={heroHeight} scrollY={detailScrollY} Button={FocusableButton}>
+              <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
+                {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>
+            </DetailBackdrops>
           </Animated.View>
           <View pointerEvents="none" style={styles.detailHeroShade} />
         </StaggeredSection>
 
         <View style={styles.detailContent}>
           <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
-            {!!meta?.poster && <View style={styles.detailPosterThumb}>
-              <Image source={{uri: meta.poster}} resizeMode="cover" style={styles.detailPosterArt} />
+            {!!poster && <View style={styles.detailPosterThumb}>
+              <Image source={{uri: poster}} resizeMode="cover" style={styles.detailPosterArt} />
             </View>}
             <View style={{flex: 1}}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
@@ -5102,6 +5127,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
       listDetail={remaining || versions} fallbackIcon={item.mimeType?.includes('folder') && !item._movieFolder && classified?.kind !== 'movie' ? 'folder-open' : 'local-movies'}
+      artTarget={!isFolderCard && (meta || item.metadata) ? artworkTarget(meta || item.metadata, showSeriesBadge, title, year) : ''}
       canPlay={canPlayFromCatalog(item)} imageUri={imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
       seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
       episodePending={!!ep && isFolderCard && !selectedFile && !playMode && !seasonData && (!vaultReady || (!!vaultRef.current.tmdbKey && finishedPlan !== planKey))}
@@ -5174,7 +5200,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             const ep = row.isSeries && describeEpisode({name: row.fileName, _historyKey: row.mediaKey, metadata: {title: row.title}, archiveEntryPath: row.archiveEntryPath,
               outerName: row.mediaType === 'direct' ? undefined : row.filePath?.split('/').pop()}, row.title, 1, row.filePath?.split('/').slice(0, -1).join('/'));
             const still = ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode]?.stillUrl;
-            const imgUri = still || row.backdropUrl || cwMeta?.backdrop || row.posterUrl || cwMeta?.poster;
+            const show = ep && episodeMetadata.series(ep.show);
+            const target = artworkTarget(cwMeta || (ep && show ? {tmdbId: show.id, mediaType: 'tv',
+              originalLanguage: show.original_language, title: ep.show.title} : undefined), !!row.isSeries,
+              (ep && ep.show.title) || row.title || cwInfo.searchTitle, cwInfo.year);
+            const historyArt = (row.backdropUrl !== row.posterUrl && row.backdropUrl) || cwMeta?.backdrop || row.backdropUrl || row.posterUrl || cwMeta?.poster;
             const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
             return (
               <WaveCascadeCard index={idx} transitionKey={row.mediaKey} style={styles.cwCard}>
@@ -5205,11 +5235,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   disabled={!vaultReady}
                   onPress={() => { void resumeHistory.current(row); }}>
                   <View style={styles.cwImageWrap}>
-                    {imgUri ? (
-                      <FadeInPoster source={{ uri: imgUri }} style={styles.cwImage} resizeMode="cover" />
-                    ) : (
-                      <View style={styles.cwFallback} />
-                    )}
+                    <ContinueWatchingArt target={target} still={still || undefined} fallback={historyArt} />
                     <ArtShade />
                     <View style={styles.cwBadgeWrap}><View style={styles.cwPlayBadge}><Icon name="play-arrow" size={20} color="white" /></View></View>
                     <View style={styles.cwFooter}>
@@ -5229,15 +5255,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, metadataMap, episodeRevision, removeContinueWatchingItem, vaultReady]);
 
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
-  const heroKey = vaultReady ? vaultRef.current.tmdbKey.trim() : '';
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
       {hasFeatured && <FeaturedHero Button={FocusableButton} library={homeLibrary} metadata={metadataMap} makeCard={makeHeroCard}
-        apiKey={heroKey} active={heroActive}
+        apiKey={artworkKey} active={heroActive}
         focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />}
       {continueWatchingHeader}
     </View>
-  ), [hasFeatured, homeLibrary, metadataMap, makeHeroCard, heroKey, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
+  ), [hasFeatured, homeLibrary, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5265,6 +5290,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const isCatalogCovered = !!selectedFile || playMode === 'internal' || activeTab === 'downloads';
 
   return (
+    <ArtworkApiKey.Provider value={heroActive ? artworkKey : ''}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
     <HeaderFocusableContext.Provider value={headerFocusUnlocked}>
     <FocusLayerContext.Provider value="home">
@@ -5540,6 +5566,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     </FocusLayerContext.Provider>
     </HeaderFocusableContext.Provider>
     </ActiveLayerContext.Provider>
+    </ArtworkApiKey.Provider>
   );
 };
 
@@ -5634,7 +5661,6 @@ const styles = StyleSheet.create({
   detailStickyBackBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(12, 14, 20, 0.72)', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: 'rgba(255, 255, 255, 0.14)' },
   detailStickyTitle: { flex: 1, color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
   detailHero: {width: '100%', backgroundColor: '#07070B', overflow: 'hidden'},
-  detailBackdrop: { width: '100%', height: '100%' },
   detailBackdropPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#181D29' },
   placeholderMonogram: { color: 'rgba(229, 9, 20, 0.35)', fontSize: 84, fontWeight: '900' },
   detailHeroShade: {...StyleSheet.absoluteFill,
