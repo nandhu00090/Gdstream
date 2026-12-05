@@ -814,7 +814,7 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
   jest.setSystemTime(new Date('2026-12-05T12:00:00Z'));
   const files = [
     {name: 'Mumbai.Express.2005.mkv', id: 'classic', modifiedTime: '2026-12-05', mimeType: 'video/x-matroska'},
-    {name: 'December.Feature.2026.mkv', id: 'fresh', modifiedTime: '2026-11-01', mimeType: 'video/x-matroska'},
+    {name: 'December.Feature.2026.HDR.mkv', id: 'fresh', modifiedTime: '2026-11-01', mimeType: 'video/x-matroska'},
   ];
   for (const [i, file] of files.entries()) {
     const info = parseMediaFilename(file.name);
@@ -831,8 +831,8 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     if (!match) return {};
     await waiting;
     const date = match[1] === '65001' ? '2026-12-02' : '2005-04-15';
-    return {id: Number(match[1]),
-      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: 4, release_date: date}]}]}};
+    return {id: Number(match[1]), genres: [{name: 'Science Fiction'}, {name: 'Fantasy'}],
+      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: 4, release_date: date, certification: 'U/A 13+'}]}]}};
   });
   try {
     await mount();
@@ -846,6 +846,8 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     await Renderer.act(async () => release());
     expect(renderer.root.findByProps({focusId: 'featured_details'})).toBe(play);
     expect(play.props.accessibilityLabel).toMatch(/December Feature/i);
+    expect(renderer.root.findByProps({testID: 'hero-metadata'}).findAllByType(Text).map(n => n.props.children))
+      .toEqual(['U/A 13+', '★ 6.4', '2026 • Sci-Fi • Fantasy', 'HDR']);
     expect(renderedText(renderer.toJSON())).not.toContain('NEW ON OTT');
     expect(grid.props.data).toBe(originalData);
     expect(scroll).not.toHaveBeenCalled();

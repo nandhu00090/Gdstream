@@ -7,12 +7,16 @@ const DAY = 86400000;
 const TTL = 14 * DAY;
 const CACHE_KEY = 'onyx_hero_releases_v1';
 type Kind = 'movie' | 'tv';
-interface Region {iso_3166_1?: string; release_dates?: {type?: number; release_date?: string}[]}
+interface Region {iso_3166_1?: string; release_dates?: {type?: number; release_date?: string; certification?: string}[]}
 interface Detail {
+  genres?: {name?: string}[];
+  content_ratings?: {results?: {iso_3166_1?: string; rating?: string}[]};
   id?: number; release_dates?: {results?: Region[]}; release_date?: string;
   last_air_date?: string; first_air_date?: string; backdrop_path?: string; popularity?: number; vote_average?: number;
 }
 interface Release {
+  // Legacy entries omit these fields. Null and [] record a completed lookup with no match.
+  certification?: string | null; genres?: string[];
   ottReleaseDate?: string; effectiveReleaseDate?: string; backdropPath?: string; popularity?: number; rating?: number;
 }
 type SavedRelease = Release & {at: number};
@@ -23,6 +27,19 @@ function calendarDate(value?: string) {
   const date = value.slice(0, 10);
   const time = Date.parse(date);
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date ? date : undefined;
+}
+
+function compactLabel(value?: string) {
+  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+}
+
+function heroCertification(kind: Kind, detail: Detail) {
+  const ratings = kind === 'tv'
+    ? (detail.content_ratings?.results ?? []).map(row => ({country: row.iso_3166_1, label: compactLabel(row.rating)}))
+    : (detail.release_dates?.results ?? []).flatMap(region => (region.release_dates ?? []).map(row =>
+        ({country: region.iso_3166_1, label: compactLabel(row.certification)})));
+  return ratings.find(row => row.country === 'IN' && row.label)?.label
+    || ratings.find(row => row.country === 'US' && row.label)?.label || null;
 }
 
 export function extractHeroRelease(kind: Kind, detail: Detail): Release {
@@ -39,7 +56,9 @@ export function extractHeroRelease(kind: Kind, detail: Detail): Release {
     digital.sort((a, b) => Number(b.india) - Number(a.india) || a.date.localeCompare(b.date));
     ottReleaseDate = digital[0]?.date;
   }
-  return {ottReleaseDate, effectiveReleaseDate: ottReleaseDate ||
+  const names = (detail.genres ?? []).map(genre => compactLabel(genre.name).replace(/Science Fiction/gi, 'Sci-Fi')).filter(Boolean);
+  return {certification: heroCertification(kind, detail), genres: [...new Set(names)].slice(0, 2),
+    ottReleaseDate, effectiveReleaseDate: ottReleaseDate ||
     calendarDate(kind === 'tv' ? detail.first_air_date : detail.release_date),
     backdropPath: detail.backdrop_path || undefined, rating: detail.vote_average, popularity: detail.popularity};
 }
@@ -73,7 +92,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     const age = (now - date) / DAY;
     const tier = digitalAge >= 0 && digitalAge <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
     const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
-    return {entry, identity: releaseKey || entry.key, tier, date, backdrop,
+    return {entry, releaseKey, identity: releaseKey || entry.key, tier, date, backdrop,
       hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
       rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
@@ -119,18 +138,19 @@ export class HeroReleaseCache {
     }).catch(() => {});
   }
 
-  private due(key: string, now: number) {
-    const at = this.staged.get(key)?.at ?? this.records[key]?.at;
-    return (at === undefined || now - at >= TTL) && now >= (this.retryAfter.get(key) || 0);
+  private due(key: string, now: number, featured: boolean) {
+    const row = this.staged.get(key) ?? this.records[key];
+    const backfill = featured && (row?.certification === undefined || !Array.isArray(row.genres));
+    return (!row || now - row.at >= TTL || backfill) && now >= (this.retryAfter.get(key) || 0);
   }
 
-  private fetchOne(key: string, apiKey: string) {
-    if (!this.due(key, Date.now())) return;
+  private fetchOne(key: string, apiKey: string, featured: boolean) {
+    if (!this.due(key, Date.now(), featured)) return;
     const existing = this.pending.get(key);
     if (existing) return existing;
     const [kind, id] = key.split('/');
-    const append = kind === 'movie' ? '&append_to_response=release_dates' : '';
-    const url = 'https://api.themoviedb.org/3/' + key + '?api_key=' + encodeURIComponent(apiKey) + append;
+    const append = kind === 'movie' ? 'release_dates' : 'content_ratings';
+    const url = 'https://api.themoviedb.org/3/' + key + '?api_key=' + encodeURIComponent(apiKey) + '&append_to_response=' + append;
     const request = catalogJson(url).then(detail => {
       if (detail?.id !== Number(id)) throw new Error('Title detail mismatch');
       this.staged.set(key, {...extractHeroRelease(kind as Kind, detail), at: Date.now()});
@@ -141,13 +161,14 @@ export class HeroReleaseCache {
     return request;
   }
 
-  async enrich(keys: string[], apiKey: string, cancelled: () => boolean) {
+  async enrich(keys: string[], apiKey: string, cancelled: () => boolean, featuredKeys: string[] = keys) {
     if (!apiKey) return;
     await this.hydrate();
     const now = Date.now();
-    const queue = keys.filter(key => this.due(key, now));
+    const featured = new Set(featuredKeys);
+    const queue = [...new Set([...featured, ...keys])].filter(key => this.due(key, now, featured.has(key)));
     for (let i = 0; i < queue.length && !cancelled(); i += 2) {
-      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, apiKey)));
+      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, apiKey, featured.has(key))));
       if (this.staged.size && ((i + 2) % 6 === 0 || i + 2 >= queue.length || cancelled())) {
         this.records = {...this.records, ...Object.fromEntries(this.staged)};
         this.staged.clear();

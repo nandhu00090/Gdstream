@@ -4,7 +4,7 @@ import {useTitleArtwork} from './tmdbArtwork';
 
 export interface HeroCard {
   key: string; title: string; image?: string; artTarget?: string;
-  year?: string; resolution?: string; rating?: number; details: () => void;
+  certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: () => void;
 }
 type ButtonType = React.ComponentType<any>;
 
@@ -50,11 +50,22 @@ function HeroArt({card, width}: {card: HeroCard; width: number}) {
 
 function HeroMetadata({card}: {card: HeroCard}) {
   const rating = card.rating && Number.isFinite(card.rating) && card.rating > 0 ? '★ ' + card.rating.toFixed(1) : '';
-  const quality = /^(?:2160p|4k(?: uhd)?|uhd)$/i.test(card.resolution || '') ? '4K' : card.resolution;
-  const rest = [card.year, quality].filter(Boolean).join('  •  ');
-  return <Text numberOfLines={1} style={s.meta}>
-    {rating ? <Text style={s.rating}>{rating}</Text> : null}{rating && rest ? '  •  ' : ''}{rest}
-  </Text>;
+  const resolution = card.resolution?.trim();
+  const uhd = /^(?:2160p|4k(?: uhd)?|uhd)$/i.test(resolution || '');
+  const quality = uhd ? '4K' : resolution;
+  const detail = [card.year, ...(card.genres ?? [])].filter(Boolean).join(' • ');
+  return <View style={s.strip} testID="hero-metadata">
+    <View style={s.metaLeft}>
+      {!!card.certification && <View style={s.certificationBox}>
+        <Text numberOfLines={1} style={s.chipText}>{card.certification}</Text>
+      </View>}
+      {!!rating && <Text numberOfLines={1} style={[s.metaText, s.rating]}>{rating}</Text>}
+      {!!detail && <Text numberOfLines={1} ellipsizeMode="tail" style={[s.metaText, s.description]}>{detail}</Text>}
+    </View>
+    {!!quality && <View style={[s.qualityBox, uhd && s.uhdBox]}>
+      <Text numberOfLines={1} style={[s.chipText, uhd && s.uhdText]}>{quality}</Text>
+    </View>}
+  </View>;
 }
 
 export function heroPosition(slot: number, count: number) {
@@ -145,11 +156,9 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
         })}
       </Animated.ScrollView>
     </Button>
-    <View style={s.strip}>
-      <HeroMetadata card={current} />
-      <View pointerEvents="none" accessible focusable={false} accessibilityLabel={`Featured title ${page + 1} of ${count}`} style={s.dots}>
-        {cards.map((card, i) => <Dot key={card.key} active={page === i} />)}
-      </View>
+    <HeroMetadata card={current} />
+    <View pointerEvents="none" accessible focusable={false} accessibilityLabel={`Featured title ${page + 1} of ${count}`} style={s.dots}>
+      {cards.map((card, i) => <Dot key={card.key} active={page === i} />)}
     </View>
   </View>;
 }
@@ -161,8 +170,18 @@ const s = StyleSheet.create({
   vignette: {...StyleSheet.absoluteFill,
     backgroundImage: 'linear-gradient(180deg, transparent 44%, rgba(7,8,12,0.12) 68%, rgba(7,8,12,0.62) 100%)'},
   title: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 24, color: '#FFFFFF', letterSpacing: -0.6},
-  strip: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingVertical: 7, gap: 8},
-  meta: {flex: 1, color: '#C4C5CD', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, fontVariant: ['tabular-nums']},
+  strip: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 30,
+    paddingHorizontal: 4, paddingTop: 6},
+  metaLeft: {flex: 1, minWidth: 0, marginRight: 10, flexDirection: 'row', alignItems: 'center', gap: 7},
+  metaText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, fontVariant: ['tabular-nums']},
   rating: {color: '#F6D69C'},
-  dots: {flexDirection: 'row', alignItems: 'center'},
+  description: {flexShrink: 1, minWidth: 0, color: '#C4C5CD'},
+  certificationBox: {maxWidth: '44%', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255,255,255,0.10)', borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1},
+  qualityBox: {flexShrink: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: '#828794', borderRadius: 4,
+    backgroundColor: 'rgba(255,255,255,0.04)', paddingHorizontal: 6, paddingVertical: 1},
+  chipText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 11, fontVariant: ['tabular-nums'], color: '#E2E3E8'},
+  uhdBox: {borderColor: '#AD9066', backgroundColor: 'rgba(222,183,113,0.07)'},
+  uhdText: {color: '#F6D69C'},
+  dots: {alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 5},
 });

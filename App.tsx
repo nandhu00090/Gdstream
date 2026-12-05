@@ -5219,9 +5219,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const meta = titleMeta(file, metadataMap);
     const info = parseMediaFilename(file.name, !!file.mimeType?.includes('folder'));
     const classification = file._studioInfo || folderClassifications[(file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/'];
+    const format = file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? info;
     return {key: entry.key, title: catalogTitle(meta.title, classification?.title || info.cleanTitle),
       image: meta.backdrop || meta.poster, year: meta.year || info.year || classification?.year,
-      resolution: highestResolutionLabel(file, mediaInfoMap) || highestResolutionLabel({_versions: entry.episodes}, mediaInfoMap) || info.resolution,
+      resolution: highestResolutionLabel(file, mediaInfoMap) || highestResolutionLabel({_versions: entry.episodes}, mediaInfoMap)
+        || info.resolution || (format.hasDV ? 'DV' : format.hasHDR ? 'HDR' : format.hasHLG ? 'HLG' : undefined),
       details: () => { void heroDetailsRef.current(entry); }};
   }, [metadataMap, folderClassifications, mediaInfoMap]);
   const resumeHistory = useRef(resumeFromHistory);

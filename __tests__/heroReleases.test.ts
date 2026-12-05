@@ -36,6 +36,25 @@ test('TMDB movie dates prefer the first Indian digital release, then the first w
   expect(extractHeroRelease('tv', {first_air_date: '2019-04-03'}).effectiveReleaseDate).toBe('2019-04-03');
 });
 
+test.each(['movie', 'tv'] as const)('%s certification uses the first nonblank Indian rating, then the US', kind => {
+  const read = (ratings: [string, string][]) => extractHeroRelease(kind, kind === 'movie'
+    ? {release_dates: {results: ratings.map(([iso_3166_1, certification]) =>
+        ({iso_3166_1, release_dates: [{certification: ''}, {certification}]}))}}
+    : {content_ratings: {results: ratings.map(([iso_3166_1, rating]) => ({iso_3166_1, rating}))}}).certification;
+  const us = kind === 'movie' ? 'PG-13' : 'TV-14';
+  expect(read([['US', us], ['IN', ' '], ['IN', '  U/A  13+  ']])).toBe('U/A 13+');
+  expect(read([['GB', '15'], ['US', us], ['IN', '  ']])).toBe(us);
+  expect(read([['GB', '15'], ['US', ' ']])).toBeNull();
+  expect(read([])).toBeNull();
+});
+
+test('preserves the first two distinct primary genres, trims blanks and compacts Science Fiction', () => {
+  const genres = [' ', 'Science Fiction', 'Sci-Fi', '  Action  ', 'Fantasy'].map(name => ({name}));
+  expect(extractHeroRelease('movie', {genres}).genres).toEqual(['Sci-Fi', 'Action']);
+  expect(extractHeroRelease('tv', {genres: [{}, {name: 'Drama'}]}).genres).toEqual(['Drama']);
+  expect(extractHeroRelease('tv', {}).genres).toEqual([]);
+});
+
 test('seven slots go to actual drops ahead of freshly uploaded classics, without changing catalog order', () => {
   const classics = [entry('Mumbai Express', 1, '2005', today), entry('2012', 2, '2009', today)];
   const films = Array.from({length: 6}, (_, i) => entry('Film ' + i, 10 + i, '2026', '2026-09-01'));
@@ -81,7 +100,10 @@ test('prioritizes current-year titles and recent additions, bounds requests, and
     peak = Math.max(peak, ++active);
     await Promise.resolve();
     active--;
-    if (url.includes('/tv/')) return {id: 1, last_air_date: '2026-12-03'};
+    if (url.includes('/tv/')) {
+      expect(url).toContain('append_to_response=content_ratings');
+      return {id: 1, last_air_date: '2026-12-03'};
+    }
     expect(url).toContain('append_to_response=release_dates');
     return {id: Number(url.match(/movie\/(\d+)/)![1]), release_date: '2026-01-02'};
   });
@@ -102,4 +124,42 @@ test('prioritizes current-year titles and recent additions, bounds requests, and
     expect(request).toHaveBeenCalledTimes(8);
     expect(restarted.snapshot()).toEqual(cache.snapshot());
   } finally { clock.mockRestore(); }
+});
+
+test('legacy featured records stay visible during backfill and confirmed missing fields persist across restarts', async () => {
+  const now = Date.now(), key = 'onyx_hero_releases_v1';
+  const keys = ['movie/1', 'tv/2', 'movie/3'];
+  const saved = {
+    'movie/1': {at: now, genres: ['Drama'], effectiveReleaseDate: '2026-12-01'},
+    'tv/2': {at: now, certification: 'TV-14', ottReleaseDate: '2026-12-02'},
+    'movie/3': {at: now, effectiveReleaseDate: '2005-04-15'},
+  };
+  await AsyncStorage.setItem(key, JSON.stringify(saved));
+  const cache = new HeroReleaseCache();
+  await cache.hydrate();
+  let finish!: () => void, started!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const fetching = new Promise<void>(resolve => { started = resolve; });
+  request.mockImplementation(async url => {
+    started();
+    await wait;
+    return url.includes('movie/1?') ? {id: 1, release_date: '2026-12-01', genres: [{name: 'Science Fiction'}],
+      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{certification: 'U'}]}]}}
+      : {id: 2, last_air_date: '2026-12-02', content_ratings: {results: []}, genres: []};
+  });
+  const enrich = () => cache.enrich(keys, 'test', neverCancel, keys.slice(0, 2));
+  const pending = Promise.all([enrich(), enrich()]);
+  await fetching;
+  expect(cache.snapshot()).toEqual(saved);
+  finish();
+  await pending;
+  expect(request).toHaveBeenCalledTimes(2);
+  const boot = new HeroReleaseCache();
+  await boot.hydrate();
+  expect(boot.snapshot()).toMatchObject({
+    'movie/1': {certification: 'U', genres: ['Sci-Fi']},
+    'tv/2': {certification: null, genres: []}, 'movie/3': saved['movie/3'],
+  });
+  await boot.enrich(keys, 'test', neverCancel, keys.slice(0, 2));
+  expect(request).toHaveBeenCalledTimes(2);
 });

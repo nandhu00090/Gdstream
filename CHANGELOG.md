@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.25]
+
+- The Home Hero shows the age rating, TMDB score, year and up to two genres below the artwork, with quality at the right and page dots centered underneath.
+- Age ratings prefer India and fall back to the US. Existing featured titles pick up ratings and genres in the background.
+
 ## [1.9.24]
 
 - Tap the Home Hero artwork to open Details. Ratings, year, quality and page indicators now sit in a single row below the image.
