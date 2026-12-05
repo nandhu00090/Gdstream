@@ -16,7 +16,7 @@ export function catalogFocusTarget(source: string, keyCode: number, rows: Catalo
   const recentCount = folder ? 0 : rows.recentCount;
   const prefix = folder ? 'f' : '';
   const chip = 'chip_' + category;
-  const hero = 'featured_play';
+  const hero = 'featured_details';
   const aboveRail = folder ? 'f_back' : hasFeatured ? hero : chip;
   const grid = cardCount ? prefix + 'card_0' : undefined;
   const belowHero = recentCount ? prefix + 'cw_remove_0' : grid;

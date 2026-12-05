@@ -52,12 +52,11 @@ test('seven slots go to actual drops ahead of freshly uploaded classics, without
   const candidates = heroCandidates(library, {});
   const selection = selectHero(candidates, records, today);
   expect(selection.map(c => c.entry.key)).toEqual(['Returning show', 'Film 0', 'Film 5', 'Film 4', 'Film 3', 'Film 2', 'Film 1']);
-  expect(selection.slice(0, 2).map(c => c.badge)).toEqual(['NEW', 'NEW ON OTT']);
   expect(selectHero([...candidates].reverse(), records, today)).toEqual(selection);
   expect(library.slice(0, 2)).toEqual(classics);
 });
 
-test('fills seven unique slots with recent dates then catalog favorites, excludes future dates from fresh badges', () => {
+test('fills seven unique slots with recent dates then catalog favorites, excludes future dates from recent releases', () => {
   const titles = Array.from({length: 10}, (_, i) => entry('Film ' + i, i + 1, '2026', today));
   const records: Parameters<typeof selectHero>[1] = {};
   const dates = ['2026-10-06', '2026-10-05', '2026-12-01', '2025-07-01', '2009-07-01', '2005-07-01', '2027-03-01'];
@@ -69,8 +68,7 @@ test('fills seven unique slots with recent dates then catalog favorites, exclude
   const picks = selectHero(heroCandidates([...titles, {...titles[0], key: 'other edition'}], {}), records, today);
   expect(picks.map(c => c.entry.key)).toEqual(['Film 0', 'Film 2', 'Film 1', 'Film 3', 'Film 7', 'Film 9', 'Film 4']);
   expect(picks.map(c => c.tier)).toEqual([1, 2, 2, 2, 3, 3, 3]);
-  expect(picks.every(c => !c.badge)).toBe(true);
-  expect(selectHero(heroCandidates([titles[6]], {}), records, today)[0]).toMatchObject({tier: 3, badge: undefined});
+  expect(selectHero(heroCandidates([titles[6]], {}), records, today)[0]).toMatchObject({tier: 3});
 });
 
 test('prioritizes current-year titles and recent additions, bounds requests, and reuses disk dates after restart', async () => {

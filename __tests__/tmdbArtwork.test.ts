@@ -30,13 +30,16 @@ test('language, landscape geometry, resolution, votes and unique paths select re
     ...Array.from({length: 6}, (_, n) => asset('scene' + n + '.jpg', null, 1280, 720, n))];
   const pick = (backdrops: typeof scenes) => selectArtwork({...artwork, backdrops}, 'ta');
   expect(pick(scenes)).toEqual(pick([...scenes].reverse()));
+  expect(pick(scenes).heroBackdropIsTextless).toBe(true);
   expect(pick(scenes).heroBackdropUrl).toBe(cdn + 'w1280/large.jpg');
   expect(pick(scenes).detailBackdrops.map(url => url.split('/').pop())).toEqual([
     'frame.jpg', 'scene5.jpg', 'scene4.jpg', 'scene3.jpg', 'scene2.jpg', 'scene1.jpg']);
+  expect(pick([en, ta]).heroBackdropIsTextless).toBe(false);
+  expect(pick([asset('haiku.jpg', 'ta-IN')]).heroBackdropIsTextless).toBe(false);
   expect(pick([en, ta]).heroBackdropUrl).toBe(cdn + 'w1280/tamil.jpg');
   expect(pick([en, asset('other.jpg', 'fr')]).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
   expect(pick([frame, frame]).detailBackdrops).toEqual([cdn + 'w1280/frame.jpg']);
-  expect(pick([])).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
+  expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
 });
 
 test('selects original, English, other titled, then textless posters and original/Tamil/English PNG logos', () => {
@@ -100,5 +103,27 @@ test('old name-only records find the canonical TMDB identity and cache a confirm
   expect(cache.snapshot(target)).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', logoUrl: null});
   await cache.load(target, 'test');
   await cache.load(canonical, 'test');
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+test.each([null, 'ta'])('upgrades a fresh pre-1.9.24 artwork entry and keeps its image available while offline (%s)', async lang => {
+  const target = artworkTarget({tmdbId: 45, originalLanguage: 'ta'}, false);
+  const oldArt = {heroBackdropUrl: cdn + 'w1280/scene.jpg', detailBackdrops: [], logoUrl: cdn + 'w500/title.png', posterUrl: null};
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/45', JSON.stringify({at: Date.now(), art: oldArt}));
+  const cache = new TitleArtworkCache();
+  await cache.hydrate();
+  expect(cache.snapshot(target)).toEqual({...oldArt, heroBackdropIsTextless: false, logoAspectRatio: null});
+  request.mockRejectedValueOnce(new Error('offline'));
+  await cache.load(target, 'test');
+  expect(cache.snapshot(target)?.heroBackdropUrl).toBe(oldArt.heroBackdropUrl);
+  const boot = new TitleArtworkCache();
+  request.mockResolvedValue({id: 45, ...artwork, backdrops: [asset('scene.jpg', lang)], logos: [{...logo, aspect_ratio: 11.4}]});
+  const [a, b] = await Promise.all([boot.load(target, 'test'), boot.load(target, 'test')]);
+  expect(a).toEqual(b);
+  expect(a).toMatchObject({heroBackdropIsTextless: lang === null, logoAspectRatio: 11.4});
+  const restarted = new TitleArtworkCache();
+  await restarted.hydrate();
+  expect(restarted.snapshot(target)).toEqual(a);
+  await restarted.load(target, 'test');
   expect(request).toHaveBeenCalledTimes(3);
 });

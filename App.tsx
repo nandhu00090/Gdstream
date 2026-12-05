@@ -17,12 +17,12 @@ import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
-import {currentTitle, followingEpisode, indexCatalogFolder, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {FeaturedHero} from './src/components/FeaturedHero';
-import type {StudioCard} from './src/components/StudioRails';
+import type {HeroCard} from './src/components/StudioRails';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
@@ -696,7 +696,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [currentPath, setCurrentPath] = useState('/0:/');
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<any>(null);
-  const lastHomeCardIdRef = useRef<string>('featured_play');
+  const lastHomeCardIdRef = useRef<string>('featured_details');
   const lastFolderCardIdRef = useRef<string>('fcard_0');
   const lastPlayerActivityRef = useRef<number>(Date.now());
   const [headerFocusUnlocked, setHeaderFocusUnlocked] = useState(!IS_TV);
@@ -2687,7 +2687,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       setHeaderFocusUnlocked(false);
       const rawTarget = lastHomeCardIdRef.current || 'card_0';
       const targetIdx = parseInt(rawTarget.replace('card_', ''), 10);
-      const validId = rawTarget === 'featured_play' && hasFeatured ? rawTarget :
+      const validId = rawTarget === 'featured_details' && hasFeatured ? rawTarget :
         (!isNaN(targetIdx) && targetIdx < homeDisplayedFiles.length) ? rawTarget : 'card_0';
 
       requestInitialScreenFocus(validId);
@@ -4489,8 +4489,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     );
   };
 
-  const openRelatedDetails = (entry: StudioEntry) => {
-    const file = detailsTarget(entry);
+  const openRelatedDetails = (entry: StudioEntry, file = detailsTarget(entry)) => {
     if (!file) return;
     const meta = titleMeta(entry.item, metadataMap);
     const title = meta.title || parseMediaFilename(entry.item.name, !!entry.item.mimeType?.includes('folder')).cleanTitle;
@@ -5140,7 +5139,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const renderFolderItem = useCallback(({item, index}: {item: any; index: number}) =>
     renderCatalogCard(item, index, true), [renderCatalogCard]);
 
-  const studioCard = (entry: StudioEntry, inPlayer = false): StudioCard => {
+  const studioCard = (entry: StudioEntry, inPlayer = false) => {
     const file = entry.item;
     const meta = metadataMap[file.name] || metadataMap[file._folderName];
     const info = parseMediaFilename(file.name, !!file.mimeType?.includes('folder'));
@@ -5148,7 +5147,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return {key: entry.key, title: catalogTitle(meta?.title, classification?.title || info.cleanTitle),
       image: meta?.backdrop || meta?.poster, tags: [meta?.year || info.year,
         highestResolutionLabel(file, mediaInfoMap) || info.resolution, entry.series && (formatOwnedSeasons(classification?.seasons || seasonNumbersInName(file.name)) || 'Series')].filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
-      details: () => onCatalogCardPress(file),
       play: () => {
         if (inPlayer) { closeInternalPlayer(); selectedFileRef.current = null; setSelectedFile(null); }
         const first = entry.series && entry.episodes.length ? [...entry.episodes].sort((a,b) =>
@@ -5175,9 +5173,57 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
     return cards;
   }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications]);
-  const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_play'; }, []);
-  const restoreHeroFocus = useCallback(() => focusById('featured_play'), []);
-  const makeHeroCard = useCallback((entry: StudioEntry) => studioCard(entry), [metadataMap, folderClassifications, mediaInfoMap]);
+  const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_details'; }, []);
+  const restoreHeroFocus = useCallback(() => focusById('featured_details'), []);
+  const heroRequest = useRef(0);
+  React.useLayoutEffect(() => () => { heroRequest.current++; }, [currentActiveLayer, currentPath, activeCategory, searchOpen, homeVisible]);
+  const openHeroDetails = async (entry: StudioEntry) => {
+    const request = ++heroRequest.current;
+    const cancelled = () => request !== heroRequest.current;
+    const item = entry.item;
+    const file = item._versions?.find((v: any) => progressFor(v).seconds > 3) || item._versions?.[0] || item;
+    const isArchive = (f: any) => !f.isZipEntry && /\.(zip|rar)$/i.test(f.name);
+    if (!entry.series && !isArchive(file)) { onCatalogCardPress(item); return; }
+    try {
+      let episodes = entry.episodes;
+      if (entry.series && !episodes.length && item.mimeType?.includes('folder')) {
+        // A tap can beat Home's background folder index. Reuse the same directory cache.
+        const path = (item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/';
+        episodes = (await indexSeries(await requestRawDirectory(path), path, requestRawDirectory, cancelled)).episodes;
+      }
+      if (cancelled()) return;
+      let target = entry.series ? detailsTarget({...entry, episodes}) : undefined;
+      if (!target) {
+        const archive = entry.series ? episodes.find(isArchive) || (isArchive(item) ? item : undefined) : file;
+        if (archive) {
+          const path = archive._parentPath || item._parentPath || '/0:/';
+          const source = archiveSourceUrl(archive.name, vaultRef.current.baseUrl, path, getStreamUrl(archive));
+          const url = source.split('#')[0] + '#name=' + encodeURIComponent(archive.name);
+          const entries = JSON.parse(await fetchZipRawJsonFast(url, Number(archive.size) || 0));
+          if (cancelled()) return;
+          const rows = archiveRows(entries, archive, path, url);
+          const first = detailsTarget({...entry, series: true, episodes: rows});
+          if (first) target = {...first, _archiveSiblings: rows};
+        }
+      }
+      if (target) openRelatedDetails(entry, target);
+      else onCatalogCardPress(item);
+    } catch {
+      if (!cancelled()) onCatalogCardPress(item);
+    }
+  };
+  const heroDetailsRef = useRef(openHeroDetails);
+  React.useLayoutEffect(() => { heroDetailsRef.current = openHeroDetails; });
+  const makeHeroCard = useCallback((entry: StudioEntry): HeroCard => {
+    const file = entry.item;
+    const meta = titleMeta(file, metadataMap);
+    const info = parseMediaFilename(file.name, !!file.mimeType?.includes('folder'));
+    const classification = file._studioInfo || folderClassifications[(file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/'];
+    return {key: entry.key, title: catalogTitle(meta.title, classification?.title || info.cleanTitle),
+      image: meta.backdrop || meta.poster, year: meta.year || info.year || classification?.year,
+      resolution: highestResolutionLabel(file, mediaInfoMap) || highestResolutionLabel({_versions: entry.episodes}, mediaInfoMap) || info.resolution,
+      details: () => { void heroDetailsRef.current(entry); }};
+  }, [metadataMap, folderClassifications, mediaInfoMap]);
   const resumeHistory = useRef(resumeFromHistory);
   React.useLayoutEffect(() => { resumeHistory.current = resumeFromHistory; });
   const continueWatchingHeader = useMemo(() => {

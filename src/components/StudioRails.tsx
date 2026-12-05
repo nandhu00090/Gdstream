@@ -1,10 +1,11 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Easing, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialIcons';
 import {useTitleArtwork} from './tmdbArtwork';
-import {ArtShade, MicroPill} from './CatalogArt';
 
-export type StudioCard = {key: string; title: string; image?: string; artTarget?: string; tags: string[]; play: () => void; details?: () => void};
+export interface HeroCard {
+  key: string; title: string; image?: string; artTarget?: string;
+  year?: string; resolution?: string; rating?: number; details: () => void;
+}
 type ButtonType = React.ComponentType<any>;
 
 function Dot({active}: {active: boolean}) {
@@ -14,34 +15,46 @@ function Dot({active}: {active: boolean}) {
     motion.start();
     return () => motion.stop();
   }, [active, phase]);
-  return <Animated.View style={{marginHorizontal: 5, width: 6, height: 4, borderRadius: 3, backgroundColor: 'white',
+  return <Animated.View style={{marginHorizontal: 3.5, width: 4, height: 4, borderRadius: 3, backgroundColor: 'white',
     opacity: phase.interpolate({inputRange: [0, 1], outputRange: [0.35, 1]}),
     transform: [{scaleX: phase.interpolate({inputRange: [0, 1], outputRange: [1, 2.5]})}]}} />;
 }
 
 function HeroTitle({title, logo, aspect, width}: {title: string; logo?: string | null; aspect?: number | null; width: number}) {
   const [loaded, setLoaded] = useState(false);
-  return <View style={{width, height: 52, justifyContent: 'center'}}>
+  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
+  const logoWidth = Math.min(width, 50 * ratio);
+  return <View style={{width, height: 50, justifyContent: 'flex-end'}}>
     {!loaded && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
     {!!logo && <Image accessible={false} source={{uri: logo}} resizeMode="contain"
       onLoad={() => setLoaded(true)} onError={() => setLoaded(false)}
-      style={{position: 'absolute', left: 0, width: Math.min(width, 52 * (aspect || 3)), height: 52,
+      style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio,
         opacity: loaded ? 1 : 0, filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}
   </View>;
 }
 
-function HeroArt({card, width}: {card: StudioCard; width: number}) {
+function HeroArt({card, width}: {card: HeroCard; width: number}) {
   const art = useTitleArtwork(card.artTarget || '');
   const image = art?.heroBackdropUrl || card.image;
-  return <>
-    <Pressable focusable={false} accessibilityLabel={'Details • ' + card.title} style={StyleSheet.absoluteFill} onPress={card.details}>
-      {!!image && <Image source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}<ArtShade />
-    </Pressable>
-    <View pointerEvents="none" style={[s.content, {paddingBottom: 54}]}>
-      <View style={s.tags}>{card.tags.map(tag => <MicroPill key={tag} label={tag} />)}</View>
-      <HeroTitle key={art?.logoUrl || 'text'} title={card.title} logo={art?.logoUrl} aspect={art?.logoAspectRatio} width={width * 0.68} />
-    </View>
-  </>;
+  return <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={card.details}>
+    {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}
+    {!!art?.heroBackdropUrl && art.heroBackdropIsTextless === true && <>
+      <View pointerEvents="none" style={s.vignette} />
+      <View pointerEvents="none" style={s.content}>
+        <HeroTitle key={art.logoUrl || 'text'} title={card.title} logo={art.logoUrl} aspect={art.logoAspectRatio}
+          width={Math.min(width * 0.70, Math.max(0, width - 32))} />
+      </View>
+    </>}
+  </Pressable>;
+}
+
+function HeroMetadata({card}: {card: HeroCard}) {
+  const rating = card.rating && Number.isFinite(card.rating) && card.rating > 0 ? '★ ' + card.rating.toFixed(1) : '';
+  const quality = /^(?:2160p|4k(?: uhd)?|uhd)$/i.test(card.resolution || '') ? '4K' : card.resolution;
+  const rest = [card.year, quality].filter(Boolean).join('  •  ');
+  return <Text numberOfLines={1} style={s.meta}>
+    {rating ? <Text style={s.rating}>{rating}</Text> : null}{rating && rest ? '  •  ' : ''}{rest}
+  </Text>;
 }
 
 export function heroPosition(slot: number, count: number) {
@@ -50,7 +63,7 @@ export function heroPosition(slot: number, count: number) {
   return {real, canonical: real + 1};
 }
 
-export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {cards: StudioCard[]; active: boolean; Button: ButtonType;
+export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const [width, setWidth] = useState(useWindowDimensions().width || 360);
   const [page, setPage] = useState(0);
@@ -102,44 +115,54 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
     return () => sub.remove();
   }, [active, tvFocus, loop, step, restoreFocus]);
   if (!current) return null;
-  return <View style={s.hero} onLayout={e => { if (e.nativeEvent.layout.width) setWidth(e.nativeEvent.layout.width); }}>
-    <Animated.ScrollView horizontal focusable={false} pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll}
-      contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
-      onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
-      onScrollBeginDrag={() => { movingTo.current = null; setDragging(true); }} onScrollEndDrag={() => setDragging(false)}
-      scrollEventThrottle={16} onScroll={Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
-        useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
-          // Some Android versions finish scrollTo without a momentum-end event.
-          const slot = movingTo.current;
-          if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
-        },
-      })}
-      onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
-      {slots.map((card, i) => {
-        const clone = loop && (i === 0 || i === count + 1);
-        const inputRange = [(i - 1) * width, i * width, (i + 1) * width];
-        return <Animated.View key={(clone ? 'edge-' + i : 'real') + card.key}
-          importantForAccessibility={!clone && i === real.current + firstSlot ? 'auto' : 'no-hide-descendants'}
-          style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
-            opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
-            transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
-          <HeroArt card={card} width={width} />
-        </Animated.View>;
-      })}
-    </Animated.ScrollView>
-    <Button catalog touchScaleOnly focusId="featured_play" accessibilityLabel={'Play ' + current.title} accessibilityRole="button"
-      activeScale={0.96} style={[s.play, {position: 'absolute', left: 18, bottom: 18}]}
-      onFocus={() => {focused(); setTvFocus(!!Platform.isTV);}} onBlur={() => setTvFocus(false)} onPress={current.play}>
-      <Icon name="play-arrow" size={18} color="#07080C" /><Text style={s.playLabel}>Play</Text>
+  return <View style={s.section} onLayout={e => { if (e.nativeEvent.layout.width) setWidth(e.nativeEvent.layout.width); }}>
+    <Button catalog touchScaleOnly focusScale={1} activeScale={1} glowBorderRadius={18}
+      focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
+      onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
+      style={s.hero} onPress={current.details}>
+      <Animated.ScrollView horizontal focusable={false} accessible={false} importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden pointerEvents={Platform.isTV ? 'none' : 'auto'} pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll}
+        contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
+        onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
+        onScrollBeginDrag={() => { movingTo.current = null; setDragging(true); }} onScrollEndDrag={() => setDragging(false)}
+        scrollEventThrottle={16} onScroll={Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
+          useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
+            // Some Android versions finish scrollTo without a momentum-end event.
+            const slot = movingTo.current;
+            if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
+          },
+        })}
+        onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
+        {slots.map((card, i) => {
+          const clone = loop && (i === 0 || i === count + 1);
+          const inputRange = [(i - 1) * width, i * width, (i + 1) * width];
+          return <Animated.View key={(clone ? 'edge-' + i : 'real') + card.key}
+            style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
+              opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
+              transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
+            <HeroArt card={card} width={width} />
+          </Animated.View>;
+        })}
+      </Animated.ScrollView>
     </Button>
-    <View pointerEvents="none" style={s.dots}>{cards.map((card, i) => <Dot key={card.key} active={page === i} />)}</View>
+    <View style={s.strip}>
+      <HeroMetadata card={current} />
+      <View pointerEvents="none" accessible focusable={false} accessibilityLabel={`Featured title ${page + 1} of ${count}`} style={s.dots}>
+        {cards.map((card, i) => <Dot key={card.key} active={page === i} />)}
+      </View>
+    </View>
   </View>;
 }
 
 const s = StyleSheet.create({
-  hero: {borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C', marginHorizontal: 5, marginBottom: 16},
-  content: {padding: 18, gap: 6, alignItems: 'flex-start'}, tags: {flexDirection: 'row', gap: 6},
-  title: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 24, color: 'white', letterSpacing: -0.6},
-  play: {backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 5, borderRadius: 24},
-  playLabel: {fontFamily: 'PlusJakartaSans-SemiBold', color: '#07080C'}, dots: {position: 'absolute', bottom: 22, right: 15, flexDirection: 'row'},
+  section: {marginHorizontal: 5, marginBottom: 12},
+  hero: {borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C'},
+  content: {position: 'absolute', left: 16, bottom: 12},
+  vignette: {...StyleSheet.absoluteFill,
+    backgroundImage: 'linear-gradient(180deg, transparent 44%, rgba(7,8,12,0.12) 68%, rgba(7,8,12,0.62) 100%)'},
+  title: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 24, color: '#FFFFFF', letterSpacing: -0.6},
+  strip: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingVertical: 7, gap: 8},
+  meta: {flex: 1, color: '#C4C5CD', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, fontVariant: ['tabular-nums']},
+  rating: {color: '#F6D69C'},
+  dots: {flexDirection: 'row', alignItems: 'center'},
 });

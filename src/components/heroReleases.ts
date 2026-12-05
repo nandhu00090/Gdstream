@@ -66,7 +66,7 @@ export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
 
 export function selectHero(candidates: Candidate[], records: Records, today: string) {
   const now = Date.parse(today);
-  const ranked = candidates.map(({entry, meta, kind, releaseKey}) => {
+  const ranked = candidates.map(({entry, meta, releaseKey}) => {
     const release = releaseKey ? records[releaseKey] : undefined;
     const digitalAge = (now - Date.parse(release?.ottReleaseDate || '')) / DAY;
     const date = Date.parse(release?.ottReleaseDate || release?.effectiveReleaseDate || meta.effectiveReleaseDate || '');
@@ -75,8 +75,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
     return {entry, identity: releaseKey || entry.key, tier, date, backdrop,
       hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
-      rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0,
-      badge: digitalAge >= 0 && digitalAge <= 42 ? (kind === 'tv' ? 'NEW' : 'NEW ON OTT') : undefined};
+      rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.tier <= 2 && a.date !== b.date) return b.date - a.date;

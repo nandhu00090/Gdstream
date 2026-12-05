@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, Image, Text, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
+import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
 import {HeroCarousel, heroPosition} from '../src/components/StudioRails';
 
 import {useTitleArtwork} from '../src/components/tmdbArtwork';
@@ -15,24 +15,24 @@ jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 
 test('hero paging pauses during touch and while Home is covered', async () => {
   jest.useFakeTimers();
-  const cards = ['Aster', 'Orbit'].map(title => ({key: title, title, tags: [], play: jest.fn()}));
+  const cards = ['Aster', 'Orbit'].map(title => ({key: title, title, details: jest.fn()}));
   const Button = (props: React.ComponentProps<typeof Pressable> & {focusId?: string}) => <Pressable {...props} />;
   const render = (active: boolean) => <HeroCarousel active={active} cards={cards} Button={Button}
     focused={jest.fn()} restoreFocus={jest.fn()} />;
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(render(true)); });
-    const current = () => tree.root.findAllByType(Button).find(b => b.props.focusId === 'featured_play')!.props.accessibilityLabel;
+    const current = () => tree.root.findAllByType(Button).find(b => b.props.focusId === 'featured_details')!.props.accessibilityLabel;
     const scroll = tree.root.findByType(ScrollView);
     await act(async () => scroll.props.onTouchStart!({} as any));
     await act(async () => { jest.advanceTimersByTime(7000); });
-    expect(current()).toBe('Play Aster');
+    expect(current()).toBe('Details • Aster');
     await act(async () => scroll.props.onTouchEnd!({} as any));
     await act(async () => { jest.advanceTimersByTime(5500); });
-    expect(current()).toBe('Play Orbit');
+    expect(current()).toBe('Details • Orbit');
     await act(async () => tree.update(render(false)));
     await act(async () => { jest.advanceTimersByTime(7000); });
-    expect(current()).toBe('Play Orbit');
+    expect(current()).toBe('Details • Orbit');
   } finally {
     await act(async () => tree?.unmount());
     jest.useRealTimers();
@@ -45,7 +45,7 @@ test('edge clones settle at the matching real slide and the timer always moves f
   expect(heroPosition(3, 7)).toEqual({real: 2, canonical: 3});
   expect(heroPosition(0, 1)).toEqual({real: 0, canonical: 0});
   jest.useFakeTimers();
-  const cards = Array.from({length: 7}, (_, i) => ({key: String(i), title: String(i + 1), tags: [], play: jest.fn()}));
+  const cards = Array.from({length: 7}, (_, i) => ({key: String(i), title: String(i + 1), details: jest.fn()}));
   const render = (items = cards) => <HeroCarousel active cards={items} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
   let tree!: Renderer.ReactTestRenderer;
   try {
@@ -57,12 +57,12 @@ test('edge clones settle at the matching real slide and the timer always moves f
     expect(scroll.props.contentOffset?.x).toBe(width);
     await end(0);
     expect(go).toHaveBeenLastCalledWith({x: 7 * width, animated: false});
-    expect(tree.root.findByProps({focusId: 'featured_play'}).props.accessibilityLabel).toBe('Play 7');
+    expect(tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • 7');
     await act(async () => { jest.advanceTimersByTime(5500); });
     expect(go).toHaveBeenLastCalledWith({x: 8 * width, animated: true});
     await end(8);
     expect(go).toHaveBeenLastCalledWith({x: width, animated: false});
-    expect(tree.root.findByProps({focusId: 'featured_play'}).props.accessibilityLabel).toBe('Play 1');
+    expect(tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • 1');
     await act(async () => tree.update(render(cards.slice(0, 1))));
     expect(scroll.props.scrollEnabled).toBe(false);
     expect(scroll.props.contentOffset?.x).toBe(0);
@@ -178,10 +178,10 @@ test('external dismissal wins over a pending native drag read and consumes taps 
 
 test('Hero keeps the title slot filled while loading a PNG, on failure, and when TMDB has no logo', async () => {
   const hook = jest.mocked(useTitleArtwork);
-  const art = {heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
-    logoUrl: 'tamil.png', logoAspectRatio: 4};
+  const art = {heroBackdropIsTextless: true, heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
+    logoUrl: 'tamil.png', logoAspectRatio: 12};
   hook.mockReturnValue(art);
-  const card = {key: 'film', artTarget: 'movie/42', title: 'Example', tags: [], image: 'old-poster.jpg', play: jest.fn()};
+  const card = {key: 'film', artTarget: 'movie/42', title: 'Example', image: 'old-poster.jpg', details: jest.fn()};
   const render = () => <HeroCarousel cards={[card]} active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
   let tree!: Renderer.ReactTestRenderer;
   try {
@@ -193,6 +193,14 @@ test('Hero keeps the title slot filled while loading a PNG, on failure, and when
     expect(title()).toBeDefined();
     const logo = image('tamil.png')!;
     expect(logo.props.resizeMode).toBe('contain');
+    const width = tree.root.findByType(ScrollView).props.snapToInterval!;
+    const style = StyleSheet.flatten(logo.props.style)!;
+    expect(style.width).toBeLessThanOrEqual(width * 0.70);
+    expect(style.height).toBeLessThanOrEqual(50);
+    expect(Number(style.width) / Number(style.height)).toBeCloseTo(12);
+    const vignette = () => tree.root.findAllByType(View).filter(node =>
+      String(StyleSheet.flatten(node.props.style)?.backgroundImage).includes('linear-gradient'));
+    expect(vignette().length).toBeGreaterThan(0);
     await act(async () => logo.props.onLoad!({} as any));
     expect(title()).toBeUndefined();
     await act(async () => logo.props.onError!({} as any));
@@ -201,5 +209,73 @@ test('Hero keeps the title slot filled while loading a PNG, on failure, and when
     await act(async () => tree.update(render()));
     expect(image('tamil.png')).toBeUndefined();
     expect(title()).toBeDefined();
+    hook.mockReturnValue({...art, heroBackdropIsTextless: false});
+    await act(async () => tree.update(render()));
+    expect(image(art.heroBackdropUrl)).toBeDefined();
+    expect(image('tamil.png')).toBeUndefined();
+    expect(title()).toBeUndefined();
+    expect(vignette()).toHaveLength(0);
+    hook.mockReturnValue(undefined);
+    await act(async () => tree.update(render()));
+    expect(image('old-poster.jpg')).toBeDefined();
+    expect(title()).toBeUndefined();
+    expect(vignette()).toHaveLength(0);
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); }
+});
+
+test('the active card has one Details action and a single metadata line with page dots below the artwork', async () => {
+  const cards = [
+    {key: 'scene', title: 'Scene', year: '2026', resolution: '2160p', rating: 8.06, details: jest.fn()},
+    {key: 'haiku', title: 'Haiku', year: '2025', details: jest.fn()},
+    {key: 'other', title: 'Other', resolution: '720p', rating: 0, details: jest.fn()},
+    {key: 'bare', title: 'Bare', details: jest.fn()},
+  ];
+  const Button = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
+  let tree!: Renderer.ReactTestRenderer;
+  const textOf = (node: Renderer.ReactTestInstance): string =>
+    node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false} Button={Button}
+      focused={jest.fn()} restoreFocus={jest.fn()} />); });
+    const action = tree.root.findByType(Button);
+    const pager = action.findByType(ScrollView);
+    const strip = tree.root.findAllByType(Text)[0];
+    expect(action.findAllByProps({accessibilityLabel: 'Featured title 1 of 4'})).toHaveLength(0);
+    expect(action.findAllByType(Text)).toHaveLength(0);
+    expect(tree.root.findAllByType(Button)).toHaveLength(1);
+    expect(textOf(strip)).toBe('★ 8.1  •  2026  •  4K');
+    expect(tree.root.findAllByType(Text).some(node => /Play|NEW ON OTT/.test(textOf(node)))).toBe(false);
+    const width = pager.props.snapToInterval!;
+    for (const [i, meta] of ['2025', '720p', ''].entries()) {
+      await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: (i + 2) * width}}} as any));
+      expect(textOf(strip)).toBe(meta);
+      expect(tree.root.findAllByProps({accessibilityLabel: `Featured title ${i + 2} of 4`}).length).toBeGreaterThan(0);
+      expect(action.props.accessibilityLabel).toBe('Details • ' + cards[i + 1].title);
+    }
+    expect(cards.every(card => !card.details.mock.calls.length)).toBe(true);
+    await act(async () => action.props.onPress!({} as any));
+    expect(cards[3].details).toHaveBeenCalledTimes(1);
+    const taps = pager.findAll(n => n.props.focusable === false && n.props.onPress === cards[1].details);
+    await act(async () => taps[0].props.onPress());
+    expect(cards[1].details).toHaveBeenCalledTimes(1);
+  } finally { await act(async () => tree?.unmount()); }
+});
+
+test('Fire TV keeps the same Details target while Right changes the title opened by Select', async () => {
+  const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
+  jest.useFakeTimers();
+  let tree!: Renderer.ReactTestRenderer;
+  const cards = ['First', 'Second'].map(title => ({key: title, title, details: jest.fn()}));
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active Button={Pressable}
+      focused={jest.fn()} restoreFocus={jest.fn()} />); });
+    const button = tree.root.findByProps({focusId: 'featured_details'});
+    await act(async () => button.props.onFocus());
+    await act(async () => DeviceEventEmitter.emit('onTVRemoteKey', {keyCode: 22}));
+    expect(tree.root.findByProps({focusId: 'featured_details'})).toBe(button);
+    expect(button.props.accessibilityLabel).toBe('Details • Second');
+    await act(async () => button.props.onPress());
+    expect(cards[0].details).not.toHaveBeenCalled();
+    expect(cards[1].details).toHaveBeenCalledTimes(1);
+  } finally { await act(async () => tree?.unmount()); tv.mockRestore(); jest.useRealTimers(); }
 });

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.24]
+
+- Tap the Home Hero artwork to open Details. Ratings, year, quality and page indicators now sit in a single row below the image.
+- Textless backdrops show a fitted title logo or text title. Artwork with its own lettering stays unobstructed, including while older cached artwork is checked.
+
 ## [1.9.23]
 
 - Home features textless cinematic backdrops and original-language title logos when available. The grid uses titled posters, and Continue Watching uses landscape artwork.

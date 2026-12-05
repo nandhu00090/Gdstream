@@ -10,7 +10,7 @@ interface Asset {
 }
 interface Images {backdrops: Asset[]; posters: Asset[]; logos: Asset[]}
 export interface TitleArtwork {
-  heroBackdropUrl: string | null; detailBackdrops: string[]; logoUrl: string | null; posterUrl: string | null;
+  heroBackdropIsTextless: boolean; heroBackdropUrl: string | null; detailBackdrops: string[]; logoUrl: string | null; posterUrl: string | null;
   logoAspectRatio: number | null;
 }
 type Kind = 'movie' | 'tv';
@@ -50,8 +50,10 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '')
     preference(a, [lang, 'ta', 'en']) - preference(b, [lang, 'ta', 'en']) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
   const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? cdn + 'w500' + primaryPoster : null);
-  return {heroBackdropUrl: paths[0] || posterUrl, detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
-    logoUrl: url('w500', logo), logoAspectRatio: logo && ratio(logo) || null, posterUrl};
+  const aspect = logo && ratio(logo);
+  return {heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
+    detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
+    logoUrl: url('w500', logo), logoAspectRatio: Number.isFinite(aspect) && aspect > 0 ? aspect : null, posterUrl};
 }
 
 function validImages(raw: any): raw is Images {
@@ -94,7 +96,18 @@ export class TitleArtworkCache {
         for (const [key, value] of Object.entries(rows)) {
           try {
             const row = JSON.parse(value || 'null');
-            if (validSavedArtwork(row)) this.saved.set(key.slice(prefix.length), row);
+            if (!validSavedArtwork(row)) continue;
+            const art = row.art;
+            if (art) {
+              const hasRatio = art.logoAspectRatio === null || (Number.isFinite(art.logoAspectRatio) && art.logoAspectRatio > 0);
+              if (typeof art.heroBackdropIsTextless !== 'boolean' || !hasRatio) {
+                // Keep the cached images on screen while their language and logo dimensions are verified.
+                row.art = {...art, heroBackdropIsTextless: art.heroBackdropIsTextless === true,
+                  logoAspectRatio: hasRatio ? art.logoAspectRatio : null};
+                row.at = -Infinity;
+              }
+            }
+            this.saved.set(key.slice(prefix.length), row);
           } catch {}
         }
       }
@@ -134,8 +147,9 @@ export class TitleArtworkCache {
       const hit = kind === 'tv' ? selectBestTmdbTvMatch(raw.results, title, year, !!year, original)
         : selectBestTmdbMovieMatch(raw.results, title, year, original);
       if (!hit?.id) return null;
-      const art = await this.load(JSON.stringify([kind, hit.id, title, year, language(hit.original_language), hit.poster_path || '']), apiKey);
-      if (!art) throw new Error('Title artwork unavailable');
+      const canonical: Target = [kind, hit.id, title, year, language(hit.original_language), hit.poster_path || ''];
+      const art = await this.load(JSON.stringify(canonical), apiKey);
+      if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return art;
     }
     const titleUrl = base + kind + '/' + id;

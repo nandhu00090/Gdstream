@@ -4,7 +4,7 @@ const home = {folder: false, hasSeasons: false, hasFeatured: true, category: 'al
   columns: 3, recentCount: 2, cardCount: 10};
 
 test('D-pad traverses Hero, Continue Watching and the poster grid in both directions', () => {
-  const order = ['chip_all', 'featured_play', 'cw_remove_0', 'cw_play_0', 'card_0'];
+  const order = ['chip_all', 'featured_details', 'cw_remove_0', 'cw_play_0', 'card_0'];
   for (let i = 1; i < order.length; i++) {
     expect(catalogFocusTarget(order[i - 1], 20, home)).toBe(order[i]);
     expect(catalogFocusTarget(order[i], 19, home)).toBe(order[i - 1]);
@@ -15,7 +15,7 @@ test('D-pad traverses Hero, Continue Watching and the poster grid in both direct
 });
 
 test('empty rails, filtered lists and season folders only route to visible controls', () => {
-  expect(catalogFocusTarget('featured_play', 20, {...home, recentCount: 0})).toBe('card_0');
+  expect(catalogFocusTarget('featured_details', 20, {...home, recentCount: 0})).toBe('card_0');
   const list = {...home, columns: 1, recentCount: 0, hasFeatured: false, category: 'watchlist'};
   expect(catalogFocusTarget('chip_watchlist', 20, list)).toBe('card_0');
   expect(catalogFocusTarget('card_0_action', 19, list)).toBe('chip_watchlist');

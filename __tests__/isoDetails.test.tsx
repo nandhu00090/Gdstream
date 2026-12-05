@@ -838,15 +838,15 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     await mount();
     const grid = renderer.root.findAllByType(FlatList)[0];
     const originalData = grid.props.data;
-    const play = renderer.root.findByProps({focusId: 'featured_play'});
+    const play = renderer.root.findByProps({focusId: 'featured_details'});
     expect(play.props.accessibilityLabel).toMatch(/Mumbai Express/i);
     expect(originalData[0].id).toBe('classic');
     expect(api.mock.calls.filter(([url]) => String(url).includes('append_to_response=release_dates'))).toHaveLength(2);
     const scroll = jest.spyOn(grid.instance, 'scrollToOffset');
     await Renderer.act(async () => release());
-    expect(renderer.root.findByProps({focusId: 'featured_play'})).toBe(play);
+    expect(renderer.root.findByProps({focusId: 'featured_details'})).toBe(play);
     expect(play.props.accessibilityLabel).toMatch(/December Feature/i);
-    expect(renderedText(renderer.toJSON())).toContain('NEW ON OTT');
+    expect(renderedText(renderer.toJSON())).not.toContain('NEW ON OTT');
     expect(grid.props.data).toBe(originalData);
     expect(scroll).not.toHaveBeenCalled();
   } finally { release(); foreground.mockRestore(); api.mockRestore(); }
@@ -883,7 +883,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     expect(new Set(keys()).size).toBe(224);
     expect(list.props).toMatchObject({initialNumToRender: 12, maxToRenderPerBatch: 14,
       windowSize: 13, updateCellsBatchingPeriod: 30, removeClippedSubviews: false});
-    const header = renderer.root.findByProps({focusId: 'featured_play'});
+    const header = renderer.root.findByProps({focusId: 'featured_details'});
     await Renderer.act(async () => {
       list.props.onLayout({nativeEvent: {layout: {width: 390}}});
       list.props.ListHeaderComponent.props.onLayout({nativeEvent: {layout: {height: 230}}});
@@ -902,7 +902,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     await Renderer.act(async () => hydrate());
     expect(renderedText(card(0))).toContain('A longer hydrated title');
     expect(card(3).props.children === untouchedChildren).toBe(true);
-    expect(renderer.root.findByProps({focusId: 'featured_play'}) === header).toBe(true);
+    expect(renderer.root.findByProps({focusId: 'featured_details'}) === header).toBe(true);
     expect(list.props.data).toBe(originalData);
     expect(keys()[anchorIndex]).toBe(anchor);
     expect(list.props.getItemLayout(list.props.data, row)).toEqual(frame);
@@ -1142,7 +1142,7 @@ test('Home cycles poster densities and restores the saved list with its TMDB tit
   const byId = (focusId: string) => renderer.root.findByProps({focusId});
   const columns = () => renderer.root.findAllByType(FlatList)[0].props.numColumns;
   const cycle = () => Renderer.act(async () => byId('hdr_view').props.onPress());
-  expect(byId('featured_play').props.accessibilityLabel).toBe('Play TMDB Movie Title');
+  expect(byId('featured_details').props.accessibilityLabel).toBe('Details • TMDB Movie Title');
   expect(renderedText(byId('card_0').findAllByType(Text).map(node => node.props.children))).toContain('TMDB Movie Title');
   expect(columns()).toBe(2);
   await cycle();
@@ -1157,16 +1157,19 @@ test('Home cycles poster densities and restores the saved list with its TMDB tit
   await cycle();
   expect(columns()).toBe(2);
   await Renderer.act(async () => byId('chip_watchlist').props.onPress());
-  expect(renderer.root.findAllByProps({focusId: 'featured_play'})).toHaveLength(0);
+  expect(renderer.root.findAllByProps({focusId: 'featured_details'})).toHaveLength(0);
 });
 
-test('featured ISO Play uses the existing disc preparation path exactly once', async () => {
+test('featured ISO opens Details and waits for an explicit Play before preparing playback', async () => {
   const vault = NativeModules.SecurityVault;
   const url = 'http://127.0.0.1:77/zip/main/Main.m2ts';
   vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{name: 'Main.m2ts', isZipEntry: true,
     link: url, archiveFormat: 'ISO', durationSec: 600}]));
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({focusId: 'featured_play'}).props.onPress());
+  await pressControl('featured_details');
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
+  await pressControl('detail_play_btn');
   expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
   expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(url);
 });
@@ -1495,4 +1498,29 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
     expect(uris(header)).not.toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/' + id + '/images?'))).toHaveLength(2);
   } finally { foreground.mockRestore(); api.mockRestore(); }
+}, 20000);
+
+test.each(['mkv', 'zip'])('the series Hero opens the first episode Details directly for a %s library', async format => {
+  const vault = NativeModules.SecurityVault;
+  const savedListing = vault.securePostDirectory.getMockImplementation();
+  const savedArchive = vault.listZipMediaEntries.getMockImplementation();
+  const folder = {name: 'Featured.Series.S01', id: 'featured-series', mimeType: 'application/vnd.google-apps.folder'};
+  const episodes = [2, 1].map(n => ({name: 'Featured.Series.S01E0' + n + '.mkv', mimeType: 'video/x-matroska'}));
+  const archive = {name: 'Featured.Series.S01.zip', id: 'featured-archive', size: 100, mimeType: 'application/zip'};
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {
+    files: path === '/0:/' ? [folder] : format === 'zip' ? [archive] : episodes,
+  }}));
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify(episodes.map(f => ({...f, isZipEntry: true, link: 'local/' + f.name}))));
+  try {
+    await mount();
+    await pressControl('featured_details');
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+    expect(renderedText(renderer.toJSON())).toContain('Featured Series S01E01');
+    expect(renderedText(renderer.toJSON())).not.toContain('S01E02');
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
+  } finally {
+    vault.securePostDirectory.mockImplementation(savedListing);
+    vault.listZipMediaEntries.mockImplementation(savedArchive);
+  }
 }, 20000);
