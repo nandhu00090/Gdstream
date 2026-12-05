@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {CloudDocument, isContinuable, mergeChanges, progressPercent, type MyListEntry} from '../src/auth/cloudSync';
+import {CloudDocument, isContinuable, mergeChanges, progressPercent, type MyListEntry, type WatchEntry} from '../src/auth/cloudSync';
 
 jest.mock('@react-native-async-storage/async-storage', () => {
   const data = new Map<string, string>();
@@ -108,5 +108,22 @@ test('a conflicting write re-reads the remote version and preserves both edits o
   expect(write.currentDocument).toEqual({updateTime: 'current'});
   expect(JSON.parse(write.update.fields.payloadJson.stringValue))
     .toEqual([entry('here', 8), entry('elsewhere', 7)]);
+  sync.close();
+});
+
+test('a competing progress write preserves each newer track choice, including explicit Off', async () => {
+  const source = {mediaKey: 'key', updatedAt: 50, mediaType: 'direct', filePath: '/0:/Movie.mkv', fileName: 'Movie.mkv',
+    durationMs: 100000, positionMs: 40000, audioPref: {language: 'Tamil', updatedAt: 48},
+    subtitlePref: {language: 'English', subtitleDisabled: false, updatedAt: 5}} as WatchEntry;
+  const remote = {...source, updatedAt: 90, positionMs: 55000, audioPref: {language: 'English', updatedAt: 4},
+    subtitlePref: {subtitleDisabled: true, updatedAt: 70}};
+  const get = response(200, {fields: {payloadJson: {stringValue: JSON.stringify([remote])}}, updateTime: 'v3'});
+  const call = jest.fn().mockResolvedValueOnce(get).mockResolvedValueOnce(committed('v4'));
+  globalThis.fetch = call;
+  await AsyncStorage.setItem('gdstream.userData.merge.watchHistory', JSON.stringify([source]));
+  const sync = new CloudDocument<WatchEntry>('merge', 'watchHistory', () => 'test', () => {});
+  await sync.refresh();
+  const [result] = JSON.parse(JSON.parse(call.mock.calls[1][1].body).writes[0].update.fields.payloadJson.stringValue);
+  expect(result).toMatchObject({updatedAt: 90, positionMs: 55000, audioPref: source.audioPref, subtitlePref: remote.subtitlePref});
   sync.close();
 });

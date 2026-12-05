@@ -7,7 +7,7 @@ import {
 } from 'react-native';
 import Video from 'react-native-video';
 import {SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
-import {CloudDocument, isContinuable, progressPercent, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
+import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
@@ -19,6 +19,8 @@ import {episodeDisplayTitle, episodePresentation, lockHintTimer} from './src/com
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {HeroCarousel, type StudioCard} from './src/components/StudioRails';
+import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
+import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
 import {FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
@@ -618,22 +620,23 @@ function legacyOwner(uid: string) {
 const catalogViewKey = (uid: string) => 'gdstream.account.' + encodeURIComponent(uid) + '.catalogViewMode';
 
 export const AuthenticatedApp = (props: AccountProps) => {
+  const trackStore = useMemo(() => new TrackPreferences(props.uid), [props.uid]);
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate()])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
     return () => { live = false; };
-  }, [props.uid]);
+  }, [props.uid, trackStore]);
   return settings?.uid === props.uid
-    ? <AccountLibrary key={props.uid} {...props} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
+    ? <AccountLibrary key={props.uid} {...props} trackStore={trackStore} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
     : null;
 };
 
-const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legacy, initialViewMode}: AccountProps & {
-  legacy: boolean; initialViewMode: CatalogViewMode;
+const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legacy, initialViewMode, trackStore}: AccountProps & {
+  trackStore: TrackPreferences; legacy: boolean; initialViewMode: CatalogViewMode;
 }) => {
   const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
   const snapshotKey = scope + CW_STORAGE_KEY;
@@ -641,7 +644,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   token.current = idToken;
   const [historyRows, setHistoryRows] = useState<WatchEntry[]>([]);
   const [listRows, setListRows] = useState<MyListEntry[]>([]);
-  const history = useMemo(() => new CloudDocument<WatchEntry>(uid, 'watchHistory', () => token.current, setHistoryRows), [uid]);
+  const history = useMemo(() => new CloudDocument<WatchEntry>(uid, 'watchHistory', () => token.current, rows => {
+    void trackStore.importHistory(rows);
+    setHistoryRows(rows);
+  }, row => trackStore.enrich(row)), [uid, trackStore]);
   const myList = useMemo(() => new CloudDocument<MyListEntry>(uid, 'myList', () => token.current, setListRows), [uid]);
   const watchlist = useMemo(() => Object.fromEntries(listRows.filter(row => !row.deleted).map(row => [row.mediaKey, true])), [listRows]);
   useEffect(() => {
@@ -1113,8 +1119,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const hasRestoredResumeRef = useRef(false);
   const fetchedKeysRef = useRef<Set<string>>(new Set());
 
-  const [audioTracks, setAudioTracks] = useState<any[]>([]);
-  const [textTracks, setTextTracks] = useState<any[]>([]);
+  const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false}), [playbackIdentity]);
+  const activeTrackSession = useRef(trackSession);
+  React.useLayoutEffect(() => { activeTrackSession.current = trackSession; }, [trackSession]);
+  const [audioTracks, setAudioTracks] = useState<PlayerTrack[]>([]);
+  const [textTracks, setTextTracks] = useState<PlayerTrack[]>([]);
   const [selectedAudio, setSelectedAudio] = useState<any>(undefined);
   const [selectedText, setSelectedText] = useState<any>({ type: 'disabled' });
   const [fitHint, setFitHint] = useState(false);
@@ -1176,11 +1185,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     /\/(?:dvd\.m3u8|[^/?]+\.vob)(?:$|[?#])/i.test(playbackSource.uri) ? playbackSource.uri : '';
   const [dvdCatalog, setDvdCatalog] = useState<{url: string; tracks: string[]}>();
   const dvdTracks = dvdCatalog?.url === dvdPlayerUrl ? dvdCatalog.tracks : [];
+  const dvdChoices = useMemo(() => dvdCatalog?.url === dvdPlayerUrl ? dvdCatalog.tracks.map((label, index) =>
+    ({index, trackId: 'index:' + index, language: label, title: label})) : [], [dvdCatalog, dvdPlayerUrl]);
   const [dvdAspect, setDvdAspect] = useState(0);
   useEffect(() => {
     let active = true;
     if (dvdPlayerUrl) SecurityVault.dvdSubtitleTracks(dvdPlayerUrl)
-      .then((tracks: string[]) => { if (active) setDvdCatalog({url: dvdPlayerUrl, tracks}); }).catch(() => {});
+      .then((tracks: string[]) => { if (active) setDvdCatalog({url: dvdPlayerUrl, tracks}); })
+      .catch(() => { if (active) setDvdCatalog({url: dvdPlayerUrl, tracks: []}); });
     return () => { active = false; };
   }, [dvdPlayerUrl]);
   const dvdSelected = !!dvdPlayerUrl && selectedText?.type === 'dvd';
@@ -1190,7 +1202,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, englishDvdTrack, subtitleDelay);
     return () => VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, -1, 0);
   }, [dvdPlayerUrl, englishDvdTrack, subtitleDelay, playbackIdentity]);
-  const subtitlesActive = !dvdSelected && !!selectedText && selectedText.type !== 'disabled' && selectedText.type !== 'external';
+  const subtitlesActive = !dvdSelected && selectedText?.type !== 'disabled' && selectedText?.type !== 'external';
 
   const coverSubtitleStyle = Platform.OS !== 'android' && resizeMode === 'cover';
   const subtitleStyle = useMemo(() => ({
@@ -1233,14 +1245,73 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     aliases: historyAliasesRef.current, removed: [...removedHistoryRef.current],
   })), [snapshotKey]);
 
-  const recordContext = useRef({parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode});
-  recordContext.current = {parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode};
+  const recordContext = useRef({parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode, seriesParentTitle});
+  recordContext.current = {parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode, seriesParentTitle};
   const recordFor = useCallback((file: any, sec: number, dur: number, stamp = Date.now()) => {
     const ctx = recordContext.current;
-    return watchRecord(file, ctx.parent, vaultRef.current.baseUrl,
+    const row = watchRecord(file, ctx.parent, vaultRef.current.baseUrl,
       ctx.metadata[file?.name] || ctx.metadata[file?._folderName] || file?.metadata, sec, dur, stamp, ctx.mode,
       file?.mediaInfo || ctx.info[file?.name] || file?._historyHdrFlags);
-  }, []);
+    if (!row) return;
+    const subject = trackSubject(file, ctx.parent, ctx.seriesParentTitle);
+    return {...row, trackFileId: subject?.trackFileId, trackSeriesKey: subject?.trackSeriesKey, ...trackStore.forHistory(subject)};
+  }, [trackStore]);
+
+  const subject = useMemo(() => trackSubject(selectedFile, currentPath, seriesParentTitle),
+    [selectedFile, currentPath, seriesParentTitle]);
+  const rememberTrack = (kind: TrackKind, track?: PlayerTrack, ordinal = 0) => {
+    if (!subject || !playbackIdentity || activeTrackSession.current !== trackSession) return;
+    trackSession[kind] = true;
+    const stamp = trackStore.nextStamp(subject, kind);
+    const prefs = track ? trackFingerprint(kind, track, ordinal, stamp) :
+      {subtitlePref: {subtitleDisabled: true, updatedAt: stamp}};
+    void trackStore.save(subject, prefs);
+    const row = recordFor(selectedFile, currentTimeRef.current, durationRef.current);
+    if (!row) return;
+    const prior = history.rows.find(entry => entry.mediaKey === row.mediaKey);
+    // A choice made before the resume seek must not overwrite the saved position.
+    const sameTitle = prior && sameWatchTitle(prior, row);
+    history.update([sameTitle && !prior.deleted ? {...prior, trackFileId: row.trackFileId, trackSeriesKey: row.trackSeriesKey,
+      ...trackStore.forHistory(subject), audioFromSeries: row.audioFromSeries, subtitleFromSeries: row.subtitleFromSeries} : row], true);
+  };
+
+  useEffect(() => {
+    if (!playbackIdentity || !subject || trackSession !== activeTrackSession.current) return;
+    const prefs = trackStore.resolve(subject);
+    const explicit = trackStore.explicit(subject);
+    if (!trackSession.audio && prefs.audioPref && audioTracks.length && !isExternalAudioSelected) {
+      const i = matchTrack('audio', prefs.audioPref, audioTracks, !!explicit.audioPref);
+      // Initial track events can precede the native player's load-time defaults.
+      // Confirm an already-selected match on load before consuming the guard.
+      if (i >= 0 && (!audioTracks[i].selected || loadedPlayer === playbackIdentity)) {
+        trackSession.audio = true;
+        const value = String(audioTracks[i].index ?? i);
+        if (!audioTracks[i].selected && !(selectedAudio?.type === 'index' && selectedAudio.value === value))
+          setSelectedAudio({type: 'index', value});
+      }
+    }
+    if (trackSession.subtitle || !prefs.subtitlePref || isExternalSubtitleSelected) return;
+    if (prefs.subtitlePref.subtitleDisabled) {
+      trackSession.subtitle = true;
+      if (selectedText?.type !== 'disabled') setSelectedText(DISABLED_TRACK);
+      return;
+    }
+    // DVD subpictures have a separate catalog and renderer. Wait for its
+    // discovery before considering the demuxer's text tracks.
+    if (dvdPlayerUrl && dvdCatalog?.url !== dvdPlayerUrl) return;
+    const isDvd = dvdChoices.length > 0;
+    const choices: PlayerTrack[] = isDvd ? dvdChoices : textTracks;
+    const i = matchTrack('subtitle', prefs.subtitlePref, choices, !!explicit.subtitlePref);
+    if (i < 0 || (!isDvd && choices[i].selected && loadedPlayer !== playbackIdentity)) return;
+    trackSession.subtitle = true;
+    const index = choices[i].index ?? i;
+    if (isDvd) {
+      if (!dvdSelected || selectedText.value !== index) setSelectedText({type: 'dvd', value: index});
+    } else if (!(choices[i].selected && !selectedText) && !(selectedText?.type === 'index' && String(selectedText.value) === String(index))) {
+      setSelectedText({type: 'index', value: String(index)});
+    }
+  }, [playbackIdentity, loadedPlayer, subject, trackSession, trackStore, historyRows, audioTracks, textTracks, selectedAudio,
+    selectedText, isExternalAudioSelected, isExternalSubtitleSelected, dvdPlayerUrl, dvdCatalog, dvdChoices, dvdSelected]);
 
   // Serialize native + JS writes so an older progress update cannot overtake removal.
   const persistPlaybackProgress = useCallback((fileName: string | undefined, sec: number, dur: number, immediate = false) => {
@@ -3103,6 +3174,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return Number.isFinite(seconds) && seconds > 0 && (explicit !== null || progressPercent(seconds, durationSec) < 95) ? seconds : 0;
   };
 
+  const prepareTrackSelection = (file: any) => {
+    const saved = trackStore.resolve(trackSubject(file, currentPath, seriesParentTitle));
+    setAudioTracks([]);
+    setTextTracks([]);
+    setSelectedAudio((old: any) => old?.type === 'external' ? old : undefined);
+    setSelectedText((old: any) => old?.type === 'external' ? old :
+      saved.subtitlePref && !saved.subtitlePref.subtitleDisabled ? undefined : DISABLED_TRACK);
+  };
+
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
     if (!file || file.isoPending || preparingFile.current === file) return;
     preparingFile.current = file;
@@ -3138,6 +3218,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     setActiveHdrMode(mode);
     setShowControls(true);
     lastPlayerActivityRef.current = Date.now();
+    prepareTrackSelection(file);
     setPlayerInstanceKey(k => k + 1);
     setIsPaused(false);
     setIsVideoBuffering(true);
@@ -3202,6 +3283,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     setActiveHdrMode(nextMode);
     if (isIsoPlayback) discStartMs.current = Math.round(modePosition * 1000);
     hdrResume.current = { uri: playbackSource.uri, time: modePosition };
+    prepareTrackSelection(selectedFile);
     setPlayerInstanceKey(k => k + 1);
   };
 
@@ -3373,10 +3455,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   useEffect(() => {
     if (!isIsoPlayback || playMode !== 'internal') return;
     const sub = DeviceEventEmitter.addListener('ISO_AUDIO_FALLBACK', (url: string) => {
-      if (url === playbackSource.uri) setSelectedAudio((track: any) => track?.type === 'index' ? undefined : track);
+      if (url === playbackSource.uri) {
+        trackSession.audio = true;
+        setSelectedAudio((track: any) => track?.type === 'index' ? undefined : track);
+      }
     });
     return () => sub.remove();
-  }, [isIsoPlayback, playMode, playbackSource.uri]);
+  }, [isIsoPlayback, playMode, playbackSource.uri, trackSession]);
 
   useEffect(() => {
     if (playMode !== 'internal') return;
@@ -3388,8 +3473,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return () => sub.remove();
   }, [playMode, playbackSource.uri, selectedFile, closeInternalPlayer]);
 
-  const handleSelectTextTrack = (track: any) => {
-    setSelectedText(track);
+  const handleSelectTextTrack = (track: any, choice?: PlayerTrack, ordinal = 0) => {
+    rememberTrack('subtitle', choice, ordinal);
+    setSelectedText(track.type === 'disabled' ? DISABLED_TRACK : track);
     dismissPanel();
   };
 
@@ -3399,6 +3485,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!res) return;
       const cues = parseSubtitleFile(res.content || '');
       if (!cues.length) { Alert.alert('Error', 'Could not read any subtitles from that file!'); return; }
+      if (activeTrackSession.current !== trackSession) return;
+      trackSession.subtitle = true;
       setExternalSubtitle({ name: res.name, content: res.content });
       setSelectedText({ type: 'external', value: res.name });
       dismissPanel();
@@ -3411,6 +3499,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     try {
       const res = await SubtitleFileModule.pickAudioFile();
       if (!res || !res.uri) return;
+      if (activeTrackSession.current !== trackSession) return;
+      trackSession.audio = true;
       setExternalAudio({ name: res.name || 'External Audio', uri: res.uri });
       setSelectedAudio({ type: 'external', value: res.name || 'External Audio' });
       setActiveMenu(null);
@@ -3606,13 +3696,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         AsyncStorage.setItem(`${scope}dur_${selectedFile.name}`, loadedDur.toString()).catch(() => {});
       }
     }
-    if (meta.audioTracks) {
-      setAudioTracks(meta.audioTracks);
-      if (!isIsoPlayback && !selectedAudio && meta.audioTracks.length > 0) {
-        const selectedIdx = meta.audioTracks.findIndex((t: any) => t.selected);
-        setSelectedAudio({ type: 'index', value: String(selectedIdx >= 0 ? selectedIdx : 0) });
-      }
-    }
+    if (Array.isArray(meta.audioTracks) && meta.audioTracks.length) setAudioTracks(meta.audioTracks);
     if (Array.isArray(meta.textTracks) && meta.textTracks.length) setTextTracks(meta.textTracks);
     if (hasRestoredResumeRef.current) return;
     hasRestoredResumeRef.current = true;
@@ -3976,7 +4060,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (activeMenu !== 'settings') return null;
     const column = (isAudio: boolean) => {
       const tracks = isAudio ? audioTracks : dvdTracks.length ? [] : textTracks;
-      const isSubtitleDisabled = !selectedText || selectedText.type === 'disabled';
+      const isSubtitleDisabled = selectedText?.type === 'disabled' || (!selectedText && !textTracks.some(t => t.selected));
       return <ScrollView style={[{flex: 1, paddingHorizontal: 10}, !isAudio && styles.columnDivider]} showsVerticalScrollIndicator={false}>
         <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>
         {!isAudio && pgsHint}
@@ -4009,7 +4093,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         )}
         {!isAudio && dvdTracks.map((label, index) => (
           <FocusableButton catalog touchScaleOnly key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
-            onPress={() => handleSelectTextTrack({ type: 'dvd', value: index })}>
+            onPress={() => handleSelectTextTrack({ type: 'dvd', value: index }, dvdChoices[index], index)}>
             <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
             <Text style={[styles.menuItemText, dvdSelected && selectedText.value === index && styles.chosenText]}>{label} • DVD Subpicture</Text>
           </FocusableButton>
@@ -4019,7 +4103,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const info = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
           const label = playerTrackLabel(track, index, isAudio, isAudio ? info?.audioTracks : info?.subtitleTracks);
           const selection = isAudio ? selectedAudio : selectedText;
-          const useNativeSelection = isBluRayPlayback || (isAudio && !selection);
+          const useNativeSelection = isBluRayPlayback || !selection;
           const isSelected = useNativeSelection
             ? !!track.selected && (isAudio ? !isExternalAudioSelected : subtitlesActive)
             : selection?.type === 'index' && String(selection.value) === indexStr;
@@ -4028,8 +4112,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               key={index}
               style={[styles.menuItem, isSelected && styles.trackActive]}
               onPress={() => {
-                if (isAudio) { setSelectedAudio({ type: 'index', value: indexStr }); dismissPanel(); }
-                else handleSelectTextTrack({ type: 'index', value: indexStr });
+                if (isAudio) {
+                  rememberTrack('audio', track, index);
+                  const pendingOther = selectedAudio?.type === 'index' && selectedAudio.value !== indexStr;
+                  if (!track.selected || isExternalAudioSelected || pendingOther) setSelectedAudio({type: 'index', value: indexStr});
+                  dismissPanel();
+                } else handleSelectTextTrack({type: 'index', value: indexStr}, track, index);
               }}>
               <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSelected ? 1 : 0 }} />
               <Text style={[styles.menuItemText, isSelected && styles.chosenText]} numberOfLines={2}>{label}</Text>
@@ -4149,17 +4237,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
           onLoadStart={() => setLoadedPlayer(null)}
-          onLoad={meta => { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); }}
+          onLoad={meta => { if (activeTrackSession.current === trackSession) { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); } }}
           onReadyForDisplay={capturePlaybackStill}
           onBuffer={(b: any) => {
             bufferingChanged(!!b?.isBuffering);
             setIsVideoBuffering(!!b?.isBuffering);
           }}
           onAudioTracks={(data: any) => {
+            if (activeTrackSession.current !== trackSession) return;
             const list = Array.isArray(data) ? data : data?.audioTracks;
             if (list && list.length) setAudioTracks(list);
           }}
           onTextTracks={(data: any) => {
+            if (activeTrackSession.current !== trackSession) return;
             const list = Array.isArray(data) ? data : data?.textTracks;
             if (Array.isArray(list)) setTextTracks(list);
           }}
@@ -5431,6 +5521,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           currentAudioUri={externalAudio?.uri}
           onSelectAudio={track => {
             setExternalAudio({ name: track.name, uri: track.uri });
+            trackSession.audio = true;
             setSelectedAudio({ type: 'external', value: track.name });
           }}
           onOpenSystemPicker={() => {

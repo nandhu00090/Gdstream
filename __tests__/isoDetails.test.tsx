@@ -865,11 +865,98 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
 });
 
+test('manual tracks persist immediately, survive a cold resume and restore from Firebase alone after reinstall', async () => {
+  const uid = 'track-user';
+  const files = [{id: 'stable-movie', name: 'Coast.2009.mkv', mimeType: 'video/x-matroska'}];
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const original = list.getMockImplementation();
+  list.mockResolvedValue(JSON.stringify({data: {files}}));
+  const docs = new Map<string, string>();
+  globalThis.fetch = jest.fn(async (url: any, opts: any) => {
+    const path = String(url);
+    const kind = path.split('/').pop()!;
+    if (opts?.method === 'POST') {
+      const write = JSON.parse(opts.body).writes[0].update;
+      docs.set(write.name.split('/').pop(), write.fields.payloadJson.stringValue);
+      return {ok: true, status: 200, json: async () => ({writeResults: [{updateTime: 'v2'}]})};
+    }
+    return {ok: docs.has(kind), status: docs.has(kind) ? 200 : 404,
+      json: async () => ({updateTime: 'v1', fields: {payloadJson: {stringValue: docs.get(kind)}}})};
+  }) as any;
+  const boot = async (online: boolean) => {
+    await Renderer.act(async () => {
+      renderer = Renderer.create(<AuthenticatedApp uid={uid} idToken={online ? 'verified' : undefined} onLogout={jest.fn()} />);
+    });
+  };
+  const player = () => renderer.root.findByType('Video' as any);
+  const audio = [{index: 0, language: 'en', selected: true}, {index: 4, language: 'ta', type: 'audio/ac3', channelCount: 6}];
+  const text = [{index: 8, language: 'es', title: 'Spanish'}];
+  const choose = async (label: string) => {
+    await pressControl('player_settings');
+    await pressLabel(label);
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+  };
+  const cloud = () => JSON.parse(docs.get('watchHistory')!)[0];
+  try {
+    await boot(true);
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    await Renderer.act(async () => { await player().props.onLoad({duration: 1000, audioTracks: audio, textTracks: text}); });
+    await Renderer.act(async () => player().props.onProgress({currentTime: 52}));
+    await choose('Tamil • DD 5.1');
+    // Exo still reports English selected while the first switch is pending.
+    await choose('English');
+    expect(player().props.selectedAudioTrack).toEqual({type: 'index', value: '0'});
+    await choose('Tamil • DD 5.1');
+    await choose('Spanish');
+    expect(cloud()).toMatchObject({positionMs: 52000, trackFileId: 'stable-movie',
+      audioPref: {language: 'Tamil', channels: 6}, subtitlePref: {language: 'Spanish', subtitleDisabled: false}});
+    const savedTime = cloud().audioPref.updatedAt;
+
+    await Renderer.act(async () => renderer.unmount());
+    await boot(false);
+    await pressControl('cw_play_0');
+    const src = player().props.source;
+    // The initial catalog can report a forced track before load-time defaults run.
+    await Renderer.act(async () => player().props.onTextTracks({textTracks: [{...text[0], index: 3, selected: true}]}));
+    expect(player().props.selectedTextTrack).toBeUndefined();
+    await Renderer.act(async () => player().props.onLoad({duration: 1000, textTracks: [{...text[0], index: 3, selected: false}]}));
+    await Renderer.act(async () => player().props.onAudioTracks({audioTracks: [audio[0], {...audio[1], index: 9}]}));
+    await Renderer.act(async () => player().props.onTextTracks({textTracks: [{...text[0], index: 3}]}));
+    expect(player().props.selectedAudioTrack).toEqual({type: 'index', value: '9'});
+    expect(player().props.selectedTextTrack).toEqual({type: 'index', value: '3'});
+    expect(player().props.source).toBe(src);
+
+    await Renderer.act(async () => renderer.unmount());
+    await AsyncStorage.clear();
+    await boot(true);
+    await pressControl('cw_play_0');
+    await Renderer.act(async () => player().props.onLoad({duration: 1000,
+      audioTracks: [{...audio[1], selected: true}], textTracks: [{...text[0], selected: true}]}));
+    expect(player().props.selectedAudioTrack).toBeUndefined();
+    expect(player().props.selectedTextTrack).toBeUndefined();
+    await choose('Off');
+    const disabled = player().props.selectedTextTrack;
+    expect(disabled).toEqual({type: 'disabled'});
+    await Renderer.act(async () => player().props.onTextTracks({textTracks: text}));
+    expect(player().props.selectedTextTrack).toBe(disabled);
+    expect(cloud().audioPref.updatedAt).toBe(savedTime);
+    expect(cloud().subtitlePref).toMatchObject({subtitleDisabled: true});
+    await Renderer.act(async () => renderer.unmount());
+    await AsyncStorage.clear();
+    await boot(true);
+    await pressControl('cw_play_0');
+    await Renderer.act(async () => player().props.onLoad({duration: 1000, textTracks: [{...text[0], selected: true, forced: true}]}));
+    expect(player().props.selectedTextTrack).toEqual({type: 'disabled'});
+  } finally { list.mockImplementation(original); }
+}, 30000);
+
 test('a cloud-only DVD card starts the recovered title at the saved position on the first load', async () => {
   const oldFetch = globalThis.fetch;
   const vault = NativeModules.SecurityVault;
   const row = {mediaKey: 'dvd', updatedAt: 10, fileName: 'Osthe.iso', title: 'Osthe',
     filePath: '/0:/Tamil/Osthe.iso', mediaType: 'dvd_iso', sourceSize: 1000, vobGroup: '01',
+    audioPref: {language: 'Tamil', updatedAt: 19}, subtitlePref: {language: 'Tamil', subtitleDisabled: false, updatedAt: 18},
     selectedTitleId: '2', positionMs: 41250, durationMs: 60000, progressPct: 68.75};
   globalThis.fetch = jest.fn(async (url: any) => ({
     ok: true, status: 200, json: async () => ({updateTime: 'v1',
@@ -880,6 +967,7 @@ test('a cloud-only DVD card starts the recovered title at the saved position on 
   vault.listSavedIsoTitle = jest.fn(() => new Promise<string>(resolve => { finish = resolve; }));
   const playlist = 'http://127.0.0.1:77/hls/new/dvd.m3u8';
   vault.dvdPlaybackUrl.mockResolvedValueOnce(playlist);
+  vault.dvdSubtitleTracks.mockResolvedValueOnce(['English', 'Tamil']);
   vault.seekIsoPlayback = jest.fn();
   try {
     await Renderer.act(async () => {
@@ -893,7 +981,9 @@ test('a cloud-only DVD card starts the recovered title at the saved position on 
       isZipEntry: true, selectedTitleId: 2, vobGroup: '01', link: url}])));
     const player = renderer.root.findByType('Video' as any);
     expect(player.props.source).toMatchObject({uri: playlist, startPosition: 41250});
-    await Renderer.act(async () => player.props.onLoad({duration: 0}));
+    await Renderer.act(async () => player.props.onLoad({duration: 0, audioTracks: [{language: 'ta', index: 4}]}));
+    expect(player.props.selectedAudioTrack).toEqual({type: 'index', value: '4'});
+    expect(renderer.root.findByType(DvdSubtitleOverlay).props.track).toBe(1);
     expect(vault.seekIsoPlayback).not.toHaveBeenCalled();
     await Renderer.act(async () => player.props.onProgress({currentTime: 42}));
     const local = JSON.parse((await AsyncStorage.getItem('gdstream.userData.restored.watchHistory'))!);
@@ -1150,6 +1240,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   const entryPath = (n: number) => 'Season ' + n + '/' + filename;
   const row = {mediaKey: JSON.stringify([filePath, kind === 'zip' ? entryPath(3) : '']), title: show, isSeries: true,
     fileName: filename, filePath, mediaType: kind, archiveEntryPath: kind === 'zip' ? entryPath(3) : '',
+    audioPref: {language: 'Tamil', updatedAt: 8}, subtitlePref: {subtitleDisabled: true, updatedAt: 9},
     sourceSize: 10000, positionMs: 12000, durationMs: 110000, progressPct: 11, updatedAt: 10};
   await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
   vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
@@ -1164,6 +1255,10 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   try {
     await mount();
     await pressControl('cw_play_0');
+    const player = () => renderer.root.findByType('Video' as any);
+    const oldDiscovery = player().props.onAudioTracks;
+    await Renderer.act(async () => oldDiscovery([{index: 5, language: 'ta'}]));
+    expect(player().props.selectedAudioTrack).toEqual({type: 'index', value: '5'});
     await pressControl('player_menu_episodes');
     expect(renderer.root.findByProps({focusId: 'tray_season_3'}).props.accessibilityState.selected).toBe(true);
     for (const n of seasons) {
@@ -1177,6 +1272,11 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
     expect(calls).toEqual(['3', '1', '2', '4']);
     expect(api.mock.calls.some(([url]) => String(url).includes('/episode/'))).toBe(false);
     await pressControl('episode_card_0');
+    await Renderer.act(async () => oldDiscovery([{index: 15, language: 'ta'}]));
+    expect(player().props.selectedAudioTrack).toBeUndefined();
+    await Renderer.act(async () => player().props.onAudioTracks([{index: 3, language: 'ta'}]));
+    expect(player().props.selectedAudioTrack).toEqual({type: 'index', value: '3'});
+    expect(player().props.selectedTextTrack).toEqual({type: 'disabled'});
     await pressControl('player_menu_episodes');
     expect(renderer.root.findByProps({focusId: 'tray_season_4'}).props.accessibilityState.selected).toBe(true);
     expect(renderer.root.findByProps({testID: 'tray-card-list'}).props.data[0].title).toBe('Chapter 4');

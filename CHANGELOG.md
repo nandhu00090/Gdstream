@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.20]
+
+- The player remembers your audio track, subtitle track, and explicit Subtitles Off choice. Episodes inherit the series preference until you choose their own.
+- Continue Watching restores saved track choices after reinstall or sign-in on another device, including disc and archive titles.
+
 ## [1.9.19]
 
 - Home keeps your place while posters, ratings and movie editions load. Changing a filter, sort order or search, or refreshing manually, returns the catalog to the top.

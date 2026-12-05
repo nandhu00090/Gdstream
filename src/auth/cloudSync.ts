@@ -1,11 +1,13 @@
 import {FIREBASE_PROJECT_ID} from './firebaseConfig';
+import {mergeHistoryPrefs, portablePrefs, safeLabel, type HistoryTrackPrefs} from '../player/trackFingerprint';
 import type {StreamHdrFlags} from '../../hdrRouting';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export interface Change {mediaKey: string; updatedAt: number; deleted?: boolean}
 export interface MyListEntry extends Change {deleted: boolean}
 export type MediaType = 'direct' | 'zip' | 'rar' | 'dvd_iso' | 'bluray_iso';
-export interface WatchEntry extends Change {
+export interface WatchEntry extends Change, HistoryTrackPrefs {
+  trackFileId?: string; trackSeriesKey?: string;
   title: string; fileName: string; filePath: string; streamUrl: string; mediaType: MediaType;
   archiveEntryPath: string; archiveEntryName: string; selectedTitleId: string; playlistId: string; vobGroup: string;
   posterUrl: string; backdropUrl: string; positionMs: number; durationMs: number; progressPct: number;
@@ -20,16 +22,36 @@ export function isContinuable(row: Pick<WatchEntry, 'deleted' | 'positionMs' | '
   return !row.deleted && row.positionMs > 0 && row.progressPct < 95;
 }
 
-export function mergeChanges<T extends Change>(left: T[], right: T[], limit = Infinity): T[] {
+export function mergeChanges<T extends Change>(left: T[], right: T[], limit = Infinity, combine?: (winner: T, other: T) => T): T[] {
   const byKey = new Map<string, T>();
   for (const item of [...left, ...right]) {
     if (!item || typeof item.mediaKey !== 'string' || !item.mediaKey || !Number.isFinite(item.updatedAt)) continue;
     const prev = byKey.get(item.mediaKey);
-    if (!prev || item.updatedAt > prev.updatedAt || (item.updatedAt === prev.updatedAt && item.deleted))
-      byKey.set(item.mediaKey, item);
+    if (!prev) { byKey.set(item.mediaKey, item); continue; }
+    const takeItem = item.updatedAt > prev.updatedAt || (item.updatedAt === prev.updatedAt && item.deleted);
+    const winner = takeItem ? item : prev;
+    byKey.set(item.mediaKey, combine ? combine(winner, takeItem ? prev : item) : winner);
   }
   return [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt ||
     (a.mediaKey < b.mediaKey ? -1 : a.mediaKey > b.mediaKey ? 1 : 0)).slice(0, limit);
+}
+
+export function sameWatchTitle(first: WatchEntry, second: WatchEntry) {
+  if (first.mediaType !== second.mediaType || first.mediaKey !== second.mediaKey) return false;
+  if (first.trackFileId && second.trackFileId && first.trackFileId !== second.trackFileId) return false;
+  if (first.mediaType !== 'dvd_iso' && first.mediaType !== 'bluray_iso') return true;
+  return (['playlistId', 'selectedTitleId', 'vobGroup'] as const).every(k => String(first[k] ?? '') === String(second[k] ?? ''));
+}
+
+function mergeWatchFields<T extends Change>(winner: T, other: T): T {
+  const latest = winner as T & WatchEntry, old = other as T & WatchEntry;
+  // The history rail has one slot per ISO. Different disc titles can expose
+  // entirely different catalogs, even though their progress shares a slot.
+  if (!sameWatchTitle(latest, old)) return winner;
+  const prefs = mergeHistoryPrefs(latest, old);
+  if ((!latest.trackFileId && old.trackFileId) || (!latest.trackSeriesKey && old.trackSeriesKey))
+    return {...prefs, trackFileId: latest.trackFileId || old.trackFileId, trackSeriesKey: latest.trackSeriesKey || old.trackSeriesKey};
+  return prefs;
 }
 
 const api = 'https://firestore.googleapis.com/v1/';
@@ -54,7 +76,7 @@ export class CloudDocument<T extends Change> {
   private remoteJson = '[]';
 
   constructor(uid: string, kind: 'watchHistory' | 'myList', private token: () => string | undefined,
-    private changed: (rows: T[]) => void) {
+    private changed: (rows: T[]) => void, private enrich?: (row: T) => T) {
     this.key = 'gdstream.userData.' + encodeURIComponent(uid) + '.' + kind;
     this.name = documents + '/users/' + uid + '/userData/' + kind;
     this.url = api + documents + '/users/' + encodeURIComponent(uid) + '/userData/' + kind;
@@ -73,13 +95,19 @@ export class CloudDocument<T extends Change> {
         name = row.filePath.split('/').pop() || '';
         try { name = decodeURIComponent(name); } catch { /* Preserve a literal percent in a local filename. */ }
       }
-      return [{...row, fileName: name, sourceSize: Number(row.sourceSize) || 0,
+      const {audioPref, subtitlePref, audioFromSeries, subtitleFromSeries, trackFileId, trackSeriesKey, ...history} = row;
+      return [{...history, ...portablePrefs({audioPref, subtitlePref}),
+        ...(audioFromSeries === true && audioPref && {audioFromSeries: true}),
+        ...(subtitleFromSeries === true && subtitlePref && {subtitleFromSeries: true}),
+        ...(safeLabel(trackFileId) && {trackFileId: safeLabel(trackFileId)}),
+        ...(safeLabel(trackSeriesKey) && {trackSeriesKey: safeLabel(trackSeriesKey)}), fileName: name, sourceSize: Number(row.sourceSize) || 0,
         progressPct: progressPercent(row.positionMs, row.durationMs)}];
     });
   }
 
   private merge(incoming: T[]) {
-    const merged = mergeChanges(this.rows, incoming, this.limit);
+    const items = this.enrich ? incoming.map(this.enrich) : incoming;
+    const merged = mergeChanges(this.rows, items, this.limit, this.limit === Infinity ? undefined : mergeWatchFields);
     if (merged.length === this.rows.length && merged.every((v, i) => v === this.rows[i])) return false;
     this.rows = merged;
     if (this.live) this.changed(merged);

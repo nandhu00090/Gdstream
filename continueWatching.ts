@@ -56,7 +56,7 @@ export async function resolveContinueWatching(row: WatchEntry, base: string,
     throw new Error('The saved library path is unavailable.');
   const source = getPlayableUrl(base, '', '', row.filePath);
   const parent = row.filePath.slice(0, row.filePath.lastIndexOf('/') + 1);
-  if (row.mediaType === 'direct') return {_historyKey: row.mediaKey, name: row.fileName, link: source, _parentPath: parent, size: row.sourceSize};
+  if (row.mediaType === 'direct') return {_historyKey: row.mediaKey, _trackFileId: row.trackFileId, _trackSeriesKey: row.trackSeriesKey, name: row.fileName, link: source, _parentPath: parent, size: row.sourceSize};
   const lastPart = row.filePath.split('/').pop()!;
   let outerName = lastPart;
   try { outerName = decodeURIComponent(lastPart); } catch { /* A local filename may contain a literal percent. */ }
@@ -78,5 +78,5 @@ export async function resolveContinueWatching(row: WatchEntry, base: string,
   if (matches[0].zipCompression === 'RAR_COMPRESSED') throw new Error('Playback requires a stored (uncompressed) RAR entry.');
   const file = iso ? isoMovieDetails({...outer, _parentPath: parent}, matches) : matches[0];
   if (!file) throw new Error('The saved disc is unavailable.');
-  return {...file, _historyKey: row.mediaKey, _archiveSiblings: iso ? undefined : entries};
+  return {...file, _historyKey: row.mediaKey, _trackSeriesKey: row.trackSeriesKey, _archiveSiblings: iso ? undefined : entries};
 }
