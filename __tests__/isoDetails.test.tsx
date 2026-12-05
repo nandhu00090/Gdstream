@@ -1526,3 +1526,52 @@ test.each(['mkv', 'zip'])('the series Hero opens the first episode Details direc
     vault.listZipMediaEntries.mockImplementation(savedArchive);
   }
 }, 20000);
+
+test('an open Details screen repairs an IMDb-only sequel and persists full TMDB credits across visits', async () => {
+  const title = 'Mookuthi Amman 2', id = 987123;
+  const file = {name: 'Mookuthi.Amman.2.2026.WEB-DL.mkv', id: 'regional-sequel', mimeType: 'video/x-matroska'};
+  const key = metadataCacheKey(parseMediaFilename(file.name));
+  await AsyncStorage.setItem(key, JSON.stringify({title, year: '2026', mediaType: 'movie', poster: '/fallback.jpg',
+    cast: 'Nayanthara, Urvashi', overview: 'FEATURE • Starring: Nayanthara, Urvashi'}));
+  const legacyKey = 'onyx_title_detail_v1_movie_' + id;
+  await AsyncStorage.setItem(legacyKey, JSON.stringify({at: Date.now(), data: {cast: [], directors: [],
+    creators: [], genres: [], recommendations: [], videos: []}}));
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.includes('/search/movie')) return {results: url.includes('&year=') ? [] : [{id, title, release_date: '2026-10-01', original_language: 'ta'}]};
+    if (url.includes('append_to_response=credits')) {
+      await pending;
+      return {id, title, release_date: '2026-10-01', overview: 'The goddess returns to the village.', vote_average: 3,
+        runtime: 144, backdrop_path: '/landscape.jpg', genres: [{id: 14, name: 'Fantasy'}, {id: 18, name: 'Drama'}, {id: 35, name: 'Comedy'}],
+        credits: {crew: [{job: 'Director', name: 'Sundar C'}], cast: [{id: 1, name: 'Nayanthara', profile_path: '/cast-1.jpg'},
+          {id: 2, name: 'Urvashi', profile_path: '/cast-2.jpg'}]}};
+    }
+    return {id};
+  });
+  try {
+    await mount();
+    expect(api.mock.calls.some(([url]) => String(url).includes('append_to_response=credits,images,release_dates,videos'))).toBe(true);
+    await pressControl('card_0');
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    expect(renderedText(renderer.toJSON())).not.toContain('FEATURE • Starring:');
+    await Renderer.act(async () => finish());
+    const assertDetails = () => {
+      const ui = renderedText(renderer.toJSON());
+      for (const value of ['The goddess returns to the village.', '3.0', '2h 24m', 'Sundar C', 'Fantasy, Drama, Comedy']) expect(ui).toContain(value);
+      const uris = renderer.root.findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
+      expect(uris).toContain('https://image.tmdb.org/t/p/w185/cast-1.jpg');
+    };
+    assertDetails();
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({tmdbId: id, rating: '3.0',
+      overview: 'The goddess returns to the village.', backdrop: 'https://image.tmdb.org/t/p/w780/landscape.jpg'});
+    await pressControl('detail_back_btn');
+    await pressControl('card_0');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    assertDetails();
+    expect(api.mock.calls.filter(([url]) => String(url).includes('append_to_response=credits'))).toHaveLength(1);
+  } finally { finish(); api.mockRestore(); }
+}, 20000);

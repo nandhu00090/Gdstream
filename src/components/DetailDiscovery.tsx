@@ -28,6 +28,8 @@ export function DetailDiscovery({file, meta, apiKey, library, metadata, open, Bu
     .map((name, i) => ({name, id: i, character: '', photo: undefined}));
   const about = [
     ['Director', director], ['Genres', data?.genres.map(g => g.name).join(', ')], ['Released', data?.released || meta.year],
+    ['Runtime', data?.runtimeMinutes && [Math.floor(data.runtimeMinutes / 60) > 0 && Math.floor(data.runtimeMinutes / 60) + 'h',
+      data.runtimeMinutes % 60 > 0 && data.runtimeMinutes % 60 + 'm'].filter(Boolean).join(' ')],
     ['Language', data?.languageName || playerTrackLanguage({language: data?.language || meta.originalLanguage})],
   ].filter((row): row is string[] => !!row[1]);
 
@@ -41,7 +43,7 @@ export function DetailDiscovery({file, meta, apiKey, library, metadata, open, Bu
             style={s.person}>
             <View style={s.portrait}>
               <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>
-              {!!person.photo && <Image source={{uri: person.photo}} style={StyleSheet.absoluteFill} />}
+              {!!person.photo && <Image source={{uri: person.photo}} style={[StyleSheet.absoluteFill, {width: '100%', height: '100%'}]} />}
             </View>
             <Text numberOfLines={2} style={s.name}>{person.name}</Text>
             {!!person.character && <Text numberOfLines={2} style={s.role}>{person.character}</Text>}

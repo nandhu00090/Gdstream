@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
-import type {StudioEntry} from './studioCatalog';
+import {uploadTime, type StudioEntry} from './studioCatalog';
+import {parseMediaFilename} from '../../mediaClassification';
 import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 const DAY = 86400000;
@@ -63,13 +64,35 @@ export function extractHeroRelease(kind: Kind, detail: Detail): Release {
     backdropPath: detail.backdrop_path || undefined, rating: detail.vote_average, popularity: detail.popularity};
 }
 
+const webSource = /(?:^|[^a-z0-9])(?:web[ ._-]*(?:dl|rip)|amzn|amazon|nf|netflix|dsnp|hs|hotstar|zee5|snxt|sun[ ._-]*nxt|aha|jhs|jiohotstar)(?:$|[^a-z0-9])/i;
+
+function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
+  const versions: any[] = entry.item._versions?.length ? entry.item._versions : [entry.item];
+  let upload = -1;
+  let year: string | undefined;
+  for (const file of versions) {
+    const name = String(file.name || '');
+    const source = String(file.source || '');
+    if (!webSource.test(name) && !webSource.test(source)) continue;
+    const parsed = parseMediaFilename(name);
+    // Provider initials and words like “Aha” can also be part of the film's title.
+    const words = name.replace(/[._]+/g, ' ').toLowerCase();
+    const filmTitle = (meta.title || parsed.cleanTitle).toLowerCase();
+    const tags = words.startsWith(filmTitle) ? words.slice(filmTitle.length) : words;
+    if (!webSource.test(tags) && !webSource.test(source)) continue;
+    upload = Math.max(upload, uploadTime(file) || (versions.length === 1 ? entry.upload : 0));
+    year ||= parsed.yearExplicit ? parsed.year : undefined;
+  }
+  return upload >= 0 ? {upload, year: Number(meta.year || year)} : undefined;
+}
+
 export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
   return library.map(entry => {
     const meta = titleMeta(entry.item, metadata);
     const kind = meta.mediaType || (entry.series ? 'tv' : 'movie');
     const id = meta.tmdbId || entry.item.tmdbId;
     const releaseKey = Number.isSafeInteger(id) && id > 0 ? kind + '/' + id : undefined;
-    return {entry, meta, kind, releaseKey};
+    return {entry, meta, kind, releaseKey, web: kind === 'movie' ? webEdition(entry, meta) : undefined};
   });
 }
 type Candidate = ReturnType<typeof heroCandidates>[number];
@@ -85,18 +108,27 @@ export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
 
 export function selectHero(candidates: Candidate[], records: Records, today: string) {
   const now = Date.parse(today);
-  const ranked = candidates.map(({entry, meta, releaseKey}) => {
+  const currentYear = Number(today.slice(0, 4));
+  const ranked = candidates.map(({entry, meta, releaseKey, web}) => {
     const release = releaseKey ? records[releaseKey] : undefined;
-    const digitalAge = (now - Date.parse(release?.ottReleaseDate || '')) / DAY;
-    const date = Date.parse(release?.ottReleaseDate || release?.effectiveReleaseDate || meta.effectiveReleaseDate || '');
+    const digital = calendarDate(release?.ottReleaseDate);
+    const standard = calendarDate(release?.effectiveReleaseDate) || calendarDate(meta.effectiveReleaseDate);
+    const releaseYear = standard ? Number(standard.slice(0, 4)) : web?.year || 0;
+    const recentYear = (year: number) => year >= currentYear - 1 && year <= currentYear;
+    const inferred = !digital && !!web && recentYear(releaseYear) && (!web.year || recentYear(web.year)) && (!standard || standard <= today);
+    const standardTime = Date.parse(standard || '');
+    const uploaded = web?.upload ? Math.min(now, Math.floor(web.upload / DAY) * DAY) : NaN;
+    let date = digital ? Date.parse(digital) : standardTime;
+    if (inferred && Number.isFinite(uploaded)) date = Math.max(standardTime || 0, uploaded);
     const age = (now - date) / DAY;
-    const tier = digitalAge >= 0 && digitalAge <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
+    const tier = (digital || inferred) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
     const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
-    return {entry, releaseKey, identity: releaseKey || entry.key, tier, date, backdrop,
+    return {entry, releaseKey, identity: releaseKey || entry.key, tier, inferred, date, backdrop,
       hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
       rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.tier === 1 && a.inferred !== b.inferred) return Number(a.inferred) - Number(b.inferred);
     if (a.tier <= 2 && a.date !== b.date) return b.date - a.date;
     if (a.tier >= 2 && a.hasBackdrop !== b.hasBackdrop) return Number(b.hasBackdrop) - Number(a.hasBackdrop);
     if (a.tier === 3 && a.rating !== b.rating) return b.rating - a.rating;

@@ -163,3 +163,25 @@ test('legacy featured records stay visible during backfill and confirmed missing
   await boot.enrich(keys, 'test', neverCancel, keys.slice(0, 2));
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+test('recent WEB copies can fill premiere slots behind confirmed drops without promoting catalog reuploads', () => {
+  const web = entry('Mookuthi.Amman.2.2026.WEB-DL.mkv', 501, '2026', today);
+  const scene = entry('Scene.2026.NF.WEBRip.mkv', 502, '2026', today);
+  const classic = entry('2012.2009.WEB-DL.mkv', 503, '2009', today);
+  const tv = entry('Returning show', 504, '2018', today, true);
+  const disc = entry('New theatrical BluRay', 505, '2026', today);
+  const worldwide = entry('Global.2025.AMZN.mkv', 506, '2025', today);
+  const other = Array.from({length: 5}, (_, i) => entry('Other ' + i, 520 + i, '2026', today));
+  const releases: Parameters<typeof selectHero>[1] = {
+    'movie/501': {at, effectiveReleaseDate: '2026-05-01'},
+    'movie/502': {at, ottReleaseDate: '2026-12-02'},
+    'tv/504': {at, ottReleaseDate: '2026-12-01'},
+    'movie/505': {at, effectiveReleaseDate: '2026-05-01'},
+    'movie/506': {at, ottReleaseDate: '2025-10-01'},
+  };
+  other.forEach((_, i) => { releases['movie/' + (520 + i)] = {at, effectiveReleaseDate: '2026-10-20'}; });
+  const ranked = selectHero(heroCandidates([disc, classic, tv, scene, worldwide, web, ...other], {}), releases, today);
+  expect(ranked.slice(0, 3).map(row => [row.entry.key, row.tier])).toEqual([[scene.key, 1], [tv.key, 1], [web.key, 1]]);
+  expect(ranked).toHaveLength(7);
+  expect(ranked.some(row => row.entry === classic || row.entry === worldwide || row.entry === disc)).toBe(false);
+});

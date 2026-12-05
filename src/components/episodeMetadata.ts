@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
 import {catalogJson} from '../../catalogRequests';
-import {buildTvSearchQueries, extractSeasonNumberFromFolder, isVideoFileItem, parseMediaFilename, selectBestTmdbTvMatch} from '../../mediaClassification';
+import {extractSeasonNumberFromFolder, isVideoFileItem, parseMediaFilename, selectBestTmdbTvMatch} from '../../mediaClassification';
+import {searchTmdbTitle} from './tmdbSearch';
 import {episodePresentation} from './playerControls';
 
 const PREFIX = 'onyx.tmdb.episodes.v1.';
@@ -95,7 +96,8 @@ export class EpisodeMetadataCache {
 
   private show(show: SeriesIdentity) {
     const exact = this.shows.get(showKey(show));
-    if (exact && (!show.tmdbId || exact.hit.id === show.tmdbId)) return this.byId.get(exact.hit.id) || exact;
+    if (exact && (show.tmdbId ? exact.hit.id === show.tmdbId :
+      selectBestTmdbTvMatch([exact.hit], show.title, show.year || '', !!show.year, show.language))) return this.byId.get(exact.hit.id) || exact;
     if (show.tmdbId) return this.byId.get(show.tmdbId);
     // A folder can include a release year that is absent from its children's filenames.
     const title = normalizeSeriesTitle(show.title);
@@ -132,15 +134,7 @@ export class EpisodeMetadataCache {
         hit = await catalogJson('https://api.themoviedb.org/3/tv/' + show.tmdbId + query);
         if (hit?.id !== show.tmdbId) return cached?.hit;
       } else {
-        for (const [i, title] of buildTvSearchQueries(show.title).entries()) {
-          const url = 'https://api.themoviedb.org/3/search/tv' + query + '&query=' + encodeURIComponent(title);
-          for (const suffix of i === 0 && show.year ? ['&first_air_date_year=' + encodeURIComponent(show.year), ''] : ['']) {
-            const results = await catalogJson(url + suffix);
-            hit = selectBestTmdbTvMatch(results?.results || [], show.title, show.year || '', !!show.year, show.language || '');
-            if (hit?.id) break;
-          }
-          if (hit?.id) break;
-        }
+        hit = await searchTmdbTitle('tv', token, show.title, show.year, show.language);
       }
       if (!hit?.id) return cached?.hit;
       const old = cached?.hit.id === hit.id ? cached.hit : undefined;

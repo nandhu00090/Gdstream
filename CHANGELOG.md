@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.26]
+
+- Home and Details repair incomplete TMDB records in the background. Regional sequels get a second search without the year filter so their synopsis, runtime, credits and cast photos can load.
+- The Home Hero can feature recent WEB releases that lack a listed digital date. Confirmed digital and TV premieres keep priority, and uploading a classic does not give it a new premiere date.
+
 ## [1.9.25]
 
 - The Home Hero shows the age rating, TMDB score, year and up to two genres below the artwork, with quality at the right and page dots centered underneath.

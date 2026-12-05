@@ -457,7 +457,7 @@ export const isStaleMovieCache = (cached: any, info: ParsedMediaInfo): boolean =
 
 export const isUsableCachedMetadata = (cached: any, info: ParsedMediaInfo): boolean => {
   if (!cached || typeof cached !== 'object') return false;
-  if (!cached.poster) return false;
+  if (!cached.poster && !(Number.isSafeInteger(cached.tmdbId) && cached.tmdbId > 0)) return false;
   if (isStaleMovieCache(cached, info)) return false;
   if (TWO_YEARS_RE.test(String(cached.title || '')) || TWO_YEARS_RE.test(info.searchTitle)) return false;
   return true;
@@ -494,108 +494,55 @@ export const buildTvSearchQueries = (searchTitle: string): string[] => {
   return queries;
 };
 
-export const selectBestTmdbTvMatch = (
-  results: any[],
-  searchTitle: string,
-  year: string,
-  yearExplicit: boolean,
-  langCode = '',
-): any | null => {
-  const shows = (results || []).filter(
-    (r: any) => r && r.poster_path && r.media_type !== 'person' && r.media_type !== 'movie',
-  );
-  if (shows.length === 0) return null;
-  const normalize = (val: string) =>
-    String(val || '')
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  const variants = buildTvSearchQueries(searchTitle).map(normalize).filter(Boolean);
-  const targetYear = yearExplicit && year ? parseInt(year, 10) : 0;
+const sequelNumbers: Record<string, string> = {ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9', x: '10'};
 
-  const score = (r: any): number => {
-    const rYear = parseInt(String(r.first_air_date || r.release_date || '').slice(0, 4), 10) || 0;
-    const n1 = normalize(r.name || r.title || '');
-    const n2 = normalize(r.original_name || r.original_title || '');
-    const exactTitle = variants.some(v => n1 === v || n2 === v);
-    const partialTitle = !exactTitle && variants.some(v => n1.includes(v) || n2.includes(v));
-    let total = 0;
-    if (exactTitle) total += 100;
-    else if (partialTitle) total += 30;
-    if (targetYear > 0 && rYear > 0) {
-      const diff = Math.abs(rYear - targetYear);
-      if (diff === 0) total += 80;
-      else if (diff === 1) total += 40;
-      else total -= 40;
-    }
-    if (langCode && r.original_language === langCode) total += 50;
-    total += Math.min(10, Number(r.popularity || 0) / 20);
-    return total;
-  };
+function sequelSearchTitle(title: string) {
+  return title.normalize('NFKC').trim()
+    .replace(/[०-९০-৯௦-௯౦-౯೦-೯൦-൯]/g, digit => {
+      const zero = ['०', '০', '௦', '౦', '೦', '൦'].find(z => digit >= z && digit.charCodeAt(0) - z.charCodeAt(0) < 10)!;
+      return String(digit.charCodeAt(0) - zero.charCodeAt(0));
+    })
+    .replace(/([\p{L}])(\d+)$/u, '$1 $2')
+    .replace(/\s+(?:part\s+)?(ii|iii|iv|v|vi|vii|viii|ix|x|\d+)$/i, (_, n: string) => ' ' + (sequelNumbers[n.toLowerCase()] || n));
+}
 
-  let best = shows[0];
-  let bestScore = score(best);
-  for (let i = 1; i < shows.length; i++) {
-    const s = score(shows[i]);
-    if (s > bestScore) {
-      best = shows[i];
-      bestScore = s;
-    }
-  }
-  return best;
-};
+export function sequelSearchQueries(title: string) {
+  const spaced = sequelSearchTitle(title);
+  const roman = spaced.replace(/ (\d+)$/, (suffix, n: string) => {
+    const numeral = Object.keys(sequelNumbers).find(key => sequelNumbers[key] === n);
+    return numeral ? ' ' + numeral.toUpperCase() : suffix;
+  });
+  return [title, spaced, roman];
+}
 
-export const selectBestTmdbMovieMatch = (
-  results: any[],
-  searchTitle: string,
-  year: string,
-  langCode = '',
-): any | null => {
-  const movies = (results || []).filter(
-    (r: any) => r && r.poster_path && r.media_type !== 'person' && r.media_type !== 'tv',
-  );
-  if (movies.length === 0) return null;
-  const normalize = (val: string) =>
-    String(val || '')
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  const cleanTarget = normalize(searchTitle);
-  const targetYear = year ? parseInt(year, 10) : 0;
+function titleIdentity(title: string) {
+  return sequelSearchTitle(title).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+}
 
-  const score = (r: any): number => {
-    const rYear = parseInt(String(r.release_date || '').slice(0, 4), 10) || 0;
-    const titleMain = normalize(r.title || '');
-    const titleOrig = normalize(r.original_title || '');
-    const exactTitle = titleMain === cleanTarget || titleOrig === cleanTarget;
-    const partialTitle = !exactTitle && (titleMain.includes(cleanTarget) || titleOrig.includes(cleanTarget));
-    let total = 0;
-    if (exactTitle) total += 100;
-    else if (partialTitle) total += 30;
-    if (targetYear > 0 && rYear > 0) {
-      const diff = Math.abs(rYear - targetYear);
-      if (diff === 0) total += 80;
-      else if (diff === 1) total += 40;
-      else total -= 40;
-    }
-    if (langCode && r.original_language === langCode) total += 50;
-    total += Math.min(10, Number(r.popularity || 0) / 20);
-    return total;
-  };
+function matchTitle(results: any[], kind: 'movie' | 'tv', title: string, year: string, lang: string) {
+  const variants = (kind === 'tv' ? [title, ...buildTvSearchQueries(title)] : [title]).map(titleIdentity).filter(Boolean);
+  const targetYear = Number(year);
+  const ranked = results.flatMap(hit => {
+    if (!hit?.id || (hit.media_type && hit.media_type !== kind)) return [];
+    const names = [hit.title, hit.original_title, hit.name, hit.original_name].filter(Boolean).map(titleIdentity);
+    const variant = variants.findIndex(v => names.includes(v));
+    if (variant < 0) return [];
+    const actual = Number((hit.release_date || hit.first_air_date || '').slice(0, 4));
+    const distance = targetYear && actual ? Math.abs(targetYear - actual) : 0;
+    if (distance > 1) return [];
+    return [{hit, variant, distance: targetYear && !actual ? 2 : distance}];
+  });
+  ranked.sort((a, b) => a.variant - b.variant || a.distance - b.distance ||
+    Number(b.hit.original_language === lang) - Number(a.hit.original_language === lang) ||
+    (b.hit.popularity || 0) - (a.hit.popularity || 0) || a.hit.id - b.hit.id);
+  return ranked[0]?.hit || null;
+}
 
-  let best = movies[0];
-  let bestScore = score(best);
-  for (let i = 1; i < movies.length; i++) {
-    const s = score(movies[i]);
-    if (s > bestScore) {
-      best = movies[i];
-      bestScore = s;
-    }
-  }
-  return best;
-};
+export const selectBestTmdbTvMatch = (results: any[], title: string, year: string, yearExplicit: boolean, lang = '') =>
+  matchTitle(results, 'tv', title, yearExplicit ? year : '', lang);
+
+export const selectBestTmdbMovieMatch = (results: any[], title: string, year: string, lang = '') =>
+  matchTitle(results, 'movie', title, year, lang);
 
 export interface ProcessCatalogOptions {
   rawList: any[];

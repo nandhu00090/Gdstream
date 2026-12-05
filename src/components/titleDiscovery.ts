@@ -1,9 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
+import {selectArtwork} from './tmdbArtwork';
+import {episodeMetadata} from './episodeMetadata';
+import {searchTmdbTitle} from './tmdbSearch';
 import {currentTitle, type StudioEntry} from './studioCatalog';
-import {isVideoFileItem, parseMediaFilename} from '../../mediaClassification';
+import {isVideoFileItem, parseMediaFilename, selectBestTmdbMovieMatch} from '../../mediaClassification';
 
 export interface DiscoveryMeta {
+  detailsRefreshAfter?: number; sparseDetails?: boolean; detailBackdrops?: string[];
   effectiveReleaseDate?: string; popularity?: number;
   tmdbId?: number; mediaType?: 'tv' | 'movie'; originalLanguage?: string; genreIds?: number[];
   title?: string; overview?: string; rating?: string; year?: string; poster?: string; backdrop?: string; cast?: string;
@@ -11,14 +15,49 @@ export interface DiscoveryMeta {
 export interface Person {id: number; name: string; character: string; photo?: string}
 interface Genre {id: number; name: string}
 export interface TitleDetails {
+  summary?: DiscoveryMeta; runtimeMinutes?: number;
   cast: Person[]; directors: string[]; creators: string[]; genres: Genre[]; released?: string;
   language?: string; languageName?: string; recommendations: string[];
   videos: {key: string; site: string; type: string; iso_639_1?: string; name?: string; official?: boolean}[];
 }
 
+type Kind = 'movie' | 'tv';
+
+export function realOverview(value?: string) {
+  const text = value?.trim();
+  return text && !/^(?:[^•\n]{1,35}\s*•\s*)?starring\s*:/i.test(text) ? text : undefined;
+}
+
+export function needsTitleDetails(meta?: DiscoveryMeta) {
+  return !meta?.tmdbId || !(Number(meta.detailsRefreshAfter) > Date.now()) ||
+    (!meta.sparseDetails && (!realOverview(meta.overview) || !(Number(meta.rating) > 0)));
+}
+
+function hasCredits(data: TitleDetails) {
+  return (data.directors?.length || data.creators?.length) && data.cast?.length && data.cast.every(person => person.photo);
+}
+
+function titleSummary(raw: any, mediaType: Kind): DiscoveryMeta {
+  const date = raw.release_date || raw.first_air_date;
+  const imageUrl = (size: string, path?: string) => path ? 'https://image.tmdb.org/t/p/' + size + path : undefined;
+  const art = raw.images && selectArtwork({backdrops: raw.images.backdrops || [], posters: raw.images.posters || [],
+    logos: raw.images.logos || []}, raw.original_language, raw.poster_path);
+  const summary: DiscoveryMeta = {
+    title: raw.title || raw.name, tmdbId: raw.id, mediaType, originalLanguage: raw.original_language,
+    year: date?.slice(0, 4), effectiveReleaseDate: date, popularity: raw.popularity,
+    genreIds: raw.genres?.map((genre: Genre) => genre.id) || raw.genre_ids,
+    overview: realOverview(raw.overview), rating: raw.vote_average > 0 ? Number(raw.vote_average).toFixed(1) : undefined,
+    poster: art?.posterUrl || imageUrl('w342', raw.poster_path), backdrop: art?.detailBackdrops.length ? art.heroBackdropUrl : imageUrl('w780', raw.backdrop_path),
+    detailBackdrops: art?.detailBackdrops.length ? art.detailBackdrops : undefined,
+  };
+  // Partial responses must preserve usable search and offline fields during repair.
+  return Object.fromEntries(Object.entries(summary).filter(([, value]) => value != null));
+}
+
 function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   const names = (rows: any[]): string[] => [...new Set<string>(rows.map(r => r.name).filter(Boolean))];
-  return {
+  const data: TitleDetails = {
+    runtimeMinutes: raw.runtime || raw.episode_run_time?.[0] || raw.last_episode_to_air?.runtime || undefined,
     cast: (raw.credits?.cast || []).filter((c: any) => c.id && c.name).slice(0, 24).map((c: any) => ({
       id: c.id, name: c.name, character: c.character || '', photo: c.profile_path ? 'https://image.tmdb.org/t/p/w185' + c.profile_path : undefined,
     })),
@@ -30,6 +69,12 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
     languageName: raw.spoken_languages?.find((l: any) => l.iso_639_1 === raw.original_language)?.english_name,
     recommendations: (raw.recommendations?.results || []).map((r: any) => (r.media_type || type) + ':' + r.id),
   };
+  const summary = titleSummary(raw, type);
+  summary.sparseDetails = !(summary.overview && summary.rating && hasCredits(data));
+  // Sparse credits can be genuine. Recheck them sooner without refetching on every visit.
+  summary.detailsRefreshAfter = Date.now() + (summary.sparseDetails ? 1 : 7) * 86400000;
+  data.summary = summary;
+  return data;
 }
 
 type Saved = {at: number; data: TitleDetails};
@@ -44,24 +89,56 @@ export function loadTitleDetails(type: 'tv' | 'movie', id: number, apiKey: strin
     if (!saved) {
       try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null') || undefined; } catch {}
     }
-    if (saved?.data && Date.now() - saved.at < 7 * 86400000) {
+    if (saved?.data && !needsTitleDetails(saved.data.summary) && (saved.data.summary?.sparseDetails || hasCredits(saved.data))) {
       memory.set(key, saved);
       return saved.data;
     }
     if (!apiKey) return saved?.data;
     try {
-      const raw = await catalogJson(`https://api.themoviedb.org/3/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,recommendations,videos&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`);
+      const releases = type === 'movie' ? 'release_dates' : 'content_ratings';
+      const raw = await catalogJson(`https://api.themoviedb.org/3/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=null,en,ta,hi,te,ml,kn&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`);
       if (raw?.id !== id) return saved?.data;
       const data = normalizeDetails(raw, type);
       const fresh = {at: Date.now(), data};
       memory.set(key, fresh);
-      void AsyncStorage.setItem(key, JSON.stringify(fresh)).catch(() => {});
+      await AsyncStorage.setItem(key, JSON.stringify(fresh)).catch(() => {});
       return data;
     } catch { return saved?.data; }
   };
   const request = lookup().finally(() => pending.delete(key));
   pending.set(key, request);
   return request;
+}
+
+export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: string, year: string, language: string,
+  previous: DiscoveryMeta | undefined, languageOnly = false) {
+  const cached = previous?.mediaType && previous.mediaType !== kind ? undefined : previous;
+  let hit;
+  if (!cached?.tmdbId) {
+    hit = kind === 'tv' ? await episodeMetadata.resolve({title, year, language}, apiKey)
+      : await searchTmdbTitle(kind, apiKey, title, year, language);
+  } else if (languageOnly && !cached.originalLanguage) {
+    const raw = await catalogJson('https://api.themoviedb.org/3/' + kind + '/' + cached.tmdbId + '?api_key=' + encodeURIComponent(apiKey));
+    if (raw?.id === cached.tmdbId) hit = raw;
+  }
+  const id = cached?.tmdbId || hit?.id;
+  if (!id) return;
+  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey);
+  const summary = details?.summary;
+  // Older movie searches could select an unrelated result on year and language alone.
+  // Only replace a saved ID when a new search positively identifies the title.
+  if (!languageOnly && kind === 'movie' && cached?.tmdbId && !cached.detailsRefreshAfter &&
+    !selectBestTmdbMovieMatch([{id, title: summary?.title, release_date: summary?.effectiveReleaseDate}], title, year, language)) {
+    const verified = await searchTmdbTitle(kind, apiKey, title, year, language).catch(() => null);
+    if (verified && verified.id !== id) {
+      hit = verified;
+      details = await loadTitleDetails(kind, verified.id, apiKey);
+    }
+  }
+  const sameTitle = !hit || !cached?.tmdbId || cached.tmdbId === hit.id ? cached : undefined;
+  const meta: DiscoveryMeta = {year: year || undefined, ...sameTitle, overview: realOverview(sameTitle?.overview),
+    ...(hit && titleSummary(hit, kind)), ...details?.summary};
+  return {meta, details};
 }
 
 export function titleMeta(file: any, map: Record<string, DiscoveryMeta>): DiscoveryMeta {

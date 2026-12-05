@@ -38,7 +38,7 @@ import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {VersionCard, versionPresentation} from './src/components/VersionCard';
 import {DetailDiscovery} from './src/components/DetailDiscovery';
-import {detailsTarget, loadTitleDetails, titleMeta, type DiscoveryMeta as MediaMetadata} from './src/components/titleDiscovery';
+import {detailsTarget, needsTitleDetails, realOverview, resolveTitleMetadata, titleMeta, type DiscoveryMeta as MediaMetadata} from './src/components/titleDiscovery';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -91,7 +91,6 @@ import {
   legacyMetadataCacheKeys,
   isStaleMovieCache,
   isUsableCachedMetadata,
-  selectBestTmdbMovieMatch,
 } from './mediaClassification';
 
 import { linkedWatchKeys, watchAliases } from './watchHistory';
@@ -851,109 +850,59 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     const fetchEpisodeAndVerifiedTrailer = async () => {
       const tmdbKey = vaultRef.current?.tmdbKey || '';
-      const parsed = parseMediaFilename(rawName, false);
+      const parsed = parseMediaFilename(selectedFile.archiveFormat === 'ISO' ? selectedFile.outerName || rawName : rawName, false);
       const epMatch = rawName.match(/(?:[.\s_-]|\b)S(\d{1,2})[\s._-]*E(\d{1,3})\b/i)
         || (parsed.seasonEpisode ? parsed.seasonEpisode.match(/S(\d{1,2})E(\d{1,3})/i) : null);
 
       const isSeriesEp = selectedFile?._discoverySeries ?? Boolean(epMatch || parsed.episodeNum > 0 || seasonFolders.length > 0);
-      const searchTitle = selectedFile?._discoveryTitle || ((isSeriesEp && seriesParentTitle)
-        ? seriesParentTitle
-        : (parsed.searchTitle || parsed.cleanTitle || rawName.replace(/\.[^.]+$/, '')));
-      const year = parsed.year || selectedFile?._folderYear || '';
+      const searchTitle = isSeriesEp
+        ? selectedEpisode?.show.title || selectedFile._discoveryTitle || seriesParentTitle || parsed.searchTitle
+        : selectedFile._folderName ? parseMediaFilename(selectedFile._folderName).searchTitle : parsed.searchTitle;
+      const year = (isSeriesEp ? selectedEpisode?.show.year : undefined) || parsed.year || selectedFile?._folderYear || '';
       const effectiveLangCode = parsed.langCode || selectedFile?._folderLangCode || '';
       const cacheKey = `${searchTitle}_${year}_${isSeriesEp ? 'tv' : 'mv'}`.toLowerCase();
 
       setTrailerState({ loading: true, available: false, cacheKey, bestQuality: '', title: searchTitle || 'Official Trailer' });
       const tmdbYtVideos: Array<{ key: string; lang: string; name: string; official: boolean }> = [];
       let imdbId = '';
-      const rememberMatch = (hit: any, mediaType: 'movie' | 'tv') => {
-        if (!hit?.id || cancelled) return;
-        setMetadataMap(prev => {
-          if (prev[rawName]?.tmdbId) return prev;
-          return {...prev, [rawName]: {...prev[rawName], title: hit.title || hit.name,
-            tmdbId: hit.id, mediaType, genreIds: hit.genre_ids, originalLanguage: hit.original_language,
-            overview: prev[rawName]?.overview || hit.overview,
-            year: prev[rawName]?.year || (hit.release_date || hit.first_air_date || '').slice(0, 4),
-            poster: prev[rawName]?.poster || (hit.poster_path && 'https://image.tmdb.org/t/p/w342' + hit.poster_path),
-            backdrop: prev[rawName]?.backdrop || (hit.backdrop_path && 'https://image.tmdb.org/t/p/w780' + hit.backdrop_path)}};
-        });
-      };
-
       try {
         if (tmdbKey && searchTitle) {
-          if (isSeriesEp) {
-            const tvHit = selectedEpisode
-              ? await episodeMetadata.resolve(selectedEpisode.show, tmdbKey)
-              : await searchTmdbTv(tmdbKey.trim(), searchTitle, parsed.year, parsed.yearExplicit, parsed.langCode);
-            const tvId = tvHit?.id;
-            if (tvHit && !cancelled) {
-              rememberMatch(tvHit, 'tv');
-              if (!selectedFile?._discoveryTitle) propagateShowMetadataToParent(tvHit, searchTitle);
+          const kind = isSeriesEp ? 'tv' : 'movie';
+          const cached = titleMeta(selectedFile, metadataMap);
+          const id = (isSeriesEp && selectedEpisode?.show.tmdbId) ||
+            (cached.mediaType === kind && cached.tmdbId) || selectedFile.tmdbId;
+          const previous: MediaMetadata = id ? {...cached, tmdbId: id, mediaType: kind} : cached;
+          const resolved = await resolveTitleMetadata(kind, tmdbKey, searchTitle, year, effectiveLangCode, previous);
+          if (cancelled) return;
+          if (resolved?.meta.tmdbId) {
+            const {meta, details} = resolved;
+            const aliases = new Set<string>([rawName]);
+            if (!isSeriesEp && selectedFile._folderName) aliases.add(selectedFile._folderName);
+            if (!isSeriesEp && selectedFile.archiveFormat === 'ISO' && selectedFile.outerName) aliases.add(selectedFile.outerName);
+            const updates: Record<string, MediaMetadata> = {};
+            for (const name of aliases) {
+              updates[name] = meta;
+              const info = parseMediaFilename(name);
+              // Episode-only filenames are shared by different series. Cache their show under its own identity.
+              if (isSeriesEp && /^(?:s\d+\s*)?(?:e|ep|episode)\s*\d+$/i.test(info.searchTitle)) continue;
+              if (isSeriesEp) info.isFolder = true;
+              if (name === selectedFile._folderName) {
+                info.year ||= selectedFile._folderYear || '';
+                info.langCode ||= selectedFile._folderLangCode || '';
+              }
+              void AsyncStorage.setItem(metadataCacheKey(info), JSON.stringify(meta)).catch(() => {});
             }
-
-            if (tvId && !cancelled) {
-              try {
-                const tvDetail = await loadTitleDetails('tv', tvId, tmdbKey);
-                const origLang = String(tvDetail?.language || tvHit?.original_language || parsed.langCode || '').toLowerCase();
-                imdbId = `${tvId}|tv|${origLang}`;
-                const vids = (tvDetail?.videos || []).filter(
-                  (v: any) => v.site === 'YouTube' && v.key && (v.type === 'Trailer' || v.type === 'Teaser')
-                );
-                vids.sort((a: any, b: any) => {
-                  const aOrig = origLang && String(a.iso_639_1 || '').toLowerCase() === origLang ? 25 : 0;
-                  const bOrig = origLang && String(b.iso_639_1 || '').toLowerCase() === origLang ? 25 : 0;
-                  const aScore = aOrig + (a.type === 'Trailer' ? 10 : 0) + (a.official ? 5 : 0);
-                  const bScore = bOrig + (b.type === 'Trailer' ? 10 : 0) + (b.official ? 5 : 0);
-                  return bScore - aScore;
-                });
-                for (const v of vids) {
-                  if (v.key && !tmdbYtVideos.some(x => x.key === v.key)) {
-                    tmdbYtVideos.push({
-                      key: v.key,
-                      lang: String(v.iso_639_1 || origLang || 'en').toLowerCase(),
-                      name: String(v.name || ''),
-                      official: Boolean(v.official),
-                    });
-                  }
-                }
-              } catch (_e) {}
-            }
-          } else {
-            const mvSearchUrl = `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(searchTitle)}${year ? '&year=' + year : ''}`;
-            const mvRes = await catalogJson(mvSearchUrl);
-            const mvResults: any[] = mvRes?.results || [];
-            const verified = selectBestTmdbMovieMatch(mvResults, searchTitle, year, effectiveLangCode);
-            rememberMatch(verified, 'movie');
-            const mvHit = verified ||
-              (effectiveLangCode ? mvResults.find(r => r.original_language === effectiveLangCode) : null) ||
-              mvResults[0];
-            const movieId = mvHit?.id;
-            if (movieId && !cancelled) {
-              try {
-                const mvDetail = await loadTitleDetails('movie', movieId, tmdbKey);
-                const origLang = String(mvDetail?.language || mvHit?.original_language || parsed.langCode || '').toLowerCase();
-                imdbId = `${movieId}|movie|${origLang}`;
-                const vids = (mvDetail?.videos || []).filter(
-                  (v: any) => v.site === 'YouTube' && v.key && (v.type === 'Trailer' || v.type === 'Teaser')
-                );
-                vids.sort((a: any, b: any) => {
-                  const aOrig = origLang && String(a.iso_639_1 || '').toLowerCase() === origLang ? 25 : 0;
-                  const bOrig = origLang && String(b.iso_639_1 || '').toLowerCase() === origLang ? 25 : 0;
-                  const aScore = aOrig + (a.type === 'Trailer' ? 10 : 0) + (a.official ? 5 : 0);
-                  const bScore = bOrig + (b.type === 'Trailer' ? 10 : 0) + (b.official ? 5 : 0);
-                  return bScore - aScore;
-                });
-                for (const v of vids) {
-                  if (v.key && !tmdbYtVideos.some(x => x.key === v.key)) {
-                    tmdbYtVideos.push({
-                      key: v.key,
-                      lang: String(v.iso_639_1 || origLang || 'en').toLowerCase(),
-                      name: String(v.name || ''),
-                      official: Boolean(v.official),
-                    });
-                  }
-                }
-              } catch (_e) {}
+            setMetadataMap(prev => ({...prev, ...updates}));
+            if (isSeriesEp && !selectedFile._discoveryTitle) propagateShowMetadataToParent(meta, searchTitle);
+            const origLang = String(meta.originalLanguage || parsed.langCode || '').toLowerCase();
+            imdbId = `${meta.tmdbId}|${kind}|${origLang}`;
+            const score = (v: NonNullable<typeof details>['videos'][number]) =>
+              (origLang && v.iso_639_1?.toLowerCase() === origLang ? 25 : 0) + (v.type === 'Trailer' ? 10 : 0) + (v.official ? 5 : 0);
+            for (const v of [...(details?.videos || [])].sort((a, b) => score(b) - score(a))) {
+              if (v.key && !tmdbYtVideos.some(video => video.key === v.key)) {
+                tmdbYtVideos.push({key: v.key, lang: String(v.iso_639_1 || origLang || 'en').toLowerCase(),
+                  name: v.name || '', official: Boolean(v.official)});
+              }
             }
           }
         }
@@ -1130,6 +1079,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const lastSavedSec = useRef(-1);
   const hasRestoredResumeRef = useRef(false);
   const fetchedKeysRef = useRef<Set<string>>(new Set());
+  const retryMetadataAfter = useRef(new Map<string, number>());
 
   const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false}), [playbackIdentity]);
   const activeTrackSession = useRef(trackSession);
@@ -1763,33 +1713,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return () => backHandler.remove();
   }, [playMode, selectedFile, pathStack, activeMenu, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
-  const searchTmdbTv = useCallback(async (
-    key: string,
-    searchTitle: string,
-    year = '',
-    yearExplicit = false,
-    langCode = '',
-  ): Promise<any | null> => {
-    return await episodeMetadata.resolve({title: searchTitle, year: yearExplicit ? year : '', language: langCode}, key) || null;
-  }, []);
-
-  const propagateShowMetadataToParent = useCallback((tvObj: any, showTitle: string) => {
-    if (!tvObj?.poster_path) return;
-    const showMeta: MediaMetadata = {
-      title: tvObj.name || tvObj.original_name || showTitle,
-      tmdbId: tvObj.id,
-      effectiveReleaseDate: tvObj.first_air_date || undefined,
-      popularity: tvObj.popularity,
-      genreIds: tvObj.genre_ids,
-      originalLanguage: tvObj.original_language,
-      mediaType: 'tv',
-      poster: `https://image.tmdb.org/t/p/w342${tvObj.poster_path}`,
-      backdrop: tvObj.backdrop_path ? `https://image.tmdb.org/t/p/w780${tvObj.backdrop_path}` : undefined,
-      rating: tvObj.vote_average && tvObj.vote_average > 0 ? Number(tvObj.vote_average).toFixed(1) : undefined,
-      overview: tvObj.overview || undefined,
-      year: String(tvObj.first_air_date || '').slice(0, 4) || undefined,
-    };
-
+  const propagateShowMetadataToParent = useCallback((showMeta: MediaMetadata, showTitle: string) => {
+    if (!showMeta.poster) return;
     const candidateNames = new Set<string>();
     const cleanShow = String(showTitle || '').trim();
     if (cleanShow) candidateNames.add(cleanShow);
@@ -1832,73 +1757,34 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const fetchSingleMetadata = useCallback(async (info: ParsedMediaInfo, needLanguage = false): Promise<MediaMetadata | null> => {
     const isTvQuery = Boolean(info.seasonEpisode || info.seasonNum > 0 || info.isFolder);
     const cacheKey = metadataCacheKey(info);
+    const tmdbKey = vaultRef.current.tmdbKey.trim();
+    let previous: MediaMetadata | undefined;
     try {
-      const cached = await AsyncStorage.getItem(cacheKey);
-      if (cached) {
-        const previous = JSON.parse(cached);
-        if (isUsableCachedMetadata(previous, info) && (!needLanguage || previous.originalLanguage !== undefined)) {
-          return previous;
-        }
+      const cached = JSON.parse(await AsyncStorage.getItem(cacheKey) || 'null');
+      if (isUsableCachedMetadata(cached, info)) {
+        previous = cached;
+        if (!tmdbKey || (needLanguage ? cached.originalLanguage !== undefined : !needsTitleDetails(cached))) return cached;
       }
     } catch {}
-    if (!isTvQuery) {
-      void AsyncStorage.removeMany(legacyMetadataCacheKeys(info)).catch(() => {});
-    }
 
     const explicitYear = info.yearExplicit ? info.year : '';
-    const infoYearNum = explicitYear ? parseInt(explicitYear, 10) : 0;
-    const tmdbKey = vaultRef.current.tmdbKey;
-
-    if (tmdbKey && tmdbKey.trim().length >= 20) {
+    const infoYearNum = Number(explicitYear);
+    if (tmdbKey) {
       try {
-        const key = tmdbKey.trim();
-        let match: any = null;
-
-        if (!isTvQuery) {
-          const mvYearUrl = `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(info.searchTitle)}${explicitYear ? `&year=${encodeURIComponent(explicitYear)}` : ''}`;
-          const mvRes = await catalogJson(mvYearUrl);
-          match = selectBestTmdbMovieMatch(mvRes?.results || [], info.searchTitle, explicitYear, info.langCode);
-
-          if (!match && infoYearNum > 0) {
-            const primaryYearUrl = `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(info.searchTitle)}&primary_release_year=${encodeURIComponent(explicitYear)}`;
-            const primaryRes = await catalogJson(primaryYearUrl);
-            match = selectBestTmdbMovieMatch(primaryRes?.results || [], info.searchTitle, explicitYear, info.langCode);
-          }
-
-          if (!match && infoYearNum > 0) {
-            const anyYearUrl = `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(info.searchTitle)}`;
-            const anyYearRes = await catalogJson(anyYearUrl);
-            match = selectBestTmdbMovieMatch(anyYearRes?.results || [], info.searchTitle, explicitYear, info.langCode);
-          }
-        } else {
-          match = await searchTmdbTv(key, info.searchTitle, explicitYear, info.yearExplicit, info.langCode);
-        }
-
-        if (match) {
-          const meta: MediaMetadata = {
-            title: match.title || match.name,
-            tmdbId: match.id,
-            effectiveReleaseDate: match.release_date || match.first_air_date || undefined,
-            popularity: match.popularity,
-            genreIds: match.genre_ids,
-            originalLanguage: match.original_language,
-            mediaType: isTvQuery ? 'tv' : 'movie',
-            poster: match.poster_path ? `https://image.tmdb.org/t/p/w342${match.poster_path}` : undefined,
-            backdrop: match.backdrop_path ? `https://image.tmdb.org/t/p/w780${match.backdrop_path}` : undefined,
-            rating: match.vote_average && match.vote_average > 0 ? Number(match.vote_average).toFixed(1) : undefined,
-            overview: match.overview || undefined,
-            year: (match.release_date || match.first_air_date || '').slice(0, 4) || explicitYear,
-          };
-          if (!needLanguage) void titleArtwork.load(artworkTarget(meta, isTvQuery), key);
-          if (meta.poster) {
+        const result = await resolveTitleMetadata(isTvQuery ? 'tv' : 'movie', tmdbKey, info.searchTitle, explicitYear,
+          info.langCode, previous, needLanguage);
+        if (result?.meta.tmdbId) {
+          const {meta} = result;
+          if (!needLanguage) {
+            void titleArtwork.load(artworkTarget(meta, isTvQuery), tmdbKey);
             await AsyncStorage.setItem(cacheKey, JSON.stringify(meta));
-            return meta;
           }
-          if (meta.overview) return meta;
+          return meta;
         }
       } catch {}
     }
 
+    if (previous) return previous;
     if (needLanguage) return null;
     try {
       const query = `${info.searchTitle} ${explicitYear}`.trim();
@@ -1921,7 +1807,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           backdrop: rawImg.replace(/\._V1_.*\.jpg$/i, '._V1_QL75_UX1000_.jpg'),
           year: match.y ? String(match.y) : explicitYear,
           cast: match.s || undefined,
-          overview: match.s ? `${match.q ? `${match.q.toUpperCase()} • ` : ''}Starring: ${match.s}` : undefined,
         };
         if (meta.poster) {
           await AsyncStorage.setItem(cacheKey, JSON.stringify(meta));
@@ -1930,7 +1815,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       }
     } catch {}
     return null;
-  }, [searchTmdbTv]);
+  }, []);
 
   const standaloneSources = useRef(new Map<string, Promise<string>>());
   const resolvePlaybackUrl = useCallback(async (file: any) => {
@@ -2127,7 +2012,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         if (classified?.kind === 'movie' && metadataMap[itemKey]?.mediaType === 'tv') {
           fetchedKeysRef.current.delete(itemKey);
         }
-        if (fetchedKeysRef.current.has(itemKey) && metadataMap[itemKey]?.poster) continue;
+        if (Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
+        if (fetchedKeysRef.current.has(itemKey) && metadataMap[itemKey]?.poster &&
+          (!vaultRef.current.tmdbKey || !needsTitleDetails(metadataMap[itemKey]))) continue;
         const isFolder = isSeriesContainerItem(item, classified);
         const rawInfo = parseMediaFilename(itemKey, isFolder);
         const info: ParsedMediaInfo = classified?.kind === 'movie'
@@ -2165,7 +2052,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 if (v?.name) instantBatch[v.name] = hit;
               }
             }
-            fetchedKeysRef.current.add(p.itemKey);
+            if (vaultRef.current.tmdbKey && needsTitleDetails(hit)) uncachedQueue.push(p);
+            else fetchedKeysRef.current.add(p.itemKey);
           } else {
             uncachedQueue.push(p);
           }
@@ -2194,8 +2082,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             inflightByCacheKey.set(current.cacheKey, p);
           }
           const meta = await p;
+          if (!cancelled && vaultRef.current.tmdbKey && needsTitleDetails(meta || undefined)) {
+            retryMetadataAfter.current.set(current.itemKey, Date.now() + 15 * 60000);
+          }
           if (meta && !cancelled) {
-            if (meta.poster) fetchedKeysRef.current.add(current.itemKey);
+            if (meta.poster || meta.tmdbId) fetchedKeysRef.current.add(current.itemKey);
             const entries = {[current.itemKey]: meta};
             if (current.versions) {
               for (const v of current.versions) {
@@ -2998,6 +2889,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       setSyncingCatalog(true);
       if (isRoot) seriesRefresh.current = Date.now();
       fetchedKeysRef.current.clear();
+      retryMetadataAfter.current.clear();
       for (const k of Array.from(checkedFolderPaths.current)) {
         if (k.startsWith(path)) checkedFolderPaths.current.delete(k);
       }
@@ -4511,7 +4403,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
     const poster = detailArt?.posterUrl || meta?.poster;
     const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || detailArt?.heroBackdropUrl || meta?.backdrop || poster;
-    const synopsis = selectedMeta?.overview || meta?.overview;
+    const synopsis = selectedMeta?.overview || realOverview(meta?.overview);
     const rating = Number(selectedMeta?.rating || meta?.rating);
     const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
     const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
@@ -4606,7 +4498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
           }]}>
             <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-              stills={detailArt?.detailBackdrops} fallback={bannerImage || undefined} active={detailActive}
+              stills={detailArt?.detailBackdrops.length ? detailArt.detailBackdrops : meta.detailBackdrops} fallback={bannerImage || undefined} active={detailActive}
               height={heroHeight} scrollY={detailScrollY} Button={FocusableButton}>
               <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
                 {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>

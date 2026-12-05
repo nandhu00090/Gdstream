@@ -1,7 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
-import {selectBestTmdbMovieMatch, selectBestTmdbTvMatch} from '../../mediaClassification';
+import {searchTmdbTitle} from './tmdbSearch';
 import type {DiscoveryMeta} from './titleDiscovery';
 
 interface Asset {
@@ -141,11 +141,7 @@ export class TitleArtworkCache {
     const base = 'https://api.themoviedb.org/3/';
     const auth = 'api_key=' + encodeURIComponent(apiKey);
     if (!id) {
-      const raw = await catalogJson(base + 'search/' + kind + '?' + auth + '&query=' + encodeURIComponent(title) +
-        (year ? '&' + (kind === 'movie' ? 'year' : 'first_air_date_year') + '=' + encodeURIComponent(year) : ''));
-      if (!Array.isArray(raw?.results)) throw new Error('Incomplete TMDB search');
-      const hit = kind === 'tv' ? selectBestTmdbTvMatch(raw.results, title, year, !!year, original)
-        : selectBestTmdbMovieMatch(raw.results, title, year, original);
+      const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
       if (!hit?.id) return null;
       const canonical: Target = [kind, hit.id, title, year, language(hit.original_language), hit.poster_path || ''];
       const art = await this.load(JSON.stringify(canonical), apiKey);
