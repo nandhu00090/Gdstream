@@ -1,10 +1,10 @@
-import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, recentHero, studioLibrary, uploadTime, watchNext} from '../src/components/studioCatalog';
+import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioLibrary, uploadTime, watchNext} from '../src/components/studioCatalog';
 import {classifyFolderContents} from '../mediaClassification';
 
 const video = (name: string, createdTime = '', modifiedTime = '') => ({name, createdTime, modifiedTime, mimeType: 'video/x-matroska'});
 const folder = (name: string) => ({name, mimeType: 'application/vnd.google-apps.folder'});
 
-test('newly uploaded classics and nested new episodes lead the seven-title carousel', async () => {
+test('library upload order includes newly added classics and nested episodes', async () => {
   const show = folder('Harbour');
   const season = folder('Season 2');
   const episode = video('Harbour.S02E01.mkv', '', '2026-12-12');
@@ -18,11 +18,9 @@ test('newly uploaded classics and nested new episodes lead the seven-title carou
   const titles = studioLibrary([classic, recent, show, ...older], {
     [path]: {...classifyFolderContents(show.name, [season], path), ...indexed},
   });
-  const hero = recentHero(titles);
-  expect(hero).toHaveLength(7);
-  expect(hero.slice(0, 3).map(x => x.item.name)).toEqual([show.name, classic.name, recent.name]);
+  expect(titles.slice(0, 3).map(x => x.item.name)).toEqual([show.name, classic.name, recent.name]);
   expect(uploadTime(video('Future.2099.mkv'))).toBe(0);
-  expect(currentTitle(hero[0], episode)).toBe(true);
+  expect(currentTitle(titles[0], episode)).toBe(true);
   expect(watchNext(titles, episode, () => 0).map(x => x.item.name)).not.toContain(show.name);
   expect(watchNext(titles, recent, () => 0).map(x => x.item.name)).not.toContain(recent.name);
   expect(titles[0].item).toBe(show);

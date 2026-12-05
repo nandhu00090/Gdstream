@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.21]
+
+- Tap the locked player to reveal Hold to Unlock. A short tap keeps playback locked, and a completed hold gives a light haptic pulse.
+- Home’s seven featured titles prioritize recent digital premieres and returning shows. Release dates are cached across restarts, and the library’s Newest sort still follows uploads.
+
 ## [1.9.20]
 
 - The player remembers your audio track, subtitle track, and explicit Subtitles Off choice. Episodes inherit the series preference until you choose their own.

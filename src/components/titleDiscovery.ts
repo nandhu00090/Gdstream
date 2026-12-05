@@ -4,6 +4,7 @@ import {currentTitle, type StudioEntry} from './studioCatalog';
 import {isVideoFileItem, parseMediaFilename} from '../../mediaClassification';
 
 export interface DiscoveryMeta {
+  effectiveReleaseDate?: string; popularity?: number;
   tmdbId?: number; mediaType?: 'tv' | 'movie'; originalLanguage?: string; genreIds?: number[];
   title?: string; overview?: string; rating?: string; year?: string; poster?: string; backdrop?: string; cast?: string;
 }

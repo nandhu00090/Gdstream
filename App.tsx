@@ -15,15 +15,18 @@ import {catalogBatch} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
-import {episodeDisplayTitle, episodePresentation, lockHintTimer} from './src/components/playerControls';
+import {episodeDisplayTitle, episodePresentation} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
-import {currentTitle, followingEpisode, indexCatalogFolder, recentHero, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
-import {HeroCarousel, type StudioCard} from './src/components/StudioRails';
+import {currentTitle, followingEpisode, indexCatalogFolder, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {heroReleases} from './src/components/heroReleases';
+import {FeaturedHero} from './src/components/FeaturedHero';
+import type {StudioCard} from './src/components/StudioRails';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
-import {FitHud, LockHint, PreviewArtwork} from './src/components/PlayerGlass';
+import {FitHud, PreviewArtwork} from './src/components/PlayerGlass';
+import {PlayerLock, type PlayerLockHandle} from './src/components/PlayerLock';
 import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
@@ -624,7 +627,7 @@ export const AuthenticatedApp = (props: AccountProps) => {
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate()])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate(), heroReleases.hydrate()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
@@ -1008,18 +1011,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const videoPanYAnim = useRef(new Animated.Value(0)).current;
   const [showControls, setShowControls] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
-  const [lockHintVisible, setLockHintVisible] = useState(false);
-  const lockHint = useMemo(() => lockHintTimer(setLockHintVisible), []);
-  useEffect(() => {
-    if (isLocked) lockHint.reveal();
-    else setLockHintVisible(false);
-    return lockHint.cancel;
-  }, [isLocked, lockHint]);
-  useEffect(() => {
-    if (!IS_TV || !isLocked || !lockHintVisible) return;
-    const timer = setTimeout(() => focusById('player_unlock'), 30);
-    return () => clearTimeout(timer);
-  }, [isLocked, lockHintVisible]);
+  const lockControl = useRef<PlayerLockHandle>(null);
+  const unlockPlayer = useCallback(() => {
+    setIsLocked(false);
+    setShowControls(true);
+    lastPlayerActivityRef.current = Date.now();
+  }, []);
   const [isPaused, setIsPaused] = useState(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(IS_TV);
@@ -1728,7 +1725,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (playMode === 'internal') {
         if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return true; }
-        if (isLocked) { lockHint.reveal(); return true; }
+        if (isLocked) { lockControl.current?.wake(); return true; }
         if (activeMenu) { dismissPanel(); return true; }
         closeInternalPlayer();
         return true;
@@ -1749,7 +1746,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, lockHint, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [playMode, selectedFile, pathStack, activeMenu, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   const searchTmdbTv = useCallback(async (
     key: string,
@@ -1766,6 +1763,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const showMeta: MediaMetadata = {
       title: tvObj.name || tvObj.original_name || showTitle,
       tmdbId: tvObj.id,
+      effectiveReleaseDate: tvObj.first_air_date || undefined,
+      popularity: tvObj.popularity,
       genreIds: tvObj.genre_ids,
       originalLanguage: tvObj.original_language,
       mediaType: 'tv',
@@ -1864,6 +1863,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const meta: MediaMetadata = {
             title: match.title || match.name,
             tmdbId: match.id,
+            effectiveReleaseDate: match.release_date || match.first_air_date || undefined,
+            popularity: match.popularity,
             genreIds: match.genre_ids,
             originalLanguage: match.original_language,
             mediaType: isTvQuery ? 'tv' : 'movie',
@@ -2217,7 +2218,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [allHome, home.files, home.folderClassifications, home.metadataMap, home.mediaInfoMap, home.watchlist, searchQuery, activeCategory, sortBy]);
   const homeLibrary = useMemo(() => studioLibrary(allHome, home.folderClassifications, home.metadataMap),
     [allHome, home.folderClassifications, home.metadataMap]);
-  const recentUploads = useMemo(() => recentHero(homeLibrary), [homeLibrary]);
   // Details and the Series screen can need newly indexed episodes while the
   // Home grid underneath them is still preserving its place.
   const needsLiveLibrary = (Boolean(selectedFile) || isInsideFolder) &&
@@ -2233,7 +2233,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [folder.files, folder.folderClassifications, folder.metadataMap, folder.mediaInfoMap, folder.watchlist, seasonFolders, searchQuery, activeCategory, sortBy, currentPath]);
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
 
-  const hasFeatured = !searchQuery && activeCategory === 'all' && recentUploads.length > 0;
+  const hasFeatured = !searchQuery && activeCategory === 'all' && homeLibrary.length > 0;
   const rootHistoryVisible = !searchOpen && !searchQuery && activeCategory === 'all';
   const historyRailHeight = useRef(0);
 
@@ -2641,7 +2641,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     : showSeasonModal
     ? 'seasonModal'
     : playMode === 'internal' || playMode === 'resuming'
-    ? (activeMenu ? 'playerMenu' : 'player')
+    ? (isLocked ? 'playerLock' : activeMenu ? 'playerMenu' : 'player')
     : selectedFile
     ? 'detail'
     : activeTab === 'downloads'
@@ -2873,10 +2873,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (playMode !== 'internal' || updateModalOpen) return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
+      if (isLocked) {
+        // Select down/up belongs to the hold control. Other remote keys can wake it.
+        if (!IS_TV || ![23, 66, 62].includes(keyCode)) lockControl.current?.wake();
+        return;
+      }
       if (keyCode === 85 || keyCode === 126 || keyCode === 127) { setIsPaused(p => !p); return; }
       if (keyCode === 89) { triggerStepSeek(false); return; }
       if (keyCode === 90) { triggerStepSeek(true); return; }
-      if (isLocked) { lockHint.reveal(); return; }
       if (activeMenu) return;
       if (showControls && keyCode === 20 && ['player_play_btn', 'player_watch', 'player_menu_episodes', 'player_next'].includes(currentFocusedId)) {
         openTray(currentFocusedId === 'player_menu_episodes' ? 'episodes' : currentFocusedId === 'player_watch' ? 'watch' : trayTab);
@@ -2889,7 +2893,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       }
     });
     return () => sub.remove();
-  }, [playMode, showControls, activeMenu, openTray, trayTab, triggerStepSeek, isLocked, lockHint, updateModalOpen]);
+  }, [playMode, showControls, activeMenu, openTray, trayTab, triggerStepSeek, isLocked, updateModalOpen]);
 
   const directoryKey = (path: string) =>
     JSON.stringify(['directory_v1', vaultRef.current.baseUrl, vaultRef.current.username, path]);
@@ -3510,7 +3514,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   };
 
   const handleZoneTap = useCallback((isForward: boolean) => {
-    if (isLocked) { lockHint.reveal(); return; }
+    if (isLocked) { lockControl.current?.wake(); return; }
     const now = Date.now();
     const DOUBLE_PRESS_DELAY = 280;
     if (now - lastTapTime.current < DOUBLE_PRESS_DELAY && (lastTapDirection.current === null || lastTapDirection.current === isForward)) {
@@ -3525,7 +3529,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       }, DOUBLE_PRESS_DELAY);
     }
     lastTapTime.current = now;
-  }, [isLocked, lockHint, triggerStepSeek]);
+  }, [isLocked, triggerStepSeek]);
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
   const handleZoneTapRef = useRef(handleZoneTap);
@@ -4356,14 +4360,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           burstKey={seekOverlay.burstKey}
         />
 
-        <LockHint visible={isLocked && lockHintVisible}>
-          <FocusableButton disabled={!isLocked || !lockHintVisible} focusId="player_unlock" style={styles.unlockPillBtn}
-            onPress={() => { setIsLocked(false); setShowControls(true); lastPlayerActivityRef.current = Date.now(); }}>
-            <View style={styles.lockIcon}><Icon name="lock" size={17} color="#FF5466" /></View>
-            <Text style={styles.unlockPillText}>Tap to Unlock</Text>
-          </FocusableButton>
-        </LockHint>
-
         <StudioHud visible={showControls && !isLocked && (!activeMenu || activeMenu === 'watch')}
           interactive={!activeMenu} trayPhase={watchMotion.phase}>
             <View testID="hud-header" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: Math.max(8, playerInsets.top)}]}>
@@ -4377,7 +4373,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               </View>
               <View style={styles.netflixTopRightRow}>
                 {!IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
-                {!IS_TV && utility('player_lock', 'Lock', 'lock-open', () => { clearTimeout(singleTapTimer.current); setIsLocked(true); setShowControls(false); setActiveMenu(null); })}
+                {utility('player_lock', 'Lock', 'lock-open', () => {
+                  clearTimeout(singleTapTimer.current);
+                  clearTimeout(multiTapTimer.current);
+                  accumulatedSeek.current = 0;
+                  seekBaseTime.current = null;
+                  lastTapTime.current = 0;
+                  lastTapDirection.current = null;
+                  setSeekOverlay(prev => ({...prev, visible: false}));
+                  setIsLocked(true);
+                  setShowControls(false);
+                  setActiveMenu(null);
+                })}
                 {utility('player_settings', 'Settings', 'settings', () => openPanel('tracks', 'player_settings'))}
                 {utility('player_menu_fit', resizeMode === 'contain' ? 'Fit' : 'Zoom', resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free', toggleFit)}
               </View>
@@ -4458,6 +4465,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             Button={FocusableButton} gutters={{...bottomGutters, paddingTop: playerInsets.top}} viewport={viewport} choose={chooseTrayCard} />
         </FocusLayerContext.Provider>}
         {renderSettings(canSwitchDvHdr)}
+        {isLocked && !updateModalOpen && <PlayerLock key={playbackIdentity} ref={lockControl}
+          bottomInset={playerInsets.bottom} onUnlock={unlockPlayer} />}
         </View>
       </SafeAreaListener>
       </AnimationActiveProvider>
@@ -5149,7 +5158,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications]);
   const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_play'; }, []);
   const restoreHeroFocus = useCallback(() => focusById('featured_play'), []);
-  const heroCards = useMemo(() => recentUploads.map(entry => studioCard(entry)), [recentUploads, metadataMap, folderClassifications, mediaInfoMap]);
+  const makeHeroCard = useCallback((entry: StudioEntry) => studioCard(entry), [metadataMap, folderClassifications, mediaInfoMap]);
   const resumeHistory = useRef(resumeFromHistory);
   React.useLayoutEffect(() => { resumeHistory.current = resumeFromHistory; });
   const continueWatchingHeader = useMemo(() => {
@@ -5227,13 +5236,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, metadataMap, episodeRevision, removeContinueWatchingItem, vaultReady]);
 
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
+  const heroKey = vaultReady ? vaultRef.current.tmdbKey.trim() : '';
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
-      {hasFeatured && <HeroCarousel Button={FocusableButton} cards={heroCards} active={heroActive}
+      {hasFeatured && <FeaturedHero Button={FocusableButton} library={homeLibrary} metadata={metadataMap} makeCard={makeHeroCard}
+        apiKey={heroKey} active={heroActive}
         focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />}
       {continueWatchingHeader}
     </View>
-  ), [hasFeatured, heroCards, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
+  ), [hasFeatured, homeLibrary, metadataMap, makeHeroCard, heroKey, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5741,9 +5752,6 @@ const styles = StyleSheet.create({
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
   externalSubtitleText: { color: '#FFFFFF', backgroundColor: 'transparent', fontWeight: '700', textAlign: 'center', textShadowColor: 'rgba(0, 0, 0, 0.95)', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 4 },
-  lockIcon: {width: 29, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(237,45,68,0.17)'},
-  unlockPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(16,18,26,0.88)', paddingVertical: 7, paddingLeft: 8, paddingRight: 18, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,124,137,0.36)' },
-  unlockPillText: { color: 'white', fontSize: 14, fontWeight: '700' },
   seekOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center', paddingHorizontal: 60 },
   netflixSeekBubble: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.55)', width: 92, height: 92, borderRadius: 46 },
   seekText: { color: 'white', fontSize: 13, fontWeight: '800', marginTop: 2 },

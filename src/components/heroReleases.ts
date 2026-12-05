@@ -1,0 +1,163 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {catalogJson} from '../../catalogRequests';
+import type {StudioEntry} from './studioCatalog';
+import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
+
+const DAY = 86400000;
+const TTL = 14 * DAY;
+const CACHE_KEY = 'onyx_hero_releases_v1';
+type Kind = 'movie' | 'tv';
+interface Region {iso_3166_1?: string; release_dates?: {type?: number; release_date?: string}[]}
+interface Detail {
+  id?: number; release_dates?: {results?: Region[]}; release_date?: string;
+  last_air_date?: string; first_air_date?: string; backdrop_path?: string; popularity?: number; vote_average?: number;
+}
+interface Release {
+  ottReleaseDate?: string; effectiveReleaseDate?: string; backdropPath?: string; popularity?: number; rating?: number;
+}
+type SavedRelease = Release & {at: number};
+type Records = Record<string, SavedRelease>;
+
+function calendarDate(value?: string) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d(?:T|$)/.test(value)) return undefined;
+  const date = value.slice(0, 10);
+  const time = Date.parse(date);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date ? date : undefined;
+}
+
+export function extractHeroRelease(kind: Kind, detail: Detail): Release {
+  let ottReleaseDate: string | undefined;
+  if (kind === 'tv') {
+    ottReleaseDate = calendarDate(detail.last_air_date);
+  } else {
+    // Use the first digital release in the preferred market, even if a later reissue is listed.
+    const digital = (detail.release_dates?.results || []).flatMap(region =>
+      (region.release_dates || []).flatMap(row => {
+        const date = calendarDate(row.release_date);
+        return row.type === 4 && date ? [{india: region.iso_3166_1 === 'IN', date}] : [];
+      }));
+    digital.sort((a, b) => Number(b.india) - Number(a.india) || a.date.localeCompare(b.date));
+    ottReleaseDate = digital[0]?.date;
+  }
+  return {ottReleaseDate, effectiveReleaseDate: ottReleaseDate ||
+    calendarDate(kind === 'tv' ? detail.first_air_date : detail.release_date),
+    backdropPath: detail.backdrop_path || undefined, rating: detail.vote_average, popularity: detail.popularity};
+}
+
+export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
+  return library.map(entry => {
+    const meta = titleMeta(entry.item, metadata);
+    const kind = meta.mediaType || (entry.series ? 'tv' : 'movie');
+    const id = meta.tmdbId || entry.item.tmdbId;
+    const releaseKey = Number.isSafeInteger(id) && id > 0 ? kind + '/' + id : undefined;
+    return {entry, meta, kind, releaseKey};
+  });
+}
+type Candidate = ReturnType<typeof heroCandidates>[number];
+
+export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
+  const year = today.slice(0, 4);
+  const recent = Date.parse(today) - 60 * DAY;
+  const priority = (c: Candidate) => c.meta.year === year || c.entry.upload >= recent;
+  const ordered = candidates.filter(c => c.releaseKey).sort((a, b) =>
+    Number(priority(b)) - Number(priority(a)) || b.entry.upload - a.entry.upload || a.entry.key.localeCompare(b.entry.key));
+  return Array.from(new Set(ordered.map(c => c.releaseKey!)));
+}
+
+export function selectHero(candidates: Candidate[], records: Records, today: string) {
+  const now = Date.parse(today);
+  const ranked = candidates.map(({entry, meta, kind, releaseKey}) => {
+    const release = releaseKey ? records[releaseKey] : undefined;
+    const digitalAge = (now - Date.parse(release?.ottReleaseDate || '')) / DAY;
+    const date = Date.parse(release?.ottReleaseDate || release?.effectiveReleaseDate || meta.effectiveReleaseDate || '');
+    const age = (now - date) / DAY;
+    const tier = digitalAge >= 0 && digitalAge <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
+    const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
+    return {entry, identity: releaseKey || entry.key, tier, date, backdrop,
+      hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
+      rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0,
+      badge: digitalAge >= 0 && digitalAge <= 42 ? (kind === 'tv' ? 'NEW' : 'NEW ON OTT') : undefined};
+  }).sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.tier <= 2 && a.date !== b.date) return b.date - a.date;
+    if (a.tier >= 2 && a.hasBackdrop !== b.hasBackdrop) return Number(b.hasBackdrop) - Number(a.hasBackdrop);
+    if (a.tier === 3 && a.rating !== b.rating) return b.rating - a.rating;
+    if (a.tier === 3 && a.popularity !== b.popularity) return b.popularity - a.popularity;
+    return b.entry.upload - a.entry.upload || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
+  });
+  const seen = new Set<string>();
+  return ranked.filter(card => {
+    if (seen.has(card.identity)) return false;
+    seen.add(card.identity);
+    return true;
+  }).slice(0, 7);
+}
+
+// A compact date index can be restored in one disk read without invalidating any catalog rows.
+export class HeroReleaseCache {
+  private records: Records = {};
+  private hydration?: Promise<void>;
+  private writes = Promise.resolve();
+  private pending = new Map<string, Promise<void>>();
+  private retryAfter = new Map<string, number>();
+  private listeners = new Set<() => void>();
+  private staged = new Map<string, SavedRelease>();
+  snapshot = () => this.records;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  hydrate() {
+    return this.hydration ??= AsyncStorage.getItem(CACHE_KEY).then(raw => {
+      const saved = JSON.parse(raw || '{}');
+      if (saved && typeof saved === 'object') {
+        this.records = Object.fromEntries(Object.entries(saved).filter((pair): pair is [string, SavedRelease] => {
+          const [key, value] = pair;
+          return /^(movie|tv)\/\d+$/.test(key) && !!value && typeof value === 'object' && 'at' in value && typeof value.at === 'number';
+        }));
+        this.listeners.forEach(notify => notify());
+      }
+    }).catch(() => {});
+  }
+
+  private due(key: string, now: number) {
+    const at = this.staged.get(key)?.at ?? this.records[key]?.at;
+    return (at === undefined || now - at >= TTL) && now >= (this.retryAfter.get(key) || 0);
+  }
+
+  private fetchOne(key: string, apiKey: string) {
+    if (!this.due(key, Date.now())) return;
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const [kind, id] = key.split('/');
+    const append = kind === 'movie' ? '&append_to_response=release_dates' : '';
+    const url = 'https://api.themoviedb.org/3/' + key + '?api_key=' + encodeURIComponent(apiKey) + append;
+    const request = catalogJson(url).then(detail => {
+      if (detail?.id !== Number(id)) throw new Error('Title detail mismatch');
+      this.staged.set(key, {...extractHeroRelease(kind as Kind, detail), at: Date.now()});
+      this.retryAfter.delete(key);
+    }).catch(() => { this.retryAfter.set(key, Date.now() + 15 * 60000); })
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, request);
+    return request;
+  }
+
+  async enrich(keys: string[], apiKey: string, cancelled: () => boolean) {
+    if (!apiKey) return;
+    await this.hydrate();
+    const now = Date.now();
+    const queue = keys.filter(key => this.due(key, now));
+    for (let i = 0; i < queue.length && !cancelled(); i += 2) {
+      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, apiKey)));
+      if (this.staged.size && ((i + 2) % 6 === 0 || i + 2 >= queue.length || cancelled())) {
+        this.records = {...this.records, ...Object.fromEntries(this.staged)};
+        this.staged.clear();
+        this.listeners.forEach(notify => notify());
+        this.writes = this.writes.then(() => AsyncStorage.setItem(CACHE_KEY, JSON.stringify(this.records))).catch(() => {});
+      }
+    }
+    await this.writes;
+  }
+}
+
+export const heroReleases = new HeroReleaseCache();

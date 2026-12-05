@@ -104,10 +104,6 @@ export function studioLibrary(items: any[], classifications: Record<string, Fold
   return Array.from(titles.values()).sort((a, b) => b.upload - a.upload || a.key.localeCompare(b.key));
 }
 
-export function recentHero(library: StudioEntry[]) {
-  return library.slice(0, 7);
-}
-
 export function currentTitle(entry: StudioEntry, current: any) {
   if (!current) return false;
   const sameFile = (file: any) => file && ((file.id && file.id === current.id) ||

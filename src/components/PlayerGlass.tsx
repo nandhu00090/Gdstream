@@ -20,20 +20,6 @@ export function FitHud({label}: {label: string}) {
   </Animated.View>;
 }
 
-export function LockHint({visible, children}: React.PropsWithChildren<{visible: boolean}>) {
-  const phase = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const motion = Animated.timing(phase, {toValue: visible ? 1 : 0, duration: visible ? 180 : 135, useNativeDriver: true});
-    motion.start();
-    return () => motion.stop();
-  }, [phase, visible]);
-  return <Animated.View pointerEvents={visible ? 'box-none' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
-    style={[styles.hint, {opacity: phase, transform: [
-      {translateY: phase.interpolate({inputRange: [0, 1], outputRange: [8, 0]})},
-      {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})},
-    ]}]}>{children}</Animated.View>;
-}
-
 // Keep the last fully loaded image mounted beneath its keyed successor until the fade finishes.
 export function PreviewArtwork({uri}: {uri?: string | null}) {
   const [shown, setShown] = useState<string | null>(null);
@@ -56,7 +42,3 @@ export function PreviewArtwork({uri}: {uri?: string | null}) {
       });
     }} />)}</>;
 }
-
-const styles = StyleSheet.create({
-  hint: {position: 'absolute', bottom: 32, left: 0, right: 0, alignItems: 'center'},
-});

@@ -1,8 +1,9 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
+import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
@@ -625,6 +626,62 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
   } finally { create.mockRestore(); }
 }, 20000);
 
+test('locked Fill playback wakes an unscaled safe-area hold pill and only a completed hold restores controls', async () => {
+  const file = {name: 'Scene.2026.mkv', id: 'lock-scene', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  const haptic = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => {});
+  const advance = (ms: number) => Renderer.act(async () => { jest.advanceTimersByTime(ms); });
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    await pressControl('player_menu_fit');
+    const media = get('player-media-viewport');
+    const video = media.findByType('Video' as any);
+    expect(video.props.resizeMode).toBe('cover');
+    await Renderer.act(async () => get('player-root').props.onChange({insets: {top: 0, left: 38, right: 0, bottom: 24}}));
+    await pressControl('player_lock');
+    const layer = get('player-overlay-viewport').findByProps({testID: 'player-lock-layer'});
+    expect(StyleSheet.flatten(layer.props.style)).toMatchObject({left: 0, right: 0, top: 0, bottom: 0});
+    expect(StyleSheet.flatten(layer.props.style).transform).toBeUndefined();
+    expect(layer.findAll(n => StyleSheet.flatten(n.props.style)?.bottom === 34).length).toBeGreaterThan(0);
+    expect(media.findAllByProps({testID: 'player-lock-layer'})).toHaveLength(0);
+    const confirmation = () => layer.findAll(n => n.props.accessibilityLiveRegion === 'polite')[0];
+    expect(confirmation().props.importantForAccessibility).toBe('yes');
+    expect(get('lock-hold').props.disabled).toBe(true);
+    await advance(1800);
+    expect(confirmation().props.importantForAccessibility).toBe('no-hide-descendants');
+    await Renderer.act(async () => get('lock-wake').props.onPress());
+    expect(get('lock-hold').props.disabled).toBe(false);
+    await advance(3000);
+    expect(get('lock-hold').props.disabled).toBe(true);
+
+    const paused = video.props.paused;
+    await Renderer.act(async () => DeviceEventEmitter.emit('onTVRemoteKey', {keyCode: 85}));
+    expect(video.props.paused).toBe(paused);
+    const press = () => Renderer.act(async () => get('lock-hold').props.onPressIn());
+    const release = () => Renderer.act(async () => get('lock-hold').props.onPressOut());
+    await press();
+    await advance(449);
+    await release();
+    await advance(400);
+    expect(haptic).not.toHaveBeenCalled();
+    expect(get('lock-hold').props.disabled).toBe(false);
+    await advance(2500); // The next hold crosses the idle deadline.
+    await press();
+    await advance(450);
+    expect(haptic).toHaveBeenCalledTimes(1);
+    expect(haptic).toHaveBeenCalledWith(15);
+    expect(layer.findAllByProps({children: 'Unlocked'}).length).toBeGreaterThan(0);
+    await release();
+    await advance(180);
+    expect(renderer.root.findAllByProps({testID: 'player-lock-layer'})).toHaveLength(0);
+    expect(get('player-hud').props.pointerEvents).toBe('box-none');
+    expect(media.findByType('Video' as any)).toBe(video);
+  } finally { haptic.mockRestore(); }
+}, 20000);
+
 test('Android fit and fill keep the subtitle viewport, font and normal bottom margin', async () => {
   const vault = NativeModules.SecurityVault;
   const url = 'http://127.0.0.1/zip/id/feature.m2ts';
@@ -705,6 +762,48 @@ test('a warm homepage renders its last listing while the worker is still pending
   expect(renderer.root.findAllByProps({ focusId: 'card_0' })).toHaveLength(0);
   expect(brand.props.accessibilityState.busy).toBe(false);
 });
+
+test('Home updates the featured title from TMDB digital dates while a newly uploaded classic keeps the first grid slot', async () => {
+  jest.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+  const files = [
+    {name: 'Mumbai.Express.2005.mkv', id: 'classic', modifiedTime: '2026-12-05', mimeType: 'video/x-matroska'},
+    {name: 'December.Feature.2026.mkv', id: 'fresh', modifiedTime: '2026-11-01', mimeType: 'video/x-matroska'},
+  ];
+  for (const [i, file] of files.entries()) {
+    const info = parseMediaFilename(file.name);
+    await AsyncStorage.setItem(metadataCacheKey(info), JSON.stringify({title: info.cleanTitle, year: info.year,
+      poster: '/poster.jpg', backdrop: '/backdrop.jpg', rating: i ? '6.4' : '8.8', mediaType: 'movie', tmdbId: 65000 + i}));
+  }
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const match = String(args[0]).match(/movie\/(6500[01])\?/);
+    if (!match) return {};
+    await waiting;
+    const date = match[1] === '65001' ? '2026-12-02' : '2005-04-15';
+    return {id: Number(match[1]),
+      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: 4, release_date: date}]}]}};
+  });
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlatList)[0];
+    const originalData = grid.props.data;
+    const play = renderer.root.findByProps({focusId: 'featured_play'});
+    expect(play.props.accessibilityLabel).toMatch(/Mumbai Express/i);
+    expect(originalData[0].id).toBe('classic');
+    expect(api.mock.calls.filter(([url]) => String(url).includes('append_to_response=release_dates'))).toHaveLength(2);
+    const scroll = jest.spyOn(grid.instance, 'scrollToOffset');
+    await Renderer.act(async () => release());
+    expect(renderer.root.findByProps({focusId: 'featured_play'})).toBe(play);
+    expect(play.props.accessibilityLabel).toMatch(/December Feature/i);
+    expect(renderedText(renderer.toJSON())).toContain('NEW ON OTT');
+    expect(grid.props.data).toBe(originalData);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally { release(); foreground.mockRestore(); api.mockRestore(); }
+}, 20000);
 
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({

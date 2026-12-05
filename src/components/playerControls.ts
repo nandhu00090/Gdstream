@@ -1,18 +1,3 @@
-export const LOCK_HINT_MS = 2500;
-
-export function lockHintTimer(setVisible: (value: boolean) => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const cancel = () => { clearTimeout(timer); timer = undefined; };
-  return {
-    reveal() {
-      cancel();
-      setVisible(true);
-      timer = setTimeout(() => setVisible(false), LOCK_HINT_MS);
-    },
-    cancel,
-  };
-}
-
 export function episodePresentation(name: string, metadataTitle?: string, season = 1, ordinal = 1) {
   const stem = name.split(/[\\/]/).pop()!.replace(/\.(mkv|mp4|ts|m2ts|webm|avi|mov|m4v)$/i, '');
   const episode = /(?:^|[\s._\[-])(?:s(\d{1,3})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3})|(?:ep(?:isode)?|e)[ ._-]*(\d{1,3}))(?=$|[^0-9])/i.exec(stem);
