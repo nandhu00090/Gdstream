@@ -4868,13 +4868,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
-        {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet dragHeader={<>
-          <View style={styles.specHandle} />
-          <FocusableButton catalog focusId="specs_close" accessibilityLabel="Close specs" hasTVPreferredFocus
-            onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>
-        </>}>
-
-            <MediaSpecsCard key={vItem.name} filename={vItem.name}
+        {specsPicker.visible && <FocusLayerContext.Provider value="specs">
+            <MediaSpecsCard key={vItem.name} filename={vItem.name} control={specsPicker}
+              closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
+                onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
               title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
               status={specStatus}
               footer={<CopySpecPill Button={SourceCopyButton} label="SOURCE FILE" text={vItem.name} onCopy={copyTextSafely}
@@ -5000,7 +4997,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 );
               }}
             </MediaSpecsCard>
-        </ChoiceModal></FocusLayerContext.Provider>}
+        </FocusLayerContext.Provider>}
       </View>
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -5854,8 +5851,7 @@ const styles = StyleSheet.create({
   specStrip: {marginTop: 8, paddingHorizontal: 14, paddingVertical: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(255,255,255,0.04)', flexDirection: 'row', alignItems: 'center', gap: 6},
   specSummary: {flex: 1, color: '#C9CBD0', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, fontVariant: ['tabular-nums']},
   specLink: {color: '#fff', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
-  specHandle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},
-  specClose: {alignSelf: 'flex-end', borderRadius: 18, padding: 7, backgroundColor: 'rgba(255,255,255,0.08)'},
+  specClose: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.08)'},
   heartBurstWrap: {width: 18, height: 18, alignItems: 'center', justifyContent: 'center'},
   heartBurstRing: { position: 'absolute', width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#E50914' },
   miTileLabel: { color: '#78849A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8, marginBottom: 5 },

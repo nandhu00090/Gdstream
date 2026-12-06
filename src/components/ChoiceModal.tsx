@@ -1,7 +1,7 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type ScrollViewProps} from 'react-native';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Animated, Modal, Pressable, ScrollView, StyleSheet, View, type ScrollViewProps} from 'react-native';
 
-import {useDismissDrag} from './useDismissDrag';
+import {useSheetDrag} from './useSheetDrag';
 
 export function useChoiceModal() {
   const [state, setState] = useState<'closed' | 'open' | 'closing'>('closed');
@@ -14,7 +14,11 @@ export function useChoiceModal() {
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean;
   dragHeader?: React.ReactElement; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
-export function ChoiceModal({control, sheet = false, children, dragHeader, scrollProps}: ModalProps) {
+export function ChoiceModal(props: ModalProps) {
+  return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
+}
+
+function ChoiceDialog({control, sheet = false, children}: ModalProps) {
   const {closing, close, onClosed} = control;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -23,7 +27,6 @@ export function ChoiceModal({control, sheet = false, children, dragHeader, scrol
     motion.start(({finished}) => { if (finished && closing) onClosed(); });
     return () => motion.stop();
   }, [closing, onClosed, phase]);
-  if (dragHeader) return <DraggableSheet control={control} phase={phase} dragHeader={dragHeader} scrollProps={scrollProps}>{children}</DraggableSheet>;
   return <Modal visible transparent animationType="none" onRequestClose={close}>
     <View style={[styles.layer, sheet && styles.bottom]}>
       <Animated.View pointerEvents="none" style={[styles.dim, {opacity: phase}]} />
@@ -38,30 +41,36 @@ export function ChoiceModal({control, sheet = false, children, dragHeader, scrol
   </Modal>;
 }
 
-function DraggableSheet({control, phase, dragHeader, scrollProps, children}: ModalProps & {phase: Animated.Value}) {
-  const window = useWindowDimensions();
-  const [measured, setMeasured] = useState(0);
-  const {height, distance, gestures, contentY} = useDismissDrag(1, !control.closing, control.close);
-  const extent = measured || Math.max(1, window.height);
-  const motion = React.useMemo(() => {
-    // Both a swipe and the regular close action exit from the current visible position.
-    const visible = Animated.multiply(phase, distance.interpolate({inputRange: [0, extent], outputRange: [1, 0], extrapolate: 'clamp'}));
-    return {visible, translateY: visible.interpolate({inputRange: [0, 1], outputRange: [extent, 0], extrapolate: 'clamp'})};
-  }, [phase, distance, extent]);
+function DraggableSheet({control, dragHeader, scrollProps, children}: ModalProps) {
+  const [extent, setExtent] = useState(0);
+  const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed);
+  const ready = extent > 0;
+  useLayoutEffect(() => {
+    if (control.closing) gestures.exit();
+    else if (ready) gestures.enter();
+  }, [control.closing, ready, gestures]);
+  const opacity = useMemo(() => translateY.interpolate({
+    inputRange: [0, extent || 420], outputRange: [1, 0], extrapolate: 'clamp',
+  }), [translateY, extent]);
   return <Modal visible transparent animationType="none" onRequestClose={control.close}>
     <View style={[styles.layer, styles.bottom]}>
-      <Animated.View pointerEvents="none" style={[styles.dim, {opacity: motion.visible}]} />
+      <Animated.View testID="sheet-scrim" pointerEvents="none" style={[styles.dim, {opacity}]} />
       <Pressable testID="choice-backdrop" accessible={false} focusable={false} onPress={control.close} style={StyleSheet.absoluteFill} />
-      <Animated.View testID="swipe-sheet" pointerEvents={control.closing ? 'none' : 'auto'} style={[styles.sheet,
-        {opacity: phase, transform: [{translateY: motion.translateY}]}]} onLayout={e => {
-          const h = e.nativeEvent.layout.height;
-          if (h > 0) { height.current = h; setMeasured(h); }
+      <Animated.View testID="swipe-sheet" pointerEvents={control.closing ? 'none' : 'auto'} style={[styles.sheet, styles.dragSheet,
+        {opacity: ready ? 1 : 0, transform: [{translateY}]}]} onLayout={event => {
+          const measured = event.nativeEvent.layout.height || 420;
+          height.current = measured;
+          setExtent(measured);
         }}>
-        <View testID="sheet-drag-header" {...gestures.header}>{dragHeader}</View>
-        <View style={styles.body} {...gestures.body}>
-          <ScrollView {...scrollProps} focusable={false} bounces={false} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
-            onScroll={event => { contentY.current = event.nativeEvent.contentOffset.y; }}>{children}</ScrollView>
-        </View>
+        <View collapsable={false} testID="sheet-drag-header" style={styles.dragHeader} {...gestures.header}>{dragHeader}</View>
+        <ScrollView ref={scroll} style={[styles.body, scrollProps?.style]} focusable={false}
+          bounces={false} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
+          onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}>
+          <View collapsable={false} testID="sheet-drag-body" style={styles.scrollContent}
+            {...gestures.body} onTouchEnd={gestures.releaseScroll} onTouchCancel={gestures.releaseScroll}>
+            <View style={scrollProps?.contentContainerStyle}>{children}</View>
+          </View>
+        </ScrollView>
       </Animated.View>
     </View>
   </Modal>;
@@ -69,6 +78,9 @@ function DraggableSheet({control, phase, dragHeader, scrollProps, children}: Mod
 
 const styles = StyleSheet.create({
   layer: {flex: 1, justifyContent: 'center', alignItems: 'center'},
+  dragSheet: {paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0},
+  dragHeader: {minHeight: 60, paddingTop: 10, paddingHorizontal: 18, justifyContent: 'center'},
+  scrollContent: {paddingHorizontal: 18, paddingBottom: 24},
   body: {flexShrink: 1},
   bottom: {justifyContent: 'flex-end'},
   dim: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.62)'},

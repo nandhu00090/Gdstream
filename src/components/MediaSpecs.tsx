@@ -1,5 +1,6 @@
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Animated, Easing, LayoutAnimation, StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
+import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MetallicSweep, useIsAppActive} from '../../LoadingAnimations';
 
@@ -59,7 +60,8 @@ function SpecsSkeleton({pulse}: {pulse: Animated.AnimatedInterpolation<number>})
   </Animated.View>;
 }
 
-export function MediaSpecsCard({title, status, filename, footer, children}: {
+export function MediaSpecsCard({control, closeButton, title, status, filename, footer, children}: {
+  control: React.ComponentProps<typeof ChoiceModal>['control']; closeButton: React.ReactElement;
   title: string; status: Status; filename: string; footer: React.ReactNode;
   children: (cadence: Cadence) => React.ReactNode;
 }) {
@@ -86,17 +88,22 @@ export function MediaSpecsCard({title, status, filename, footer, children}: {
     }
   }, [status, cadence]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
-  return <>
-    <View pointerEvents="none" style={styles.cardRim} />
+  return <ChoiceModal control={control} sheet dragHeader={<>
+    <View style={styles.handle} />
     <View style={styles.header}>
       <Icon name="tune" size={17} color="#BFC2CE" />
-      <Text accessibilityRole="header" style={styles.headerTitle}>{title}</Text>
-      <ScanBadge visible={loading} pulse={breath} />
+      <View style={styles.headerCopy}>
+        <Text accessibilityRole="header" style={styles.headerTitle}>{title}</Text>
+        <ScanBadge visible={loading} pulse={breath} />
+      </View>
+      {closeButton}
     </View>
+  </>}>
+    <View pointerEvents="none" style={styles.cardRim} />
     {status === 'ready' && cadence ? children(cadence) : status === 'unavailable'
       ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton pulse={breath} />}
     {footer}
-  </>;
+  </ChoiceModal>;
 }
 
 export const specStyles = StyleSheet.create({
@@ -108,7 +115,9 @@ export const specStyles = StyleSheet.create({
   secondary: {fontSize: 11, fontWeight: '500', lineHeight: 16, color: '#9DA7B8', marginTop: 3},
 });
 const styles = StyleSheet.create({
-  header: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7, minHeight: 26},
+  handle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},
+  header: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 52},
+  headerCopy: {flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7},
   headerTitle: {flexGrow: 1, flexBasis: 148, fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: '#D0D3DD'},
   cardRim: {position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255,255,255,0.14)'},
   badge: {flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 4,

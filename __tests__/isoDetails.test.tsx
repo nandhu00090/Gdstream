@@ -87,8 +87,11 @@ async function closeSpecs() {
   await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
 }
 
-async function mount() {
-  await Renderer.act(async () => { renderer = Renderer.create(<AuthenticatedApp uid="test-user" onLogout={jest.fn()} />); });
+async function mount(onRender?: React.ProfilerOnRenderCallback) {
+  const app = <AuthenticatedApp uid="test-user" onLogout={jest.fn()} />;
+  await Renderer.act(async () => {
+    renderer = Renderer.create(onRender ? <React.Profiler id="details" onRender={onRender}>{app}</React.Profiler> : app);
+  });
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
 }
 // Series classification can request IMDb suggestions in the background.
@@ -1527,52 +1530,134 @@ test('backdrop, close and Android Back dismiss the quality sheet and keep the sa
   }
 }, 20000);
 
-test('MediaInfo and Select Quality hand downward drags off from the list and preserve selection', async () => {
+// Drive the actual host responder props so RN computes dy, velocity and the grant-time reset.
+function sheetTouch() {
+  let y = 100, time = 1;
+  return (delta = 0, elapsed = 30) => {
+    const previousPageY = y;
+    y += delta;
+    time += elapsed;
+    return {nativeEvent: {touches: [{pageX: 20, pageY: y}]}, touchHistory: {
+      numberActiveTouches: 1, indexOfSingleActiveTouch: 0, mostRecentTimeStamp: time,
+      touchBank: [{touchActive: true, currentTimeStamp: time, previousPageY, currentPageY: y,
+        previousPageX: 20, currentPageX: 20}],
+    }};
+  };
+}
+
+test.each([
+  ['detail_specs_btn', 'specs_close', 'MEDIAINFO'],
+  ['detail_quality_btn', 'quality_close', 'Select Quality'],
+])('%s tracks header and body drags directly, returns short pulls and glides off on release', async (trigger, close, title) => {
   const versions = Array.from({length: 7}, (_, i) => ({id: String(i), name: 'Marco.2024.2160p.WEB-DL.Edition' + i + '.mkv', mimeType: 'video/x-matroska'}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{...versions[0], _versions: versions}]}}));
-  await mount();
+  const commits = jest.fn();
+  await mount(commits);
   await pressControl('card_0');
-  const selection = renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel;
-  const responders = jest.spyOn(PanResponder, 'create');
+  const selection = () => renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel;
+  const original = selection();
+  const timing = jest.spyOn(Animated, 'timing');
   const spring = jest.spyOn(Animated, 'spring');
-  const event = {} as any;
-  const drag = (dy: number, vy = 0.1, dx = 0) => ({numberActiveTouches: 1, dx, dy, vy} as any);
+  const get = (testID: string) => renderer.root.findByProps({testID});
   try {
-    for (const [trigger, close, distance, speed] of [
-      ['detail_quality_btn', 'quality_close', 110, 0.1], ['detail_specs_btn', 'specs_close', 12, 0.8],
-    ] as const) {
+    for (const [source, flick] of [['header', false], ['body', false], ['header', true], ['body', true]] as const) {
       await pressControl(trigger);
-      const [header, body] = responders.mock.calls.slice(-2).map(call => call[0]);
-      const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
-      expect(sheet.findByProps({testID: 'sheet-drag-header'}).findByProps({focusId: close})).toBeTruthy();
-      await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 400}}}));
-      const scroll = (y: number) => sheet.findByType(ScrollView).props.onScroll!({nativeEvent: {contentOffset: {y}}} as any);
-      scroll(80);
-      body.onStartShouldSetPanResponderCapture!(event, drag(0));
-      expect(body.onMoveShouldSetPanResponderCapture!(event, drag(35))).toBe(false);
-      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(-35))).toBe(false);
-      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(20, 0, 40))).toBe(false);
-      scroll(0);
-      expect(body.onMoveShouldSetPanResponderCapture!(event, drag(88))).toBe(true);
-      await Renderer.act(async () => {
-        body.onPanResponderGrant!(event, drag(0));
-        body.onPanResponderMove!(event, drag(10));
-        body.onPanResponderRelease!(event, drag(10));
-      });
-      expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 0, useNativeDriver: true}));
-      expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(false);
-      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(8))).toBe(true);
-      await Renderer.act(async () => {
-        header.onPanResponderGrant!(event, drag(0));
-        header.onPanResponderMove!(event, drag(distance));
-        header.onPanResponderRelease!(event, drag(distance, speed));
-      });
+      const height = source === 'header' ? 580 : 400;
+      const sheet = get('swipe-sheet');
+      const translateY = StyleSheet.flatten(sheet.props.style).transform[0].translateY as Animated.Value;
+      await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height}}}));
+      if (source === 'header' && !flick) {
+        // Android returns the native entrance position asynchronously, possibly after the first MOVE.
+        const header = get('sheet-drag-header').props;
+        const touch = sheetTouch(), start = touch();
+        const stop = translateY.stopAnimation.bind(translateY);
+        let reportPosition!: (value: number) => void;
+        jest.spyOn(translateY, 'stopAnimation').mockImplementationOnce(callback => { stop(); reportPosition = callback!; });
+        const moved = jest.spyOn(translateY, 'setValue');
+        header.onStartShouldSetResponderCapture(start);
+        expect(header.onStartShouldSetResponder(start)).toBe(true);
+        header.onResponderGrant(start);
+        header.onResponderMove(touch(12));
+        reportPosition(170);
+        expect(moved).toHaveBeenLastCalledWith(182);
+        header.onResponderTerminate(touch());
+        expect(spring).toHaveBeenLastCalledWith(translateY, expect.objectContaining({toValue: 0, useNativeDriver: true}));
+        moved.mockRestore();
+      }
       await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+      const header = get('sheet-drag-header'), body = get('sheet-drag-body');
+      expect(header.findByProps({focusId: close})).toBeTruthy();
+      expect(header.findAllByType(Text).some(t => String(t.props.children).includes(title))).toBe(true);
+      expect(StyleSheet.flatten(header.props.style).minHeight).toBeGreaterThanOrEqual(56);
+      const list = sheet.findByType(ScrollView);
+      const nativeScroll = {setNativeProps: jest.fn()};
+      list.instance.getNativeScrollRef.mockReturnValue(nativeScroll);
+      expect(list.findByProps({testID: 'sheet-drag-body'})).toBe(body);
+      expect(list.findAllByProps({testID: 'sheet-drag-header'})).toHaveLength(0);
+      list.props.onScroll!({nativeEvent: {contentOffset: {y: 50}}} as any);
+      let touch = sheetTouch();
+      body.props.onStartShouldSetResponderCapture(touch());
+      expect(body.props.onMoveShouldSetResponderCapture(touch(35))).toBe(false);
+      expect(nativeScroll.setNativeProps).not.toHaveBeenCalled();
+      list.props.onScroll!({nativeEvent: {contentOffset: {y: 0}}} as any);
+      expect(body.props.onMoveShouldSetResponderCapture(touch(16))).toBe(false); // 50dp consumed by the list.
+      touch = sheetTouch();
+      body.props.onStartShouldSetResponderCapture(touch());
+      expect(nativeScroll.setNativeProps).toHaveBeenLastCalledWith({scrollEnabled: false});
+      expect(body.props.onMoveShouldSetResponderCapture(touch(-18))).toBe(false);
+      expect(nativeScroll.setNativeProps).toHaveBeenLastCalledWith({scrollEnabled: true});
+
+      const responder = (source === 'header' ? header : body).props;
+      const grab = () => {
+        touch = sheetTouch();
+        const start = touch();
+        responder.onStartShouldSetResponderCapture(start);
+        const ownsTap = responder.onStartShouldSetResponder(start);
+        expect(ownsTap).toBe(source === 'header');
+        const capture = ownsTap ? start : touch(10);
+        if (!ownsTap) expect(responder.onMoveShouldSetResponderCapture(capture)).toBe(true);
+        responder.onResponderGrant(capture);
+        expect(responder.onResponderTerminationRequest()).toBe(false);
+        return ownsTap ? 0 : 10;
+      };
+      const captured = grab();
+      responder.onResponderMove(touch(6));
+      const baseline = commits.mock.calls.length;
+      const moves = jest.spyOn(translateY, 'setValue');
+      const startSprings = spring.mock.calls.length, startTimings = timing.mock.calls.length;
+      await Renderer.act(async () => {
+        for (let i = 1; i <= 8; i++) {
+          responder.onResponderMove(touch(2));
+          expect(moves).toHaveBeenLastCalledWith(captured + 6 + i * 2);
+        }
+      });
+      expect(baseline).toBeGreaterThan(0);
+      expect(commits).toHaveBeenCalledTimes(baseline);
+      expect(spring).toHaveBeenCalledTimes(startSprings);
+      expect(timing).toHaveBeenCalledTimes(startTimings);
+      responder.onResponderRelease(touch());
+      expect(spring).toHaveBeenLastCalledWith(translateY, expect.objectContaining({toValue: 0, overshootClamping: true, useNativeDriver: true}));
+      await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
+      expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(false);
+
+      const startY = grab();
+      const threshold = flick ? 25 : Math.min(110, height * 0.24);
+      responder.onResponderMove(touch(6, flick ? 6 : 40));
+      const lastMove = touch(threshold - startY - 6, flick ? 9 : 500);
+      await Renderer.act(async () => {
+        responder.onResponderMove(lastMove);
+        expect(moves).toHaveBeenLastCalledWith(threshold);
+        responder.onResponderRelease(lastMove);
+      });
+      expect(timing).toHaveBeenCalledWith(translateY, expect.objectContaining({toValue: height + 40, duration: 200, useNativeDriver: true}));
+      expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(true);
+      await Renderer.act(async () => { jest.advanceTimersByTime(300); });
       expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
-      expect(renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel).toBe(selection);
+      expect(selection()).toBe(original);
+      moves.mockRestore();
     }
-  } finally { responders.mockRestore(); spring.mockRestore(); }
-}, 20000);
+  } finally { timing.mockRestore(); spring.mockRestore(); }
+}, 40000);
 
 test('single-version Details goes straight to the action row', async () => {
   const file = {id: 'solo', name: 'Solo.2024.1080p.WEB-DL.mkv', mimeType: 'video/x-matroska'};

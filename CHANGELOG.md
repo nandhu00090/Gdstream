@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.39]
+
+- MediaInfo and Select Quality now follow your finger from the title bar or the top of the list. A deliberate downward pull or quick flick dismisses either sheet.
+
 ## [1.9.38]
 
 - The Episodes equalizer follows playback. Locking gives centered feedback, and a tap reveals a compact unlock control on the right.
