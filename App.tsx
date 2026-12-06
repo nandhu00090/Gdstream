@@ -4868,7 +4868,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
-        {specsPicker.visible && <FocusLayerContext.Provider value="specs">
+      </View>
+      {specsPicker.visible && <FocusLayerContext.Provider value="specs">
             <MediaSpecsCard key={vItem.name} filename={vItem.name} control={specsPicker}
               closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
                 onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
@@ -4997,8 +4998,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 );
               }}
             </MediaSpecsCard>
-        </FocusLayerContext.Provider>}
-      </View>
+      </FocusLayerContext.Provider>}
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );

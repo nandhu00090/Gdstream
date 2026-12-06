@@ -1,5 +1,5 @@
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, LayoutAnimation, StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
+import {Animated, Easing, LayoutAnimation, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MetallicSweep, useIsAppActive} from '../../LoadingAnimations';
@@ -65,6 +65,7 @@ export function MediaSpecsCard({control, closeButton, title, status, filename, f
   title: string; status: Status; filename: string; footer: React.ReactNode;
   children: (cadence: Cadence) => React.ReactNode;
 }) {
+  const {height} = useWindowDimensions();
   const [cadence, setCadence] = useState<Cadence | null>(status === 'ready' ? cachedReveal : null);
   const sawScan = useRef(false);
   const loading = status === 'scanning' || status === 'lookup';
@@ -88,7 +89,7 @@ export function MediaSpecsCard({control, closeButton, title, status, filename, f
     }
   }, [status, cadence]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
-  return <ChoiceModal control={control} sheet dragHeader={<>
+  return <ChoiceModal control={control} sheet staticContent scrollProps={{style: {maxHeight: height * 0.68}}} dragHeader={<>
     <View style={styles.handle} />
     <View style={styles.header}>
       <Icon name="tune" size={17} color="#BFC2CE" />

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.40]
+
+- In Details → Full Specs, swipe down on the header or a spec tile at the top of the list to dismiss MediaInfo.
+
 ## [1.9.39]
 
 - MediaInfo and Select Quality now follow your finger from the title bar or the top of the list. A deliberate downward pull or quick flick dismisses either sheet.

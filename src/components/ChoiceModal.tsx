@@ -12,7 +12,7 @@ export function useChoiceModal() {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean;
-  dragHeader?: React.ReactElement; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
@@ -41,7 +41,11 @@ function ChoiceDialog({control, sheet = false, children}: ModalProps) {
   </Modal>;
 }
 
-function DraggableSheet({control, dragHeader, scrollProps, children}: ModalProps) {
+// Interactive rows already own touch-down. Give passive sheet content a responder
+// below the pan handlers too, before the native Modal claims it in the bubble phase.
+const claimStaticTouch = () => true;
+
+function DraggableSheet({control, dragHeader, staticContent, scrollProps, children}: ModalProps) {
   const [extent, setExtent] = useState(0);
   const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed);
   const ready = extent > 0;
@@ -62,13 +66,19 @@ function DraggableSheet({control, dragHeader, scrollProps, children}: ModalProps
           height.current = measured;
           setExtent(measured);
         }}>
-        <View collapsable={false} testID="sheet-drag-header" style={styles.dragHeader} {...gestures.header}>{dragHeader}</View>
+        <View collapsable={false} testID="sheet-drag-header" style={styles.dragHeader} {...gestures.header}>
+          {staticContent
+            ? <View collapsable={false} onStartShouldSetResponder={claimStaticTouch}>{dragHeader}</View>
+            : dragHeader}
+        </View>
         <ScrollView ref={scroll} style={[styles.body, scrollProps?.style]} focusable={false}
           bounces={false} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
           onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}>
-          <View collapsable={false} testID="sheet-drag-body" style={styles.scrollContent}
+          <View collapsable={false} testID="sheet-drag-body" style={staticContent ? undefined : styles.scrollContent}
             {...gestures.body} onTouchEnd={gestures.releaseScroll} onTouchCancel={gestures.releaseScroll}>
-            <View style={scrollProps?.contentContainerStyle}>{children}</View>
+            <View collapsable={staticContent ? false : undefined}
+              onStartShouldSetResponder={staticContent ? claimStaticTouch : undefined}
+              style={[staticContent && styles.scrollContent, scrollProps?.contentContainerStyle]}>{children}</View>
           </View>
         </ScrollView>
       </Animated.View>

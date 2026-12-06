@@ -152,10 +152,14 @@ test('the Details action row preserves My List, expandable synopsis and source f
     expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(true);
     await Renderer.act(async () => control('detail_synopsis').props.onPress());
     expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(false);
-    await pressControl('detail_specs_btn');
-    await Renderer.act(async () => control('detail_source_btn').props.onPress());
+    await pressLabel('Full Specs');
+    await pressLabel('Copy');
     expect(setString).toHaveBeenCalledWith(filename);
     expect(renderedText(renderer.toJSON())).toContain('Copied');
+    await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
+    expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
   } finally { NativeModules.Clipboard = oldClipboard; }
 });
 
@@ -1544,6 +1548,55 @@ function sheetTouch() {
     }};
   };
 }
+
+// Follow native host ancestry from the touched text. Once a responder owns DOWN,
+// RN negotiates a transfer on MOVE only among its ancestors.
+test.each([
+  ['MEDIAINFO TECHNICAL SPECS', 'sheet-drag-header'],
+  ['RESOLUTION & CODEC', 'sheet-drag-body'],
+])('Details → Full Specs lets a slow pull starting on %s move and dismiss the sheet', async (label, zone) => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{
+    id: 'direct', name: 'Feature.2025.1080p.mkv', mimeType: 'video/x-matroska',
+    mediaInfo: {resolution: '1080p', videoCodec: 'AVC', audioTracks: [], subtitleTracks: [], languages: []},
+  }]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressLabel('Full Specs');
+  const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
+  await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 500}}}));
+  await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+  const list = sheet.findByType(ScrollView);
+  list.props.onScroll!({nativeEvent: {contentOffset: {y: 0}}} as any);
+  const target = sheet.findByProps({testID: zone}).find(n => typeof n.type === 'string' && n.children.includes(label));
+  const path: Renderer.ReactTestInstance[] = [];
+  for (let host: Renderer.ReactTestInstance | null = target; host && host.type !== Modal; host = host.parent) {
+    if (typeof host.type === 'string') path.push(host);
+  }
+  const touch = sheetTouch();
+  const down = touch();
+  const owner = path.slice().reverse().find(n => n.props.onStartShouldSetResponderCapture?.(down))
+    ?? path.find(n => n.props.onStartShouldSetResponder?.(down));
+  // Without a local owner RCTModalHostView claims DOWN and the sheet never sees a MOVE.
+  if (!owner) throw new Error('The modal claimed the initial touch on ' + label);
+  owner.props.onResponderGrant?.(down);
+  const grab = touch(14, 100);
+  const ancestor = path.slice(path.indexOf(owner) + 1).reverse()
+    .find(n => n.props.onMoveShouldSetResponderCapture?.(grab));
+  const pan = ancestor ?? owner;
+  expect(pan.props.testID).toBe(zone);
+  if (ancestor) ancestor.props.onResponderGrant(grab);
+  else pan.props.onResponderMove(grab);
+  const translateY = StyleSheet.flatten(sheet.props.style).transform[0].translateY;
+  expect(translateY.__getValue()).toBe(14);
+  const drag = touch(120, 600);
+  pan.props.onResponderMove(drag);
+  expect(translateY.__getValue()).toBe(134);
+  await Renderer.act(async () => pan.props.onResponderRelease(drag));
+  expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(true);
+  await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+  expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
+  expect(renderer.root.findByProps({focusId: 'detail_specs_btn'})).toBeTruthy();
+}, 20000);
 
 test.each([
   ['detail_specs_btn', 'specs_close', 'MEDIAINFO'],
