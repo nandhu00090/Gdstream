@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet, Vibration } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
@@ -751,7 +751,9 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     expect(StyleSheet.flatten(layer.props.style)).toMatchObject({left: 0, right: 0, top: 0, bottom: 0});
     expect(StyleSheet.flatten(layer.props.style).transform).toBeUndefined();
     expect(media.findAllByProps({testID: 'lock-orb'})).toHaveLength(0);
-    expect(StyleSheet.flatten(get('lock-orb-dock').props.style)).toMatchObject({right: 50, top: (408 - 16) * 0.56 - 30});
+    expect(StyleSheet.flatten(get('lock-orb-dock').props.style)).toMatchObject({right: 60, top: (408 - 16) / 2 - 23, width: 46, height: 46});
+    expect(StyleSheet.flatten(get('lock-confirmation').props.style)).toMatchObject({top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center'});
+    expect(get('lock-orb').props.disabled).toBe(true);
     expect(layer.findAllByType(Text)).toHaveLength(0);
     expect(renderedText(renderer.toJSON())).not.toMatch(/Tap to Unlock|Hold to Unlock|Screen Locked/);
     // Releasing the finger that locked the display cannot wake or unlock it.
@@ -776,6 +778,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     await Renderer.act(async () => DeviceEventEmitter.emit('onTVRemoteKey', {keyCode: 85}));
     expect(video.props.paused).toBe(paused);
     await wakeTap();
+    expect(layer.findAllByProps({testID: 'lock-confirmation'})).toHaveLength(0);
     await advance(2499);
     expect(get('lock-orb').props.disabled).toBe(false);
     await advance(1);
@@ -1522,6 +1525,53 @@ test('backdrop, close and Android Back dismiss the quality sheet and keep the sa
     expect(trigger().props.accessibilityLabel).toBe(original);
     expect(trigger().props.accessibilityState.expanded).toBe(false);
   }
+}, 20000);
+
+test('MediaInfo and Select Quality hand downward drags off from the list and preserve selection', async () => {
+  const versions = Array.from({length: 7}, (_, i) => ({id: String(i), name: 'Marco.2024.2160p.WEB-DL.Edition' + i + '.mkv', mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{...versions[0], _versions: versions}]}}));
+  await mount();
+  await pressControl('card_0');
+  const selection = renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel;
+  const responders = jest.spyOn(PanResponder, 'create');
+  const spring = jest.spyOn(Animated, 'spring');
+  const event = {} as any;
+  const drag = (dy: number, vy = 0.1, dx = 0) => ({numberActiveTouches: 1, dx, dy, vy} as any);
+  try {
+    for (const [trigger, close, distance, speed] of [
+      ['detail_quality_btn', 'quality_close', 110, 0.1], ['detail_specs_btn', 'specs_close', 12, 0.8],
+    ] as const) {
+      await pressControl(trigger);
+      const [header, body] = responders.mock.calls.slice(-2).map(call => call[0]);
+      const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
+      expect(sheet.findByProps({testID: 'sheet-drag-header'}).findByProps({focusId: close})).toBeTruthy();
+      await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 400}}}));
+      const scroll = (y: number) => sheet.findByType(ScrollView).props.onScroll!({nativeEvent: {contentOffset: {y}}} as any);
+      scroll(80);
+      body.onStartShouldSetPanResponderCapture!(event, drag(0));
+      expect(body.onMoveShouldSetPanResponderCapture!(event, drag(35))).toBe(false);
+      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(-35))).toBe(false);
+      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(20, 0, 40))).toBe(false);
+      scroll(0);
+      expect(body.onMoveShouldSetPanResponderCapture!(event, drag(88))).toBe(true);
+      await Renderer.act(async () => {
+        body.onPanResponderGrant!(event, drag(0));
+        body.onPanResponderMove!(event, drag(10));
+        body.onPanResponderRelease!(event, drag(10));
+      });
+      expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 0, useNativeDriver: true}));
+      expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(false);
+      expect(header.onMoveShouldSetPanResponderCapture!(event, drag(8))).toBe(true);
+      await Renderer.act(async () => {
+        header.onPanResponderGrant!(event, drag(0));
+        header.onPanResponderMove!(event, drag(distance));
+        header.onPanResponderRelease!(event, drag(distance, speed));
+      });
+      await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+      expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+      expect(renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel).toBe(selection);
+    }
+  } finally { responders.mockRestore(); spring.mockRestore(); }
 }, 20000);
 
 test('single-version Details goes straight to the action row', async () => {

@@ -7,11 +7,16 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import java.io.File
 
 class UpdateInstallReceiver : BroadcastReceiver() {
     @Suppress("DEPRECATION")
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == UpdateNotifications.DISMISS_OFFER) {
+            NotificationManagerCompat.from(context).cancel(UpdateNotifications.OFFER)
+            return
+        }
         val prefs = UpdateRepo.prefs(context)
         val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         if (id < 0 || id != prefs.getInt("installSession", -1)) return

@@ -37,3 +37,8 @@ it('groups release bullets under readable studio categories', () => {
   expect(changelogSections('### New\n- **Picture fit**\n### Fixed\n* Clearer [controls](https://onyx.example)'))
     .toEqual([{title: 'New', items: ['Picture fit']}, {title: 'Fixed', items: ['Clearer controls']}]);
 });
+
+it('normalizes numbered and pasted changelog bullets without duplicating their markers', () => {
+  expect(changelogSections('## Changes\n• **Cleaner controls**\n2. Updated MediaInfo sheet\n+ [Notes](https://example.com)'))
+    .toEqual([{title: 'Changes', items: ['Cleaner controls', 'Updated MediaInfo sheet', 'Notes']}]);
+});

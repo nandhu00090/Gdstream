@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
@@ -1031,48 +1031,23 @@ export const MiniEqualizerPulse: React.FC<{
   active?: boolean;
   color?: string;
 }> = React.memo(({ active = true, color = '#F5C518' }) => {
-  const b1 = useRef(new Animated.Value(0.45)).current;
-  const b2 = useRef(new Animated.Value(0.95)).current;
-  const b3 = useRef(new Animated.Value(0.6)).current;
-  const animationsEnabled = useAnimationsEnabled(active);
-
+  const phase = useRef(new Animated.Value(0)).current;
+  const enabled = useAnimationsEnabled(active);
+  const bars = useMemo(() => [
+    [0.35, 0.95, 0.55, 0.72, 0.35], [0.75, 0.38, 1, 0.42, 0.75], [0.55, 0.72, 0.35, 1, 0.55],
+  ].map(outputRange => phase.interpolate({inputRange: [0, 0.25, 0.5, 0.75, 1], outputRange})), [phase]);
   useEffect(() => {
-    if (!animationsEnabled) {
-      b1.setValue(0.4);
-      b2.setValue(0.6);
-      b3.setValue(0.5);
-      return;
-    }
-    const pulse = (val: Animated.Value, lo: number, hi: number, dur: number) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(val, { toValue: hi, duration: dur, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
-          Animated.timing(val, { toValue: lo, duration: dur, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
-        ]),
-      );
-    const l1 = pulse(b1, 0.35, 1.0, 340);
-    const l2 = pulse(b2, 0.4, 1.0, 280);
-    const l3 = pulse(b3, 0.3, 0.95, 390);
-    l1.start();
-    l2.start();
-    l3.start();
-    return () => {
-      l1.stop();
-      l2.stop();
-      l3.stop();
-    };
-  }, [animationsEnabled, b1, b2, b3]);
-
-  return (
-    <View style={styles.miniEqRow}>
-      {[b1, b2, b3].map((animVal, idx) => (
-        <Animated.View
-          key={idx}
-          style={[styles.miniEqBar, { backgroundColor: color, transform: [{ scaleY: animVal }] }]}
-        />
-      ))}
-    </View>
-  );
+    if (!enabled) return;
+    const loop = Animated.loop(Animated.timing(phase, {
+      toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+    }));
+    loop.start();
+    return () => { loop.stop(); phase.setValue(0); };
+  }, [enabled, phase]);
+  return <View testID="mini-equalizer" accessible={false} style={styles.miniEqRow}>
+    {bars.map((scaleY, i) => <Animated.View key={i}
+      style={[styles.miniEqBar, {backgroundColor: color, transform: [{scaleY}]}]} />)}
+  </View>;
 });
 
 export const CopySpecPill: React.FC<{
@@ -2006,6 +1981,7 @@ const styles = StyleSheet.create({
     marginRight: 5,
   },
   miniEqBar: {
+    transformOrigin: 'center bottom',
     width: 2.5,
     height: 11,
     borderRadius: 1.5,

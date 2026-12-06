@@ -6,8 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -17,6 +15,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal object UpdateNotifications {
+    const val DISMISS_OFFER = "com.gdstream.action.DISMISS_UPDATE_OFFER"
     const val OFFER = 6110
     const val TRANSFER = 6111
     private const val UPDATES = "gdstream_updates"
@@ -46,24 +45,27 @@ internal object UpdateNotifications {
                 NotificationChannel(channel, if (progress) "Update downloads" else "Onyx releases", importance))
         }
         return NotificationCompat.Builder(ctx, channel).setSmallIcon(R.drawable.ic_update_status)
-            .setColor(Color.rgb(229, 9, 20)).setSubText("App Update").setContentIntent(open(ctx, false))
+            .setColor(Color.rgb(170, 68, 96)).setSubText("App Update").setContentIntent(open(ctx, false))
     }
 
     fun offer(ctx: Context, release: UpdateRelease, downloaded: Boolean = false): Boolean {
         val manager = NotificationManagerCompat.from(ctx)
         if (!manager.areNotificationsEnabled()) return false
-        val highlights = release.notes.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }
-            .filter { it.isNotBlank() }.take(4).joinToString("\n").take(600)
-        val title = "Onyx v" + release.version + " is Ready"
-        val body = if (downloaded) "Your download is ready to install." else highlights.ifBlank { "A new Onyx release is available." }
-        val logo = ctx.packageManager.getApplicationIcon(ctx.packageName)
-        val image = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        logo.setBounds(0, 0, 128, 128)
-        logo.draw(Canvas(image))
-        val notification = builder(ctx, false).setLargeIcon(image).setContentTitle(title).setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(title).bigText(body))
+        val title = "Onyx v${release.version} Ready"
+        val highlights = updateBulletLines(release.notes)
+        val summary = if (downloaded) "Your download is ready to install." else "A new Onyx release is available."
+        val expanded = NotificationCompat.InboxStyle().setBigContentTitle(title)
+        if (highlights.isEmpty()) expanded.addLine(summary)
+        else {
+            highlights.forEach { expanded.addLine(it) }
+            expanded.setSummaryText(summary)
+        }
+        val later = PendingIntent.getBroadcast(ctx, OFFER, Intent(ctx, UpdateInstallReceiver::class.java).setAction(DISMISS_OFFER),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = builder(ctx, false).setContentTitle(title).setContentText(summary).setStyle(expanded)
             .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true)
-            .addAction(R.drawable.ic_update_status, if (downloaded) "Install Now" else "Update Now", open(ctx, true)).build()
+            .addAction(R.drawable.ic_update_status, if (downloaded) "Install Now" else "Update Now", open(ctx, true))
+            .addAction(0, "Later", later).build()
         if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(UPDATES)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         return try { manager.notify(OFFER, notification); true } catch (_: SecurityException) { false }
     }

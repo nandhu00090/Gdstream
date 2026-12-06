@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {ActivityIndicator, DeviceEventEmitter, NativeModules, StyleSheet} from 'react-native';
+import {ActivityIndicator, DeviceEventEmitter, NativeModules, PanResponder, StyleSheet, Text} from 'react-native';
 import {UpdateModal} from '../src/components/UpdateModal';
 import {useAppUpdates, type AppUpdates} from '../src/updates/useAppUpdates';
 
@@ -111,4 +111,27 @@ it('Later cancels a notification action while release metadata is still loading'
   await act(async () => finish(release));
   expect(controller.model.modal).toBe(false);
   expect(native.downloadAndInstallUpdate).not.toHaveBeenCalled();
+});
+
+it('shows a clean release highlight and dismisses the Home offer with an upward swipe', async () => {
+  native.checkForUpdate.mockResolvedValueOnce({...release, releaseNotes: '### Fixed\n• **Player controls**\n2. Cleaner sheets'});
+  const responders = jest.spyOn(PanResponder, 'create');
+  try {
+    await act(async () => { tree = Renderer.create(<Gate />); });
+    const banner = tree.root.findByProps({testID: 'ota-banner'});
+    expect(banner.findAllByType(Text).map(node => node.props.children)).toContain('Player controls');
+    await act(async () => banner.props.onLayout({nativeEvent: {layout: {height: 64}}}));
+    const pan = responders.mock.calls[0][0];
+    const event = {} as any;
+    const drag = (dy: number) => ({dx: 0, dy, vy: -0.1, numberActiveTouches: 1} as any);
+    expect(pan.onMoveShouldSetPanResponderCapture!(event, drag(30))).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture!(event, drag(-9))).toBe(true);
+    await act(async () => {
+      pan.onPanResponderGrant!(event, drag(0));
+      pan.onPanResponderMove!(event, drag(-20));
+      pan.onPanResponderRelease!(event, drag(-20));
+    });
+    expect(controller.model).toMatchObject({phase: 'available', banner: false, modal: false});
+    expect(native.downloadAndInstallUpdate).not.toHaveBeenCalled();
+  } finally { responders.mockRestore(); }
 });

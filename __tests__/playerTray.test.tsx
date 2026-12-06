@@ -21,10 +21,10 @@ const recommendation = {key: 'movie', title: 'Blue Hour', tags: watchTrayTags(['
 const choose = jest.fn();
 const close = jest.fn();
 const noop = () => {};
-function Tray({open, width = 844, height = 390, series = episodes}: {open: boolean; width?: number; height?: number; series?: TrayCard[]}) {
+function Tray({open, playing = false, width = 844, height = 390, series = episodes}: {open: boolean; playing?: boolean; width?: number; height?: number; series?: TrayCard[]}) {
   const motion = useWatchMotion();
   const [tab, setTab] = useState<PlayerTrayTab>('watch');
-  return <WatchTray motion={motion} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
+  return <WatchTray motion={motion} playing={playing} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
     episodes={series} cards={[recommendation]} open={open} preview={false} visible openPeek={noop} setPreview={noop}
     viewport={{width, height}} gutters={{paddingLeft: 44, paddingRight: 24, paddingBottom: 8}}
     closing={false} close={close} closed={noop} />;
@@ -146,4 +146,32 @@ test('Watch Next chooses a titled landscape first and only overlays a logo on it
     expect(images()).toEqual(['fallback.jpg']);
     expect(scan).not.toHaveBeenCalled();
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); delete NativeModules.HeroTextDetector; }
+});
+
+test('only the visible playing episode runs a native three-bar equalizer', async () => {
+  const series = [{...episodes[0], current: true, badge: 'Now Playing'}];
+  const timing = jest.spyOn(Animated, 'timing');
+  const loop = jest.spyOn(Animated, 'loop');
+  let tree!: Renderer.ReactTestRenderer;
+  const render = (playing: boolean, open = true) => <Tray open={open} playing={playing} series={series} />;
+  try {
+    await act(async () => { tree = Renderer.create(render(true)); });
+    const count = loop.mock.calls.length;
+    await act(async () => tree.root.findByProps({focusId: 'tray_tab_episodes'}).props.onPress());
+    expect(loop).toHaveBeenCalledTimes(count + 1);
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 900, isInteraction: false, useNativeDriver: true}));
+    const bars = tree.root.findByProps({testID: 'mini-equalizer'}).findAllByType(Animated.View);
+    expect(bars).toHaveLength(3);
+    expect(bars.map(bar => StyleSheet.flatten(bar.props.style).transform[0])).toEqual(Array(3).fill({scaleY: expect.anything()}));
+    const stop = () => jest.spyOn(loop.mock.results[loop.mock.results.length - 1].value, 'stop');
+    const pause = stop();
+    await act(async () => tree.update(render(false)));
+    expect(pause).toHaveBeenCalledTimes(1);
+    await act(async () => tree.update(render(true)));
+    expect(loop).toHaveBeenCalledTimes(count + 2);
+    const close = stop();
+    await act(async () => tree.update(render(true, false)));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(loop).toHaveBeenCalledTimes(count + 2);
+  } finally { await act(async () => tree?.unmount()); loop.mockRestore(); timing.mockRestore(); }
 });

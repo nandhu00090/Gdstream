@@ -1,6 +1,7 @@
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, FlatList, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {MiniEqualizerPulse} from '../../LoadingAnimations';
 import {ArtShade, MicroPill} from './CatalogArt';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
 import {heroTextCache} from './heroTextDetection';
@@ -141,7 +142,7 @@ function stillKey(uri: string) {
   return uri.replace(/^(https?:\/\/image\.tmdb\.org\/t\/p)\/(?:w\d+|original)\//i, '$1/');
 }
 
-function TrayThumbnail({card, artwork, playable = true}: {card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean}) {
+function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean; animateBadge?: boolean}) {
   const [failed, setFailed] = useState<string[]>([]);
   const uri = [artwork?.watchBackdropUrl, artwork?.detailBackdrops.length ? artwork.heroBackdropUrl : undefined,
     card.image, card.fallbackImage, artwork?.posterUrl].find((src): src is string => !!src && !failed.includes(stillKey(src)));
@@ -156,7 +157,7 @@ function TrayThumbnail({card, artwork, playable = true}: {card: TrayCard; artwor
     <View pointerEvents="none" style={s.thumbnailLabels}>
       <View style={s.badgeRow}>
         {!!card.badge && <View style={s.badge}>
-          {card.current && <Icon name="equalizer" size={14} color="white" />}
+          {card.current && <MiniEqualizerPulse active={animateBadge} color="#FFFFFF" />}
           <Text numberOfLines={1} style={s.badgeText}>{card.badge}</Text>
         </View>}
         {!!card.quality && <View style={s.quality}><MicroPill label={card.quality} /></View>}
@@ -171,10 +172,10 @@ function TrayThumbnail({card, artwork, playable = true}: {card: TrayCard; artwor
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
 export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
-  closing, close, closed, Button, gutters, viewport, emptyImage, artworkKey = ''}: {
+  closing, close, closed, Button, gutters, viewport, emptyImage, artworkKey = '', playing = false}: {
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
   motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void; setPreview: (value: boolean) => void;
-  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkKey?: string;
+  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkKey?: string; playing?: boolean;
 }) {
   const {phase} = motion;
   const groups = useMemo(() => {
@@ -268,14 +269,14 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
       style={[s.card, {width: cardWidth, height: railHeight - 4}]} onPress={() => choose(item)}>
       {!episodeTab && item.artTarget
         ? <WatchThumbnail card={item} apiKey={interactive ? artworkKey : ''} />
-        : <TrayThumbnail card={item} />}
+        : <TrayThumbnail card={item} animateBadge={episodeTab && interactive && playing} />}
       {expanded && <>
         <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
         {!!item.tags.length && <Text numberOfLines={1} ellipsizeMode="tail" style={s.meta}>{item.tags.join(' • ')}</Text>}
         {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
       </>}
     </Button>
-  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkKey]);
+  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkKey, playing]);
   if (!showing && !fading) return null;
   const sheetContent = <>
       <Animated.View style={{opacity: phase, height: headerHeight + (episodeTab ? seasonsHeight : 0)}}>

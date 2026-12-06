@@ -39,3 +39,10 @@ test('the Home history behind a folder never receives TV focus', () => {
   expect(catalogFocusTarget('f_back', 20, folder)).toBe('fcard_0');
   expect(catalogFocusTarget('fcard_0', 19, folder)).toBe('f_back');
 });
+
+test('the visible update banner is reachable from the header and returns focus to its source', () => {
+  const offered = {...home, bannerReturn: 'hdr_dl'};
+  expect(catalogFocusTarget('hdr_dl', 19, offered)).toBe('update_banner_open');
+  expect(catalogFocusTarget('update_banner_dismiss', 20, offered)).toBe('hdr_dl');
+  expect(catalogFocusTarget('hdr_dl', 19, home)).toBe('hdr_dl');
+});

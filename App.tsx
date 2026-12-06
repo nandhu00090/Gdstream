@@ -1140,6 +1140,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     !showSeasonModal && activeTab === 'catalog' && !isInsideFolder;
   const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
   const updateModalOpen = updates.model.modal;
+  const updateBannerVisible = updateHome && updates.model.banner && !updateModalOpen;
+  const bannerReturnFocus = useRef('hdr_search');
+  const recordBannerFocus = useCallback((id: string) => {
+    if (currentFocusedId === id) return;
+    if (currentFocusedId.startsWith('hdr_')) bannerReturnFocus.current = currentFocusedId;
+    previousFocusedId = currentFocusedId;
+    currentFocusedId = id;
+    lastFocusChangeTime = Date.now();
+  }, []);
+  useEffect(() => {
+    if (IS_TV && updateHome && !updateModalOpen && !updateBannerVisible && currentFocusedId.startsWith('update_banner_')) {
+      const frame = requestAnimationFrame(() => focusById(bannerReturnFocus.current));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [updateHome, updateBannerVisible, updateModalOpen]);
   const playing = useRef(false);
   playing.current = playMode === 'internal';
   useEffect(() => {
@@ -2994,6 +3009,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         const folder = currentActiveLayer === 'folder';
         if (!folder && searchInputRef.current?.isFocused()) return;
         const target = catalogFocusTarget(sourceId, keyCode, {
+          bannerReturn: updateBannerVisible ? bannerReturnFocus.current : undefined,
           folder, searchOpen, hasFeatured, category: activeCategory, columns: numColumns,
           hasSeasons: folder && seasonFolders.length > 0 && !!activeSeason,
           recentCount: rootHistoryVisible && home.hasHistory ? continueWatchingItems.length : 0,
@@ -3028,7 +3044,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     });
     return () => sub.remove();
   }, [
-    searchOpen,
+    searchOpen, updateBannerVisible,
     currentActiveLayer,
     detailFocusId,
     numColumns,
@@ -4599,7 +4615,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
-          <WatchTray key={playbackIdentity} motion={watchMotion} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkKey={artworkKey}
+          <WatchTray key={playbackIdentity} motion={watchMotion} playing={!isPaused && !busy && appInForeground && !updateModalOpen} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkKey={artworkKey}
             tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
             openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={trayGutters} viewport={viewport} choose={onChooseTrayCard} />
@@ -4852,11 +4868,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
-        {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet>
+        {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet dragHeader={<>
           <View style={styles.specHandle} />
           <FocusableButton catalog focusId="specs_close" accessibilityLabel="Close specs" hasTVPreferredFocus
             onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>
-          <ScrollView showsVerticalScrollIndicator={false} style={{flexShrink: 1}} >
+        </>}>
 
             <MediaSpecsCard key={vItem.name} filename={vItem.name}
               title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
@@ -4984,7 +5000,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 );
               }}
             </MediaSpecsCard>
-          </ScrollView>
         </ChoiceModal></FocusLayerContext.Provider>}
       </View>
       </AnimationActiveProvider>
@@ -5703,7 +5718,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           onClose={() => setShowAudioBrowserModal(false)}
         />
       )}
-      {updates.supported && <UpdateModal updates={updates} atHome={updateHome} />}
+      {updates.supported && <UpdateModal updates={updates} atHome={updateHome} onBannerFocus={recordBannerFocus} />}
     </View>
     </FocusLayerContext.Provider>
     </HeaderFocusableContext.Provider>

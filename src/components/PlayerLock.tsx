@@ -4,7 +4,7 @@ import {Animated, Easing, Platform, Pressable, StyleSheet, Vibration, View} from
 type Phase = 'idle' | 'snapping' | 'awake' | 'hidden' | 'opening';
 export type PlayerLockHandle = {wake: () => void; select: (down: boolean) => void};
 type Props = {locked: boolean; height: number; insets: {top: number; right: number; bottom: number}; onUnlock: () => void};
-const SIZE = 60;
+const SIZE = 46;
 
 export function pulseLockHaptic() {
   try { Vibration.vibrate(15); } catch {}
@@ -33,7 +33,7 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
     hideAfter(2500);
   }, [change, hideAfter, locked]);
   const unlock = useCallback(() => {
-    if (!locked || (current.current !== 'snapping' && current.current !== 'awake')) return;
+    if (!locked || current.current !== 'awake') return;
     clearTimeout(idleTimer.current);
     change('opening');
     pulseLockHaptic();
@@ -41,7 +41,7 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
   }, [change, locked, onUnlock]);
   useImperativeHandle(ref, () => ({wake, select(down) {
     if (down) {
-      selectStartedOnOrb.current = current.current === 'snapping' || current.current === 'awake';
+      selectStartedOnOrb.current = current.current === 'awake';
       wake();
     } else if (selectStartedOnOrb.current) {
       selectStartedOnOrb.current = false;
@@ -73,6 +73,7 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
       open.start(({finished}) => { if (finished && current.current === 'opening') change('idle'); });
       return () => open.stop();
     }
+    if (phase === 'snapping') return;
     const motion = phase === 'hidden'
       ? Animated.timing(slide, {toValue: 0, duration: 210, easing: Easing.in(Easing.cubic), useNativeDriver: true})
       : Animated.spring(slide, {toValue: 1, speed: 21, bounciness: 5, useNativeDriver: true});
@@ -81,19 +82,18 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
   }, [phase, slide, exit, shackle, change]);
 
   useEffect(() => {
-    if (phase !== 'snapping' && phase !== 'awake') return;
+    if (phase !== 'awake') return;
     breath.setValue(0);
-    const glow = Animated.loop(Animated.sequence([1, 0].map(toValue =>
-      Animated.timing(breath, {toValue, duration: 660, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false}))));
+    const glow = Animated.loop(Animated.timing(breath, {toValue: 1, duration: 1320, easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
     glow.start();
     return () => glow.stop();
   }, [breath, phase]);
 
   if (phase === 'idle' && !locked) return null;
-  const awake = locked && (phase === 'snapping' || phase === 'awake');
-  const right = Math.max(18, insets.right + 12);
+  const awake = locked && phase === 'awake';
+  const right = insets.right + 22;
   const top = Math.max(insets.top, Math.min(height - insets.bottom - SIZE,
-    insets.top + (height - insets.top - insets.bottom) * 0.56 - SIZE / 2));
+    insets.top + (height - insets.top - insets.bottom) * 0.5 - SIZE / 2));
   const glyph = <>
     <Animated.View style={[s.shackle, {transform: [
       {translateY: shackle.interpolate({inputRange: [0, 1], outputRange: [-7, 0]})},
@@ -125,6 +125,7 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
         if (wakeTouch.current) wake();
         wakeTouch.current = null;
       }} />}
+    {phase === 'snapping' && <LockConfirmation>{glyph}</LockConfirmation>}
     <Animated.View testID="lock-orb-dock" pointerEvents={awake ? 'auto' : 'none'}
       importantForAccessibility={awake ? 'auto' : 'no-hide-descendants'}
       style={[s.dock, {right, top, opacity: slide.interpolate({inputRange: [0, 0.65, 1], outputRange: [0, 0.88, 1], extrapolate: 'clamp'}),
@@ -138,10 +139,10 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
           ? <View {...buttonProps} accessibilityActions={[{name: 'activate'}]}
               onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') unlock(); }}>{glyph}</View>
           : <Pressable {...buttonProps} disabled={!awake} onPressIn={() => clearTimeout(idleTimer.current)}
-              onPressOut={() => { if (current.current === 'awake' || current.current === 'snapping') hideAfter(2500); }}
+              onPressOut={() => { if (current.current === 'awake') hideAfter(2500); }}
               onPress={unlock}>{glyph}</Pressable>}
         <Animated.View pointerEvents="none" style={[s.rim, {opacity: breath.interpolate({
-          inputRange: [0, 1], outputRange: [0.22, 0.74]})}]} />
+          inputRange: [0, 0.5, 1], outputRange: [0.22, 0.74, 0.22]})}]} />
         <Animated.View pointerEvents="none" style={[s.rim, s.silver, {opacity: exit.interpolate({
           inputRange: [0, 0.18, 1], outputRange: [0, 1, 0]})}]} />
       </Animated.View>
@@ -149,21 +150,38 @@ export const PlayerLock = forwardRef<PlayerLockHandle, Props>(function PlayerLoc
   </View>;
 });
 
+function LockConfirmation({children}: React.PropsWithChildren) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const motion = Animated.timing(phase, {toValue: 1, duration: 1100, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false});
+    motion.start();
+    return () => motion.stop();
+  }, [phase]);
+  return <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" testID="lock-confirmation" style={s.center}>
+    <Animated.View style={[s.orb, {opacity: phase.interpolate({inputRange: [0, 0.12, 0.7, 1], outputRange: [0, 1, 1, 0]}),
+      transform: [{scale: phase.interpolate({inputRange: [0, 0.14, 0.24, 0.7, 1], outputRange: [0.8, 1.08, 1, 1, 0.95]})}]}]}>
+      {children}
+    </Animated.View>
+  </View>;
+}
+
 const s = StyleSheet.create({
+  center: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center'},
   layer: {...StyleSheet.absoluteFill, zIndex: 180},
   dock: {position: 'absolute', width: SIZE, height: SIZE},
-  orb: {width: SIZE, height: SIZE, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#9C455B',
+  orb: {width: SIZE, height: SIZE, borderRadius: SIZE / 2, borderWidth: 1, borderColor: 'rgba(232,233,241,0.42)',
     backgroundColor: 'rgba(7,8,12,0.88)', backgroundImage: 'linear-gradient(145deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03) 52%, rgba(169,46,76,0.14))',
     alignItems: 'center', justifyContent: 'center'},
   focused: {borderWidth: 2, borderColor: '#FFFFFF'},
-  rim: {...StyleSheet.absoluteFill, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#EF7895'},
+  rim: {...StyleSheet.absoluteFill, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#B9A1A9'},
   silver: {borderColor: '#FFFFFF', borderWidth: 2},
   burst: {...StyleSheet.absoluteFill, borderRadius: SIZE / 2, borderWidth: 1, borderColor: '#F2F4FF'},
-  shackle: {position: 'absolute', top: 16, width: 16, height: 17, borderWidth: 2.5, borderBottomWidth: 0,
+  shackle: {position: 'absolute', top: 10, width: 15, height: 15, borderWidth: 2.5, borderBottomWidth: 0,
     borderTopLeftRadius: 9, borderTopRightRadius: 9, borderColor: '#F4F5FA'},
-  body: {position: 'absolute', top: 28, width: 23, height: 16, borderRadius: 4, alignItems: 'center',
+  body: {position: 'absolute', top: 21, width: 21, height: 15, borderRadius: 4, alignItems: 'center',
     justifyContent: 'center', backgroundColor: '#EBEDF4'},
   keyhole: {width: 5, height: 5, borderRadius: 3, backgroundColor: '#561729'},
   keyStem: {width: 2, height: 4, marginTop: -1, backgroundColor: '#561729'},
-  keyPulse: {position: 'absolute', top: 32, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E5426A'},
+  keyPulse: {position: 'absolute', top: 25, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E5426A'},
 });

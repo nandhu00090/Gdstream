@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.38]
+
+- The Episodes equalizer follows playback. Locking gives centered feedback, and a tap reveals a compact unlock control on the right.
+- Swipe down to dismiss MediaInfo or Select Quality. Update offers have a swipe-away Home banner and bulleted release notes with a Later action in the Android shade.
+
 ## [1.9.37]
 
 - Home and Series render smaller batches of cards and request artwork at its display size. The Hero carousel pauses when scrolled offscreen.

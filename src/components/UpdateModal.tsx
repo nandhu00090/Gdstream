@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, Modal, PanResponder, Pressable, ScrollView,
+import {Animated, Easing, Modal, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, View} from 'react-native';
+import {useDismissDrag} from './useDismissDrag';
 import {OnyxLogo, brandType} from './OnyxLogo';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {changelogSections} from '../updates/release';
@@ -19,12 +20,14 @@ function useEntrance(visible: boolean) {
   return {mounted, value};
 }
 
-function Action({label, onPress, primary = false}: {label: string; onPress: () => void; primary?: boolean}) {
+function Action({label, onPress, primary = false, enabled = true, nativeID, onFocus, accessibilityLabel}: {
+  label: string; onPress: () => void; primary?: boolean; enabled?: boolean; nativeID?: string; onFocus?: () => void; accessibilityLabel?: string;
+}) {
   const scale = useRef(new Animated.Value(1)).current;
   const [focus, setFocus] = useState(false);
   const press = (toValue: number) => Animated.spring(scale, {toValue, damping: 16, stiffness: 320, useNativeDriver: true}).start();
   return <Animated.View style={{transform: [{scale}]}}>
-    <Pressable accessibilityRole="button" focusable onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} nativeID={nativeID} disabled={!enabled} focusable={enabled} onFocus={() => { setFocus(true); onFocus?.(); }} onBlur={() => setFocus(false)}
       onPressIn={() => press(0.95)} onPressOut={() => press(1)} onPress={onPress}
       style={[s.action, primary && s.primary, focus && s.focus]}>
       <Text style={[s.actionText, primary && {color: '#111218'}]}>{label}</Text>
@@ -36,25 +39,24 @@ function Sweep() {
   const [width, setWidth] = useState(0);
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(phase, {toValue: 1, duration: 1700, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false}),
-      Animated.delay(1500),
-    ]));
+    const loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 3200,
+      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
     loop.start(); return () => loop.stop();
   }, [phase]);
   return <View pointerEvents="none" style={s.clip} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
-    <Animated.View style={[s.sweep, {transform: [{translateX: phase.interpolate({inputRange: [0, 1], outputRange: [-55, width + 50]})}, {rotate: '15deg'}]}]} />
+    <Animated.View style={[s.sweep, {transform: [{translateX: phase.interpolate({inputRange: [0, 0.54, 1], outputRange: [-55, width + 50, width + 50]})}, {rotate: '15deg'}]}]} />
   </View>;
 }
 
 function Beacon() {
-  const opacity = useRef(new Animated.Value(0.45)).current;
+  const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    const step = (toValue: number) => Animated.timing(opacity, {toValue, duration: 850, useNativeDriver: true, isInteraction: false});
-    const loop = Animated.loop(Animated.sequence([step(1), step(0.45)]));
+    const loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 1700, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false}));
     loop.start(); return () => loop.stop();
-  }, [opacity]);
-  return <View style={s.logo}><OnyxLogo size={38} wordmark={false} /><Animated.View style={[s.dot, {opacity}]} /></View>;
+  }, [phase]);
+  return <View style={s.logo}><OnyxLogo size={30} wordmark={false} /><Animated.View style={[s.dot,
+    {opacity: phase.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.45, 1, 0.45]})}]} /></View>;
 }
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
@@ -100,16 +102,25 @@ function PlatinumLoader({label, percent}: {label: string; percent?: number}) {
   </View>;
 }
 
-export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boolean}) {
+export function UpdateModal({updates, atHome, onBannerFocus}: {
+  updates: AppUpdates; atHome: boolean; onBannerFocus?: (id: string) => void;
+}) {
   const {model, dismiss} = updates;
-  const banner = useEntrance(atHome && model.banner && !model.modal);
+  const bannerVisible = atHome && model.banner && !model.modal;
+  const banner = useEntrance(bannerVisible);
   const modal = useEntrance(model.modal);
-  const onDismiss = useRef(dismiss);
-  onDismiss.current = dismiss;
-  const swipe = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, g) => g.dy < -8 && -g.dy > Math.abs(g.dx),
-    onPanResponderRelease: (_, g) => { if (g.dy < -24 || g.vy < -0.65) onDismiss.current(); },
-  }), []);
+  const [closeFocused, setCloseFocused] = useState(false);
+  const swipe = useDismissDrag(-1, bannerVisible, dismiss);
+  const [height, setHeight] = useState(68);
+  const bannerMotion = useMemo(() => {
+    const extent = height + (StatusBar.currentHeight || 18) + 12;
+    const revealed = Animated.multiply(banner.value, swipe.distance.interpolate({
+      inputRange: [0, Math.max(1, height)], outputRange: [1, 0], extrapolate: 'clamp'}));
+    return {opacity: revealed, transform: [
+      {translateY: revealed.interpolate({inputRange: [0, 1], outputRange: [-extent, 0]})},
+      {scale: revealed.interpolate({inputRange: [0, 1], outputRange: [0.965, 1]})},
+    ]};
+  }, [banner.value, swipe.distance, height]);
   const release = model.release;
   const downloading = model.phase === 'downloading';
   const available = !!release?.updateAvailable && model.phase !== 'checking';
@@ -117,18 +128,22 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
   const installing = model.phase === 'installing';
   const checking = model.phase === 'checking';
   return <>
-    {banner.mounted && release && <Animated.View {...swipe.panHandlers} pointerEvents={model.banner && !model.modal ? 'auto' : 'none'}
-      style={[s.banner, {opacity: banner.value, transform: [{translateY: banner.value.interpolate({inputRange: [0, 1], outputRange: [-100, 0]})}]}]}>
+    {banner.mounted && release && <Animated.View testID="ota-banner" {...swipe.gestures.header}
+      onLayout={event => { const h = event.nativeEvent.layout.height; if (h > 0) { setHeight(h); swipe.height.current = h; } }}
+      pointerEvents={bannerVisible ? 'auto' : 'none'} importantForAccessibility={bannerVisible ? 'auto' : 'no-hide-descendants'}
+      style={[s.banner, bannerMotion]}>
       <Sweep />
-      <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={updates.open} />
-      <Pressable accessibilityRole="button" accessibilityLabel={'Open Onyx v' + release.latestVersion + ' update'}
-        style={s.bannerBody} onPress={updates.open}>
-        <Beacon /><View style={s.copy}><Text numberOfLines={1} style={s.bannerTitle}>Onyx v{release.latestVersion} Available</Text>
-          <Text numberOfLines={1} style={s.sub}>{sections[0]?.items[0] || 'A new release is ready to install.'}</Text></View>
+      <Pressable accessible={false} focusable={false} disabled={!bannerVisible} style={s.bannerBody} onPress={updates.open}>
+        <Beacon /><View style={s.copy}><Text numberOfLines={1} style={[s.bannerTitle, brandType.bold]}>Onyx v{release.latestVersion} Ready</Text>
+          <Text numberOfLines={1} style={s.sub}>{model.phase === 'ready' ? 'Your download is ready to install.' :
+            sections[0]?.items[0] || 'A new release is ready to install.'}</Text></View>
       </Pressable>
-      <Action label="Update" primary onPress={updates.open} />
-      <Pressable focusable accessibilityRole="button" accessibilityLabel="Dismiss update" hitSlop={6} onPress={dismiss}
-        style={({pressed}) => [s.close, pressed && s.focus]}><Icon name="close" size={18} color="#CED0D9" /></Pressable>
+      <Action label="Update" accessibilityLabel={'Open Onyx v' + release.latestVersion + ' update'} primary enabled={bannerVisible} nativeID="update_banner_open"
+        onFocus={() => onBannerFocus?.('update_banner_open')} onPress={updates.open} />
+      <Pressable nativeID="update_banner_dismiss" disabled={!bannerVisible} focusable={bannerVisible}
+        accessibilityRole="button" accessibilityLabel="Dismiss update" hitSlop={4} onPress={dismiss}
+        onFocus={() => { setCloseFocused(true); onBannerFocus?.('update_banner_dismiss'); }} onBlur={() => setCloseFocused(false)}
+        style={({pressed}) => [s.close, (pressed || closeFocused) && s.focus]}><Icon name="close" size={18} color="#CED0D9" /></Pressable>
     </Animated.View>}
     {modal.mounted && <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={dismiss}>
       <View style={s.center}>
@@ -177,13 +192,13 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
 
 const s = StyleSheet.create({
   banner: {position: 'absolute', alignSelf: 'center', top: (StatusBar.currentHeight || 18) + 8, width: '94%', maxWidth: 570, zIndex: 200,
-    flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: 'rgba(18,20,28,0.94)', borderRadius: 22,
-    borderWidth: 1, borderColor: 'rgba(255,61,84,0.58)', elevation: 9, overflow: 'hidden'},
+    flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: 'rgba(14,15,21,0.97)', borderRadius: 20,
+    borderWidth: 1, borderColor: 'rgba(191,155,174,0.38)', elevation: 9, overflow: 'hidden'},
   bannerBody: {flexDirection: 'row', gap: 10, alignItems: 'center', flex: 1}, copy: {flex: 1, gap: 4},
-  logo: {width: 38, height: 38, alignItems: 'center', justifyContent: 'center'},
+  logo: {width: 40, height: 40, borderRadius: 13, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: '#171820', alignItems: 'center', justifyContent: 'center'},
   dot: {position: 'absolute', right: -2, bottom: -2, backgroundColor: '#FF536A', borderColor: '#22101A', borderWidth: 2, height: 11, width: 11, borderRadius: 6},
   bannerTitle: {fontSize: 14, fontWeight: '800', color: 'white'}, sub: {color: '#B1B5C3', fontSize: 12},
-  close: {padding: 5, borderRadius: 12, borderWidth: 1, borderColor: 'transparent'},
+  close: {width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: 'transparent'},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18},
   back: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.65)'},
   card: {width: '100%', maxWidth: 458, maxHeight: '94%', backgroundColor: 'rgba(14,15,20,0.96)', borderColor: 'rgba(255,255,255,0.10)', borderTopColor: 'rgba(255,255,255,0.18)',

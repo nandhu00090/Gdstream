@@ -1,5 +1,5 @@
 import React from 'react';
-import {ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -72,7 +72,7 @@ export function VersionSheet({Button, options, selectedIndex, control, choose}: 
   control: React.ComponentProps<typeof ChoiceModal>['control']; choose: (index: number) => void;
 }) {
   const {height} = useWindowDimensions();
-  return <ChoiceModal control={control} sheet>
+  return <ChoiceModal control={control} sheet scrollProps={{style: {maxHeight: height * 0.68}, contentContainerStyle: s.rows}} dragHeader={<>
     <View style={s.handle} />
     <View style={s.sheetHeader}>
       <View style={s.copy}><Text accessibilityRole="header" style={s.heading}>Select Quality</Text>
@@ -80,7 +80,7 @@ export function VersionSheet({Button, options, selectedIndex, control, choose}: 
       <Button catalog focusId="quality_close" accessibilityRole="button" accessibilityLabel="Close quality picker"
         focusedStyle={s.focus} style={s.close} onPress={control.close}><Icon name="close" size={20} color="white" /></Button>
     </View>
-    <ScrollView focusable={false} style={{maxHeight: height * 0.68, flexShrink: 1}} contentContainerStyle={s.rows}>
+  </>}>
       {options.map((option, index) => {
         const selected = index === selectedIndex;
         return <Button key={option.key} catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio"
@@ -95,7 +95,6 @@ export function VersionSheet({Button, options, selectedIndex, control, choose}: 
           <View style={[s.ring, selected && s.checked]}>{selected && <Icon name="check" size={13} color="#07080C" />}</View>
         </Button>;
       })}
-    </ScrollView>
   </ChoiceModal>;
 }
 

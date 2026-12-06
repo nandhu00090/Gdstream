@@ -39,7 +39,7 @@ export function parseUpdatePayload(value: unknown): Release {
 
 export function releaseHighlights(notes: string) {
   return notes.split(/\r?\n/).map(line => line.trim().replace(/^#{1,6}\s+/, '')
-    .replace(/^[-*]\s+/, '').replace(/\*\*/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'))
+    .replace(/^(?:[-*+•]|\d+[.)])\s+/, '').replace(/\*\*/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'))
     .filter(Boolean);
 }
 
