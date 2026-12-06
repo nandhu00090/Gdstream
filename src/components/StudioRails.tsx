@@ -1,5 +1,5 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, DeviceEventEmitter, Easing, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork} from './tmdbArtwork';
 
 export interface HeroCard {
@@ -7,18 +7,6 @@ export interface HeroCard {
   certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: () => void;
 }
 type ButtonType = React.ComponentType<any>;
-
-function Dot({active}: {active: boolean}) {
-  const phase = useRef(new Animated.Value(active ? 1 : 0)).current;
-  useEffect(() => {
-    const motion = Animated.timing(phase, {toValue: active ? 1 : 0, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true});
-    motion.start();
-    return () => motion.stop();
-  }, [active, phase]);
-  return <Animated.View style={{marginHorizontal: 3.5, width: 4, height: 4, borderRadius: 3, backgroundColor: 'white',
-    opacity: phase.interpolate({inputRange: [0, 1], outputRange: [0.35, 1]}),
-    transform: [{scaleX: phase.interpolate({inputRange: [0, 1], outputRange: [1, 2.5]})}]}} />;
-}
 
 function HeroTitle({title, logo, aspect, width}: {title: string; logo?: string | null; aspect?: number | null; width: number}) {
   const [loaded, setLoaded] = useState(false);
@@ -48,13 +36,13 @@ function HeroArt({card, width}: {card: HeroCard; width: number}) {
   </Pressable>;
 }
 
-function HeroMetadata({card}: {card: HeroCard}) {
+function HeroMetadata({card, selected}: {card: HeroCard; selected: boolean}) {
   const rating = card.rating && Number.isFinite(card.rating) && card.rating > 0 ? '★ ' + card.rating.toFixed(1) : '';
   const resolution = card.resolution?.trim();
   const uhd = /^(?:2160p|4k(?: uhd)?|uhd)$/i.test(resolution || '');
   const quality = uhd ? '4K' : resolution;
   const detail = [card.year, ...(card.genres ?? [])].filter(Boolean).join(' • ');
-  return <View style={s.strip} testID="hero-metadata">
+  return <View style={s.strip} testID={selected ? 'hero-metadata' : undefined}>
     <View style={s.metaLeft}>
       {!!card.certification && <View style={s.certificationBox}>
         <Text numberOfLines={1} style={s.chipText}>{card.certification}</Text>
@@ -74,9 +62,29 @@ export function heroPosition(slot: number, count: number) {
   return {real, canonical: real + 1};
 }
 
+function footerMotion(scrollX: Animated.Value, width: number, count: number) {
+  if (width <= 0 || count < 2) return;
+  // The scroll view has a copy of the last title at slot zero and the first after the real titles.
+  const offsets = Array.from({length: count + 2}, (_, i) => i * width);
+  const rows = offsets.map(x => ({
+    opacity: scrollX.interpolate({inputRange: [x - 0.6 * width, x, x + 0.6 * width], outputRange: [0, 1, 0], extrapolate: 'clamp'}),
+    transform: [{translateY: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [6, 0, -4], extrapolate: 'clamp'})}],
+  }));
+  const dots = Array.from({length: count}, (_, i) => {
+    const active = offsets.map((_, slot) => heroPosition(slot, count).real === i);
+    return {
+      opacity: scrollX.interpolate({inputRange: offsets, outputRange: active.map(on => on ? 1 : 0.35), extrapolate: 'clamp'}),
+      transform: [{scaleX: scrollX.interpolate({inputRange: offsets, outputRange: active.map(on => on ? 2.5 : 1), extrapolate: 'clamp'})}],
+    };
+  });
+  return {rows, dots};
+}
+
 export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
-  const [width, setWidth] = useState(useWindowDimensions().width || 360);
+  const {width: windowWidth, fontScale} = useWindowDimensions();
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const width = measuredWidth || windowWidth || 360;
   const [page, setPage] = useState(0);
   const [touching, setTouching] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -87,22 +95,37 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
   const firstSlot = loop ? 1 : 0;
   const slots = loop ? [cards[count - 1], ...cards, cards[0]] : cards;
   const scrollX = useRef(new Animated.Value(firstSlot * width)).current;
+  const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count), [scrollX, measuredWidth, count]);
   const real = useRef(0);
   const movingTo = useRef<number | null>(null);
-  const current = cards[Math.min(page, count - 1)];
-  const settle = (slot: number) => {
+  const selected = Math.min(page, count - 1);
+  const current = cards[selected];
+  const settle = useCallback((slot: number) => {
     const position = heroPosition(slot, count);
     movingTo.current = null;
     real.current = position.real;
     setPage(position.real);
-    if (slot !== position.canonical) scroll.current?.scrollTo({x: position.canonical * width, animated: false});
-  };
+    if (slot !== position.canonical) {
+      const x = position.canonical * width;
+      scrollX.setValue(x);
+      scroll.current?.scrollTo({x, animated: false});
+    }
+  }, [count, scrollX, width]);
+  const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
+    useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
+      // Some Android versions finish scrollTo without a momentum-end event.
+      const slot = movingTo.current;
+      if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
+    },
+  }), [scrollX, settle, width]);
   React.useLayoutEffect(() => {
     real.current = Math.max(0, Math.min(real.current, count - 1));
     setPage(real.current);
     movingTo.current = null;
-    scroll.current?.scrollTo({x: (firstSlot + real.current) * width, animated: false});
-  }, [width, count, firstSlot]);
+    const x = (firstSlot + real.current) * width;
+    scrollX.setValue(x);
+    scroll.current?.scrollTo({x, animated: false});
+  }, [width, count, firstSlot, scrollX]);
   const step = useCallback((direction: number) => {
     if (count < 2 || movingTo.current !== null) return;
     const slot = real.current + 1 + direction;
@@ -126,7 +149,7 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
     return () => sub.remove();
   }, [active, tvFocus, loop, step, restoreFocus]);
   if (!current) return null;
-  return <View style={s.section} onLayout={e => { if (e.nativeEvent.layout.width) setWidth(e.nativeEvent.layout.width); }}>
+  return <View style={s.section} onLayout={e => setMeasuredWidth(Math.max(0, e.nativeEvent.layout.width))}>
     <Button catalog touchScaleOnly focusScale={1} activeScale={1} glowBorderRadius={18}
       focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
       onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
@@ -136,13 +159,7 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
         contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
         onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
         onScrollBeginDrag={() => { movingTo.current = null; setDragging(true); }} onScrollEndDrag={() => setDragging(false)}
-        scrollEventThrottle={16} onScroll={Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
-          useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
-            // Some Android versions finish scrollTo without a momentum-end event.
-            const slot = movingTo.current;
-            if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
-          },
-        })}
+        scrollEventThrottle={16} onScroll={onScroll}
         onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
         {slots.map((card, i) => {
           const clone = loop && (i === 0 || i === count + 1);
@@ -156,9 +173,19 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
         })}
       </Animated.ScrollView>
     </Button>
-    <HeroMetadata card={current} />
-    <View pointerEvents="none" accessible focusable={false} accessibilityLabel={`Featured title ${page + 1} of ${count}`} style={s.dots}>
-      {cards.map((card, i) => <Dot key={card.key} active={page === i} />)}
+    <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: Math.max(30, Math.ceil(17 * fontScale) + 10)}]}>
+      {(motion ? slots : [current]).map((card, slot) => {
+        const isSelected = !motion || slot === selected + firstSlot;
+        return <Animated.View key={slot + ':' + card.key} pointerEvents="none" accessibilityElementsHidden={!isSelected}
+          importantForAccessibility={isSelected ? 'auto' : 'no-hide-descendants'}
+          style={[StyleSheet.absoluteFill, motion?.rows[slot] ?? s.stillRow]}>
+          <HeroMetadata card={card} selected={isSelected} />
+        </Animated.View>;
+      })}
+    </View>
+    <View pointerEvents="none" accessible focusable={false} accessibilityLabel={`Featured title ${selected + 1} of ${count}`} style={s.dots}>
+      {cards.map((card, i) => <Animated.View key={card.key}
+        style={[s.dot, motion?.dots[i] ?? (selected === i ? s.activeDot : s.inactiveDot)]} />)}
     </View>
   </View>;
 }
@@ -170,6 +197,8 @@ const s = StyleSheet.create({
   vignette: {...StyleSheet.absoluteFill,
     backgroundImage: 'linear-gradient(180deg, transparent 44%, rgba(7,8,12,0.12) 68%, rgba(7,8,12,0.62) 100%)'},
   title: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 24, color: '#FFFFFF', letterSpacing: -0.6},
+  stripWindow: {overflow: 'hidden'},
+  stillRow: {opacity: 1, transform: [{translateY: 0}]},
   strip: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 30,
     paddingHorizontal: 4, paddingTop: 6},
   metaLeft: {flex: 1, minWidth: 0, marginRight: 10, flexDirection: 'row', alignItems: 'center', gap: 7},
@@ -184,4 +213,7 @@ const s = StyleSheet.create({
   uhdBox: {borderColor: '#AD9066', backgroundColor: 'rgba(222,183,113,0.07)'},
   uhdText: {color: '#F6D69C'},
   dots: {alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 5},
+  dot: {marginHorizontal: 3.5, width: 4, height: 4, borderRadius: 3, backgroundColor: 'white'},
+  activeDot: {opacity: 1, transform: [{scaleX: 2.5}]},
+  inactiveDot: {opacity: 0.35, transform: [{scaleX: 1}]},
 });

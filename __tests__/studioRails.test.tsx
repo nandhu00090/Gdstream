@@ -223,6 +223,97 @@ test('Hero keeps the title slot filled while loading a PNG, on failure, and when
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); }
 });
 
+async function measureHero(tree: Renderer.ReactTestRenderer, width: number) {
+  const section = tree.root.findByType(HeroCarousel).findAllByType(View)[0];
+  await act(async () => section.props.onLayout!({nativeEvent: {layout: {width}}} as any));
+}
+const numeric = (value: number | {__getValue: () => number}) => typeof value === 'number' ? value : value.__getValue();
+
+test('Hero has a static readable strip with zero width or a single title', async () => {
+  const cards = ['One', 'Two'].map(title => ({key: title, title, year: '2026', details: jest.fn()}));
+  const render = (count: number) => <HeroCarousel cards={cards.slice(0, count)} active={false}
+    Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(render(2)); });
+    const strip = () => tree.root.findByProps({testID: 'hero-metadata-strip'});
+    const layers = () => strip().findAllByType(Animated.View);
+    const expectStatic = () => {
+      expect(layers()).toHaveLength(1);
+      expect(StyleSheet.flatten(layers()[0].props.style)).toMatchObject({opacity: 1, transform: [{translateY: 0}]});
+    };
+    expectStatic();
+    await measureHero(tree, 0);
+    expectStatic();
+    await measureHero(tree, 320);
+    expect(layers()).toHaveLength(4);
+    const style = StyleSheet.flatten(strip().props.style);
+    expect(style.overflow).toBe('hidden');
+    expect(style.height).toBeGreaterThanOrEqual(30);
+    await act(async () => tree.update(render(1)));
+    expectStatic();
+    expect(tree.root.findByProps({accessibilityLabel: 'Featured title 1 of 1'}).findAllByType(Animated.View)).toHaveLength(1);
+  } finally { await act(async () => tree?.unmount()); }
+});
+
+test('the native scroll binding drives both layers and dots through a fractional swipe and both loop seams', async () => {
+  // Deliver scroll frames through the JS implementation of the same mapping in the renderer.
+  const event = Animated.event;
+  const binding = jest.spyOn(Animated, 'event').mockImplementation((mapping, config) =>
+    event(mapping, {...config, useNativeDriver: false}));
+  const cards = ['One', 'Two', 'Three'].map(title => ({key: title, title, details: jest.fn()}));
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false}
+      Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />); });
+    await measureHero(tree, 320);
+    const pager = tree.root.findByType(ScrollView);
+    const step = pager.props.snapToInterval!;
+    expect(step).toBe(320);
+    expect(pager.props.scrollEventThrottle).toBe(16);
+    expect(binding).toHaveBeenLastCalledWith([{nativeEvent: {contentOffset: {x: expect.any(Animated.Value)}}}],
+      expect.objectContaining({useNativeDriver: true}));
+    const frame = (slot: number) => ({nativeEvent: {contentOffset: {x: slot * step}}} as any);
+    const swipe = (slot: number) => act(async () => pager.props.onScroll!(frame(slot)));
+    const settle = (slot: number) => act(async () => pager.props.onMomentumScrollEnd!(frame(slot)));
+    const layers = () => tree.root.findByProps({testID: 'hero-metadata-strip'}).findAllByType(Animated.View);
+    const dots = () => tree.root.find(n => n.type === View && /^Featured title [0-9]/.test(n.props.accessibilityLabel))
+      .findAllByType(Animated.View);
+    const style = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
+    const opacity = (node: Renderer.ReactTestInstance) => numeric(style(node).opacity);
+    const lift = (slot: number) => numeric(style(layers()[slot]).transform[0].translateY);
+    const scale = (i: number) => numeric(style(dots()[i]).transform[0].scaleX);
+    expect(layers().filter(layer => !layer.props.accessibilityElementsHidden)).toHaveLength(1);
+    expect(opacity(layers()[1])).toBe(1);
+    await swipe(1.5);
+    expect(opacity(layers()[1])).toBeCloseTo(1 / 6);
+    expect(opacity(layers()[2])).toBeCloseTo(1 / 6);
+    expect(lift(1)).toBeCloseTo(-2);
+    expect(lift(2)).toBeCloseTo(3);
+    for (const i of [0, 1]) {
+      expect(opacity(dots()[i])).toBeCloseTo(0.675);
+      expect(scale(i)).toBeCloseTo(1.75);
+    }
+    await swipe(2);
+    await settle(2);
+    expect(opacity(layers()[2])).toBe(1);
+    expect(scale(1)).toBe(2.5);
+    const button = tree.root.findByProps({focusId: 'featured_details'});
+    await act(async () => button.props.onPress());
+    expect(cards[1].details).toHaveBeenCalledTimes(1);
+    for (const [clone, real, canonical] of [[0, 2, 3], [4, 0, 1]]) {
+      await swipe(clone);
+      expect(opacity(layers()[clone])).toBe(1);
+      expect(scale(real)).toBe(2.5);
+      await settle(clone);
+      expect(pager.instance.scrollTo).toHaveBeenLastCalledWith({x: canonical * step, animated: false});
+      expect(opacity(layers()[canonical])).toBe(1);
+      expect(scale(real)).toBe(2.5);
+      expect(button.props.accessibilityLabel).toBe('Details • ' + cards[real].title);
+    }
+  } finally { await act(async () => tree?.unmount()); binding.mockRestore(); }
+});
+
 test('Hero keeps quality at the right and centers the active page dots below the metadata', async () => {
   const cards = [
     {key: 'scene', title: 'Scene', certification: 'U/A 13+', year: '2026', genres: ['Action', 'Fantasy'],
@@ -238,38 +329,38 @@ test('Hero keeps quality at the right and centers the active page dots below the
       focused={jest.fn()} restoreFocus={jest.fn()} />); });
     const action = tree.root.findByType(Button);
     const pager = action.findByType(ScrollView);
-    const row = tree.root.findByProps({testID: 'hero-metadata'});
-    const labels = () => row.findAllByType(Text).map(n => n.props.children);
-    const chip = (label: string) => row.findAllByType(Text).find(n => n.props.children === label)!;
+    await measureHero(tree, 375);
+    const row = () => tree.root.findByProps({testID: 'hero-metadata'});
+    const labels = () => row().findAllByType(Text).map(n => n.props.children);
+    const chip = (label: string) => row().findAllByType(Text).find(n => n.props.children === label)!;
     const dots = (page: number) => tree.root.findByProps({accessibilityLabel: `Featured title ${page} of 4`});
     expect(action.findAllByType(Text)).toHaveLength(0);
     expect(tree.root.findAllByType(Button)).toHaveLength(1);
     expect(labels()).toEqual(['U/A 13+', '★ 8.1', '2026 • Action • Fantasy', '4K']);
     expect(chip('2026 • Action • Fantasy').props).toMatchObject({numberOfLines: 1, ellipsizeMode: 'tail'});
-    expect(StyleSheet.flatten(row.props.style)).toMatchObject({flexDirection: 'row', justifyContent: 'space-between'});
-    const left = row.props.children[0];
+    expect(StyleSheet.flatten(row().props.style)).toMatchObject({flexDirection: 'row', justifyContent: 'space-between'});
+    const left = row().props.children[0];
     expect(StyleSheet.flatten(left.props.style)).toMatchObject({flex: 1, marginRight: 10});
-    expect(StyleSheet.flatten(row.props.children[1].props.style)).toMatchObject({flexShrink: 0});
+    expect(StyleSheet.flatten(row().props.children[1].props.style)).toMatchObject({flexShrink: 0});
     const warm = StyleSheet.flatten(chip('4K').props.style)?.color;
-    expect(row.findAllByProps({accessibilityLabel: 'Featured title 1 of 4'})).toHaveLength(0);
+    expect(row().findAllByProps({accessibilityLabel: 'Featured title 1 of 4'})).toHaveLength(0);
     expect(StyleSheet.flatten(dots(1).props.style)).toMatchObject({flexDirection: 'row', justifyContent: 'center'});
     const section = tree.toJSON() as Renderer.ReactTestRendererJSON;
     const rows = section.children as Renderer.ReactTestRendererJSON[];
     expect(rows.map(node => node.props.testID || node.props.accessibilityLabel))
-      .toEqual(['Details • Scene', 'hero-metadata', 'Featured title 1 of 4']);
+      .toEqual(['Details • Scene', 'hero-metadata-strip', 'Featured title 1 of 4']);
     const width = pager.props.snapToInterval!;
     for (const [i, meta] of [['2025', '1080p'], ['TV-14', 'Sci-Fi'], []].entries()) {
       await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: (i + 2) * width}}} as any));
       expect(labels()).toEqual(meta);
-      expect(dots(i + 2).props.children.map((dot: React.ReactElement<{active: boolean}>) => dot.props.active))
-        .toEqual(cards.map((_, n) => n === i + 1));
+      expect(dots(i + 2).findAllByType(Animated.View)).toHaveLength(cards.length);
       expect(action.props.accessibilityLabel).toBe('Details • ' + cards[i + 1].title);
       if (i === 0) expect(StyleSheet.flatten(chip('1080p').props.style)?.color).not.toBe(warm);
     }
     // With no fields, only the structural left group remains. Neither chip leaves an empty box.
-    expect(row.findAllByType(Text)).toHaveLength(0);
-    expect(React.Children.toArray(row.props.children)).toHaveLength(1);
-    expect(React.Children.toArray(row.props.children[0].props.children)).toHaveLength(0);
+    expect(row().findAllByType(Text)).toHaveLength(0);
+    expect(React.Children.toArray(row().props.children)).toHaveLength(1);
+    expect(React.Children.toArray(row().props.children[0].props.children)).toHaveLength(0);
     expect(cards.every(card => !card.details.mock.calls.length)).toBe(true);
     await act(async () => action.props.onPress!({} as any));
     expect(cards[3].details).toHaveBeenCalledTimes(1);

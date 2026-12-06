@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.30]
+
+- Home Hero metadata fades and lifts with each swipe. The centered page dots brighten and expand in step with the artwork, including when the carousel loops.
+
 ## [1.9.29]
 
 - Details keeps the current backdrop visible until the next still loads and finishes fading in. Slow or broken slides are skipped, and older full-size TMDB images load at mobile-friendly width.
