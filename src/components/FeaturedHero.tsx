@@ -3,7 +3,7 @@ import {heroCandidates, heroEnrichmentPlan, heroReleases, selectHero} from './he
 import {HeroCarousel, type HeroCard} from './StudioRails';
 import type {StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
-import {artworkTarget, titleArtwork} from './tmdbArtwork';
+import {artworkTarget, inactiveSubscription, titleArtwork} from './tmdbArtwork';
 import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
@@ -13,8 +13,8 @@ type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
 export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}: Props) {
   const today = new Date().toISOString().slice(0, 10);
   const candidates = useMemo(() => heroCandidates(library, metadata), [library, metadata]);
-  const releases = useSyncExternalStore(heroReleases.subscribe, heroReleases.snapshot);
-  const backdrops = useSyncExternalStore(titleArtwork.subscribe, titleArtwork.getHeroBackdrops);
+  const releases = useSyncExternalStore(carousel.active ? heroReleases.subscribe : inactiveSubscription, heroReleases.snapshot);
+  const backdrops = useSyncExternalStore(carousel.active ? titleArtwork.subscribe : inactiveSubscription, titleArtwork.getHeroBackdrops);
   const selected = useMemo(() => selectHero(candidates, releases, today, backdrops), [candidates, releases, today, backdrops]);
   const featuredKeys = selected.flatMap(row => row.releaseKey ? [row.releaseKey] : []).join(',');
   const cards = useMemo(() => selected.map(({entry, certification, genres, rating, backdrop}) => {
@@ -33,5 +33,5 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
     void heroReleases.enrich(plan.split(','), apiKey, () => cancelled, featuredKeys.split(',').filter(Boolean));
     return () => { cancelled = true; };
   }, [plan, featuredKeys, apiKey, carousel.active, today]);
-  return <HeroCarousel {...carousel} cards={cards} />;
+  return <HeroCarousel {...carousel} artworkActive={carousel.active} cards={cards} />;
 }

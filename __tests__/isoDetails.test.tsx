@@ -4,6 +4,7 @@ import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, M
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
+import {HeroCarousel} from '../src/components/StudioRails';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
@@ -270,6 +271,75 @@ test('X removes outer and persisted inner progress and remains removed after rem
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: inner, link: 'http://127.0.0.1:99/zip/inner/movie.m2ts' }]));
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
   expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}).findAllByType(Text).map(n => n.props.children))).toBe('Play');
+});
+
+test('playback clock updates the HUD without reconciling the player or Home, checkpoints history and saves pause and exit', async () => {
+  const name = 'Clock.2025.1080p.mkv';
+  const file = {id: 'clock', name, mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  const hero = () => renderer.root.findByType(HeroCarousel).props.active;
+  expect(hero()).toBe(true);
+  await pressControl('card_0');
+  expect(hero()).toBe(false);
+  let prepared!: () => void;
+  NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { prepared = done; }));
+  await pressControl('detail_play_btn');
+  expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
+  expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+  await Renderer.act(async () => prepared());
+  const player = renderer.root.findByType('Video' as any);
+  await Renderer.act(async () => { await player.props.onLoad({duration: 600}); player.props.onBuffer({isBuffering: false}); });
+  expect(hero()).toBe(false);
+  const writes = () => jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key === 'time_' + name).map(([, value]) => value);
+  const tick = (time: number) => Renderer.act(async () => player.props.onProgress({currentTime: time}));
+  await tick(4);
+  expect(writes()).toEqual(['4']);
+  const homeCard = renderer.root.findByProps({focusId: 'card_0'});
+  const homeChildren = homeCard.props.children;
+  const props = player.props;
+  const tray = renderer.root.findByProps({testID: 'tray-card-list'});
+  const renderItem = tray.props.renderItem;
+  for (const time of [4.5, 5, 5.5, 6, 6.5]) await tick(time);
+  expect(player.props).toBe(props);
+  expect(homeCard.props.children).toBe(homeChildren);
+  expect(tray.props.renderItem).toBe(renderItem);
+  expect(renderedText(renderer.toJSON())).toContain('00:06');
+  expect(writes()).toEqual(['4']);
+  const now = Date.now();
+  jest.setSystemTime(now + 12000);
+  await tick(16);
+  await tick(17);
+  expect(writes()).toEqual(['4', '16']);
+  await pressControl('player_play_btn');
+  expect(writes().at(-1)).toBe('17');
+  await pressControl('player_play_btn');
+  await tick(18);
+  await pressControl('player_back');
+  expect(writes().at(-1)).toBe('18');
+  expect(hero()).toBe(false);
+  await pressControl('detail_back_btn');
+  expect(hero()).toBe(true);
+});
+
+test('Back during preparation returns to Details and ignores a late source from the cancelled attempt', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'slow', name: 'Slow.1080p.mkv', mimeType: 'video/x-matroska'}]}}));
+  const back = jest.spyOn(BackHandler, 'addEventListener');
+  let complete!: () => void;
+  try {
+    await mount();
+    await pressControl('card_0');
+    NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { complete = done; }));
+    await pressControl('detail_play_btn');
+    const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+    await Renderer.act(async () => { handler({type: 'hardwareBackPress', timeStamp: Date.now()}); });
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+    await Renderer.act(async () => complete());
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    await pressControl('detail_play_btn');
+    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+  } finally { back.mockRestore(); }
 });
 
 test('opening a Blu-ray title once keeps the same native player and source through track setup', async () => {
@@ -785,7 +855,13 @@ test('header Search opens a focused field and either close control clears the ca
     await press('hdr_search');
     expect(input().props.autoFocus).toBe(true);
     expect(input().props.value).toBe('');
+    await Renderer.act(async () => input().props.onChangeText('no such'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(100); });
     await Renderer.act(async () => input().props.onChangeText('no such movie'));
+    expect(input().props.value).toBe('no such movie');
+    await Renderer.act(async () => { jest.advanceTimersByTime(174); });
+    expect(control('card_0')).toBeTruthy();
+    await Renderer.act(async () => { jest.advanceTimersByTime(1); });
     expect(renderer.root.findAllByProps({focusId: 'card_0'})).toHaveLength(0);
     await press(close);
     expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
@@ -1011,6 +1087,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     expect(scroll).toHaveBeenCalledTimes(2);
     await pressControl('hdr_search');
     await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Movie17'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(175); });
     expect(scroll).toHaveBeenCalledTimes(3);
     await pressControl('hdr_refresh');
     expect(scroll).toHaveBeenCalledTimes(4);

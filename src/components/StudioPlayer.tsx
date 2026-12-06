@@ -5,13 +5,13 @@ import {SpinningIcon} from './OnyxHeaderBrand';
 
 // The Android trailer dialog and the React Native player instantiate the same arc view.
 const Arc = Platform.OS === 'android' ? requireNativeComponent<ViewProps>('OnyxStudioArc') : null;
-export function StudioSpinner({caption, centered = false}: {caption?: string; centered?: boolean}) {
+export const StudioSpinner = React.memo(function StudioSpinner({caption, centered = false}: {caption?: string; centered?: boolean}) {
   return <View testID="studio-spinner" accessible accessibilityRole="progressbar" accessibilityLabel={caption || 'Buffering'}
     pointerEvents="none" style={[styles.loader, centered && styles.centeredLoader]}>
     {Arc ? <Arc style={styles.arc} /> : <SpinningIcon active><View style={[styles.arc, styles.arcFallback]} /></SpinningIcon>}
     {caption && <Text style={[styles.caption, centered && styles.centeredCaption]}>{caption}</Text>}
   </View>;
-}
+});
 
 export function StudioHud({visible, interactive, trayPhase, children}: React.PropsWithChildren<{
   visible: boolean; interactive: boolean; trayPhase: Animated.Value;

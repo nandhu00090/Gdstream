@@ -9,19 +9,19 @@ export interface HeroCard {
 }
 type ButtonType = React.ComponentType<any>;
 
-function HeroTitle({title, art, width}: {title: string; art: TitleArtwork; width: number}) {
+function HeroTitle({title, art, width, active}: {title: string; art: TitleArtwork; width: number; active: boolean}) {
   const {heroBackdropUrl, logoUrl, logoAspectRatio, unverifiedTextlessBackdrop} = art;
   const [approved, setApproved] = useState(false);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    if (!logoUrl || !heroBackdropUrl || unverifiedTextlessBackdrop === undefined) return;
-    let active = true;
+    if (!active || !logoUrl || !heroBackdropUrl || unverifiedTextlessBackdrop === undefined) return;
+    let live = true;
     void heroTextCache.check(heroBackdropUrl, title, unverifiedTextlessBackdrop).then(baked => {
-      if (active && baked === false) setApproved(true);
+      if (live && baked === false) setApproved(true);
     });
-    return () => { active = false; };
-  }, [heroBackdropUrl, title, logoUrl, unverifiedTextlessBackdrop]);
+    return () => { live = false; };
+  }, [active, heroBackdropUrl, title, logoUrl, unverifiedTextlessBackdrop]);
   useEffect(() => {
     if (!approved || status !== 'loaded') return;
     const fade = Animated.timing(opacity, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
@@ -43,14 +43,14 @@ function HeroTitle({title, art, width}: {title: string; art: TitleArtwork; width
   </>;
 }
 
-function HeroArt({card, width}: {card: HeroCard; width: number}) {
-  const art = useTitleArtwork(card.artTarget || '');
+function HeroArt({card, width, active}: {card: HeroCard; width: number; active: boolean}) {
+  const art = useTitleArtwork(card.artTarget || '', undefined, false, active);
   const image = art?.heroBackdropUrl || card.image;
   return <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={card.details}>
     {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}
     {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
       key={JSON.stringify([image, card.title, art.logoUrl, art.unverifiedTextlessBackdrop])}
-      title={card.title} art={art} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
+      title={card.title} art={art} active={active} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
   </Pressable>;
 }
 
@@ -98,7 +98,7 @@ function footerMotion(scrollX: Animated.Value, width: number, count: number) {
   return {rows, dots};
 }
 
-export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; Button: ButtonType;
+export function HeroCarousel({cards, active, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; artworkActive?: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const {width: windowWidth, fontScale} = useWindowDimensions();
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -144,6 +144,19 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
     scrollX.setValue(x);
     scroll.current?.scrollTo({x, animated: false});
   }, [width, count, firstSlot, scrollX]);
+  useEffect(() => {
+    if (active) return;
+    setTouching(false);
+    setDragging(false);
+    // A covered ScrollView can miss momentum-end. Anchor the selected card so
+    // the first timer after returning can advance without a pending native event.
+    if (movingTo.current !== null) {
+      movingTo.current = null;
+      const x = (real.current + firstSlot) * width;
+      scrollX.setValue(x);
+      scroll.current?.scrollTo({x, animated: false});
+    }
+  }, [active, firstSlot, scrollX, width]);
   const step = useCallback((direction: number) => {
     if (count < 2 || movingTo.current !== null) return;
     const slot = real.current + 1 + direction;
@@ -186,7 +199,7 @@ export function HeroCarousel({cards, active, Button, focused, restoreFocus}: {ca
             style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
               opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
               transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
-            <HeroArt card={card} width={width} />
+            <HeroArt card={card} width={width} active={artworkActive} />
           </Animated.View>;
         })}
       </Animated.ScrollView>

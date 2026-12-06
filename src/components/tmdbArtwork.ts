@@ -208,11 +208,12 @@ export class TitleArtworkCache {
 
 export const titleArtwork = new TitleArtworkCache();
 export const ArtworkApiKey = createContext('');
-export function useTitleArtwork(target: string, explicitKey?: string, forWatchNext = false) {
+export const inactiveSubscription = () => () => {};
+export function useTitleArtwork(target: string, explicitKey?: string, forWatchNext = false, active = true) {
   const contextKey = useContext(ArtworkApiKey);
-  const apiKey = explicitKey ?? contextKey;
+  const apiKey = active ? explicitKey ?? contextKey : '';
   const snapshot = useCallback(() => titleArtwork.snapshot(target), [target]);
-  const art = useSyncExternalStore(titleArtwork.subscribe, snapshot);
+  const art = useSyncExternalStore(active && target ? titleArtwork.subscribe : inactiveSubscription, snapshot);
   useEffect(() => { if (target && apiKey) void titleArtwork.load(target, apiKey, forWatchNext); }, [apiKey, target, forWatchNext]);
   return art;
 }

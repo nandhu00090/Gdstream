@@ -40,6 +40,9 @@ test('hero paging pauses during touch and while Home is covered', async () => {
     await act(async () => tree.update(render(false)));
     await act(async () => { jest.advanceTimersByTime(7000); });
     expect(current()).toBe('Details • Orbit');
+    await act(async () => tree.update(render(true)));
+    await act(async () => { jest.advanceTimersByTime(5500); });
+    expect(current()).toBe('Details • Aster');
   } finally {
     await act(async () => tree?.unmount());
     jest.useRealTimers();

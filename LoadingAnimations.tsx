@@ -24,7 +24,8 @@ const AnimatedImage = Animated.createAnimatedComponent(Image);
 
 // Shared single AppState listener so all ambient loops pause cleanly in background
 const appActiveSubscribers = new Set<(active: boolean) => void>();
-let globalAppIsActive = AppState?.currentState ? AppState.currentState === 'active' : true;
+// Android can mount the root before the first definitive AppState notification.
+let globalAppIsActive = AppState?.currentState !== 'background' && AppState?.currentState !== 'inactive';
 let appStateSub: { remove?: () => void } | null = null;
 
 const ensureAppStateSubscription = () => {

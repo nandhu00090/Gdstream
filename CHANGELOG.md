@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.36]
+
+- Playback ticks and swipe indicators update independently of the catalog. Progress saves every 12 seconds and on pause or exit.
+- Play shows its loading state during preparation. Covered screens pause background work, and Search waits for a short typing pause before filtering.
+
 ## [1.9.35]
 
 - Player cards show quality on the thumbnail. Episodes pair the air date and runtime with a three-line synopsis. Watch Next pairs titles with genres and prefers landscape artwork with the title already printed.

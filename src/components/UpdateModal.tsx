@@ -113,7 +113,7 @@ export function UpdateModal({updates, atHome}: {updates: AppUpdates; atHome: boo
   const release = model.release;
   const downloading = model.phase === 'downloading';
   const available = !!release?.updateAvailable && model.phase !== 'checking';
-  const sections = changelogSections(release?.releaseNotes || '');
+  const sections = useMemo(() => changelogSections(release?.releaseNotes || ''), [release?.releaseNotes]);
   const installing = model.phase === 'installing';
   const checking = model.phase === 'checking';
   return <>

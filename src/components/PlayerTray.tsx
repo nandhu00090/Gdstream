@@ -170,7 +170,7 @@ function TrayThumbnail({card, artwork, playable = true}: {card: TrayCard; artwor
 }
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
-export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
+export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
   closing, close, closed, Button, gutters, viewport, emptyImage, artworkKey = ''}: {
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
   motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void; setPreview: (value: boolean) => void;
@@ -217,12 +217,15 @@ export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open
   const travel = Math.max(1, viewport.height - gutters.paddingBottom - peek - railTop);
   useLayoutEffect(() => { motion.height = travel; }, [motion, travel]);
   const translateY = useMemo(() => phase.interpolate({inputRange: [0, 1], outputRange: [travel, 0]}), [phase, travel]);
-  const shown = useRef(new Animated.Value(visible || open ? 1 : 0)).current;
+  const showing = visible || open || preview;
+  const shown = useRef(new Animated.Value(showing ? 1 : 0)).current;
+  const [fading, setFading] = useState(showing);
   useEffect(() => {
-    const animation = Animated.timing(shown, {toValue: visible || open ? 1 : 0, duration: 220, useNativeDriver: true});
-    animation.start();
+    if (showing) setFading(true);
+    const animation = Animated.timing(shown, {toValue: showing ? 1 : 0, duration: 220, useNativeDriver: true});
+    animation.start(({finished}) => { if (finished && !showing) setFading(false); });
     return () => animation.stop();
-  }, [visible, open, shown]);
+  }, [showing, shown]);
   useEffect(() => {
     if (!open || preview) return;
     motion.snap(!closing, closing ? closed : undefined);
@@ -257,35 +260,44 @@ export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open
   const interactive = open && !closing;
   const tabs = episodes.length ? MAIN_TABS : MAIN_TABS.slice(0, 1);
   const tabWidth = Math.max(1, Math.min(104, Math.floor((availableWidth - 44) / tabs.length)));
+  const expanded = open || preview;
+  const renderCard = React.useCallback(({item, index}: {item: TrayCard; index: number}) => (
+    <Button catalog touchScaleOnly disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
+      accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags, item.quality].filter(Boolean).join(', ')}
+      focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9}
+      style={[s.card, {width: cardWidth, height: railHeight - 4}]} onPress={() => choose(item)}>
+      {!episodeTab && item.artTarget
+        ? <WatchThumbnail card={item} apiKey={interactive ? artworkKey : ''} />
+        : <TrayThumbnail card={item} />}
+      {expanded && <>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
+        {!!item.tags.length && <Text numberOfLines={1} ellipsizeMode="tail" style={s.meta}>{item.tags.join(' • ')}</Text>}
+        {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
+      </>}
+    </Button>
+  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkKey]);
+  if (!showing && !fading) return null;
   const sheetContent = <>
-      <Animated.View style={{opacity: phase}}>
-        <View testID="watch-heading" style={[s.heading, s.divider, horizontal]}>
-          <TrayTabs options={tabs} slot={tabWidth} selected={episodeTab ? 'episodes' : 'watch'}
-            select={key => selectTab(key as PlayerTrayTab)} Button={Button} disabled={!interactive} />
-          <Button catalog touchScaleOnly disabled={!interactive} style={s.close} activeScale={0.92} focusId="watch_close"
-            accessibilityLabel="Close tray" onPress={close}><Icon name="close" size={22} color="white" /></Button>
-        </View>
-        {episodeTab && <View style={[s.divider, horizontal]}>
-          <TrayTabs seasons slot={90} options={Array.from(groups.keys(), n => ({key: String(n), label: 'Season ' + n}))}
-            selected={String(selectedSeason)} select={key => setSeason(Number(key))} Button={Button} disabled={!interactive} />
-        </View>}
+      <Animated.View style={{opacity: phase, height: headerHeight + (episodeTab ? seasonsHeight : 0)}}>
+        {expanded && <>
+          <View testID="watch-heading" style={[s.heading, s.divider, horizontal]}>
+            <TrayTabs options={tabs} slot={tabWidth} selected={episodeTab ? 'episodes' : 'watch'}
+              select={key => selectTab(key as PlayerTrayTab)} Button={Button} disabled={!interactive} />
+            <Button catalog touchScaleOnly disabled={!interactive} style={s.close} activeScale={0.92} focusId="watch_close"
+              accessibilityLabel="Close tray" onPress={close}><Icon name="close" size={22} color="white" /></Button>
+          </View>
+          {episodeTab && <View style={[s.divider, horizontal]}>
+            <TrayTabs seasons slot={90} options={Array.from(groups.keys(), n => ({key: String(n), label: 'Season ' + n}))}
+              selected={String(selectedSeason)} select={key => setSeason(Number(key))} Button={Button} disabled={!interactive} />
+          </View>}
+        </>}
       </Animated.View>
       <Animated.View style={{height: railHeight, paddingTop: 4, opacity: content}}>
         <FlatList key={railKey} ref={list} testID="tray-card-list" horizontal focusable={false} scrollEnabled={interactive}
           removeClippedSubviews={false} showsHorizontalScrollIndicator={false} data={rail} keyExtractor={card => card.key}
           initialScrollIndex={activeIndex || undefined} getItemLayout={(_, index) => ({index, length: stride, offset: index * stride})}
           initialNumToRender={5} windowSize={5} contentContainerStyle={[horizontal, s.cardRow]}
-          renderItem={({item, index}) => <Button catalog touchScaleOnly disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
-            accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags, item.quality].filter(Boolean).join(', ')}
-            focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9} style={[s.card, {width: cardWidth, height: railHeight - 4}]}
-            onPress={() => choose(item)}>
-            {!episodeTab && item.artTarget
-              ? <WatchThumbnail card={item} apiKey={interactive ? artworkKey : ''} />
-              : <TrayThumbnail card={item} />}
-            <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
-            {!!item.tags.length && <Text numberOfLines={1} ellipsizeMode="tail" style={s.meta}>{item.tags.join(' • ')}</Text>}
-            {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
-          </Button>}
+          renderItem={renderCard}
           ListEmptyComponent={<View style={{width: cardWidth}}>
             <TrayThumbnail playable={false} card={{key: 'empty', title: '', tags: [], image: emptyImage}} />
             <Text style={s.cardTitle}>No other titles available</Text>
@@ -309,7 +321,7 @@ export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open
       </WatchPeek>
     </View>}
   </Animated.View>;
-}
+});
 
 const s = StyleSheet.create({
   overlay: {...StyleSheet.absoluteFill, width: '100%', height: '100%', justifyContent: 'flex-end', zIndex: 155},
