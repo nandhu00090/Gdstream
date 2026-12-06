@@ -85,8 +85,8 @@ test('fills seven unique slots with recent dates then catalog favorites, exclude
   titles[8].item.metadata.backdrop = '';
   titles[9].item.metadata.rating = '6.5';
   const picks = selectHero(heroCandidates([...titles, {...titles[0], key: 'other edition'}], {}), records, today);
-  expect(picks.map(c => c.entry.key)).toEqual(['Film 0', 'Film 2', 'Film 1', 'Film 3', 'Film 7', 'Film 9', 'Film 4']);
-  expect(picks.map(c => c.tier)).toEqual([1, 2, 2, 2, 3, 3, 3]);
+  expect(picks.map(c => c.entry.key)).toEqual(['Film 2', 'Film 0', 'Film 1', 'Film 3', 'Film 7', 'Film 9', 'Film 4']);
+  expect(picks.map(c => c.tier)).toEqual([1, 1, 2, 2, 3, 3, 3]);
   expect(selectHero(heroCandidates([titles[6]], {}), records, today)[0]).toMatchObject({tier: 3});
 });
 
@@ -223,4 +223,66 @@ test('a healed detail record replaces an older Hero release date, rating and emp
   const old = {'movie/910': {at: at - 86400000, effectiveReleaseDate: '2010-01-01', rating: 8.5, certification: null, genres: []}};
   const [card] = selectHero(heroCandidates([film], {[film.item.name]: meta}), old, today);
   expect(card).toMatchObject({rating: 3, tier: 1, certification: 'U', genres: ['Fantasy', 'Drama']});
+});
+
+test.each([0, undefined])('Summer Holidays with one backdrop and score %s competes against rated OTT releases', score => {
+  const summer = entry('Summer.Holidays.2026.4K.ETVWIN.mkv', 701, '2026', today);
+  const mookuthi = entry('Mookuthi.Amman.2.2026.WEB-DL.mkv', 702, '2026', today);
+  const scene = entry('Scene.2026.mkv', 703, '2026', '2026-11-01');
+  const old = ['2009', '2012', '2023'].map((year, i) => entry('Classic.' + year + '.4K.PRIME.mkv', 710 + i, year, today));
+  const others = Array.from({length: 7}, (_, i) => entry('Other ' + i, 720 + i, '2026', today));
+  Object.assign(summer.item.metadata, {title: 'Summer Holidays', rating: score, voteAverage: score, detailsFetchedAt: at,
+    sparseDetails: true, detailBackdrops: [summer.item.metadata.backdrop], certification: 'U/A 7+', runtimeMinutes: 144,
+    genres: ['Comedy', 'Drama', 'Family'], effectiveReleaseDate: '2026-11-06', ottReleaseDate: null});
+  Object.assign(mookuthi.item.metadata, {rating: '3.0', effectiveReleaseDate: '2026-11-06'});
+  const records: Parameters<typeof selectHero>[1] = {'movie/703': {at, ottReleaseDate: '2026-12-04'}};
+  others.forEach((_, i) => { records['movie/' + (720 + i)] = {at, rating: 9, ottReleaseDate: '2026-11-' + (15 + i)}; });
+  const candidates = heroCandidates([scene, summer, mookuthi, ...old, ...others], {});
+  const picks = selectHero(candidates, records, today);
+  expect(picks.slice(0, 3).map(p => p.entry.key)).toEqual([mookuthi.key, summer.key, scene.key]);
+  expect(picks[1]).toMatchObject({tier: 1, date: at, rating: 0, hasBackdrop: true, certification: 'U/A 7+', genres: ['Comedy', 'Drama']});
+  expect(picks).toHaveLength(7);
+  expect(picks.some(p => old.includes(p.entry))).toBe(false);
+  summer.item.metadata.rating = '9.9';
+  expect(selectHero(heroCandidates([scene, summer, mookuthi, ...old, ...others], {}), records, today).map(p => p.entry.key))
+    .toEqual(picks.map(p => p.entry.key));
+});
+
+test.each('WEB-DL WEBDL WEB.DL WEBRip WEB AMZN NF DSNP HS JHS ZEE5 SUNNXT AHA ETVWIN ETV SONYLIV MANORAMAMAX PRIME JC'.split(' '))(
+  '%s identifies an OTT edition in a filename or an explicit source field', tag => {
+    const film = entry('Film.2025.4K.' + tag + '.mkv', 801, '2025', today);
+    expect(selectHero(heroCandidates([film], {}), {}, today)[0]).toMatchObject({tier: 1, date: at});
+    film.item.name = 'Film.2025.4K.mkv';
+    film.item.source = tag;
+    expect(selectHero(heroCandidates([film], {}), {}, today)[0]).toMatchObject({tier: 1, date: at});
+  });
+
+test('title words, partial provider names and resolution alone never turn an upload into a premiere', () => {
+  const releases = {'movie/801': {at, effectiveReleaseDate: '2026-11-06'}};
+  for (const name of ['Madame.Web.2026.4K.mkv', 'The-Prime-Minister.2026.4K.mkv', 'Film.2026.WEBSTER.mkv', 'Film.2026.4K.mkv']) {
+    const film = entry(name, 801, '2026', today);
+    film.item.metadata.title = 'Localized TMDB Title';
+    film.item.metadata.rating = undefined;
+    film.item.metadata.detailBackdrops = ['/one.jpg'];
+    film.item.metadata.backdrop = '';
+    const candidates = heroCandidates([film], {});
+    expect(candidates[0].web).toBeUndefined();
+    expect(selectHero(candidates, releases, today)[0]).toMatchObject({tier: 1, date: Date.parse('2026-11-06'), hasBackdrop: true});
+    expect(selectHero(candidates, {}, today)[0].tier).toBe(3);
+  }
+});
+
+test('a newer TMDB zero score supersedes a stale positive Hero or catalog score', () => {
+  const film = entry('Example.2026.WEB.mkv', 801, '2026', today);
+  Object.assign(film.item.metadata, {detailsFetchedAt: at, rating: undefined, voteAverage: 0});
+  const candidates = heroCandidates([film], {});
+  expect(selectHero(candidates, {'movie/801': {at: at - 1, rating: 7}}, today)[0].rating).toBe(0);
+  film.item.metadata.rating = '7.0';
+  expect(selectHero(candidates, {'movie/801': {at: at + 1, rating: 0}}, today)[0].rating).toBe(0);
+});
+
+test('a filename without a release year can still supply a provider code for a TMDB-dated movie', () => {
+  const film = entry('Summer.Holidays.NF.2160p.mkv', 801, '2026', today);
+  expect(selectHero(heroCandidates([film], {}), {'movie/801': {at, effectiveReleaseDate: '2026-11-06'}}, today)[0])
+    .toMatchObject({tier: 1, date: at});
 });

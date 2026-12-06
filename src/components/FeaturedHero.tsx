@@ -22,7 +22,7 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
     const target = artworkTarget({...meta, tmdbId: meta.tmdbId || entry.item.tmdbId}, entry.series,
       card.title, meta.year || parseMediaFilename(entry.item.name).year);
     return {...card, certification, genres,
-      artTarget: target, image: backdrop || card.image, rating: rating > 0 ? rating : Number(meta.rating)};
+      artTarget: target, image: backdrop || card.image, rating};
   }), [selected, releases, makeCard, metadata]);
   // Poster and rating updates can leave the list of TMDB identities unchanged.
   const plan = useMemo(() => heroEnrichmentPlan(candidates, today).join(','), [candidates, today]);

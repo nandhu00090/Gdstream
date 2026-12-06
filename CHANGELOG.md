@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.32]
+
+- Home Hero recognizes more regional OTT release tags and ranks recent TMDB movies with a single backdrop by release date, even before they receive a score. Unrated titles show their certification, genres and quality without a star rating.
+
 ## [1.9.31]
 
 - Details now shows one selected version above Play, with the available quality tiers at a glance. Open the card to compare files and switch versions in a bottom sheet.

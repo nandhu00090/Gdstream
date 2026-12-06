@@ -855,6 +855,31 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
   } finally { release(); foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
+test('Home renders the unrated Summer Holidays Hero with certification, genres and a right-aligned 4K chip', async () => {
+  jest.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+  const file = {name: 'Summer.Holidays.2026.4K.ETVWIN.mkv', id: 'summer', modifiedTime: '2026-12-05', mimeType: 'video/x-matroska'};
+  const id = 67001;
+  const backdrop = 'https://image.tmdb.org/t/p/w1280/summer.jpg';
+  // The catalog copy predates the zero score in the new TMDB release response.
+  await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify({tmdbId: id, title: 'Summer Holidays',
+    year: '2026', mediaType: 'movie', rating: '6.4', backdrop, detailBackdrops: [backdrop]}));
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) =>
+    String(args[0]).includes('append_to_response=release_dates') ? {id, release_date: '2026-11-06', vote_average: 0,
+      backdrop_path: '/summer.jpg', genres: ['Comedy', 'Drama', 'Family'].map(name => ({name})),
+      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: 3, certification: 'U/A 7+', release_date: '2026-11-06'}]}]}} : {});
+  try {
+    await mount();
+    expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • Summer Holidays');
+    const strip = renderer.root.findByProps({testID: 'hero-metadata'});
+    expect(strip.findAllByType(Text).map(n => n.props.children)).toEqual(['U/A 7+', '2026 • Comedy • Drama', '4K']);
+    expect(StyleSheet.flatten(strip.props.style).justifyContent).toBe('space-between');
+    expect(strip.props.children[1].props.children.props.children).toBe('4K');
+  } finally { foreground.mockRestore(); api.mockRestore(); }
+}, 20000);
+
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',

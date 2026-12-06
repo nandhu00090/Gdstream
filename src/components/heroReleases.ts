@@ -64,7 +64,26 @@ export function extractHeroRelease(kind: Kind, detail: Detail): Release {
     backdropPath: detail.backdrop_path || undefined, rating: detail.vote_average, popularity: detail.popularity};
 }
 
-const webSource = /(?:^|[^a-z0-9])(?:web[ ._-]*(?:dl|rip)|amzn|amazon|nf|netflix|dsnp|hs|hotstar|zee5|snxt|sun[ ._-]*nxt|aha|jhs|jiohotstar)(?:$|[^a-z0-9])/i;
+const webSource = /(?:^|[^\p{L}\p{N}])(?:web(?:[ ._-]*(?:dl|rip))?|amzn|amazon|nf|netflix|dsnp|hs|hotstar|jhs|jiohotstar|zee5|snxt|sun[ ._-]*nxt|aha|etv(?:[ ._-]*win)?|sony[ ._-]*liv|manorama[ ._-]*max|prime|jc)(?![\p{L}\p{N}])/iu;
+
+function filenameTags(name: string, title: string | undefined, parsed: ReturnType<typeof parseMediaFilename>) {
+  const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const filename = words(name);
+  const film = words(title || '');
+  if (film && filename.startsWith(film + ' ')) return filename.slice(film.length);
+  // Localized titles need not match TMDB. Read tags after the release year or a technical marker.
+  const tokens = filename.split(' ');
+  const boundary = parsed.yearExplicit ? tokens.lastIndexOf(parsed.year) : -1;
+  if (boundary >= 0) return tokens.slice(boundary + 1).join(' ');
+  const guessedTitle = words(parsed.cleanTitle);
+  if (guessedTitle && filename.startsWith(guessedTitle + ' ')) {
+    const suffix = filename.slice(guessedTitle.length + 1);
+    // The catalog parser can also split a real title at “Web” or “Aha”.
+    if (!/^(?:web|aha|prime|jc|etv|hs)\b/.test(suffix) && webSource.test(suffix)) return suffix;
+  }
+  const technical = filename.search(/\b(?:\d{3,4}[pi]|[48]k|uhd|hevc|avc|[hx] ?26[45]|web *(?:dl|rip))\b/);
+  return technical < 0 ? '' : filename.slice(technical);
+}
 
 function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
   const versions: any[] = entry.item._versions?.length ? entry.item._versions : [entry.item];
@@ -73,17 +92,14 @@ function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
   for (const file of versions) {
     const name = String(file.name || '');
     const source = String(file.source || '');
-    if (!webSource.test(name) && !webSource.test(source)) continue;
+    const taggedSource = webSource.test(source);
+    if (!taggedSource && !webSource.test(name)) continue;
     const parsed = parseMediaFilename(name);
-    // Provider initials and words like “Aha” can also be part of the film's title.
-    const words = name.replace(/[._]+/g, ' ').toLowerCase();
-    const filmTitle = (meta.title || parsed.cleanTitle).toLowerCase();
-    const tags = words.startsWith(filmTitle) ? words.slice(filmTitle.length) : words;
-    if (!webSource.test(tags) && !webSource.test(source)) continue;
+    if (!taggedSource && !webSource.test(filenameTags(name, meta.title, parsed))) continue;
     upload = Math.max(upload, uploadTime(file) || (versions.length === 1 && Number.isFinite(entry.upload) ? entry.upload : 0));
     year ||= parsed.yearExplicit ? parsed.year : undefined;
   }
-  return upload >= 0 ? {upload, year: Number(meta.year || year)} : undefined;
+  return upload >= 0 ? {upload, year: Number(year || entry.item._folderYear || meta.year)} : undefined;
 }
 
 export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
@@ -109,7 +125,7 @@ export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
 export function selectHero(candidates: Candidate[], records: Records, today: string) {
   const now = Date.parse(today);
   const currentYear = Number(today.slice(0, 4));
-  const ranked = candidates.map(({entry, meta, releaseKey, web}) => {
+  const ranked = candidates.map(({entry, kind, meta, releaseKey, web}) => {
     const release = releaseKey ? records[releaseKey] : undefined;
     const latest = !!meta.detailsFetchedAt && meta.detailsFetchedAt >= (release?.at || 0);
     const digital = calendarDate(latest && meta.ottReleaseDate !== undefined ? meta.ottReleaseDate || undefined :
@@ -118,7 +134,9 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
       calendarDate(meta.effectiveReleaseDate) || calendarDate(release?.effectiveReleaseDate);
     const releaseYear = standard ? Number(standard.slice(0, 4)) : web?.year || 0;
     const recentYear = (year: number) => year >= currentYear - 1 && year <= currentYear;
-    const inferred = !digital && !!web && recentYear(releaseYear) && (!web.year || recentYear(web.year));
+    const recentMovie = kind === 'movie' && recentYear(releaseYear) && (!meta.year || recentYear(Number(meta.year)))
+      && (!web?.year || recentYear(web.year));
+    const inferred = !digital && recentMovie && !!web;
     let date = Date.parse(digital || standard || '');
     if (inferred && web.upload > 0) {
       // TMDB dates have day precision. A scheduled release is not evidence of an earlier WEB drop.
@@ -126,14 +144,17 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
       date = date <= now ? Math.max(date, uploadDay) : uploadDay;
     }
     const age = (now - date) / DAY;
-    const tier = (digital || inferred) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
-    const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
+    const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath
+      : (meta.backdrop !== meta.poster && meta.backdrop) || meta.detailBackdrops?.find(Boolean);
+    // Even without a source tag a recent TMDB movie can rank by its release day. Only WEB editions use a Drive date.
+    const datedMovie = recentMovie && !!releaseKey && !!backdrop && !!standard;
+    const tier = (digital || inferred || datedMovie) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
     return {entry, releaseKey, identity: releaseKey || entry.key, tier, confirmed: Boolean(digital), date, backdrop,
-      hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
+      hasBackdrop: Boolean(backdrop),
       certification: latest ? meta.certification ?? release?.certification : release?.certification ?? meta.certification,
       genres: (latest && meta.genres?.length ? meta.genres : release?.genres?.length ? release.genres : meta.genres)
         ?.slice(0, 2).map(name => name.replace(/Science Fiction/gi, 'Sci-Fi')),
-      rating: (latest && titleRating(meta)) || release?.rating || titleRating(meta), popularity: release?.popularity ?? meta.popularity ?? 0};
+      rating: latest ? titleRating(meta) : release?.rating ?? titleRating(meta), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.tier <= 2 && a.date !== b.date) return b.date - a.date;
