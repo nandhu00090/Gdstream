@@ -1,17 +1,42 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, Easing, StyleSheet, View} from 'react-native';
 
 const displayMs = 5000;
 const dissolveMs = 900;
+const loadTimeoutMs = 7000;
 
-function Scene({uri, opacity, drift, incoming, onReady, onError}: {
-  uri: string; opacity: number | Animated.Value; drift: boolean; incoming: boolean; onReady: (uri: string) => void; onError: () => void;
+function mobileUri(uri?: string) {
+  return uri?.trim().replace(/^(https?:\/\/image\.tmdb\.org\/t\/p\/)original\//i, '$1w1280/') || '';
+}
+
+function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFailure}: {
+  uri: string; slot: number; base: boolean; hasBase: boolean; reveal: boolean; drift: boolean; active: boolean;
+  onPromote: (uri: string, slot: number) => void; onFailure: (uri: string) => void;
 }) {
-  const scale = useRef(new Animated.Value(1)).current;
   const [decoded, setDecoded] = useState(false);
-  // With two stills the old front stays mounted. Its load event only fires once.
-  useEffect(() => { if (incoming && decoded) onReady(uri); }, [incoming, decoded, onReady, uri]);
-  React.useLayoutEffect(() => { if (incoming) scale.setValue(1); }, [incoming, scale]);
+  const loadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scale = useRef(new Animated.Value(1)).current;
+  const fade = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (decoded || !active) return;
+    loadTimer.current = setTimeout(() => onFailure(uri), loadTimeoutMs);
+    return () => clearTimeout(loadTimer.current);
+  }, [active, decoded, onFailure, uri]);
+
+  React.useLayoutEffect(() => {
+    if (!base) { fade.setValue(0); scale.setValue(1); }
+  }, [base, fade, scale]);
+  useEffect(() => {
+    if (base || !decoded || !reveal) return;
+    if (!hasBase) { onPromote(uri, slot); return; }
+    let live = true;
+    const animation = Animated.timing(fade, {toValue: 1, duration: dissolveMs,
+      easing: Easing.inOut(Easing.ease), isInteraction: false, useNativeDriver: true});
+    animation.start(({finished}) => { if (finished && live) onPromote(uri, slot); });
+    return () => { live = false; animation.stop(); };
+  }, [base, decoded, fade, hasBase, onPromote, reveal, slot, uri]);
+
   useEffect(() => {
     if (!drift) return;
     const animation = Animated.timing(scale, {toValue: 1.05, duration: displayMs + dissolveMs,
@@ -19,29 +44,34 @@ function Scene({uri, opacity, drift, incoming, onReady, onError}: {
     animation.start();
     return () => animation.stop();
   }, [drift, scale]);
-  return <Animated.Image accessible={false} source={{uri}} resizeMode="cover" fadeDuration={0}
-    onLoad={() => setDecoded(true)} onError={onError} style={[StyleSheet.absoluteFill, {width: '100%', height: '100%', opacity, transform: [{scale}]}]} />;
+
+  return <Animated.Image testID={base ? 'backdrop-base' : 'backdrop-incoming'} accessible={false}
+    source={{uri}} resizeMode="cover" fadeDuration={0} onLoad={() => { clearTimeout(loadTimer.current); setDecoded(true); }}
+    onError={() => { if (!decoded) onFailure(uri); }} style={[StyleSheet.absoluteFill, {
+      width: '100%', height: '100%', zIndex: base ? 0 : 1, opacity: base ? 1 : fade, transform: [{scale}],
+    }]} />;
 }
 
 export function DetailBackdrops({stills, fallback, active, scrollY, height, Button, children}: {
   stills?: readonly string[]; fallback?: string; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
-  const [front, setFront] = useState(stills?.[0] || fallback || '');
+  const [front, setFront] = useState<{uri: string; slot: number}>();
   const [failed, setFailed] = useState<readonly string[]>([]);
-  const [ready, setReady] = useState('');
   const [advance, setAdvance] = useState(false);
   const [visible, setVisible] = useState(true);
   const onScreen = useRef(true);
-  const fade = useRef(new Animated.Value(0)).current;
-  const options = stills?.filter(uri => !failed.includes(uri)) || [];
-  if (!options.length && fallback && !failed.includes(fallback)) options.push(fallback);
-  const current = front && !failed.includes(front) ? front : options[0];
-  const index = current ? options.indexOf(current) : -1;
+  const options = [...new Set((stills || []).map(mobileUri))].filter(uri => uri && !failed.includes(uri));
+  const backup = mobileUri(fallback);
+  if (!options.length && backup && !failed.includes(backup)) options.push(backup);
+  const index = front ? options.indexOf(front.uri) : -1;
   const next = options[index + 1] || options[0];
-  const cycling = active && visible && options.length > 1;
-  const replacing = index < 0 && !!next;
-  const warm = active && visible && !!next && next !== current;
+  const showing = active && visible;
+  const incoming = (!front || showing) && next !== front?.uri ? next : undefined;
+  const cycling = showing && options.length > 1;
+  const slots: (string | undefined)[] = [];
+  if (front) slots[front.slot] = front.uri;
+  slots[front?.slot === 0 ? 1 : 0] = incoming;
 
   useEffect(() => {
     const listener = scrollY.addListener(({value}) => {
@@ -54,35 +84,28 @@ export function DetailBackdrops({stills, fallback, active, scrollY, height, Butt
   }, [scrollY, height]);
 
   useEffect(() => {
-    if (!cycling) return;
+    if (!cycling || !front) return;
     const timer = setTimeout(() => setAdvance(true), displayMs);
     return () => clearTimeout(timer);
-  }, [cycling, current, next]);
+  }, [cycling, front]);
+  useEffect(() => { if (!showing) setAdvance(false); }, [showing]);
 
-  useEffect(() => {
-    if (!warm || ready !== next || !(advance || replacing)) return;
-    let live = true;
-    const promote = () => { setFront(next); setReady(''); setAdvance(false); };
-    if (!cycling) { promote(); return; }
-    const animation = Animated.timing(fade, {toValue: 1, duration: dissolveMs, easing: Easing.inOut(Easing.ease), isInteraction: false, useNativeDriver: true});
-    animation.start(({finished}) => { if (finished && live) promote(); });
-    return () => { live = false; animation.stop(); };
-  }, [advance, cycling, fade, next, ready, replacing, warm]);
+  const promote = useCallback((uri: string, slot: number) => { setFront({uri, slot}); setAdvance(false); }, []);
+  const reject = useCallback((uri: string) => {
+    setFailed(old => old.includes(uri) ? old : [...old, uri]);
+    setAdvance(true);
+  }, []);
 
-  // The incoming native image stays mounted as the opaque front after promotion.
-  React.useLayoutEffect(() => {
-    fade.setValue(0);
-    setReady('');
-  }, [current, next, warm, fade]);
-  useEffect(() => { if (!cycling) setAdvance(false); }, [cycling]);
-  const reject = (uri: string) => setFailed(old => old.includes(uri) ? old : [...old, uri]);
   return <View style={StyleSheet.absoluteFill}>
-    {children}
-    {[current, warm ? next : undefined].map((uri, slot) => uri ? <Scene key={uri} uri={uri}
-      opacity={slot === 0 ? 1 : fade} drift={slot === 0 && cycling} incoming={slot === 1} onReady={setReady}
-      onError={() => reject(uri)} /> : null)}
-    {cycling && <Button catalog touchScaleOnly focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"
+    {!front && !next && children}
+    {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
+    {slots.map((uri, slot) => {
+      const base = front?.slot === slot;
+      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front}
+        reveal={advance || index < 0} active={showing} drift={base && cycling} onPromote={promote} onFailure={reject} /> : null;
+    })}
+    {front && cycling && <Button catalog touchScaleOnly focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"
       accessibilityLabel="Next backdrop" focusedStyle={{borderColor: '#FFFFFF', borderWidth: 1}}
-      style={StyleSheet.absoluteFill} onPress={() => setAdvance(true)} />}
+      style={[StyleSheet.absoluteFill, {zIndex: 2}]} onPress={() => setAdvance(true)} />}
   </View>;
 }

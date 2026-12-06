@@ -1,120 +1,184 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, Image, Pressable, ScrollView} from 'react-native';
+import {Animated, Image, Pressable, ScrollView, StyleSheet, Text} from 'react-native';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
 
+jest.setTimeout(20000);
+
 const NextButton = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
+let tree: Renderer.ReactTestRenderer | undefined;
+let scroll: Animated.Value;
 
-test('Details preloads the incoming still, waits for load, dissolves on timer or tap and pauses offscreen and on blur', async () => {
+beforeEach(() => {
   jest.useFakeTimers();
-  const scroll = new Animated.Value(0);
-  const running = new Set<ReturnType<typeof setTimeout>>();
-  const timing = jest.spyOn(Animated, 'timing').mockImplementation((_value, config) => {
+  scroll = new Animated.Value(0);
+  jest.spyOn(Animated, 'timing').mockImplementation((_value, config) => {
     let timer: ReturnType<typeof setTimeout>;
-    return {start: done => {
-      timer = setTimeout(() => { running.delete(timer); done?.({finished: true}); }, config.duration);
-      running.add(timer);
-    }, stop: () => { clearTimeout(timer); running.delete(timer); }, reset: jest.fn()} as Animated.CompositeAnimation;
+    return {start: done => { timer = setTimeout(() => done?.({finished: true}), config.duration); },
+      stop: () => clearTimeout(timer), reset: jest.fn()} as Animated.CompositeAnimation;
   });
-  const stills = ['scene-1', 'scene-2', 'scene-3'];
-  const render = (active = true, images = stills) => <DetailBackdrops stills={images} active={active}
-    scrollY={scroll} height={225} Button={NextButton} />;
-  let tree!: Renderer.ReactTestRenderer;
-  const images = () => tree.root.findAllByType(Image);
-  const urls = () => images().map(node => (node.props.source as {uri: string}).uri);
-  const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
-  const load = (index: number) => act(async () => images()[index].props.onLoad!({} as any));
-  const tap = () => act(async () => tree.root.findByType(NextButton).props.onPress!({} as any));
-  const transitionCount = () => timing.mock.calls.filter(([, config]) => config.duration === 900).length;
-  try {
-    await act(async () => { tree = Renderer.create(render()); });
-    expect(tree.root.findAllByType(ScrollView)).toHaveLength(0);
-    expect(urls()).toEqual(stills.slice(0, 2));
-    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1.05, useNativeDriver: true}));
-    await tick(5000);
-    expect(transitionCount()).toBe(0);
-    await load(1);
-    expect(transitionCount()).toBe(1);
-    await tick(900);
-    expect(urls()).toEqual(stills.slice(1));
-    await load(1);
-    await tap();
-    expect(transitionCount()).toBe(2);
-    await tick(900);
-    expect(urls()).toEqual(['scene-3', 'scene-1']);
-    await act(async () => scroll.setValue(226));
-    expect(urls()).toEqual(['scene-3']);
-    await tick(10000);
-    expect(transitionCount()).toBe(2);
-    await act(async () => scroll.setValue(0));
-    await load(1);
-    await tap();
-    await act(async () => tree.update(render(false)));
-    await tick(9000);
-    expect(urls()).toEqual(['scene-3']);
-    expect(tree.root.findAllByType(NextButton)).toHaveLength(0);
-    await act(async () => tree.update(render()));
-    await load(1);
-    await tick(5000);
-    await tick(900);
-    expect(urls()[0]).toBe('scene-1');
-    await act(async () => tree.update(render(true, [stills[0]])));
-    expect(urls()).toEqual(['scene-1']);
-    expect(tree.root.findAllByType(NextButton)).toHaveLength(0);
-    const count = timing.mock.calls.length;
-    await tick(12000);
-    expect(timing).toHaveBeenCalledTimes(count);
-    await act(async () => tree.update(render()));
-    await load(1);
-    await tap();
-    expect(running.size).toBeGreaterThan(0);
-    await act(async () => tree.unmount());
-    expect(running.size).toBe(0);
-    const stopped = timing.mock.calls.length;
-    await tick(12000);
-    expect(timing).toHaveBeenCalledTimes(stopped);
-  } finally {
-    await act(async () => tree?.unmount());
-    timing.mockRestore();
-    jest.useRealTimers();
-  }
-}, 20000);
-
-test('a failed upcoming still leaves the displayed scene mounted, and one replacement loads before promotion', async () => {
-  const scroll = new Animated.Value(0);
-  const render = (stills: string[]) => <DetailBackdrops stills={stills} fallback="old" active
-    scrollY={scroll} height={225} Button={NextButton} />;
-  let tree!: Renderer.ReactTestRenderer;
-  const images = () => tree.root.findAllByType(Image);
-  try {
-    await act(async () => { tree = Renderer.create(render([])); });
-    await act(async () => tree.update(render(['broken', 'fresh'])));
-    expect(images()[0].props.source).toEqual({uri: 'old'});
-    await act(async () => images()[1].props.onError!({} as any));
-    expect(images().map(node => node.props.source)).toEqual([{uri: 'old'}, {uri: 'fresh'}]);
-    await act(async () => images()[1].props.onLoad!({} as any));
-    expect(images().map(node => node.props.source)).toEqual([{uri: 'fresh'}]);
-  } finally { await act(async () => tree?.unmount()); }
+});
+afterEach(async () => {
+  await act(async () => tree?.unmount());
+  tree = undefined;
+  jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
-test('two decoded stills can dissolve back to the first without a second native load event', async () => {
-  jest.useFakeTimers();
-  const timing = jest.spyOn(Animated, 'timing').mockImplementation((_value, config) => ({
-    start: done => { if (config.duration === 900) done?.({finished: true}); }, stop: jest.fn(), reset: jest.fn(),
-  }) as Animated.CompositeAnimation);
-  let tree!: Renderer.ReactTestRenderer;
-  try {
-    await act(async () => { tree = Renderer.create(<DetailBackdrops stills={['a', 'b']} active
-      scrollY={new Animated.Value(0)} height={230} Button={NextButton} />); });
-    const images = () => tree.root.findAllByType(Image);
-    await act(async () => images().forEach(node => node.props.onLoad!({} as any)));
-    for (const expected of ['b', 'a', 'b']) {
-      await act(async () => tree.root.findByType(NextButton).props.onPress!({} as any));
-      expect(images()[0].props.source).toEqual({uri: expected});
-    }
-  } finally {
-    await act(async () => tree?.unmount());
-    timing.mockRestore();
-    jest.useRealTimers();
-  }
+async function render(stills: string[], fallback?: string, active = true) {
+  const header = <DetailBackdrops stills={stills} fallback={fallback} active={active}
+    scrollY={scroll} height={225} Button={NextButton}><Text>T</Text></DetailBackdrops>;
+  await act(async () => { if (tree) tree.update(header); else tree = Renderer.create(header); });
+}
+const image = (role: 'base' | 'incoming') =>
+  tree!.root.findAllByType(Image).find(node => node.props.testID === 'backdrop-' + role);
+const load = () => act(async () => image('incoming')!.props.onLoad!({} as any));
+const fail = () => act(async () => image('incoming')!.props.onError!({} as any));
+const tap = () => act(async () => tree!.root.findByType(NextButton).props.onPress());
+const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+const fades = () => jest.mocked(Animated.timing).mock.calls.filter(([, config]) => config.duration === 900);
+const monograms = () => tree!.root.findAllByType(Text);
+
+test('the five-second timer keeps the loaded base opaque until the staged image decodes and finishes its fade', async () => {
+  await render(['a', 'b', 'c']);
+  expect(monograms()).toHaveLength(0);
+  await load();
+  const first = image('base')!;
+  const second = image('incoming')!;
+  expect(first.props.source.uri).toBe('a');
+  expect(second.props.source.uri).toBe('b');
+  expect(StyleSheet.flatten(second.props.style).opacity).toBe(0);
+  expect(tree!.root.findAllByType(ScrollView)).toHaveLength(0);
+  expect(Animated.timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1.05, useNativeDriver: true}));
+
+  await tick(5000);
+  expect(fades()).toHaveLength(0);
+  expect(image('base')).toBe(first);
+  expect(StyleSheet.flatten(first.props.style).opacity).toBe(1);
+  expect(monograms()).toHaveLength(0);
+  await load();
+  expect(fades()).toHaveLength(1);
+  expect(fades()[0][1]).toMatchObject({toValue: 1, useNativeDriver: true});
+  await tick(899);
+  expect(image('base')).toBe(first);
+  expect(StyleSheet.flatten(first.props.style).opacity).toBe(1);
+  await tick(1);
+  expect(image('base')).toBe(second);
+  expect(StyleSheet.flatten(second.props.style).opacity).toBe(1);
+  expect(image('incoming')?.props.source.uri).toBe('c');
+  expect(monograms()).toHaveLength(0);
+});
+
+test('a tap waits for decode, and returning to a still in the other buffer needs no second load event', async () => {
+  await render(['a', 'b']);
+  await load();
+  const first = image('base');
+  await tap();
+  expect(fades()).toHaveLength(0);
+  await load();
+  await tick(900);
+  expect(image('base')?.props.source.uri).toBe('b');
+  expect(image('incoming')).toBe(first);
+  await tap();
+  expect(fades()).toHaveLength(2);
+  await tick(900);
+  expect(image('base')).toBe(first);
+});
+
+test.each(['error', 'timeout'])('an incoming %s skips the URI, holds the base and advances to the next decoded still', async reason => {
+  await render(['a', 'broken', 'c']);
+  await load();
+  const first = image('base')!;
+  const broken = image('incoming')!;
+  const lateLoad = broken.props.onLoad!;
+  expect(broken.props.source.uri).toBe('broken');
+  if (reason === 'error') await fail();
+  else await tick(7000);
+  await act(async () => lateLoad({} as any));
+  expect(fades()).toHaveLength(0);
+  expect(image('base')).toBe(first);
+  expect(StyleSheet.flatten(first.props.style).opacity).toBe(1);
+  expect(image('incoming')?.props.source.uri).toBe('c');
+  expect(monograms()).toHaveLength(0);
+  await load();
+  expect(fades()).toHaveLength(1);
+  await tick(900);
+  expect(image('base')?.props.source.uri).toBe('c');
+  expect(image('incoming')?.props.source.uri).toBe('a');
+  await load();
+  await tap();
+  await tick(900);
+  expect(image('incoming')?.props.source.uri).toBe('c');
+});
+
+test('one surviving backdrop stays mounted with cycling stopped even after the list refreshes', async () => {
+  await render(['a', 'bad']);
+  await load();
+  const first = image('base');
+  await fail();
+  await render(['bad', 'a']);
+  expect(image('incoming')).toBeUndefined();
+  expect(tree!.root.findAllByType(NextButton)).toHaveLength(0);
+  await tick(30000);
+  expect(image('base')).toBe(first);
+  expect(fades()).toHaveLength(0);
+  expect(monograms()).toHaveLength(0);
+});
+
+test('the monogram appears only with no candidates or after every still and backup has failed', async () => {
+  await render(['', ' ']);
+  expect(monograms()).toHaveLength(1);
+  await render(['broken', 'broken', 'stalled'], 'backup');
+  expect(monograms()).toHaveLength(0);
+  await fail();
+  expect(image('incoming')?.props.source.uri).toBe('stalled');
+  await tick(7000);
+  expect(image('incoming')?.props.source.uri).toBe('backup');
+  expect(monograms()).toHaveLength(0);
+  await fail();
+  expect(tree!.root.findAllByType(Image)).toHaveLength(0);
+  expect(monograms()).toHaveLength(1);
+});
+
+test('a cached original and its w1280 URL share one mobile-sized image and a decoded backup survives list replacement', async () => {
+  const cdn = 'https://image.tmdb.org/t/p/';
+  await render([], cdn + 'original/backup.jpg');
+  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w1280/backup.jpg');
+  await load();
+  const backup = image('base');
+  await render([cdn + 'original/still.jpg', cdn + 'w1280/still.jpg']);
+  expect(image('base')).toBe(backup);
+  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w1280/still.jpg');
+  await load();
+  await tick(900);
+  expect(image('base')?.props.source.uri).toBe(cdn + 'w1280/still.jpg');
+  expect(image('incoming')).toBeUndefined();
+});
+
+test('scrolling offscreen, blurring and unmounting cancel timers and in-progress fades', async () => {
+  const stills = ['a', 'b'];
+  await render(stills);
+  await load();
+  const first = image('base');
+  await act(async () => scroll.setValue(226));
+  await tick(9000);
+  expect(image('base')).toBe(first);
+  expect(image('incoming')).toBeUndefined();
+  await act(async () => scroll.setValue(0));
+  await load();
+  await tap();
+  await render(stills, undefined, false);
+  await tick(9000);
+  expect(image('base')).toBe(first);
+  expect(tree!.root.findAllByType(NextButton)).toHaveLength(0);
+  await render(stills);
+  expect(image('incoming')?.props.source.uri).toBe('b');
+  await load();
+  await tick(5000);
+  expect(fades()).toHaveLength(2);
+  await act(async () => tree!.unmount());
+  tree = undefined;
+  const count = jest.mocked(Animated.timing).mock.calls.length;
+  await tick(12000);
+  expect(Animated.timing).toHaveBeenCalledTimes(count);
 });

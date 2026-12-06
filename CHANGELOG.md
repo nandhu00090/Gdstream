@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.29]
+
+- Details keeps the current backdrop visible until the next still loads and finishes fading in. Slow or broken slides are skipped, and older full-size TMDB images load at mobile-friendly width.
+
 ## [1.9.28]
 
 - Home Hero ranks recent WEB-DL and WEBRip movies alongside digital premieres and new TV episodes by date. Confirmed premieres win same-day ties, and re-uploading a classic alone cannot move it into the carousel.
