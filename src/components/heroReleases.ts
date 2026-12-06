@@ -118,15 +118,17 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
       calendarDate(meta.effectiveReleaseDate) || calendarDate(release?.effectiveReleaseDate);
     const releaseYear = standard ? Number(standard.slice(0, 4)) : web?.year || 0;
     const recentYear = (year: number) => year >= currentYear - 1 && year <= currentYear;
-    const inferred = !digital && !!web && recentYear(releaseYear) && (!web.year || recentYear(web.year)) && (!standard || standard <= today);
-    const standardTime = Date.parse(standard || '');
-    const uploaded = web?.upload ? Math.min(now, Math.floor(web.upload / DAY) * DAY) : NaN;
-    let date = digital ? Date.parse(digital) : standardTime;
-    if (inferred && Number.isFinite(uploaded)) date = Math.max(standardTime || 0, uploaded);
+    const inferred = !digital && !!web && recentYear(releaseYear) && (!web.year || recentYear(web.year));
+    let date = Date.parse(digital || standard || '');
+    if (inferred && web.upload > 0) {
+      // TMDB dates have day precision. A scheduled release is not evidence of an earlier WEB drop.
+      const uploadDay = Math.min(now, Math.floor(web.upload / DAY) * DAY);
+      date = date <= now ? Math.max(date, uploadDay) : uploadDay;
+    }
     const age = (now - date) / DAY;
     const tier = (digital || inferred) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
     const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
-    return {entry, releaseKey, identity: releaseKey || entry.key, tier, inferred, date, backdrop,
+    return {entry, releaseKey, identity: releaseKey || entry.key, tier, confirmed: Boolean(digital), date, backdrop,
       hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
       certification: latest ? meta.certification ?? release?.certification : release?.certification ?? meta.certification,
       genres: (latest && meta.genres?.length ? meta.genres : release?.genres?.length ? release.genres : meta.genres)
@@ -134,11 +136,10 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
       rating: (latest && titleRating(meta)) || release?.rating || titleRating(meta), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
-    if (a.tier === 1 && a.inferred !== b.inferred) return Number(a.inferred) - Number(b.inferred);
     if (a.tier <= 2 && a.date !== b.date) return b.date - a.date;
+    if (a.tier <= 2 && a.confirmed !== b.confirmed) return Number(b.confirmed) - Number(a.confirmed);
     if (a.tier >= 2 && a.hasBackdrop !== b.hasBackdrop) return Number(b.hasBackdrop) - Number(a.hasBackdrop);
-    if (a.tier === 3 && a.rating !== b.rating) return b.rating - a.rating;
-    if (a.tier === 3 && a.popularity !== b.popularity) return b.popularity - a.popularity;
+    if (a.tier === 3) return b.rating - a.rating || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
     return b.entry.upload - a.entry.upload || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
   });
   const seen = new Set<string>();

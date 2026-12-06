@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.28]
+
+- Home Hero ranks recent WEB-DL and WEBRip movies alongside digital premieres and new TV episodes by date. Confirmed premieres win same-day ties, and re-uploading a classic alone cannot move it into the carousel.
+
 ## [1.9.27]
 
 - Opening Details or refreshing Home retries missing TMDB ratings, synopses and credits, even when artwork is already cached.

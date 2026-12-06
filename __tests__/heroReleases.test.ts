@@ -164,14 +164,16 @@ test('legacy featured records stay visible during backfill and confirmed missing
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-test('recent WEB copies can fill premiere slots behind confirmed drops without promoting catalog reuploads', () => {
-  const web = entry('Mookuthi.Amman.2.2026.WEB-DL.mkv', 501, '2026', today);
+test('a new regional WEB-DL earns one of seven slots by date even with a full slate of confirmed premieres', () => {
+  const web = entry('Mookuthi.Amman.2.2026.4K.HEVC.WEB-DL.mkv', 501, '2026', '2026-11-06');
+  web.item.modifiedTime = today + 'T18:30:00Z';
+  Object.assign(web.item.metadata, {detailsFetchedAt: at, effectiveReleaseDate: '2026-11-06', ottReleaseDate: null, rating: '3.0'});
   const scene = entry('Scene.2026.NF.WEBRip.mkv', 502, '2026', today);
   const classic = entry('2012.2009.WEB-DL.mkv', 503, '2009', today);
   const tv = entry('Returning show', 504, '2018', today, true);
   const disc = entry('New theatrical BluRay', 505, '2026', today);
   const worldwide = entry('Global.2025.AMZN.mkv', 506, '2025', today);
-  const other = Array.from({length: 5}, (_, i) => entry('Other ' + i, 520 + i, '2026', today));
+  const other = Array.from({length: 7}, (_, i) => entry('Other ' + i, 520 + i, '2026', today));
   const releases: Parameters<typeof selectHero>[1] = {
     'movie/501': {at, effectiveReleaseDate: '2026-05-01'},
     'movie/502': {at, ottReleaseDate: '2026-12-02'},
@@ -179,11 +181,39 @@ test('recent WEB copies can fill premiere slots behind confirmed drops without p
     'movie/505': {at, effectiveReleaseDate: '2026-05-01'},
     'movie/506': {at, ottReleaseDate: '2025-10-01'},
   };
-  other.forEach((_, i) => { releases['movie/' + (520 + i)] = {at, effectiveReleaseDate: '2026-10-20'}; });
-  const ranked = selectHero(heroCandidates([disc, classic, tv, scene, worldwide, web, ...other], {}), releases, today);
-  expect(ranked.slice(0, 3).map(row => [row.entry.key, row.tier])).toEqual([[scene.key, 1], [tv.key, 1], [web.key, 1]]);
-  expect(ranked).toHaveLength(7);
-  expect(ranked.some(row => row.entry === classic || row.entry === worldwide || row.entry === disc)).toBe(false);
+  other.forEach((_, i) => { releases['movie/' + (520 + i)] = {at, ottReleaseDate: '2026-11-' + (10 + i)}; });
+  const candidates = heroCandidates([disc, classic, tv, scene, worldwide, web, ...other], {});
+  const ranked = selectHero(candidates, releases, today);
+  expect(ranked.map(row => row.entry.key)).toEqual([web.key, scene.key, tv.key, 'Other 6', 'Other 5', 'Other 4', 'Other 3']);
+  expect(selectHero([...candidates].reverse(), releases, today)).toEqual(ranked);
+});
+
+test('a confirmed premiere wins a same-day tie with a WEBRip using its later TMDB release day', () => {
+  const web = entry('A.2025.WEBRip.mkv', 601, '2025', '2026-12-01');
+  const confirmed = entry('Z', 602, '2026', '2026-10-01');
+  const candidates = heroCandidates([web, confirmed], {});
+  const releases = {'movie/601': {at, effectiveReleaseDate: today}, 'movie/602': {at, ottReleaseDate: today}};
+  expect(selectHero(candidates, releases, today).map(row => [row.entry.key, row.date])).toEqual([
+    [confirmed.key, at], [web.key, at],
+  ]);
+});
+
+test('a scheduled theatrical date cannot keep advancing the premiere day of an uploaded WEB-DL', () => {
+  const web = entry('Film.2026.WEB-DL.mkv', 603, '2026', '2026-12-02');
+  const candidates = heroCandidates([web], {});
+  const releases = {'movie/603': {at, effectiveReleaseDate: '2026-12-24'}};
+  for (const day of [today, '2026-12-08']) {
+    expect(selectHero(candidates, releases, day)[0]).toMatchObject({date: Date.parse('2026-12-02'), tier: 1});
+  }
+});
+
+test('upload time alone cannot push a classic into seven equally rated library fallback slots', () => {
+  const classics = Array.from({length: 8}, (_, i) => entry('Film ' + i + '.2009.WEB-DL.mkv', 700 + i, '2009', '2020-01-01'));
+  const keys = () => selectHero(heroCandidates(classics, {}), {}, today).map(row => row.entry.key);
+  const original = keys();
+  expect(original).not.toContain(classics[7].key);
+  classics[7].upload = at;
+  expect(keys()).toEqual(original);
 });
 
 test('a healed detail record replaces an older Hero release date, rating and empty certification for the same ID', () => {
