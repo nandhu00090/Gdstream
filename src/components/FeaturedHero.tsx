@@ -16,13 +16,12 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
   const releases = useSyncExternalStore(heroReleases.subscribe, heroReleases.snapshot);
   const selected = useMemo(() => selectHero(candidates, releases, today), [candidates, releases, today]);
   const featuredKeys = selected.flatMap(row => row.releaseKey ? [row.releaseKey] : []).join(',');
-  const cards = useMemo(() => selected.map(({entry, releaseKey, rating, backdrop}) => {
+  const cards = useMemo(() => selected.map(({entry, certification, genres, rating, backdrop}) => {
     const card = makeCard(entry);
     const meta = titleMeta(entry.item, metadata);
     const target = artworkTarget({...meta, tmdbId: meta.tmdbId || entry.item.tmdbId}, entry.series,
       card.title, meta.year || parseMediaFilename(entry.item.name).year);
-    const release = releaseKey ? releases[releaseKey] : undefined;
-    return {...card, certification: release?.certification, genres: release?.genres,
+    return {...card, certification, genres,
       artTarget: target, image: backdrop || card.image, rating: rating > 0 ? rating : Number(meta.rating)};
   }), [selected, releases, makeCard, metadata]);
   // Poster and rating updates can leave the list of TMDB identities unchanged.

@@ -127,3 +127,16 @@ test.each([null, 'ta'])('upgrades a fresh pre-1.9.24 artwork entry and keeps its
   await restarted.load(target, 'test');
   expect(request).toHaveBeenCalledTimes(3);
 });
+
+test('a verified name-to-ID artwork match survives restart for the details and credits lookup', async () => {
+  const title = 'Regional Sequel', year = '2026', id = 714;
+  const target = artworkTarget({title, year}, false);
+  request.mockImplementation(async url => url.includes('/search/movie') ?
+    {results: [{id, title, release_date: '2026-11-06', original_language: 'ta'}]} :
+    {id, backdrops: [], posters: [poster], logos: []});
+  await new TitleArtworkCache().load(target, 'test');
+  const restored = new TitleArtworkCache();
+  await restored.hydrate();
+  expect(restored.resolvedId('movie', title, year)).toBe(id);
+  expect(restored.resolvedId('tv', title, year)).toBeUndefined();
+});

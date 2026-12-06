@@ -1,5 +1,5 @@
 import {encodeLibraryName} from '../../archivePlayback';
-import {classifyFolderContents, processCatalogItems, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
+import {catalogTmdbId, classifyFolderContents, processCatalogItems, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
 
 function epoch(value: unknown) {
   if (typeof value === 'number' || typeof value === 'string' && /^\d{10,13}$/.test(value)) {
@@ -88,7 +88,7 @@ export function studioLibrary(items: any[], classifications: Record<string, Fold
     if (!folder && !isVideoFileItem(item) && !/\.(zip|rar)$/i.test(item.name)) continue;
     const series = folder ? classified?.kind === 'series' || isSeriesContainerItem(item, classified) : !!info.seasonEpisode;
     const titleKey = (classified?.searchTitle || info.searchTitle).toLowerCase() + '|' + (info.year || '');
-    const tmdb = item.tmdbId || item.metadata?.tmdbId || metadataMap[item.name]?.tmdbId;
+    const tmdb = catalogTmdbId(item, metadataMap, series ? 'tv' : 'movie');
     const key = (series ? 'series:' : 'movie:') + (tmdb ? 'tmdb:' + tmdb : titleKey);
     const episodes = classified?.episodes || (info.episodeNum > 0 ? [item] : []);
     const upload = Math.max(uploadTime(item), uploadTime(item._uploadParent), classified?.latestUpload || 0,

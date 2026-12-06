@@ -4,6 +4,7 @@ import {Pressable, Image, Text} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {DetailDiscovery} from '../src/components/DetailDiscovery';
+import {editionCacheKeys, mergeCatalogMetadata, titleMeta} from '../src/components/titleMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 import {detailsTarget, loadTitleDetails, resolveTitleMetadata} from '../src/components/titleDiscovery';
 import type {StudioEntry} from '../src/components/studioCatalog';
@@ -29,7 +30,8 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     genres: [{id: 53, name: 'Thriller'}], recommendations: {results: [{id: 28}, {id: 999, title: 'Not Owned'}]}});
   const open = jest.fn();
   const Button = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
-  const render = (library: StudioEntry[]) => <DetailDiscovery file={film.item} meta={film.item.metadata} apiKey="test"
+  const data = await loadTitleDetails('movie', 93, 'test');
+  const render = (library: StudioEntry[]) => <DetailDiscovery file={film.item} meta={film.item.metadata} data={data}
     library={library} metadata={{}} Button={Button} open={open} />;
   let tree!: Renderer.ReactTestRenderer;
   try {
@@ -103,7 +105,7 @@ test('an unexpired details row that lost its cast photos is repaired on open', a
   const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({id, name: 'Harbor', overview: summary.overview,
     vote_average: 6, episode_run_time: [42], created_by: [{name: 'Creator'}], credits: {cast: [{id: 4, name: 'Actor', profile_path: '/actor.jpg'}]}});
   const details = await loadTitleDetails('tv', id, 'test');
-  expect(details).toMatchObject({runtimeMinutes: 42, cast: [{photo: 'https://image.tmdb.org/t/p/w185/actor.jpg'}]});
+  expect(details).toMatchObject({runtimeMinutes: 42, cast: [{profileUrl: 'https://image.tmdb.org/t/p/w185/actor.jpg'}]});
   expect(api.mock.calls[0][0]).toContain('credits,images,content_ratings,videos');
   await loadTitleDetails('tv', id, 'test');
   expect(api).toHaveBeenCalledTimes(1);
@@ -115,4 +117,45 @@ test('tries an alternate numeral spelling when TMDB indexes only the Roman seque
   }));
   expect(await searchTmdbTitle('movie', 'test', 'Mookuthi Amman ௨', '2026')).toMatchObject({id: 711});
   expect(api.mock.calls.map(([url]) => url)).toContainEqual(expect.stringContaining('query=Mookuthi%20Amman%202'));
+});
+
+test('a concurrent background sparse cache hit cannot consume an explicit credits request', async () => {
+  const id = 8031;
+  const sparse = {tmdbId: id, detailsFetchedAt: Date.now(), sparseDetails: true, detailsRefreshAfter: Date.now() + 86400000};
+  jest.mocked(AsyncStorage.getItem).mockResolvedValue(JSON.stringify({at: Date.now(), data: {summary: sparse,
+    directors: [], creators: [], cast: [], genres: [], videos: [], recommendations: []}}));
+  const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({id, vote_average: 3, runtime: 144});
+  const [warm, repaired] = await Promise.all([loadTitleDetails('movie', id, 'test'), loadTitleDetails('movie', id, 'test', 'explicit')]);
+  expect(warm?.summary?.rating).toBeUndefined();
+  expect(repaired?.summary?.rating).toBe('3.0');
+  expect(api).toHaveBeenCalledTimes(1);
+  jest.mocked(AsyncStorage.getItem).mockReset();
+});
+
+test('folder and edition aliases retain healed fields after an older catalog snapshot arrives', () => {
+  const folder = 'Mookuthi Amman 2 (2026)';
+  const generic = {name: '2160p.DV.HDR.mkv', _folderName: folder};
+  const named = {name: 'Mookuthi.Amman.2.2026.WEB-DL.mkv', _folderName: folder};
+  const repaired = {tmdbId: 15, detailsFetchedAt: 100, overview: 'A real synopsis.', rating: '3.0', director: 'Sundar C',
+    cast: [{id: 1, name: 'Nayanthara', profileUrl: '/portrait.jpg'}]};
+  const late = {tmdbId: 15, overview: 'FEATURE • Starring: Nayanthara, Duniya Vijay', cast: ['Nayanthara', 'Duniya Vijay'], rating: '0'};
+  const aliases = editionCacheKeys([generic, named]);
+  expect([...aliases.keys()].sort()).toEqual([folder, named.name].sort());
+  const map = mergeCatalogMetadata({[folder]: repaired, [generic.name]: {tmdbId: 44, detailsFetchedAt: 200}},
+    {[folder]: late, [named.name]: late});
+  for (const item of [named, generic]) expect(titleMeta({...item, metadata: late}, map)).toMatchObject(repaired);
+});
+
+test('offline Details recovers canonical legacy portraits ahead of an embedded initials-only fallback', async () => {
+  const id = 8913;
+  jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(JSON.stringify({at: 0, data: {
+    directors: ['Sundar C'], creators: [], genres: [{id: 14, name: 'Fantasy'}], recommendations: [], videos: [],
+    runtimeMinutes: 144, cast: [{id: 33, name: 'Nayanthara', character: '', photo: '/canonical.jpg'}],
+    summary: {tmdbId: id, mediaType: 'movie', overview: 'Full synopsis', rating: '3.0'},
+  }}));
+  const result = await resolveTitleMetadata('movie', '', 'Mookuthi Amman 2', '2026', 'ta', {
+    tmdbId: id, cast: ['Nayanthara', 'Duniya Vijay'], overview: 'FEATURE • Starring: Nayanthara, Duniya Vijay',
+  }, 'explicit');
+  expect(result?.meta).toMatchObject({rating: '3.0', overview: 'Full synopsis', director: 'Sundar C',
+    cast: [{name: 'Nayanthara', profileUrl: '/canonical.jpg'}], runtimeMinutes: 144});
 });

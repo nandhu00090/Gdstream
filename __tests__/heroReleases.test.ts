@@ -185,3 +185,12 @@ test('recent WEB copies can fill premiere slots behind confirmed drops without p
   expect(ranked).toHaveLength(7);
   expect(ranked.some(row => row.entry === classic || row.entry === worldwide || row.entry === disc)).toBe(false);
 });
+
+test('a healed detail record replaces an older Hero release date, rating and empty certification for the same ID', () => {
+  const film = entry('Mookuthi.Amman.2.2026.WEB-DL.mkv', 910, '2026', '');
+  const meta = {...film.item.metadata, title: 'Mookuthi Amman 2', rating: '3.0', effectiveReleaseDate: '2026-11-06',
+    detailsFetchedAt: at, ottReleaseDate: null, certification: 'U', genres: ['Fantasy', 'Drama', 'Comedy']};
+  const old = {'movie/910': {at: at - 86400000, effectiveReleaseDate: '2010-01-01', rating: 8.5, certification: null, genres: []}};
+  const [card] = selectHero(heroCandidates([film], {[film.item.name]: meta}), old, today);
+  expect(card).toMatchObject({rating: 3, tier: 1, certification: 'U', genres: ['Fantasy', 'Drama']});
+});

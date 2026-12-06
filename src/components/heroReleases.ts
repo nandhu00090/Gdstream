@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
 import {uploadTime, type StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
-import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
+import {titleMeta, titleRating, type DiscoveryMeta} from './titleMetadata';
 
 const DAY = 86400000;
 const TTL = 14 * DAY;
@@ -80,7 +80,7 @@ function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
     const filmTitle = (meta.title || parsed.cleanTitle).toLowerCase();
     const tags = words.startsWith(filmTitle) ? words.slice(filmTitle.length) : words;
     if (!webSource.test(tags) && !webSource.test(source)) continue;
-    upload = Math.max(upload, uploadTime(file) || (versions.length === 1 ? entry.upload : 0));
+    upload = Math.max(upload, uploadTime(file) || (versions.length === 1 && Number.isFinite(entry.upload) ? entry.upload : 0));
     year ||= parsed.yearExplicit ? parsed.year : undefined;
   }
   return upload >= 0 ? {upload, year: Number(meta.year || year)} : undefined;
@@ -111,8 +111,11 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
   const currentYear = Number(today.slice(0, 4));
   const ranked = candidates.map(({entry, meta, releaseKey, web}) => {
     const release = releaseKey ? records[releaseKey] : undefined;
-    const digital = calendarDate(release?.ottReleaseDate);
-    const standard = calendarDate(release?.effectiveReleaseDate) || calendarDate(meta.effectiveReleaseDate);
+    const latest = !!meta.detailsFetchedAt && meta.detailsFetchedAt >= (release?.at || 0);
+    const digital = calendarDate(latest && meta.ottReleaseDate !== undefined ? meta.ottReleaseDate || undefined :
+      release?.ottReleaseDate || meta.ottReleaseDate || undefined);
+    const standard = calendarDate(latest ? meta.effectiveReleaseDate : release?.effectiveReleaseDate) ||
+      calendarDate(meta.effectiveReleaseDate) || calendarDate(release?.effectiveReleaseDate);
     const releaseYear = standard ? Number(standard.slice(0, 4)) : web?.year || 0;
     const recentYear = (year: number) => year >= currentYear - 1 && year <= currentYear;
     const inferred = !digital && !!web && recentYear(releaseYear) && (!web.year || recentYear(web.year)) && (!standard || standard <= today);
@@ -125,7 +128,10 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath : undefined;
     return {entry, releaseKey, identity: releaseKey || entry.key, tier, inferred, date, backdrop,
       hasBackdrop: Boolean(backdrop || (releaseKey && meta.backdrop)),
-      rating: release?.rating ?? (Number(meta.rating) || 0), popularity: release?.popularity ?? meta.popularity ?? 0};
+      certification: latest ? meta.certification ?? release?.certification : release?.certification ?? meta.certification,
+      genres: (latest && meta.genres?.length ? meta.genres : release?.genres?.length ? release.genres : meta.genres)
+        ?.slice(0, 2).map(name => name.replace(/Science Fiction/gi, 'Sci-Fi')),
+      rating: (latest && titleRating(meta)) || release?.rating || titleRating(meta), popularity: release?.popularity ?? meta.popularity ?? 0};
   }).sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.tier === 1 && a.inferred !== b.inferred) return Number(a.inferred) - Number(b.inferred);

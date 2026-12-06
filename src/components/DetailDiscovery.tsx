@@ -1,35 +1,26 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useMemo} from 'react';
 import {Image, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
+import {castMembers} from './titleMetadata';
 import {catalogTitle} from './CatalogArt';
-import {loadTitleDetails, similarLibrary, titleMeta, type DiscoveryMeta, type TitleDetails} from './titleDiscovery';
+import {similarLibrary, titleMeta, type DiscoveryMeta, type TitleDetails} from './titleDiscovery';
 import type {StudioEntry} from './studioCatalog';
 import {playerTrackLanguage} from './playerTrackLabel';
 
-export function DetailDiscovery({file, meta, apiKey, library, metadata, open, Button}: {
-  file: any; meta: DiscoveryMeta; apiKey: string; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
+export function DetailDiscovery({file, meta, data, library, metadata, open, Button}: {
+  file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
   open: (entry: StudioEntry) => void; Button: React.ComponentType<any>;
 }) {
-  const [loaded, setLoaded] = useState<{key: string; data?: TitleDetails}>();
-  const type = meta.mediaType || (parseMediaFilename(file.name).seasonEpisode ? 'tv' : 'movie');
-  const id = meta.tmdbId;
-  const key = type + ':' + id;
-  useEffect(() => {
-    let active = true;
-    if (id) loadTitleDetails(type, id, apiKey).then(data => { if (active) setLoaded({key, data}); });
-    return () => { active = false; };
-  }, [id, type, apiKey, key]);
-  const data = loaded?.key === key ? loaded.data : undefined;
   const related = useMemo(() => similarLibrary(library, file, meta, data, metadata), [library, file, meta, data, metadata]);
-  const creator = data?.creators.join(', ');
-  const director = data?.directors.join(', ');
-  const people = data?.cast.length ? data.cast : (meta.cast || '').split(',').map(n => n.trim()).filter(Boolean)
-    .map((name, i) => ({name, id: i, character: '', photo: undefined}));
+  const creator = data?.creators?.join(', ');
+  const director = meta.director || data?.directors?.join(', ');
+  const people = castMembers(meta.cast || data?.cast);
+  const minutes = meta.runtimeMinutes || data?.runtimeMinutes;
   const about = [
-    ['Director', director], ['Genres', data?.genres.map(g => g.name).join(', ')], ['Released', data?.released || meta.year],
-    ['Runtime', data?.runtimeMinutes && [Math.floor(data.runtimeMinutes / 60) > 0 && Math.floor(data.runtimeMinutes / 60) + 'h',
-      data.runtimeMinutes % 60 > 0 && data.runtimeMinutes % 60 + 'm'].filter(Boolean).join(' ')],
+    ['Director', director], ['Genres', (meta.genres || data?.genres.map(g => g.name))?.join(', ')], ['Released', data?.released || meta.year],
+    ['Runtime', minutes && [Math.floor(minutes / 60) > 0 && Math.floor(minutes / 60) + 'h',
+      minutes % 60 > 0 && minutes % 60 + 'm'].filter(Boolean).join(' ')],
     ['Language', data?.languageName || playerTrackLanguage({language: data?.language || meta.originalLanguage})],
   ].filter((row): row is string[] => !!row[1]);
 
@@ -43,7 +34,7 @@ export function DetailDiscovery({file, meta, apiKey, library, metadata, open, Bu
             style={s.person}>
             <View style={s.portrait}>
               <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>
-              {!!person.photo && <Image source={{uri: person.photo}} style={[StyleSheet.absoluteFill, {width: '100%', height: '100%'}]} />}
+              {!!person.profileUrl && <Image source={{uri: person.profileUrl}} style={[StyleSheet.absoluteFill, {width: '100%', height: '100%'}]} />}
             </View>
             <Text numberOfLines={2} style={s.name}>{person.name}</Text>
             {!!person.character && <Text numberOfLines={2} style={s.role}>{person.character}</Text>}

@@ -272,7 +272,7 @@ const normalizeComparisonTitle = (raw: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-const isQualityOnlyTitle = (title: string): boolean => {
+export const isQualityOnlyTitle = (title: string): boolean => {
   const cleaned = title.replace(/[-–—\s]+/g, ' ').replace(QUALITY_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
   return cleaned.length === 0;
 };
@@ -557,6 +557,13 @@ export interface ProcessCatalogOptions {
   watchlist?: Record<string, boolean>;
 }
 
+// A catalog snapshot can outlive a repaired title. The live identity drives edition grouping as well as the Hero.
+export function catalogTmdbId(item: any, map: Record<string, {tmdbId?: number; mediaType?: string}>, kind: 'movie' | 'tv') {
+  const named = !item._folderName || !isQualityOnlyTitle(parseMediaFilename(item.name).cleanTitle);
+  const sources = [map[item._folderName], named && map[item.name], item.metadata];
+  return sources.find(row => row?.tmdbId && (!row.mediaType || row.mediaType === kind))?.tmdbId || item.tmdbId;
+}
+
 export const processCatalogItems = ({
   rawList,
   isEpFolder,
@@ -646,8 +653,7 @@ export const processCatalogItems = ({
   const movieIdentity = (entry: Entry) => {
     if (isEpFolder || entry.isSeriesItem || entry.isCollectionFolder || entry.isPendingAmbiguous ||
         entry.info.seasonEpisode || !(isVideoFileItem(entry.item) || /\.(zip|rar)$/i.test(entry.item.name))) return null;
-    const meta = entry.item.metadata ?? metadataMap[entry.item.name] ?? metadataMap[entry.rawName];
-    const id = entry.item.tmdbId || (meta?.mediaType !== 'tv' && meta?.tmdbId);
+    const id = catalogTmdbId(entry.item, metadataMap, 'movie');
     const title = normalizeComparisonTitle(entry.info.searchTitle);
     return {id, fallback: title + '|' + (entry.info.year || entry.item._folderYear || '')};
   };

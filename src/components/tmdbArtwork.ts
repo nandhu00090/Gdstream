@@ -71,7 +71,7 @@ type Target = [Kind, number, string, string, string, string];
 function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
-type SavedArtwork = {at: number; art: TitleArtwork | null};
+type SavedArtwork = {at: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
   if (!Number.isFinite(row?.at)) return false;
@@ -88,6 +88,9 @@ export class TitleArtworkCache {
   private boot?: Promise<void>;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot(target: string) { return target ? this.saved.get(storageId(JSON.parse(target)))?.art : undefined; }
+  resolvedId(kind: Kind, title: string, year: string) {
+    return this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
+  }
   hydrate() {
     return this.boot ??= (async () => {
       const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix));
@@ -123,12 +126,12 @@ export class TitleArtworkCache {
     if ((old && Date.now() - old.at < ttl) || Date.now() < (this.retry.get(key) || 0)) return old?.art || null;
     const inflight = this.pending.get(key);
     if (inflight) return inflight;
-    const request = this.fetch(fields, apiKey).then(async art => {
-      const row = {at: Date.now(), art};
+    const request = this.fetch(fields, apiKey).then(async result => {
+      const row = {at: Date.now(), ...result};
       this.saved.set(key, row);
       this.listeners.forEach(fn => fn());
       await AsyncStorage.setItem(prefix + key, JSON.stringify(row)).catch(() => {});
-      return art;
+      return row.art;
     }).catch(() => {
       this.retry.set(key, Date.now() + 15 * 60000);
       return old?.art || null;
@@ -137,16 +140,16 @@ export class TitleArtworkCache {
     return request;
   }
 
-  private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string): Promise<TitleArtwork | null> {
+  private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string): Promise<Omit<SavedArtwork, 'at'>> {
     const base = 'https://api.themoviedb.org/3/';
     const auth = 'api_key=' + encodeURIComponent(apiKey);
     if (!id) {
       const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
-      if (!hit?.id) return null;
+      if (!hit?.id) return {art: null};
       const canonical: Target = [kind, hit.id, title, year, language(hit.original_language), hit.poster_path || ''];
       const art = await this.load(JSON.stringify(canonical), apiKey);
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
-      return art;
+      return {art, resolvedId: hit.id};
     }
     const titleUrl = base + kind + '/' + id;
     const langs = [...new Set([...imageLanguages, original].filter(Boolean))];
@@ -160,12 +163,12 @@ export class TitleArtworkCache {
     const preferred = poster || raw.poster_path || '';
     const selected = selectArtwork(filtered, lang, preferred);
     if (selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
-        && (!lang || langs.includes(lang))) return selected;
+        && (!lang || langs.includes(lang))) return {art: selected, resolvedId: id};
     // A filtered zero/one-backdrop result cannot prove a poster is the only art in every language.
     const all = await catalogJson(titleUrl + '/images?' + auth);
     if (all?.id !== id || !validImages(all)) throw new Error('Incomplete worldwide image set');
-    return selectArtwork({backdrops: [...filtered.backdrops, ...all.backdrops], logos: [...filtered.logos, ...all.logos],
-      posters: [...filtered.posters, ...all.posters]}, lang, preferred);
+    return {resolvedId: id, art: selectArtwork({backdrops: [...filtered.backdrops, ...all.backdrops], logos: [...filtered.logos, ...all.logos],
+      posters: [...filtered.posters, ...all.posters]}, lang, preferred)};
   }
 }
 

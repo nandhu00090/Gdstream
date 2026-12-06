@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.27]
+
+- Opening Details or refreshing Home retries missing TMDB ratings, synopses and credits, even when artwork is already cached.
+- Repaired metadata updates the open Details screen, edition cards and Home Hero together. Cast portraits and verified ratings survive later catalog reads.
+
 ## [1.9.26]
 
 - Home and Details repair incomplete TMDB records in the background. Regional sequels get a second search without the year filter so their synopsis, runtime, credits and cast photos can load.

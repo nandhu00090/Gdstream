@@ -1575,3 +1575,69 @@ test('an open Details screen repairs an IMDb-only sequel and persists full TMDB 
     expect(api.mock.calls.filter(([url]) => String(url).includes('append_to_response=credits'))).toHaveLength(1);
   } finally { finish(); api.mockRestore(); }
 }, 20000);
+
+test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even with working backdrops and an active cooldown', async action => {
+  const id = action === 'Details' ? 891001 : 891002;
+  const title = 'Mookuthi Amman 2', name = 'Mookuthi.Amman.2.2026.WEB-DL.mkv';
+  jest.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+  const key = metadataCacheKey(parseMediaFilename(name));
+  const stills = ['https://image.tmdb.org/t/p/w1280/scene-one.jpg', 'https://image.tmdb.org/t/p/w1280/scene-two.jpg'];
+  const sparse = {tmdbId: id, title, year: '2026', poster: '/poster.jpg', mediaType: 'movie', detailBackdrops: stills,
+    cast: ['Nayanthara', 'Duniya Vijay'], overview: 'FEATURE • Starring: Nayanthara, Duniya Vijay',
+    sparseDetails: true, detailsRefreshAfter: Date.now() + 86400000};
+  const people = [{id: 1, name: 'Nayanthara', character: ''}, {id: 2, name: 'Duniya Vijay', character: ''}];
+  const canonicalKey = 'onyx_title_detail_v1_movie_' + id;
+  await AsyncStorage.setItem(key, JSON.stringify(sparse));
+  await AsyncStorage.setItem(canonicalKey, JSON.stringify({at: Date.now(), data: {summary: sparse, cast: people,
+    directors: [], creators: [], genres: [], videos: [], recommendations: []}}));
+  const files = [{id: 'film', name, mimeType: 'video/x-matroska'}, ...Array.from({length: 7}, (_, i) => ({
+    id: 'other' + i, name: 'Classic' + i + '.2005.mkv', mimeType: 'video/x-matroska',
+  }))];
+  for (const file of files.slice(1)) {
+    await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify({title: file.id, year: '2005',
+      tmdbId: 910000 + Number(file.id.slice(5)), mediaType: 'movie', poster: '/classic.jpg', backdrop: '/art.jpg', rating: '8.0'}));
+  }
+  const vault = NativeModules.SecurityVault;
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  const listing = JSON.stringify({data: {files}});
+  vault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  let live = false;
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (!url.includes('/movie/' + id + '?') || !url.includes('append_to_response=credits')) return {};
+    if (!live) throw new Error('offline during launch');
+    return {id, title, release_date: '2026-11-06', vote_average: 3, overview: 'A goddess returns.', runtime: 144,
+      genres: [{id: 14, name: 'Fantasy'}, {id: 18, name: 'Drama'}], release_dates: {results: [
+        {iso_3166_1: 'IN', release_dates: [{type: 3, certification: 'U'}]}]},
+      credits: {crew: [{job: 'Director', name: 'Sundar C'}], cast: ['Nayanthara', 'Urvashi', 'Regena Cassandrra'].map((name, i) =>
+        ({id: i + 10, name, profile_path: '/person-' + (i + 1) + '.jpg'}))}};
+  });
+  try {
+    const cards = () => renderer.root.findByType(require('../src/components/StudioRails').HeroCarousel).props.cards as {title: string; rating: number}[];
+    await mount();
+    expect(cards().some(c => c.title === title)).toBe(false);
+    const card = () => renderer.root.findByProps({focusId: 'card_' + renderer.root.findAllByType(FlatList)[0].props.data.findIndex((f: any) => f.id === 'film')});
+    const open = async () => { await Renderer.act(async () => card().props.onPress()); };
+    live = true;
+    api.mockClear();
+    if (action === 'Details') await open();
+    else await pressControl('hdr_refresh');
+    await Renderer.act(async () => { jest.advanceTimersByTime(600); });
+    expect(api.mock.calls.filter(([url]) => String(url).includes('/movie/' + id + '?') && String(url).includes('append_to_response=credits'))).toHaveLength(1);
+    const healed = JSON.parse((await AsyncStorage.getItem(key))!);
+    expect(healed).toMatchObject({tmdbId: id, overview: 'A goddess returns.', rating: '3.0',
+      runtimeMinutes: 144, director: 'Sundar C', certification: 'U', cast: [{profileUrl: expect.stringContaining('/person-1.jpg')},
+        {profileUrl: expect.stringContaining('/person-2.jpg')}, {profileUrl: expect.stringContaining('/person-3.jpg')}]});
+    if (action === 'Home Refresh') await open();
+    expect(renderer.root.findByType(DetailBackdrops).props.stills).toEqual(stills);
+    const ui = renderedText(renderer.toJSON());
+    for (const value of ['★ 3.0', 'A goddess returns.', 'Sundar C', '2h 24m', 'Fantasy, Drama', 'Urvashi', 'Regena Cassandrra']) expect(ui).toContain(value);
+    expect(ui).not.toContain('FEATURE • Starring:');
+    expect(ui).not.toContain('Duniya Vijay');
+    expect(renderer.root.findAll(n => n.props.source?.uri?.endsWith('/person-1.jpg')).length).toBeGreaterThan(0);
+    await pressControl('detail_back_btn');
+    expect(renderedText(card())).toContain('★ 3.0');
+    expect(cards().find(c => c.title === title)).toMatchObject({rating: 3, certification: 'U'});
+  } finally { foreground.mockRestore(); api.mockRestore(); }
+}, 30000);
