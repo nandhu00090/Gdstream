@@ -1611,6 +1611,33 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
 
+test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thumbnail after an episode still %s', async failure => {
+  const fileName = 'Loki.S02E02.1080p.mkv', filePath = '/0:/Series/Loki/' + fileName;
+  const row = {mediaKey: JSON.stringify([filePath, '']), title: 'Loki', fileName, filePath, mediaType: 'direct',
+    isSeries: true, episodeLabel: 'S02E02', positionMs: 420000, durationMs: 2700000, progressPct: 16,
+    updatedAt: Date.now(), backdropUrl: 'https://image.tmdb.org/t/p/original/asgard.jpg', posterUrl: 'https://image.tmdb.org/t/p/w500/loki.jpg'};
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  const cdn = 'https://image.tmdb.org/t/p/';
+  const {episodeMetadata} = require('../src/components/episodeMetadata');
+  const cached = jest.spyOn(episodeMetadata, 'season').mockImplementation((...args: unknown[]) =>
+    (args[0] as {title: string}).title.toLowerCase() === 'loki' && args[1] === 2
+      ? {episodes: {2: {stillUrl: cdn + 'w780/episode.jpg'}}} : undefined);
+  try {
+    await mount();
+    const image = () => renderer.root.findByProps({focusId: 'cw_play_0'}).findByProps({testID: 'cw-thumbnail'});
+    expect(image().props.source.uri).toBe(cdn + 'w780/episode.jpg');
+    await Renderer.act(async () => {
+      if (failure === 'timeout') jest.advanceTimersByTime(7001);
+      else image().props.onError();
+    });
+    expect(image().props.source.uri).toBe(cdn + 'w780/asgard.jpg');
+    await Renderer.act(async () => image().props.onError());
+    expect(image().props).toMatchObject({source: {uri: row.posterUrl}, resizeMode: 'cover'});
+    await Renderer.act(async () => { image().props.onLoad(); jest.advanceTimersByTime(8000); });
+    expect(image().props.source.uri).toBe(row.posterUrl);
+  } finally { cached.mockRestore(); }
+}, 20000);
+
 test('Home repairs a cached portrait and shares the chosen images across Hero, grid, Continue Watching and Details', async () => {
   const title = 'Mookuthi Amman 2';
   const file = {name: 'Mookuthi.Amman.2.2026.mkv', id: 'art-film', mimeType: 'video/x-matroska'};

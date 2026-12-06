@@ -13,6 +13,7 @@ class VideoPlayerPackage : ReactPackage {
             SubtitleFileModule(reactContext),
             DownloadEngineModule(reactContext),
             MediaInfoModule(reactContext),
+            HeroTextDetectorModule(reactContext),
             SecurityVaultModule(reactContext)
         )
     }

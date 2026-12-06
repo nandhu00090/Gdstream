@@ -1,7 +1,14 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet} from 'react-native';
+import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
 import {HeroCarousel, heroPosition} from '../src/components/StudioRails';
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {HeroTextCache, matchesBakedTitle} from '../src/components/heroTextDetection';
+jest.mock('@react-native-async-storage/async-storage', () => {
+  const disk = new Map<string, string>();
+  return {getItem: async (k: string) => disk.get(k) ?? null, setItem: async (k: string, v: string) => { disk.set(k, v); }};
+});
 
 import {useTitleArtwork} from '../src/components/tmdbArtwork';
 jest.mock('../src/components/tmdbArtwork', () => ({useTitleArtwork: jest.fn()}));
@@ -176,9 +183,10 @@ test('external dismissal wins over a pending native drag read and consumes taps 
   } finally { await act(async () => tree?.unmount()); pan.mockRestore(); }
 });
 
-test('Hero keeps the title slot filled while loading a PNG, on failure, and when TMDB has no logo', async () => {
+test('Hero shows the approved logo, falls back on PNG failure and keeps titled backdrops clear', async () => {
   const hook = jest.mocked(useTitleArtwork);
-  const art = {heroBackdropIsTextless: true, heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
+  NativeModules.HeroTextDetector = {detectTextInImage: jest.fn().mockResolvedValue({hasText: false, blocks: [], maxTextHeightRatio: 0})};
+  const art = {heroBackdropIsTextless: true, unverifiedTextlessBackdrop: false, heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
     logoUrl: 'tamil.png', logoAspectRatio: 12};
   hook.mockReturnValue(art);
   const card = {key: 'film', artTarget: 'movie/42', title: 'Example', image: 'old-poster.jpg', details: jest.fn()};
@@ -221,6 +229,73 @@ test('Hero keeps the title slot filled while loading a PNG, on failure, and when
     expect(title()).toBeUndefined();
     expect(vignette()).toHaveLength(0);
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); }
+});
+
+test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s backdrop before displaying any title overlay', async kind => {
+  const title = 'Summer Holidays', url = 'https://image.tmdb.org/t/p/w1280/' + kind + '.jpg';
+  const logo = 'https://image.tmdb.org/t/p/w500/title.png';
+  const hook = jest.mocked(useTitleArtwork);
+  hook.mockReturnValue({heroBackdropUrl: url, heroBackdropIsTextless: true, detailBackdrops: [url], posterUrl: null,
+    logoUrl: logo, logoAspectRatio: 4, unverifiedTextlessBackdrop: kind === 'unverified'});
+  let finish!: (value: unknown) => void;
+  const detection = new Promise(resolve => { finish = resolve; });
+  const detect = jest.fn(() => detection);
+  NativeModules.HeroTextDetector = kind === 'unavailable' ? undefined : {detectTextInImage: detect};
+  const content = <HeroCarousel active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}
+    cards={[{key: kind, title, details: jest.fn()}]} />;
+  let tree!: Renderer.ReactTestRenderer;
+  const image = (uri: string) => tree.root.findAllByType(Image).find(n => (n.props.source as any)?.uri === uri);
+  const timing = jest.spyOn(Animated, 'timing');
+  try {
+    await act(async () => { tree = Renderer.create(content); });
+    expect(image(url)).toBeDefined();
+    expect(image(logo)).toBeUndefined();
+    expect(tree.root.findAllByType(Text).some(n => n.props.children === title)).toBe(false);
+    await act(async () => { finish({hasText: kind === 'baked', blocks: kind === 'baked' ? ['SUMMER HOLIDAYS'] : [], maxTextHeightRatio: 0.02}); });
+    if (kind === 'clean') {
+      expect(image(logo)).toBeDefined();
+      await act(async () => { image(logo)!.props.onLoad!({} as any); });
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 200}));
+    } else expect(image(logo)).toBeUndefined();
+    if (kind === 'unavailable') return;
+    const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
+    expect(rows).toContainEqual({url, hasBakedTitle: kind !== 'clean'});
+    await act(async () => tree.unmount());
+    await act(async () => { tree = Renderer.create(content); });
+    expect(await new HeroTextCache().check(url, title, false)).toBe(kind !== 'clean');
+    expect(detect).toHaveBeenCalledTimes(kind === 'unverified' ? 0 : 1);
+  } finally { await act(async () => tree?.unmount()); hook.mockReset(); timing.mockRestore(); delete NativeModules.HeroTextDetector; }
+});
+
+test('loop clones share an in-flight scan, transient failures retry, and disk entries are capped at 100', async () => {
+  const cache = new HeroTextCache();
+  let finish!: (result: unknown) => void;
+  const clean = {complete: true, hasText: false, blocks: [], maxTextHeightRatio: 0};
+  const detect = jest.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({complete: false, hasText: false, blocks: [], maxTextHeightRatio: 0}).mockResolvedValue(clean);
+  NativeModules.HeroTextDetector = {detectTextInImage: detect};
+  try {
+    const clone = () => cache.check('clone.jpg', 'Clone', false);
+    const results = Promise.all([clone(), clone()]);
+    await act(async () => {});
+    expect(detect).toHaveBeenCalledTimes(1);
+    finish(clean);
+    expect(await results).toEqual([false, false]);
+    expect(await cache.check('retry.jpg', 'Retry', false)).toBeUndefined();
+    expect(await cache.check('retry.jpg', 'Retry', false)).toBe(false);
+    for (let i = 0; i < 100; i++) await cache.check('guarded-' + i, 'Regional', true);
+    const saved = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
+    expect(saved).toHaveLength(100);
+    expect(saved[0].url).toBe('guarded-0');
+    expect(saved[99].url).toBe('guarded-99');
+  } finally { delete NativeModules.HeroTextDetector; }
+});
+
+test('OCR tolerates a mistyped title word and large display text but ignores small unrelated credits', () => {
+  const read = (block: string, height: number) => matchesBakedTitle('Summer Holidays', {hasText: true, blocks: [block], maxTextHeightRatio: height});
+  expect(read('HOLIDAVS', 0.03)).toBe(true);
+  expect(read('OTHER SCRIPT', 0.09)).toBe(true);
+  expect(read('With thanks', 0.02)).toBe(false);
 });
 
 async function measureHero(tree: Renderer.ReactTestRenderer, width: number) {

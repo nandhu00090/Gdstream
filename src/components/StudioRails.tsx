@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
-import {useTitleArtwork} from './tmdbArtwork';
+import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
+import {heroTextCache} from './heroTextDetection';
 
 export interface HeroCard {
   key: string; title: string; image?: string; artTarget?: string;
@@ -8,17 +9,38 @@ export interface HeroCard {
 }
 type ButtonType = React.ComponentType<any>;
 
-function HeroTitle({title, logo, aspect, width}: {title: string; logo?: string | null; aspect?: number | null; width: number}) {
-  const [loaded, setLoaded] = useState(false);
-  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
+function HeroTitle({title, art, width}: {title: string; art: TitleArtwork; width: number}) {
+  const {heroBackdropUrl, logoUrl, logoAspectRatio, unverifiedTextlessBackdrop} = art;
+  const [approved, setApproved] = useState(false);
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const opacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!logoUrl || !heroBackdropUrl || unverifiedTextlessBackdrop === undefined) return;
+    let active = true;
+    void heroTextCache.check(heroBackdropUrl, title, unverifiedTextlessBackdrop).then(baked => {
+      if (active && baked === false) setApproved(true);
+    });
+    return () => { active = false; };
+  }, [heroBackdropUrl, title, logoUrl, unverifiedTextlessBackdrop]);
+  useEffect(() => {
+    if (!approved || status !== 'loaded') return;
+    const fade = Animated.timing(opacity, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
+    fade.start();
+    return () => fade.stop();
+  }, [approved, status, opacity]);
+  if (unverifiedTextlessBackdrop || (logoUrl && !approved)) return null;
+  const ratio = logoAspectRatio && Number.isFinite(logoAspectRatio) && logoAspectRatio > 0 ? logoAspectRatio : 3;
   const logoWidth = Math.min(width, 50 * ratio);
-  return <View style={{width, height: 50, justifyContent: 'flex-end'}}>
-    {!loaded && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-    {!!logo && <Image accessible={false} source={{uri: logo}} resizeMode="contain"
-      onLoad={() => setLoaded(true)} onError={() => setLoaded(false)}
-      style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio,
-        opacity: loaded ? 1 : 0, filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}
-  </View>;
+  return <>
+    <View pointerEvents="none" style={s.vignette} />
+    <View pointerEvents="none" style={[s.content, {width, height: 50, justifyContent: 'flex-end'}]}>
+      {(!logoUrl || status !== 'loaded') && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+      {!!logoUrl && status !== 'failed' && <Animated.Image accessible={false} source={{uri: logoUrl}} resizeMode="contain"
+          onLoad={() => setStatus('loaded')} onError={() => setStatus('failed')}
+          style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio, opacity,
+            filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}
+    </View>
+  </>;
 }
 
 function HeroArt({card, width}: {card: HeroCard; width: number}) {
@@ -26,13 +48,9 @@ function HeroArt({card, width}: {card: HeroCard; width: number}) {
   const image = art?.heroBackdropUrl || card.image;
   return <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={card.details}>
     {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}
-    {!!art?.heroBackdropUrl && art.heroBackdropIsTextless === true && <>
-      <View pointerEvents="none" style={s.vignette} />
-      <View pointerEvents="none" style={s.content}>
-        <HeroTitle key={art.logoUrl || 'text'} title={card.title} logo={art.logoUrl} aspect={art.logoAspectRatio}
-          width={Math.min(width * 0.70, Math.max(0, width - 32))} />
-      </View>
-    </>}
+    {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
+      key={JSON.stringify([image, card.title, art.logoUrl, art.unverifiedTextlessBackdrop])}
+      title={card.title} art={art} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
   </Pressable>;
 }
 

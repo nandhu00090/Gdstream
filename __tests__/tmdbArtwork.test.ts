@@ -42,6 +42,15 @@ test('language, landscape geometry, resolution, votes and unique paths select re
   expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
 });
 
+test('only one distinct zero-vote No Language backdrop triggers the regional title guard', () => {
+  const promo = {...frame, vote_count: 0};
+  const guard = (...backdrops: typeof artwork.backdrops) => selectArtwork({...artwork, backdrops}).unverifiedTextlessBackdrop;
+  expect(guard(promo, {...promo}, ta)).toBe(true);
+  expect(guard(promo, {...frame, file_path: '/alternative.jpg'})).toBe(false);
+  expect(guard({...promo, vote_count: 1})).toBe(false);
+  expect(guard({...ta, vote_count: 0})).toBe(false);
+});
+
 test('selects original, English, other titled, then textless posters and original/Tamil/English PNG logos', () => {
   const posters = ['ta', 'en', 'hi', null].map(lang => asset('p-' + lang + '.jpg', lang, 800, 1200));
   const logos = ['fr', 'ta', 'en'].map(lang => asset('l-' + lang + '.png', lang, 1000, 250));

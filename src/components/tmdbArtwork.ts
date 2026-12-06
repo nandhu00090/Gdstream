@@ -11,7 +11,7 @@ interface Asset {
 interface Images {backdrops: Asset[]; posters: Asset[]; logos: Asset[]}
 export interface TitleArtwork {
   heroBackdropIsTextless: boolean; heroBackdropUrl: string | null; detailBackdrops: string[]; logoUrl: string | null; posterUrl: string | null;
-  logoAspectRatio: number | null;
+  logoAspectRatio: number | null; unverifiedTextlessBackdrop?: boolean;
 }
 type Kind = 'movie' | 'tv';
 const cdn = 'https://image.tmdb.org/t/p/';
@@ -51,7 +51,10 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '')
     votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
   const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? cdn + 'w500' + primaryPoster : null);
   const aspect = logo && ratio(logo);
-  return {heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
+  const neutral = backdrops.filter(asset => asset.iso_639_1 === null);
+  const unverifiedTextlessBackdrop = backdrops[0]?.iso_639_1 === null && backdrops[0].vote_count === 0 &&
+    neutral.every(asset => asset.file_path === backdrops[0].file_path && !asset.vote_count);
+  return {unverifiedTextlessBackdrop, heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
     detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
     logoUrl: url('w500', logo), logoAspectRatio: Number.isFinite(aspect) && aspect > 0 ? aspect : null, posterUrl};
 }
@@ -110,7 +113,8 @@ export class TitleArtworkCache {
             const art = row.art;
             if (art) {
               const hasRatio = art.logoAspectRatio === null || (Number.isFinite(art.logoAspectRatio) && art.logoAspectRatio > 0);
-              if (typeof art.heroBackdropIsTextless !== 'boolean' || !hasRatio) {
+              if (typeof art.heroBackdropIsTextless !== 'boolean' || !hasRatio ||
+                (art.heroBackdropIsTextless && art.logoUrl && typeof art.unverifiedTextlessBackdrop !== 'boolean')) {
                 // Keep the cached images on screen while their language and logo dimensions are verified.
                 row.art = {...art, heroBackdropIsTextless: art.heroBackdropIsTextless === true,
                   logoAspectRatio: hasRatio ? art.logoAspectRatio : null};

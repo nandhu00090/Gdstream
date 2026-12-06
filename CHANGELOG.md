@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.34]
+
+- Home Hero checks backdrops for printed titles before fading in a logo. Continue Watching now recovers from failed or stalled episode stills using series landscapes and posters.
+
 ## [1.9.33]
 
 - Home Hero now ranks recent WEB movies by the later of their TMDB release and Drive upload, including titles with confirmed digital dates. The carousel updates as refreshed listings and landscape artwork arrive, while catalog reuploads retain their original release dates.

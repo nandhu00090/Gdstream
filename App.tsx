@@ -21,6 +21,7 @@ import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioL
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
+import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {FeaturedHero} from './src/components/FeaturedHero';
 import type {HeroCard} from './src/components/StudioRails';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
@@ -519,12 +520,6 @@ const normalizeAudioTrackSpec = (rawSpec: string, index: number, allSpecs: strin
 function CatalogCardFrame({episode, pending, list, style, children}: React.ComponentProps<typeof EpisodeCardFrame> & {episode: boolean}) {
   return episode ? <EpisodeCardFrame pending={pending} list={list} style={style}>{children}</EpisodeCardFrame>
     : <View style={style}>{children}</View>;
-}
-
-function ContinueWatchingArt({target, still, fallback}: {target: string; still?: string | null; fallback?: string}) {
-  const artwork = useTitleArtwork(still ? '' : target);
-  const uri = still || artwork?.heroBackdropUrl || fallback;
-  return uri ? <FadeInPoster source={{uri}} style={styles.cwImage} resizeMode="cover" /> : <View style={styles.cwFallback} />;
 }
 
 // Keep cell props scalar so React.memo's shallow comparison tracks exactly what
@@ -5163,11 +5158,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             const ep = row.isSeries && describeEpisode({name: row.fileName, _historyKey: row.mediaKey, metadata: {title: row.title}, archiveEntryPath: row.archiveEntryPath,
               outerName: row.mediaType === 'direct' ? undefined : row.filePath?.split('/').pop()}, row.title, 1, row.filePath?.split('/').slice(0, -1).join('/'));
             const still = ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode]?.stillUrl;
-            const show = ep && episodeMetadata.series(ep.show);
-            const target = artworkTarget(cwMeta || (ep && show ? {tmdbId: show.id, mediaType: 'tv',
-              originalLanguage: show.original_language, title: ep.show.title} : undefined), !!row.isSeries,
-              (ep && ep.show.title) || row.title || cwInfo.searchTitle, cwInfo.year);
-            const historyArt = (row.backdropUrl !== row.posterUrl && row.backdropUrl) || cwMeta?.backdrop || row.backdropUrl || row.posterUrl || cwMeta?.poster;
+            const show = ep ? episodeMetadata.series(ep.show) : undefined;
+            const parentMeta = ep ? metadataMap[ep.show.title] || (cwMeta?.mediaType === 'tv' ? cwMeta : undefined) : cwMeta;
+            const target = artworkTarget(ep ? {...parentMeta, mediaType: 'tv', title: ep.show.title,
+              tmdbId: show?.id || ep.show.tmdbId || parentMeta?.tmdbId,
+              originalLanguage: show?.original_language || parentMeta?.originalLanguage} : cwMeta, !!row.isSeries,
+              row.title || cwInfo.searchTitle, cwInfo.year);
             const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
             return (
               <WaveCascadeCard index={idx} transitionKey={row.mediaKey} style={styles.cwCard}>
@@ -5198,7 +5194,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   disabled={!vaultReady}
                   onPress={() => { void resumeHistory.current(row); }}>
                   <View style={styles.cwImageWrap}>
-                    <ContinueWatchingArt target={target} still={still || undefined} fallback={historyArt} />
+                    <ContinueWatchingArt itemKey={row.mediaKey} target={target} still={still || undefined}
+                      landscapes={[show?.backdrop_path, parentMeta?.backdrop, row.backdropUrl, ...(parentMeta?.detailBackdrops || [])]}
+                      posters={[show?.poster_path, parentMeta?.poster, row.posterUrl]} />
                     <ArtShade />
                     <View style={styles.cwBadgeWrap}><View style={styles.cwPlayBadge}><Icon name="play-arrow" size={20} color="white" /></View></View>
                     <View style={styles.cwFooter}>
@@ -5593,7 +5591,6 @@ const styles = StyleSheet.create({
   cwCard: {width: IS_TV ? 238 : 210, marginVertical: 5, position: 'relative'},
   cwAction: {borderRadius: 12, overflow: 'hidden'},
   cwImageWrap: {width: '100%', aspectRatio: 16 / 9, backgroundColor: '#211C28'},
-  cwImage: {width: '100%', height: '100%'}, cwFallback: {flex: 1, backgroundImage: 'linear-gradient(120deg, #3A2237, #252438)'},
   cwTvRemove: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 7, paddingVertical: 4, paddingHorizontal: 9},
   cwRemoveBtn: {position: 'absolute', top: 5, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(8,8,14,0.78)', alignItems: 'center', justifyContent: 'center', zIndex: 10},
   cwBadgeWrap: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center'},
