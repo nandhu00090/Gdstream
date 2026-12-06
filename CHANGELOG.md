@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.33]
+
+- Home Hero now ranks recent WEB movies by the later of their TMDB release and Drive upload, including titles with confirmed digital dates. The carousel updates as refreshed listings and landscape artwork arrive, while catalog reuploads retain their original release dates.
+
 ## [1.9.32]
 
 - Home Hero recognizes more regional OTT release tags and ranks recent TMDB movies with a single backdrop by release date, even before they receive a score. Unrated titles show their certification, genres and quality without a star rating.

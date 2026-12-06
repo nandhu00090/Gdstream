@@ -2130,20 +2130,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const folder = folderViewport.inputs;
   const allHome = useMemo(() => allRootItems(home.files, home.folderClassifications, home.metadataMap),
     [home.files, home.folderClassifications, home.metadataMap]);
+  // The grid holds its rows while scrolling. Hero selection always sees the latest Drive listing.
+  const gridIsCurrent = home.files === homeFiles && home.folderClassifications === folderClassifications && home.metadataMap === identities;
+  const library = useMemo(() => studioLibrary(gridIsCurrent ? allHome : allRootItems(homeFiles, folderClassifications, identities),
+    folderClassifications, identities), [gridIsCurrent, allHome, homeFiles, folderClassifications, identities]);
   const homeDisplayedFiles = useMemo(() => {
     if (activeCategory === 'all' && sortBy === 'newest' && !searchQuery) return allHome;
     return processCatalogItems({...home, rawList: home.files, isEpFolder: false, searchQuery, activeCategory,
       sortBy, getFolderPath: rootPath});
   }, [allHome, home.files, home.folderClassifications, home.metadataMap, home.mediaInfoMap, home.watchlist, searchQuery, activeCategory, sortBy]);
-  const homeLibrary = useMemo(() => studioLibrary(allHome, home.folderClassifications, home.metadataMap),
-    [allHome, home.folderClassifications, home.metadataMap]);
-  // Details and the Series screen can need newly indexed episodes while the
-  // Home grid underneath them is still preserving its place.
-  const needsLiveLibrary = (Boolean(selectedFile) || isInsideFolder) &&
-    (home.files !== homeFiles || home.folderClassifications !== folderClassifications || home.metadataMap !== identities);
-  const library = useMemo(() => needsLiveLibrary
-    ? studioLibrary(allRootItems(homeFiles, folderClassifications, identities), folderClassifications, identities)
-    : homeLibrary, [needsLiveLibrary, homeFiles, identities, folderClassifications, homeLibrary]);
   const folderDisplayedFiles = useMemo(() => {
     const files = folder.files;
     const isEp = seasonFolders.length > 0 || (files.length > 1 && files.every(f => parseMediaFilename(f.name, false).episodeNum > 0));
@@ -2152,7 +2147,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [folder.files, folder.folderClassifications, folder.metadataMap, folder.mediaInfoMap, folder.watchlist, seasonFolders, searchQuery, activeCategory, sortBy, currentPath]);
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
 
-  const hasFeatured = !searchQuery && activeCategory === 'all' && homeLibrary.length > 0;
+  const hasFeatured = !searchQuery && activeCategory === 'all' && library.length > 0;
   const rootHistoryVisible = !searchOpen && !searchQuery && activeCategory === 'all';
   const historyRailHeight = useRef(0);
 
@@ -5225,12 +5220,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
-      {hasFeatured && <FeaturedHero Button={FocusableButton} library={homeLibrary} metadata={metadataMap} makeCard={makeHeroCard}
+      {hasFeatured && <FeaturedHero Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
         apiKey={artworkKey} active={heroActive}
         focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />}
       {continueWatchingHeader}
     </View>
-  ), [hasFeatured, homeLibrary, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
+  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, continueWatchingHeader, measureHeader]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}

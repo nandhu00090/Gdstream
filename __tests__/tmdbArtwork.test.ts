@@ -78,6 +78,8 @@ test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the 
   const boot = new TitleArtworkCache();
   await boot.hydrate();
   expect(boot.snapshot(target)).toEqual(first);
+  expect(cache.getHeroBackdrops().get(kind + '/42')).toBe(first?.heroBackdropUrl);
+  expect(boot.getHeroBackdrops()).toEqual(cache.getHeroBackdrops());
   await boot.load(target, 'test');
   expect(request).toHaveBeenCalledTimes(2);
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 86400000);
@@ -100,6 +102,7 @@ test('old name-only records find the canonical TMDB identity and cache a confirm
   await cache.load(target, 'test');
   const canonical = artworkTarget({tmdbId: 42}, false);
   expect(cache.snapshot(target)).toEqual(cache.snapshot(canonical));
+  expect(cache.getHeroBackdrops().size).toBe(0);
   expect(cache.snapshot(target)).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', logoUrl: null});
   await cache.load(target, 'test');
   await cache.load(canonical, 'test');

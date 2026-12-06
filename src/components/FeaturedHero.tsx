@@ -3,7 +3,7 @@ import {heroCandidates, heroEnrichmentPlan, heroReleases, selectHero} from './he
 import {HeroCarousel, type HeroCard} from './StudioRails';
 import type {StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
-import {artworkTarget} from './tmdbArtwork';
+import {artworkTarget, titleArtwork} from './tmdbArtwork';
 import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
@@ -14,7 +14,8 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
   const today = new Date().toISOString().slice(0, 10);
   const candidates = useMemo(() => heroCandidates(library, metadata), [library, metadata]);
   const releases = useSyncExternalStore(heroReleases.subscribe, heroReleases.snapshot);
-  const selected = useMemo(() => selectHero(candidates, releases, today), [candidates, releases, today]);
+  const backdrops = useSyncExternalStore(titleArtwork.subscribe, titleArtwork.getHeroBackdrops);
+  const selected = useMemo(() => selectHero(candidates, releases, today, backdrops), [candidates, releases, today, backdrops]);
   const featuredKeys = selected.flatMap(row => row.releaseKey ? [row.releaseKey] : []).join(',');
   const cards = useMemo(() => selected.map(({entry, certification, genres, rating, backdrop}) => {
     const card = makeCard(entry);

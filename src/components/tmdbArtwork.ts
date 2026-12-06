@@ -80,8 +80,14 @@ function validSavedArtwork(row: any): row is SavedArtwork {
     && ['heroBackdropUrl', 'posterUrl', 'logoUrl'].every(field => art[field] === null || typeof art[field] === 'string'));
 }
 
+function landscapeUrl(art: TitleArtwork | null) {
+  return art?.detailBackdrops.length ? art.heroBackdropUrl || undefined : undefined;
+}
+
 export class TitleArtworkCache {
   private saved = new Map<string, SavedArtwork>();
+  private heroBackdrops = new Map<string, string>();
+  getHeroBackdrops = (): ReadonlyMap<string, string> => this.heroBackdrops;
   private pending = new Map<string, Promise<TitleArtwork | null>>();
   private retry = new Map<string, number>();
   private listeners = new Set<() => void>();
@@ -94,6 +100,7 @@ export class TitleArtworkCache {
   hydrate() {
     return this.boot ??= (async () => {
       const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix));
+      const backdrops = new Map<string, string>();
       for (let i = 0; i < keys.length; i += 64) {
         const rows = await AsyncStorage.getMany(keys.slice(i, i + 64));
         for (const [key, value] of Object.entries(rows)) {
@@ -110,10 +117,14 @@ export class TitleArtworkCache {
                 row.at = -Infinity;
               }
             }
-            this.saved.set(key.slice(prefix.length), row);
+            const identity = key.slice(prefix.length);
+            this.saved.set(identity, row);
+            const backdrop = landscapeUrl(art);
+            if (backdrop && /^(movie|tv)\/\d+$/.test(identity)) backdrops.set(identity, backdrop);
           } catch {}
         }
       }
+      this.heroBackdrops = backdrops;
       this.listeners.forEach(fn => fn());
     })().catch(() => {});
   }
@@ -129,6 +140,12 @@ export class TitleArtworkCache {
     const request = this.fetch(fields, apiKey).then(async result => {
       const row = {at: Date.now(), ...result};
       this.saved.set(key, row);
+      const backdrop = landscapeUrl(row.art);
+      if (fields[1] && this.heroBackdrops.get(key) !== backdrop) {
+        this.heroBackdrops = new Map(this.heroBackdrops);
+        if (backdrop) this.heroBackdrops.set(key, backdrop);
+        else this.heroBackdrops.delete(key);
+      }
       this.listeners.forEach(fn => fn());
       await AsyncStorage.setItem(prefix + key, JSON.stringify(row)).catch(() => {});
       return row.art;

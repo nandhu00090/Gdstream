@@ -87,8 +87,9 @@ function filenameTags(name: string, title: string | undefined, parsed: ReturnTyp
 
 function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
   const versions: any[] = entry.item._versions?.length ? entry.item._versions : [entry.item];
-  let upload = -1;
+  let upload = 0;
   let year: string | undefined;
+  let webCount = 0;
   for (const file of versions) {
     const name = String(file.name || '');
     const source = String(file.source || '');
@@ -96,10 +97,15 @@ function webEdition(entry: StudioEntry, meta: DiscoveryMeta) {
     if (!taggedSource && !webSource.test(name)) continue;
     const parsed = parseMediaFilename(name);
     if (!taggedSource && !webSource.test(filenameTags(name, meta.title, parsed))) continue;
-    upload = Math.max(upload, uploadTime(file) || (versions.length === 1 && Number.isFinite(entry.upload) ? entry.upload : 0));
+    webCount++;
+    upload = Math.max(upload, uploadTime(file));
     year ||= parsed.yearExplicit ? parsed.year : undefined;
   }
-  return upload >= 0 ? {upload, year: Number(year || entry.item._folderYear || meta.year)} : undefined;
+  if (!webCount) return undefined;
+  // With only WEB editions, the title's catalog timestamp also describes its latest WEB addition.
+  if (webCount === versions.length && Number.isFinite(entry.upload)) upload = Math.max(upload, entry.upload);
+  else if (!upload && !versions.some(file => uploadTime(file) > 0)) upload = uploadTime(entry.item._uploadParent);
+  return {upload, year: Number(year || entry.item._folderYear || meta.year)};
 }
 
 export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
@@ -122,7 +128,7 @@ export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
   return Array.from(new Set(ordered.map(c => c.releaseKey!)));
 }
 
-export function selectHero(candidates: Candidate[], records: Records, today: string) {
+export function selectHero(candidates: Candidate[], records: Records, today: string, artwork?: ReadonlyMap<string, string>) {
   const now = Date.parse(today);
   const currentYear = Number(today.slice(0, 4));
   const ranked = candidates.map(({entry, kind, meta, releaseKey, web}) => {
@@ -136,20 +142,23 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     const recentYear = (year: number) => year >= currentYear - 1 && year <= currentYear;
     const recentMovie = kind === 'movie' && recentYear(releaseYear) && (!meta.year || recentYear(Number(meta.year)))
       && (!web?.year || recentYear(web.year));
-    const inferred = !digital && recentMovie && !!web;
+    const webDrop = recentMovie && !!web;
     let date = Date.parse(digital || standard || '');
-    if (inferred && web.upload > 0) {
-      // TMDB dates have day precision. A scheduled release is not evidence of an earlier WEB drop.
+    if (webDrop && web.upload > 0) {
+      // Compare at TMDB's calendar-day precision. A scheduled date is not a release yet.
       const uploadDay = Math.min(now, Math.floor(web.upload / DAY) * DAY);
-      date = date <= now ? Math.max(date, uploadDay) : uploadDay;
+      const releaseDay = Date.parse(standard || '');
+      date = Math.max(uploadDay, date <= now ? date : 0, releaseDay <= now ? releaseDay : 0);
     }
     const age = (now - date) / DAY;
-    const backdrop = release?.backdropPath ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath
-      : (meta.backdrop !== meta.poster && meta.backdrop) || meta.detailBackdrops?.find(Boolean);
+    const backdrop = (releaseKey && artwork?.get(releaseKey)) || (release?.backdropPath
+      ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath
+      : (meta.backdrop !== meta.poster && meta.backdrop) || meta.detailBackdrops?.find(Boolean));
     // Even without a source tag a recent TMDB movie can rank by its release day. Only WEB editions use a Drive date.
     const datedMovie = recentMovie && !!releaseKey && !!backdrop && !!standard;
-    const tier = (digital || inferred || datedMovie) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
-    return {entry, releaseKey, identity: releaseKey || entry.key, tier, confirmed: Boolean(digital), date, backdrop,
+    const tier = (digital || webDrop || datedMovie) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;
+    const tieUpload = kind === 'tv' || recentMovie ? web?.upload ?? entry.upload : 0;
+    return {entry, releaseKey, identity: releaseKey || entry.key, tier, confirmed: !!digital && date === Date.parse(digital), date, tieUpload, backdrop,
       hasBackdrop: Boolean(backdrop),
       certification: latest ? meta.certification ?? release?.certification : release?.certification ?? meta.certification,
       genres: (latest && meta.genres?.length ? meta.genres : release?.genres?.length ? release.genres : meta.genres)
@@ -161,7 +170,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     if (a.tier <= 2 && a.confirmed !== b.confirmed) return Number(b.confirmed) - Number(a.confirmed);
     if (a.tier >= 2 && a.hasBackdrop !== b.hasBackdrop) return Number(b.hasBackdrop) - Number(a.hasBackdrop);
     if (a.tier === 3) return b.rating - a.rating || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
-    return b.entry.upload - a.entry.upload || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
+    return b.tieUpload - a.tieUpload || b.popularity - a.popularity || a.entry.key.localeCompare(b.entry.key);
   });
   const seen = new Set<string>();
   return ranked.filter(card => {

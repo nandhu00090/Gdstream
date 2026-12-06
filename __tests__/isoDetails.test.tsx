@@ -880,6 +880,72 @@ test('Home renders the unrated Summer Holidays Hero with certification, genres a
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
+test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against eight later TMDB premieres (release type %i)', async type => {
+  jest.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+  const title = 'Summer Holidays';
+  const name = 'Summer.Holidays.2026.2160p.AMZN.WEB-DL.MULTI.DDP5.1.H.265-JeRi.mkv';
+  const dates = ['2026-12-05', '2026-12-03', '2026-12-01', '2026-11-30', '2026-11-25', '2026-11-18', '2026-11-10', '2026-11-07'];
+  const base = 68000 + type * 100;
+  const movie = (id: number, name: string, modifiedTime: string) => ({id: String(id), name, modifiedTime, mimeType: 'video/x-matroska'});
+  const summer = movie(base, name, '2026-11-01');
+  const classic = movie(base + 1, 'Classic.2009.AMZN.WEB-DL.mkv', '2026-12-06T08:00:00Z');
+  const rivals = dates.map((_, i) => movie(base + 2 + i, 'Premiere.' + String.fromCharCode(65 + i) + '.2026.mkv', '2026-10-01'));
+  const files = [classic, ...rivals, summer];
+  const details = (id: number) => {
+    const isSummer = id === base;
+    const file = files.find(f => f.id === String(id))!;
+    const released = isSummer ? '2026-11-06' : id === base + 1 ? '2009-04-15' : dates[id - base - 2];
+    const genres = isSummer ? ['Comedy', 'Drama', 'Family'] : ['Drama'];
+    return {id, title: parseMediaFilename(file.name).cleanTitle, release_date: released, runtime: 144, vote_average: isSummer ? 0 : 8,
+      overview: 'A family reunites.', backdrop_path: '/frame.jpg', genres: genres.map((name, i) => ({id: i + 1, name})),
+      images: {backdrops: [{file_path: '/frame.jpg', iso_639_1: null, aspect_ratio: 1.78}], posters: [],
+        logos: [{file_path: '/title.png', iso_639_1: 'te', aspect_ratio: 3}]},
+      credits: {crew: [{job: 'Director', name: 'Srikar Nayan G'}], cast: [{id: 1, name: 'Lead', profile_path: '/actor.jpg'}]},
+      release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: isSummer ? type : 4, release_date: released, certification: 'U/A 7+'}]}]}};
+  };
+  for (const file of files) {
+    const raw = details(Number(file.id));
+    await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify({tmdbId: raw.id, title: raw.title,
+      year: raw.release_date.slice(0, 4), mediaType: 'movie', voteAverage: raw.vote_average, overview: raw.overview, poster: '/poster.jpg',
+      runtimeMinutes: raw.runtime, director: raw.credits.crew[0].name, detailBackdrops: ['/frame.jpg'], genres: raw.genres.map(g => g.name),
+      certification: 'U/A 7+', effectiveReleaseDate: raw.release_date, ottReleaseDate: raw.release_dates.results[0].release_dates[0].type === 4 ? raw.release_date : null}));
+  }
+  const vault = NativeModules.SecurityVault;
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  let finishRefresh!: (response: string) => void;
+  vault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { finishRefresh = resolve; }));
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    const id = Number(url.match(/movie\/(\d+)/)?.[1]);
+    if (!files.some(f => f.id === String(id))) return {};
+    const raw = details(id);
+    return url.includes('/images?') ? {id, ...raw.images} : raw;
+  });
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlatList)[0];
+    const cards = () => renderer.root.findByType(require('../src/components/StudioRails').HeroCarousel).props.cards as {title: string}[];
+    expect(cards().map(c => c.title)).toEqual(rivals.slice(0, 7).map(f => details(Number(f.id)).title));
+    await pressControl('hdr_refresh');
+    // A returning network response can land after the reader has scrolled away from the header.
+    if (type === 3) await Renderer.act(async () => { grid.props.onScrollBeginDrag(); });
+    const fresh = {...summer, createdTime: '2026-12-06T10:00:00Z', modifiedTime: '2026-12-06T11:00:00Z'};
+    await Renderer.act(async () => { finishRefresh(JSON.stringify({data: {files: [...files.slice(0, -1), fresh]}})); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(cards().map(c => c.title)).toEqual([title, ...rivals.slice(0, 6).map(f => details(Number(f.id)).title)]);
+    expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • ' + title);
+    expect(renderer.root.findByProps({testID: 'hero-metadata'}).findAllByType(Text).map(n => n.props.children))
+      .toEqual(['U/A 7+', '2026 • Comedy • Drama', '4K']);
+    if (type === 3) {
+      expect(grid.props.data[0].id).toBe(classic.id);
+      await Renderer.act(async () => { grid.props.onScroll({nativeEvent: {contentOffset: {y: 0}}}); });
+    }
+    expect(grid.props.data[0].name).toBe(name);
+  } finally { api.mockRestore(); foreground.mockRestore(); }
+}, 30000);
+
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',

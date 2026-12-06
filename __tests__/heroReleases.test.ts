@@ -184,7 +184,7 @@ test('a new regional WEB-DL earns one of seven slots by date even with a full sl
   other.forEach((_, i) => { releases['movie/' + (520 + i)] = {at, ottReleaseDate: '2026-11-' + (10 + i)}; });
   const candidates = heroCandidates([disc, classic, tv, scene, worldwide, web, ...other], {});
   const ranked = selectHero(candidates, releases, today);
-  expect(ranked.map(row => row.entry.key)).toEqual([web.key, scene.key, tv.key, 'Other 6', 'Other 5', 'Other 4', 'Other 3']);
+  expect(ranked.map(row => row.entry.key)).toEqual([web.key, worldwide.key, scene.key, tv.key, 'Other 6', 'Other 5', 'Other 4']);
   expect(selectHero([...candidates].reverse(), releases, today)).toEqual(ranked);
 });
 
@@ -285,4 +285,34 @@ test('a filename without a release year can still supply a provider code for a T
   const film = entry('Summer.Holidays.NF.2160p.mkv', 801, '2026', today);
   expect(selectHero(heroCandidates([film], {}), {'movie/801': {at, effectiveReleaseDate: '2026-11-06'}}, today)[0])
     .toMatchObject({tier: 1, date: at});
+});
+
+test('grouped WEB editions inherit a listing timestamp without borrowing the date of an unrelated disc', () => {
+  const film = entry('Summer.Holidays.2026.2160p.AMZN.WEB-DL.mkv', 67010, '2026', today);
+  film.item._versions = [film.item.name, 'Summer.Holidays.2026.1080p.WEBRip.mkv'].map(name => ({name}));
+  film.item._uploadParent = {createdTime: today};
+  const records = {'movie/67010': {at, effectiveReleaseDate: '2026-11-06', ottReleaseDate: '2026-11-06'}};
+  const pick = () => selectHero(heroCandidates([film], {}), records, today)[0];
+  expect(pick().date).toBe(at);
+  film.item._versions = [{name: film.item.name, modifiedTime: '2026-11-10'},
+    {name: 'Summer.Holidays.2026.REMUX.mkv', modifiedTime: today}];
+  expect(pick().date).toBe(Date.parse('2026-11-10'));
+});
+
+test('a recent confirmed digital reissue of an old WEB movie keeps its real date after a new upload', () => {
+  const movie = entry('Classic.2009.WEB-DL.mkv', 67011, '2009', today);
+  const date = '2026-11-06';
+  const [pick] = selectHero(heroCandidates([movie], {}), {'movie/67011': {at, ottReleaseDate: date, effectiveReleaseDate: date}}, today);
+  expect(pick.date).toBe(Date.parse(date));
+});
+
+test('a newly hydrated landscape promotes a dated candidate previously outside the seven cards', () => {
+  const film = entry('Summer.Holidays.2026.2160p.mkv', 67012, '2026', today);
+  Object.assign(film.item.metadata, {backdrop: undefined, effectiveReleaseDate: today, rating: 0});
+  const rivals = Array.from({length: 7}, (_, i) => entry('Rival ' + i, 67100 + i, '2026', '2026-11-01'));
+  const records = Object.fromEntries(rivals.map((r, i) => ['movie/' + r.item.metadata.tmdbId, {at, ottReleaseDate: '2026-11-' + (10 + i)}]));
+  const candidates = heroCandidates([film, ...rivals], {});
+  expect(selectHero(candidates, records, today).some(row => row.entry === film)).toBe(false);
+  const [first] = selectHero(candidates, records, today, new Map([['movie/67012', '/summer.jpg']]));
+  expect(first).toMatchObject({entry: film, backdrop: '/summer.jpg', rating: 0});
 });
