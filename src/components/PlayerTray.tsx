@@ -1,12 +1,14 @@
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, FlatList, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import {ArtShade} from './CatalogArt';
+import {ArtShade, MicroPill} from './CatalogArt';
+import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
+import {heroTextCache} from './heroTextDetection';
 
 export type PlayerTrayTab = 'watch' | 'episodes';
 export type TrayCard = {
   key: string; title: string; tags: string[]; image?: string; fallbackImage?: string; synopsis?: string;
-  badge?: string; progress?: number; current?: boolean; season?: number; episode?: number;
+  quality?: string; artTarget?: string; badge?: string; progress?: number; current?: boolean; season?: number; episode?: number;
 };
 type ButtonType = React.ComponentType<any>;
 type Gutters = {paddingLeft: number; paddingRight: number; paddingBottom: number; paddingTop?: number};
@@ -121,18 +123,47 @@ function TrayTabs({options, selected, select, seasons = false, slot, disabled, B
   return seasons ? <ScrollView horizontal ref={scroll} focusable={false} showsHorizontalScrollIndicator={false}>{row}</ScrollView> : row;
 }
 
-function TrayThumbnail({card, playable = true}: {card: TrayCard; playable?: boolean}) {
+function WatchLogo({backdrop, logo}: {backdrop: string; logo: string}) {
+  const allowed = React.useSyncExternalStore(heroTextCache.subscribe, () => heroTextCache.allowsOverlay(backdrop));
+  useEffect(() => { void heroTextCache.hydrate(); }, []);
+  return allowed ? <View pointerEvents="none" style={s.logoSlot}>
+    <Image accessible={false} source={{uri: logo}} resizeMode="contain" style={s.logo} />
+  </View> : null;
+}
+
+function WatchThumbnail({card, apiKey}: {card: TrayCard; apiKey: string}) {
+  const artwork = useTitleArtwork(card.artTarget || '', apiKey, true);
+  return <TrayThumbnail card={card} artwork={artwork} />;
+}
+
+// TMDB serves the same still at different widths in the catalog and the player.
+function stillKey(uri: string) {
+  return uri.replace(/^(https?:\/\/image\.tmdb\.org\/t\/p)\/(?:w\d+|original)\//i, '$1/');
+}
+
+function TrayThumbnail({card, artwork, playable = true}: {card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean}) {
   const [failed, setFailed] = useState<string[]>([]);
-  const uri = [card.image, card.fallbackImage].find((src): src is string => !!src && !failed.includes(src));
+  const uri = [artwork?.watchBackdropUrl, artwork?.detailBackdrops.length ? artwork.heroBackdropUrl : undefined,
+    card.image, card.fallbackImage, artwork?.posterUrl].find((src): src is string => !!src && !failed.includes(stillKey(src)));
   return <View testID="tray-thumbnail" style={[s.thumbnail, card.current && s.activeThumbnail]}>
     {uri ? <Image source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
-      onError={() => setFailed(old => old.includes(uri) ? old : [...old, uri])} /> :
+      onError={() => {
+        const key = stillKey(uri);
+        setFailed(old => old.includes(key) ? old : [...old, key]);
+      }} /> :
       <View style={s.fallback}><Image source={require('../../assets/onyx-logo.png')} resizeMode="contain" style={s.watermark} /></View>}
     <ArtShade subtle />
-    {card.badge && <View style={s.badge}>
-      {card.current && <Icon name="equalizer" size={14} color="white" />}
-      <Text numberOfLines={1} style={s.badgeText}>{card.badge}</Text>
-    </View>}
+    <View pointerEvents="none" style={s.thumbnailLabels}>
+      <View style={s.badgeRow}>
+        {!!card.badge && <View style={s.badge}>
+          {card.current && <Icon name="equalizer" size={14} color="white" />}
+          <Text numberOfLines={1} style={s.badgeText}>{card.badge}</Text>
+        </View>}
+        {!!card.quality && <View style={s.quality}><MicroPill label={card.quality} /></View>}
+      </View>
+      {!!uri && uri === artwork?.heroBackdropUrl && uri !== artwork.watchBackdropUrl && artwork.heroBackdropIsTextless &&
+        artwork.unverifiedTextlessBackdrop === false && !!artwork.logoUrl && <WatchLogo backdrop={uri} logo={artwork.logoUrl} />}
+    </View>
     {playable && <View style={s.playMark}><Icon name="play-arrow" size={19} color="white" /></View>}
     {!!card.progress && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, card.progress)}%`}]} /></View>}
   </View>;
@@ -140,10 +171,10 @@ function TrayThumbnail({card, playable = true}: {card: TrayCard; playable?: bool
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
 export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
-  closing, close, closed, Button, gutters, viewport, emptyImage}: {
+  closing, close, closed, Button, gutters, viewport, emptyImage, artworkKey = ''}: {
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
   motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void; setPreview: (value: boolean) => void;
-  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string;
+  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkKey?: string;
 }) {
   const {phase} = motion;
   const groups = useMemo(() => {
@@ -245,13 +276,15 @@ export function WatchTray({cards, episodes, tab, selectTab, choose, motion, open
           initialScrollIndex={activeIndex || undefined} getItemLayout={(_, index) => ({index, length: stride, offset: index * stride})}
           initialNumToRender={5} windowSize={5} contentContainerStyle={[horizontal, s.cardRow]}
           renderItem={({item, index}) => <Button catalog touchScaleOnly disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
-            accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags].filter(Boolean).join(', ')}
+            accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags, item.quality].filter(Boolean).join(', ')}
             focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9} style={[s.card, {width: cardWidth, height: railHeight - 4}]}
             onPress={() => choose(item)}>
-            <TrayThumbnail card={item} />
-            <Text numberOfLines={1} style={s.cardTitle}>{item.title}</Text>
-            {!!item.tags.length && <Text numberOfLines={2} style={s.meta}>{item.tags.join(' • ')}</Text>}
-            {!!item.synopsis && <Text numberOfLines={2} style={s.synopsis}>{item.synopsis}</Text>}
+            {!episodeTab && item.artTarget
+              ? <WatchThumbnail card={item} apiKey={interactive ? artworkKey : ''} />
+              : <TrayThumbnail card={item} />}
+            <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
+            {!!item.tags.length && <Text numberOfLines={1} ellipsizeMode="tail" style={s.meta}>{item.tags.join(' • ')}</Text>}
+            {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
           </Button>}
           ListEmptyComponent={<View style={{width: cardWidth}}>
             <TrayThumbnail playable={false} card={{key: 'empty', title: '', tags: [], image: emptyImage}} />
@@ -298,8 +331,13 @@ const s = StyleSheet.create({
   activeThumbnail: {borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.85)'},
   fallback: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundImage: 'linear-gradient(130deg, #30374A 0%, #151824 54%, #272234 100%)'},
   watermark: {width: '58%', height: '65%', opacity: 0.65},
-  badge: {position: 'absolute', top: 7, left: 7, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(7,8,12,0.78)', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2},
-  badgeText: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'white', fontSize: 10},
+  thumbnailLabels: {...StyleSheet.absoluteFill, justifyContent: 'space-between'},
+  logoSlot: {marginLeft: 32, marginRight: 12, marginBottom: 7, height: '36%', flexShrink: 1},
+  logo: {width: '100%', height: '100%'},
+  badgeRow: {marginTop: 5, marginHorizontal: 5, flexDirection: 'row', alignItems: 'flex-start', gap: 3},
+  quality: {marginLeft: 'auto'},
+  badge: {flexShrink: 1, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(7,8,12,0.78)', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2},
+  badgeText: {flexShrink: 1, fontFamily: 'PlusJakartaSans-SemiBold', color: 'white', fontSize: 10},
   playMark: {position: 'absolute', left: 7, bottom: 6},
   track: {position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.2)'},
   progress: {height: '100%', backgroundColor: '#FFFFFF'},

@@ -1,25 +1,31 @@
 import React, {useState} from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, FlatList, Image, Pressable, StyleSheet, Text} from 'react-native';
+import {Animated, FlatList, Image, Pressable, StyleSheet, Text, View, NativeModules} from 'react-native';
 import {WatchTray, useWatchMotion, type PlayerTrayTab, type TrayCard} from '../src/components/PlayerTray';
-
+import {useTitleArtwork, type TitleArtwork} from '../src/components/tmdbArtwork';
+import {episodeTrayTags, watchTrayTags} from '../src/components/playerControls';
+import {MicroPill} from '../src/components/CatalogArt';
+jest.mock('../src/components/tmdbArtwork', () => ({useTitleArtwork: jest.fn()}));
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  getItem: async () => JSON.stringify([{url: 'baked.jpg', hasBakedTitle: true}]),
+}));
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 
 const episodes: TrayCard[] = [1, 2].flatMap(season => Array.from({length: 12}, (_, index) => {
   const current = season === 2 && index === 9;
   return {key: season + '-' + index, title: 'Episode ' + (index + 1), season, episode: index + 1,
-    tags: ['4K', '47 min'], image: 'still-' + index, fallbackImage: 'series-backdrop', current,
+    tags: episodeTrayTags(season, index + 1, '2023-10-12', 52), quality: '1080p', image: 'still-' + index, fallbackImage: 'series-backdrop', current,
     badge: current ? 'Now Playing' : undefined, progress: current ? 42 : 0, synopsis: 'Two old friends take a trip.'};
 }));
-const recommendation = {key: 'movie', title: 'Blue Hour', tags: ['2026']};
+const recommendation = {key: 'movie', title: 'Blue Hour', tags: watchTrayTags(['Drama', 'Family'], '2026'), quality: '4K', artTarget: 'blue-hour', image: 'fallback.jpg'};
 const choose = jest.fn();
 const close = jest.fn();
 const noop = () => {};
-function Tray({open, width = 844, height = 390}: {open: boolean; width?: number; height?: number}) {
+function Tray({open, width = 844, height = 390, series = episodes}: {open: boolean; width?: number; height?: number; series?: TrayCard[]}) {
   const motion = useWatchMotion();
   const [tab, setTab] = useState<PlayerTrayTab>('watch');
   return <WatchTray motion={motion} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
-    episodes={episodes} cards={[recommendation]} open={open} preview={false} visible openPeek={noop} setPreview={noop}
+    episodes={series} cards={[recommendation]} open={open} preview={false} visible openPeek={noop} setPreview={noop}
     viewport={{width, height}} gutters={{paddingLeft: 44, paddingRight: 24, paddingBottom: 8}}
     closing={false} close={close} closed={noop} />;
 }
@@ -60,7 +66,7 @@ test('the peek rises with the rail, and Episodes opens on the playing season and
     expect(StyleSheet.flatten(episode.props.style).width).toBe(width);
     expect(StyleSheet.flatten(thumbnail('episode_card_0').props.style)).toMatchObject(geometry);
     expect(StyleSheet.flatten(list().props.contentContainerStyle)).toMatchObject({paddingLeft: 44, paddingRight: 24, gap: 12});
-    expect(episode.findAllByType(Text).find(text => text.props.children === episodes[0].synopsis)?.props.numberOfLines).toBe(2);
+    expect(episode.findAllByType(Text).find(text => text.props.children === episodes[0].synopsis)?.props.numberOfLines).toBe(3);
     const image = thumbnail('episode_card_0').findByType(Image);
     await act(async () => image.props.onError!({} as any));
     expect(image.props.source).toEqual({uri: 'series-backdrop'});
@@ -81,3 +87,63 @@ test('the peek rises with the rail, and Episodes opens on the playing season and
     expect(close).toHaveBeenCalled();
   } finally { await act(async () => tree?.unmount()); timing.mockRestore(); scroll.mockRestore(); jest.useRealTimers(); }
 }, 20000);
+
+test('Episodes shows Breaking Brad with separate corner badges, one metadata line and a three-line synopsis', async () => {
+  const episode = {...episodes[0], title: 'Breaking Brad', badge: 'Now Playing', current: true, progress: 41,
+    tags: episodeTrayTags(2, 2, '2023-10-12', 52), season: 2, episode: 2};
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<Tray open series={[episode]} />); });
+    await act(async () => tree.root.findByProps({focusId: 'tray_tab_episodes'}).props.onPress());
+    const card = tree.root.findByProps({focusId: 'episode_card_0'});
+    const texts = card.findAllByType(Text);
+    expect(texts.map(row => row.props.children)).toEqual(['Now Playing', '1080p', 'Breaking Brad', 'S2 E02 • 12 Oct 2023 • 52m', episode.synopsis]);
+    expect(texts.slice(2).map(row => [row.props.numberOfLines, row.props.ellipsizeMode])).toEqual([[1, 'tail'], [1, 'tail'], [3, 'tail']]);
+    const thumbnail = card.findByProps({testID: 'tray-thumbnail'});
+    const pill = thumbnail.findByType(MicroPill);
+    expect(StyleSheet.flatten(pill.parent!.props.style)).toMatchObject({marginLeft: 'auto'});
+    expect(StyleSheet.flatten(pill.findByType(Text).props.style).color).toBe('#E0E2EB');
+    expect(thumbnail.findByProps({name: 'play-arrow'})).toBeTruthy();
+    expect(thumbnail.findAllByType(View).some(view => StyleSheet.flatten(view.props.style)?.width === '41%')).toBe(true);
+  } finally { await act(async () => tree?.unmount()); }
+});
+
+test('Watch Next chooses a titled landscape first and only overlays a logo on its eligible textless image', async () => {
+  const art: TitleArtwork = {watchBackdropUrl: 'titled.jpg', heroBackdropIsTextless: true, heroBackdropUrl: 'frame.jpg',
+    detailBackdrops: ['frame.jpg'], logoUrl: 'title.png', logoAspectRatio: 3, posterUrl: 'poster.jpg', unverifiedTextlessBackdrop: false};
+  const hook = jest.mocked(useTitleArtwork);
+  const scan = jest.fn();
+  NativeModules.HeroTextDetector = {detectTextInImage: scan};
+  let tree!: Renderer.ReactTestRenderer;
+  const render = () => <Tray open />;
+  const card = () => tree.root.findByProps({focusId: 'watch_card_0'});
+  const images = () => card().findAllByType(Image).map(node => (node.props.source as {uri?: string}).uri);
+  const update = async (patch: Partial<TitleArtwork>) => {
+    hook.mockReturnValue({...art, ...patch});
+    await act(async () => tree.update(render()));
+  };
+  try {
+    hook.mockReturnValue(art);
+    await act(async () => { tree = Renderer.create(render()); });
+    expect(images()).toEqual(['titled.jpg']);
+    expect(card().findAllByType(Text).map(t => t.props.children)).toEqual(['4K', 'Blue Hour', 'Drama • Family']);
+    expect(StyleSheet.flatten(card().findByType(MicroPill).findByType(Text).props.style).color).toBe('#F6D69C');
+    await update({watchBackdropUrl: null});
+    expect(images()).toEqual(['frame.jpg', 'title.png']);
+    expect(card().findAllByType(Image)[1].props.resizeMode).toBe('contain');
+    await update({watchBackdropUrl: null, heroBackdropUrl: 'baked.jpg'});
+    expect(images()).toEqual(['baked.jpg']);
+    await update({watchBackdropUrl: null, unverifiedTextlessBackdrop: true});
+    expect(images()).toEqual(['frame.jpg']);
+    await update({watchBackdropUrl: null, heroBackdropIsTextless: false});
+    expect(images()).toEqual(['frame.jpg']);
+    await update({watchBackdropUrl: null});
+    await act(async () => card().findAllByType(Image)[0].props.onError!({} as any));
+    expect(images()).toEqual(['fallback.jpg']);
+    const cdn = 'https://image.tmdb.org/t/p/';
+    await update({watchBackdropUrl: cdn + 'w780/same.jpg', heroBackdropUrl: cdn + 'w1280/same.jpg'});
+    await act(async () => card().findAllByType(Image)[0].props.onError!({} as any));
+    expect(images()).toEqual(['fallback.jpg']);
+    expect(scan).not.toHaveBeenCalled();
+  } finally { await act(async () => tree?.unmount()); hook.mockReset(); delete NativeModules.HeroTextDetector; }
+});

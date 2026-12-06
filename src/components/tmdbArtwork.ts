@@ -11,6 +11,7 @@ interface Asset {
 interface Images {backdrops: Asset[]; posters: Asset[]; logos: Asset[]}
 export interface TitleArtwork {
   heroBackdropIsTextless: boolean; heroBackdropUrl: string | null; detailBackdrops: string[]; logoUrl: string | null; posterUrl: string | null;
+  watchBackdropUrl?: string | null;
   logoAspectRatio: number | null; unverifiedTextlessBackdrop?: boolean;
 }
 type Kind = 'movie' | 'tv';
@@ -54,7 +55,11 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '')
   const neutral = backdrops.filter(asset => asset.iso_639_1 === null);
   const unverifiedTextlessBackdrop = backdrops[0]?.iso_639_1 === null && backdrops[0].vote_count === 0 &&
     neutral.every(asset => asset.file_path === backdrops[0].file_path && !asset.vote_count);
-  return {unverifiedTextlessBackdrop, heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
+  const titled = backdrops.find(asset => {
+    const tag = language(asset.iso_639_1?.split('-')[0]);
+    return tag && tag !== 'xx';
+  });
+  return {unverifiedTextlessBackdrop, watchBackdropUrl: url('w780', titled), heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
     detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
     logoUrl: url('w500', logo), logoAspectRatio: Number.isFinite(aspect) && aspect > 0 ? aspect : null, posterUrl};
 }
@@ -133,15 +138,20 @@ export class TitleArtworkCache {
     })().catch(() => {});
   }
 
-  async load(target: string, apiKey: string): Promise<TitleArtwork | null> {
+  async load(target: string, apiKey: string, forWatchNext = false): Promise<TitleArtwork | null> {
     if (!target || !apiKey) return null;
     await this.hydrate();
     const fields: Target = JSON.parse(target), key = storageId(fields);
     const old = this.saved.get(key);
-    if ((old && Date.now() - old.at < ttl) || Date.now() < (this.retry.get(key) || 0)) return old?.art || null;
+    const needsWatchBackdrop = forWatchNext && old?.art && old.art.watchBackdropUrl === undefined;
+    if ((old && !needsWatchBackdrop && Date.now() - old.at < ttl) || Date.now() < (this.retry.get(key) || 0)) return old?.art || null;
     const inflight = this.pending.get(key);
-    if (inflight) return inflight;
-    const request = this.fetch(fields, apiKey).then(async result => {
+    if (inflight) {
+      const art = await inflight;
+      // Home may already be fetching the filtered images when the tray opens.
+      return forWatchNext && art && art.watchBackdropUrl === undefined ? this.load(target, apiKey, true) : art;
+    }
+    const request = this.fetch(fields, apiKey, forWatchNext).then(async result => {
       const row = {at: Date.now(), ...result};
       this.saved.set(key, row);
       const backdrop = landscapeUrl(row.art);
@@ -161,14 +171,14 @@ export class TitleArtworkCache {
     return request;
   }
 
-  private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string): Promise<Omit<SavedArtwork, 'at'>> {
+  private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string, forWatchNext: boolean): Promise<Omit<SavedArtwork, 'at'>> {
     const base = 'https://api.themoviedb.org/3/';
     const auth = 'api_key=' + encodeURIComponent(apiKey);
     if (!id) {
       const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
       if (!hit?.id) return {art: null};
       const canonical: Target = [kind, hit.id, title, year, language(hit.original_language), hit.poster_path || ''];
-      const art = await this.load(JSON.stringify(canonical), apiKey);
+      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext);
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return {art, resolvedId: hit.id};
     }
@@ -184,7 +194,10 @@ export class TitleArtworkCache {
     const preferred = poster || raw.poster_path || '';
     const selected = selectArtwork(filtered, lang, preferred);
     if (selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
-        && (!lang || langs.includes(lang))) return {art: selected, resolvedId: id};
+        && (!lang || langs.includes(lang)) && (!forWatchNext || selected.watchBackdropUrl)) {
+      // A filtered set can prove a titled landscape exists, but only the worldwide set can rule it out.
+      return {art: {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined}, resolvedId: id};
+    }
     // A filtered zero/one-backdrop result cannot prove a poster is the only art in every language.
     const all = await catalogJson(titleUrl + '/images?' + auth);
     if (all?.id !== id || !validImages(all)) throw new Error('Incomplete worldwide image set');
@@ -195,11 +208,11 @@ export class TitleArtworkCache {
 
 export const titleArtwork = new TitleArtworkCache();
 export const ArtworkApiKey = createContext('');
-export function useTitleArtwork(target: string, explicitKey?: string) {
+export function useTitleArtwork(target: string, explicitKey?: string, forWatchNext = false) {
   const contextKey = useContext(ArtworkApiKey);
   const apiKey = explicitKey ?? contextKey;
   const snapshot = useCallback(() => titleArtwork.snapshot(target), [target]);
   const art = useSyncExternalStore(titleArtwork.subscribe, snapshot);
-  useEffect(() => { if (target && apiKey) void titleArtwork.load(target, apiKey); }, [apiKey, target]);
+  useEffect(() => { if (target && apiKey) void titleArtwork.load(target, apiKey, forWatchNext); }, [apiKey, target, forWatchNext]);
   return art;
 }

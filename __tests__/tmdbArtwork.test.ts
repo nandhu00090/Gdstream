@@ -42,6 +42,38 @@ test('language, landscape geometry, resolution, votes and unique paths select re
   expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
 });
 
+test('Watch Next retains a titled landscape separately from the textless Hero and records a missing alternative', () => {
+  expect(selectArtwork(artwork, 'ta')).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', watchBackdropUrl: cdn + 'w780/tamil.jpg'});
+  expect(selectArtwork({...artwork, backdrops: [frame, en]}, 'ta').watchBackdropUrl).toBe(cdn + 'w780/english.jpg');
+  expect(selectArtwork({...artwork, backdrops: [frame, asset('promo.jpg', 'xx-XX')]}, 'ta').watchBackdropUrl).toBeNull();
+});
+
+test('Watch Next backfills the titled landscape on demand and reuses the result after restart', async () => {
+  const target = artworkTarget({tmdbId: 45, originalLanguage: 'ta'}, false);
+  const legacy = {...selectArtwork(artwork, 'ta'), watchBackdropUrl: undefined};
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/45', JSON.stringify({at: Date.now(), art: legacy}));
+  request.mockResolvedValue({id: 45, ...artwork});
+  const cache = new TitleArtworkCache();
+  expect((await cache.load(target, 'test'))?.heroBackdropUrl).toBe(legacy.heroBackdropUrl);
+  expect(request).not.toHaveBeenCalled();
+  expect((await cache.load(target, 'test', true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
+  request.mockClear();
+  expect((await new TitleArtworkCache().load(target, 'test', true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('an open Watch Next card can discover titled art outside the filtered languages', async () => {
+  const target = artworkTarget({tmdbId: 101, originalLanguage: 'ta'}, false);
+  const frames = Array.from({length: 7}, (_, n) => asset(n + '.jpg', null));
+  const french = asset('french.jpg', 'fr');
+  request.mockImplementation(async uri => ({id: 101, ...artwork,
+    backdrops: uri.includes('include_image_language') ? frames : [...frames, french]}));
+  const cache = new TitleArtworkCache();
+  const [home, watch] = await Promise.all([cache.load(target, 'test'), cache.load(target, 'test', true)]);
+  expect(home?.watchBackdropUrl).toBeUndefined();
+  expect(watch?.watchBackdropUrl).toBe(cdn + 'w780/french.jpg');
+});
+
 test('only one distinct zero-vote No Language backdrop triggers the regional title guard', () => {
   const promo = {...frame, vote_count: 0};
   const guard = (...backdrops: typeof artwork.backdrops) => selectArtwork({...artwork, backdrops}).unverifiedTextlessBackdrop;

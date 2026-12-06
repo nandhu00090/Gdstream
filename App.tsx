@@ -15,7 +15,7 @@ import {catalogBatch} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
-import {episodeDisplayTitle, episodePresentation} from './src/components/playerControls';
+import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
@@ -3981,7 +3981,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const episodeCards = useMemo(() => {
     const currentKey = historyKey(selectedFile, currentPath) || selectedFile?.link || selectedFile?.name;
     return Array.from(episodeFiles, ([key, file]) => {
-      const info = parseMediaFilename(file.name);
       const {season, episode, title: filenameTitle} = episodeIdentity(file, selectedShowTitle, activeSeason?.seasonNum, currentPath)!;
       const current = key === currentKey;
       const seasonData = selectedEpisode && episodeMetadata.season(selectedEpisode.show, season);
@@ -3989,13 +3988,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const title = meta?.episodeTitle || filenameTitle;
       const art = titleMeta(file, metadataMap);
       const mi = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
-      const res = mi?.resolution || info.resolution;
       const saved = progressFor(file);
-      const runtime = meta?.runtime || Math.round((mi?.durationSec || saved.duration) / 60);
-      const bytes = Number(file.size) || mi?.totalBytes;
-      const tags = [`S${season} E${String(episode).padStart(2, '0')}`, /^(2160p|4k|uhd)$/i.test(res) ? '4K' : res,
-        bytes > 0 && formatBytes(bytes), runtime > 0 && runtime + ' min', meta?.airDate, meta?.rating && '★ ' + meta.rating.toFixed(1)].filter(Boolean) as string[];
-      return {key, season, episode, title, tags, image: meta?.stillUrl || file.stillUrl,
+      const runtime = meta?.runtime || file.runtimeMinutes || (mi?.durationSec || saved.duration) / 60;
+      const tags = episodeTrayTags(season, episode, meta?.airDate || file.airDate, runtime);
+      return {key, season, episode, title, tags, quality: fileTrayQuality(file, mediaInfoMap), image: meta?.stillUrl || file.stillUrl,
         fallbackImage: (seasonData || !vaultRef.current.tmdbKey) ? art.backdrop || trayArt || art.poster : undefined, synopsis: meta?.overview || file.overview || file.description,
         current, badge: current ? 'Now Playing' : undefined, progress: progressPercent(saved.seconds, saved.duration)};
     }).sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
@@ -4398,7 +4394,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
-          <WatchTray key={playbackIdentity} motion={watchMotion} cards={watchCards} episodes={episodeCards} emptyImage={trayArt}
+          <WatchTray key={playbackIdentity} motion={watchMotion} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkKey={artworkKey}
             tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
             openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={{...bottomGutters, paddingTop: playerInsets.top}} viewport={viewport} choose={chooseTrayCard} />
@@ -5054,9 +5050,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const meta = titleMeta(file, metadataMap);
     const info = parseMediaFilename(file.name, !!file.mimeType?.includes('folder'));
     const classification: FolderClassification | undefined = file._studioInfo || folderClassifications[(file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/'];
-    return {key: entry.key, title: catalogTitle(meta?.title, classification?.title || info.cleanTitle),
-      image: meta?.backdrop || meta?.poster, tags: [meta?.year || info.year,
-        highestResolutionLabel(file, mediaInfoMap) || info.resolution, entry.series && (formatOwnedSeasons(classification?.seasons || seasonNumbersInName(file.name)) || 'Series')].filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
+    const title = catalogTitle(meta.title, classification?.title || info.cleanTitle);
+    const year = meta.year || info.year || classification?.year;
+    return {key: entry.key, title, tags: watchTrayTags(meta.genres, year),
+      quality: watchTrayQuality(file, entry.episodes, mediaInfoMap),
+      image: meta.backdrop, fallbackImage: meta.poster,
+      artTarget: artworkTarget({...meta, tmdbId: meta.tmdbId || file.tmdbId}, entry.series, title, year),
       play: () => {
         if (inPlayer) { closeInternalPlayer(); selectedFileRef.current = null; setSelectedFile(null); }
         const first = entry.series && entry.episodes.length ? [...entry.episodes].sort((a,b) =>
@@ -5069,20 +5068,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (!playbackIdentity) return [];
     const entries = recommendations?.session === playbackIdentity ? recommendations.entries : [];
     const cards: TrayCard[] = entries.map(entry => {
-      const {key, title, tags, image} = studioCard(entry);
-      const art = titleMeta(entry.item, metadataMap);
-      return {key, title, tags, image: image || art.backdrop, fallbackImage: art.poster};
+      const {key, title, tags, quality, image, fallbackImage, artTarget} = studioCard(entry);
+      return {key, title, tags, quality, image, fallbackImage, artTarget};
     });
     if (nextEpisodeFile) {
       const key = historyKey(nextEpisodeFile, currentPath) || nextEpisodeFile.link || nextEpisodeFile.name;
       const next = episodeCards.find(card => card.key === key);
-      if (next) cards.unshift({...next, key: 'up-next', badge: 'Up Next'});
+      if (next) {
+        const title = cachedShow?.name || selectedShowTitle || next.title;
+        const year = cachedShow?.first_air_date?.slice(0, 4) || seriesArt.year || selectedEpisode?.show.year;
+        const genres = seriesArt.genres?.length ? seriesArt.genres : playingArt.genres;
+        cards.unshift({key: 'up-next', title, tags: watchTrayTags(genres, year), quality: next.quality, badge: 'Up Next',
+          image: next.image, fallbackImage: next.fallbackImage || trayArt, progress: next.progress,
+          artTarget: artworkTarget({mediaType: 'tv', tmdbId: cachedShow?.id || selectedEpisode?.show.tmdbId || seriesArt.tmdbId,
+            originalLanguage: cachedShow?.original_language}, true, title, year)});
+      }
     }
     if (!cards.length && episodeCards.length) {
       cards.push({key: 'browse-episodes', title: 'Browse episodes', tags: [], image: trayArt});
     }
     return cards;
-  }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications]);
+  }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
+    cachedShow, selectedShowTitle, selectedEpisode, seriesArt.genres, seriesArt.year, seriesArt.tmdbId, playingArt.genres]);
   const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_details'; }, []);
   const restoreHeroFocus = useCallback(() => focusById('featured_details'), []);
   const heroRequest = useRef(0);

@@ -35,23 +35,34 @@ export class HeroTextCache {
   private pending = new Map<string, Promise<boolean | undefined>>();
   private boot?: Promise<void>;
   private writes = Promise.resolve();
+  private ready = false;
+  private listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  private notify() { this.listeners.forEach(listener => listener()); }
+  // The player only reads existing verdicts. Native OCR is initiated by Home.
+  allowsOverlay(url: string) { return this.ready && !this.pending.has(url) && this.saved.get(url) !== true; }
 
-  private hydrate() {
+  hydrate() {
     return this.boot ??= AsyncStorage.getItem(storageKey).then(raw => {
       const entries = JSON.parse(raw || '[]');
       if (!Array.isArray(entries)) return;
       for (const row of entries.slice(-limit)) {
         if (typeof row?.url === 'string' && typeof row.hasBakedTitle === 'boolean') this.saved.set(row.url, row.hasBakedTitle);
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => { this.ready = true; this.notify(); });
   }
 
   private async remember(url: string, baked: boolean) {
     // A conservative metadata verdict may arrive while a clean Latin scan is in flight.
     const result = baked || this.saved.get(url) === true;
+    const changed = this.saved.get(url) !== result;
     this.saved.delete(url);
     this.saved.set(url, result);
     if (this.saved.size > limit) this.saved.delete(this.saved.keys().next().value!);
+    if (changed) this.notify();
     this.writes = this.writes.then(() => AsyncStorage.setItem(storageKey, JSON.stringify(
       Array.from(this.saved, ([key, hasBakedTitle]) => ({url: key, hasBakedTitle}))))).catch(() => {});
     await this.writes;
@@ -68,8 +79,9 @@ export class HeroTextCache {
       if (!result || result.complete === false || typeof result.hasText !== 'boolean' || !Array.isArray(result.blocks)) return;
       return this.remember(url, matchesBakedTitle(title, result));
     };
-    const request = scan().catch(() => undefined).finally(() => this.pending.delete(url));
+    const request = scan().catch(() => undefined).finally(() => { this.pending.delete(url); this.notify(); });
     this.pending.set(url, request);
+    this.notify();
     return request;
   }
 }

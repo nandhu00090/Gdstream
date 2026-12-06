@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.35]
+
+- Player cards show quality on the thumbnail. Episodes pair the air date and runtime with a three-line synopsis. Watch Next pairs titles with genres and prefers landscape artwork with the title already printed.
+
 ## [1.9.34]
 
 - Home Hero checks backdrops for printed titles before fading in a logo. Continue Watching now recovers from failed or stalled episode stills using series landscapes and posters.

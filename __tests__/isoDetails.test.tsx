@@ -1454,7 +1454,7 @@ test.each([false, true])('studio player routes movie and series actions (series=
   expect(has('tray_tab_episodes')).toBe(series);
   if (series) {
     expect(renderedText(renderer.toJSON())).toContain('Up Next');
-    expect(renderedText(renderer.toJSON())).toContain('S1 E02');
+    expect(rail.props.data[0]).toMatchObject({key: 'up-next', quality: '1080p'});
   } else {
     expect(rail.props.data).toHaveLength(1);
     expect(renderer.root.findByProps({focusId: 'watch_card_0'}).findByProps({testID: 'tray-thumbnail'})).toBeTruthy();
@@ -1562,7 +1562,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
       const list = renderer.root.findByProps({testID: 'tray-card-list'});
       expect(list.props.data).toHaveLength(1);
       expect(list.props.data[0]).toMatchObject({title: 'Chapter ' + n, image: 'https://image.tmdb.org/t/p/w500/season-' + n + '.jpg',
-        synopsis: 'The story of season ' + n, tags: expect.arrayContaining([(43 + n) + ' min', '★ 8.5'])});
+        synopsis: 'The story of season ' + n, tags: ['S' + n + ' E01', '4 Mar 2025', (43 + n) + 'm']});
     }
     const calls = api.mock.calls.map(([url]) => String(url).match(/\/season\/(\d+)\?/)?.[1]).filter(Boolean);
     expect(calls).toEqual(['3', '1', '2', '4']);
