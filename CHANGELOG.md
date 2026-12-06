@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.31]
+
+- Details now shows one selected version above Play, with the available quality tiers at a glance. Open the card to compare files and switch versions in a bottom sheet.
+
 ## [1.9.30]
 
 - Home Hero metadata fades and lifts with each swipe. The centered page dots brighten and expand in step with the artwork, including when the carousel loops.

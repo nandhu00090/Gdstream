@@ -1,12 +1,13 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet, Vibration } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
+import {MicroPill} from '../src/components/CatalogArt';
 import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
 import {BitrateMeterBar, SeekBurstOverlay} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
@@ -1249,38 +1250,89 @@ test('inspecting a BD50 ISO preserves its direct MKV sibling and switching start
     isZipEntry: true, link: 'http://127.0.0.1:8080/zip/disc/feature.m2ts', durationSec: 9000}]));
   await mount();
   await pressControl('card_0');
+  await pressControl('detail_quality_btn');
   const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
   expect(option(0).props.accessibilityLabel).toContain('Blu-ray');
   expect(option(0).props.accessibilityState.checked).toBe(true);
   await pressControl('detail_ver_1');
-  expect(option(1).props.accessibilityState.checked).toBe(true);
+  await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+  expect(renderer.root.findByProps({focusId: 'detail_quality_btn'}).props.accessibilityLabel).toContain('WEB-DL');
   await pressControl('detail_play_btn');
   expect(renderer.root.findByType('Video' as any).props.source.uri).toContain(direct);
-});
-test('selecting a platinum version card changes the Details source and checked edition', async () => {
-  const versions = ['Film.2024.Extended.Cut.2160p.REMUX.Multi.HEVC.mkv', 'Film.2024.1080p.WEB-DL.AVC.mkv']
-    .map((name, i) => ({name, id: 'ver-' + i, mimeType: 'video/x-matroska', size: '14645838479'}));
+}, 20000);
+test('seven Marco versions share one quality card and choosing 1080p updates Details and MediaInfo', async () => {
+  const versions = ['Extended.Cut.2160p.REMUX.Multi.HEVC', '2160p.BluRay.DV', '4K.WEB-DL.HDR', '2160p.WEBRip', '4K.WEB-DL',
+    '1080p.WEB-DL.AVC', '1080p.WEBRip'].map((edition, i) => ({name: 'Marco.2024.' + edition + '.mkv',
+      id: 'ver-' + i, mimeType: 'video/x-matroska', size: '14645838479'}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{...versions[0], _versions: versions}]}}));
   await mount();
   await pressControl('card_0');
-  const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
-  expect(renderedText(renderer.toJSON())).toContain('VERSIONS • 2');
+  const trigger = () => renderer.root.findByProps({focusId: 'detail_quality_btn'});
+  const sheet = () => renderer.root.findByType(ChoiceModal);
+  const option = (i: number) => sheet().findByProps({focusId: 'detail_ver_' + i});
+  expect(renderedText(renderer.toJSON())).toContain('QUALITY • 4K, 1080p');
+  expect(trigger().findAllByType(Text).map(t => t.props.children)).toEqual([
+    'REMUX', '4K', '13.64 GB • HEVC (H.265) • Multi Audio • Extended cut', '+6 more',
+  ]);
+  expect(trigger().findAllByType(Text)[2].props).toMatchObject({numberOfLines: 1, ellipsizeMode: 'tail'});
+  expect(renderer.root.findAllByProps({accessibilityRole: 'radio'})).toHaveLength(0);
+  expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+
+  await pressControl('detail_quality_btn');
+  expect(sheet().props.sheet).toBe(true);
+  expect(sheet().findAllByType(Text).map(n => n.props.children)).toEqual(expect.arrayContaining(['Select Quality', '7 versions']));
+  const choices = versions.map((_, i) => option(i));
+  expect(choices.map(row => row.props.accessibilityState.checked)).toEqual([true, false, false, false, false, false, false]);
   expect(option(0).props.accessibilityLabel).toBe('REMUX, 4K, 13.64 GB • HEVC (H.265) • Multi Audio • Extended cut');
-  const title = option(0).findAllByType(Text).find(n => n.props.children === 'REMUX')!;
-  const badge = option(0).findAllByType(Text).find(n => n.props.children === '4K')!;
-  expect(title.parent).toBe(badge.parent);
-  expect(StyleSheet.flatten(title.parent!.props.style).flexDirection).toBe('row');
-  const details = option(0).findAllByType(Text).find(n => String(n.props.children).startsWith('13.64 GB'))!;
-  expect(details.props.numberOfLines).toBe(1);
-  expect(StyleSheet.flatten(details.props.style)).toMatchObject({fontSize: 12, fontVariant: ['tabular-nums']});
-  expect(option(0).props.activeScale).toBe(0.98);
-  expect(option(0).props.accessibilityState.checked).toBe(true);
-  await pressControl('detail_ver_1');
-  expect(option(1).props.accessibilityState.checked).toBe(true);
+  const hd = choices.find(row => row.props.accessibilityLabel.startsWith('WEB-DL, 1080p'))!;
+  await Renderer.act(async () => hd.props.onPress());
+  expect(trigger().props.accessibilityLabel).toContain('WEB-DL, 1080p');
+  await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+  expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+  const detailScroll = renderer.root.findAllByType(Animated.ScrollView).find(view => view.findAllByProps({focusId: 'detail_play_btn'}).length)!;
+  expect(detailScroll.findAllByType(MicroPill).map(badge => badge.props.label)).toContain('1080p');
+  expect(renderer.root.findByProps({focusId: 'detail_specs_btn'}).findAllByType(Text)[0].props.children).toContain('1080p');
+  await pressControl('detail_quality_btn');
+  expect(option(choices.indexOf(hd)).props.accessibilityState.checked).toBe(true);
   expect(option(0).props.accessibilityState.checked).toBe(false);
-  expect(StyleSheet.flatten(option(1).props.style)).toMatchObject({minHeight: 56, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 12, borderColor: 'rgba(255,255,255,0.34)'});
+  await pressControl('quality_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
   await pressControl('detail_specs_btn');
-  expect(renderedText(renderer.toJSON())).toContain(versions[1].name);
+  expect(renderer.root.findByType(MediaSpecsCard).props.filename).toBe(versions[5].name);
+}, 20000);
+
+test('backdrop, close and Android Back dismiss the quality sheet and keep the same edition', async () => {
+  const versions = ['720p', '1080p', '2160p'].map(res => ({name: 'Film.2024.' + res + '.WEB-DL.mkv', id: res,
+    mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: versions}}));
+  await mount();
+  await pressControl('card_0');
+  const trigger = () => renderer.root.findByProps({focusId: 'detail_quality_btn'});
+  const original = trigger().props.accessibilityLabel;
+  expect(renderedText(renderer.toJSON())).toContain('QUALITY • 4K, 1080p, 720p');
+  for (const dismiss of ['backdrop', 'close', 'back']) {
+    await pressControl('detail_quality_btn');
+    const sheet = renderer.root.findByType(ChoiceModal);
+    await Renderer.act(async () => {
+      if (dismiss === 'back') sheet.findByType(Modal).props.onRequestClose!({} as any);
+      else if (dismiss === 'close') sheet.findByProps({focusId: 'quality_close'}).props.onPress();
+      else sheet.findByProps({testID: 'choice-backdrop'}).props.onPress();
+    });
+    await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
+    expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+    expect(trigger().props.accessibilityLabel).toBe(original);
+    expect(trigger().props.accessibilityState.expanded).toBe(false);
+  }
+}, 20000);
+
+test('single-version Details goes straight to the action row', async () => {
+  const file = {id: 'solo', name: 'Solo.2024.1080p.WEB-DL.mkv', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  await pressControl('card_0');
+  expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+  expect(renderer.root.findAllByProps({focusId: 'detail_quality_btn'})).toHaveLength(0);
+  expect(renderedText(renderer.toJSON())).not.toContain('+0 more');
 });
 
 test.each([false, true])('studio player routes movie and series actions (series=%s)', async series => {

@@ -36,7 +36,7 @@ import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
-import {VersionCard, versionPresentation} from './src/components/VersionCard';
+import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DetailDiscovery} from './src/components/DetailDiscovery';
 import {detailsTarget, resolveTitleMetadata, saveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
@@ -736,6 +736,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
   const seasonPicker = useChoiceModal();
   const specsPicker = useChoiceModal();
+  const qualityPicker = useChoiceModal();
   const {visible: showSeasonModal, show: openSeasonModal, close: closeSeasonModal} = seasonPicker;
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
@@ -1689,6 +1690,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         return true;
       }
       if (showSeasonModal) { closeSeasonModal(); return true; }
+      if (qualityPicker.visible) { qualityPicker.close(); return true; }
       if (specsPicker.visible) { specsPicker.close(); return true; }
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (playMode === 'internal') {
@@ -1714,7 +1716,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [playMode, selectedFile, pathStack, activeMenu, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   const propagateShowMetadataToParent = useCallback((showMeta: MediaMetadata, showTitle: string) => {
     if (!showMeta.poster) return;
@@ -2553,7 +2555,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const currentActiveLayer = specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
+  const selectedVersionIndex = useMemo(() => {
+    if (!selectedFile || versionGroup.length < 2) return -1;
+    return versionGroup.findIndex(file => {
+      if (file.isZipEntry) return mediaInfoKey(file) === mediaInfoKey(selectedFile);
+      if (!selectedFile.isZipEntry && file.id && file.id === selectedFile.id) return true;
+      return (file._parentPath || currentPath) === (selectedFile._parentPath || currentPath) &&
+        file.name === (selectedFile.outerName || selectedFile.name);
+    });
+  }, [selectedFile, versionGroup, currentPath]);
+  const versionOptions = useMemo(() => {
+    if (selectedVersionIndex < 0) return [];
+    return versionGroup.map((file, index) => {
+      const selectedProbe = index === selectedVersionIndex ? selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)] : undefined;
+      const probe = selectedProbe ?? file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)];
+      const bytes = Number(probe?.totalBytes || file.size);
+      return {key: file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)]),
+        ...versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index)};
+    });
+  }, [selectedFile, selectedVersionIndex, versionGroup, mediaInfoMap]);
+
+  const currentActiveLayer = qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
     : showSeasonModal
     ? 'seasonModal'
@@ -2628,6 +2650,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return () => { clearTimeout(t1); clearTimeout(t2); };
     }
 
+    if (currentActiveLayer === 'quality') {
+      if (lastFocusedScreenKeyRef.current !== 'quality') {
+        lastFocusedScreenKeyRef.current = 'quality';
+        requestInitialScreenFocus('detail_ver_' + selectedVersionIndex);
+      }
+      return;
+    }
     if (currentActiveLayer === 'specs') {
       lastFocusedScreenKeyRef.current = 'specs';
       requestInitialScreenFocus('specs_close');
@@ -2636,7 +2665,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     if (currentActiveLayer === 'detail' && selectedFile) {
       const screenKey = `detail:${selectedFile._detailEntryKey || selectedFile._parentPath || ''}:${selectedFile.name}:${detailFocusId}`;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
-      const target = lastFocusedScreenKeyRef.current === 'specs' ? 'detail_specs_btn' : detailFocusId;
+      const target = lastFocusedScreenKeyRef.current === 'quality' && selectedVersionIndex >= 0 ? 'detail_quality_btn'
+        : lastFocusedScreenKeyRef.current === 'specs' ? 'detail_specs_btn' : detailFocusId;
       lastFocusedScreenKeyRef.current = screenKey;
 
       requestInitialScreenFocus(target);
@@ -2671,6 +2701,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, [
     currentActiveLayer,
     detailFocusId,
+    selectedVersionIndex,
     searchOpen,
     currentPath,
     loading,
@@ -2751,7 +2782,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           setTimeout(() => focusById(sourceId), 5);
         } else if (keyCode === 20 && (sourceId === 'detail_back_btn')) {
           setTimeout(() => {
-            if (versionGroup.length > 1) focusById('detail_ver_0');
+            if (selectedVersionIndex >= 0) focusById('detail_quality_btn');
             else focusById(detailFocusId);
           }, 5);
         }
@@ -2783,7 +2814,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     rootHistoryVisible, home.hasHistory, continueWatchingItems.length,
     seasonFolders.length,
     activeSeason,
-    versionGroup.length,
+    selectedVersionIndex,
   ]);
 
   useEffect(() => {
@@ -4540,22 +4571,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </View>
           </StaggeredSection>
 
-          {versionGroup.length > 1 && (
-            <View style={{marginTop: 18, gap: 6}}>
-              <Text accessibilityRole="header" style={styles.versionHeading}>{`VERSIONS • ${versionGroup.length}`}</Text>
-              {versionGroup.map((file, index) => {
-                const probe = file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)];
-                const bytes = Number(probe?.totalBytes || file.size);
-                const summary = versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index);
-                const sameSource = (file._parentPath || currentPath) === (selectedFile._parentPath || currentPath);
-                const selected = file.isZipEntry
-                  ? mediaInfoKey(file) === mediaInfoKey(selectedFile)
-                  : sameSource && file.name === (selectedFile.outerName || selectedFile.name);
-                return <VersionCard key={file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)])} Button={FocusableButton} index={index}
-                  selected={selected} summary={summary} onPress={() => selectEdition(file, versionGroup)} />;
-              })}
-            </View>
-          )}
+          {selectedVersionIndex >= 0 && <SelectedVersionCard Button={FocusableButton} options={versionOptions}
+            selectedIndex={selectedVersionIndex} open={qualityPicker.visible} show={qualityPicker.show} />}
 
           {isoInspectionError && <View style={styles.discErrorCard}>
             <Icon name="info-outline" size={18} color="#D9DCE4" />
@@ -5445,6 +5462,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
       {renderDownloadsOverlay()}
       {renderDetailOverlay()}
+      {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
+        <VersionSheet Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
+          control={qualityPicker} choose={index => selectEdition(versionGroup[index], versionGroup)} />
+      </FocusLayerContext.Provider>}
       {renderPlayerOverlay()}
       {renderSeasonModal()}
       {renderHdrChoiceModal()}
