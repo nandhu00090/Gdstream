@@ -191,9 +191,11 @@ test('Hero shows the approved logo, falls back on PNG failure and keeps titled b
   NativeModules.HeroTextDetector = {detectTextInImage: jest.fn().mockResolvedValue({hasText: false, blocks: [], maxTextHeightRatio: 0})};
   const art = {heroBackdropIsTextless: true, unverifiedTextlessBackdrop: false, heroBackdropUrl: 'clean-wide.jpg', detailBackdrops: [], posterUrl: 'poster.jpg',
     logoUrl: 'tamil.png', logoAspectRatio: 12};
-  hook.mockReturnValue(art);
+  const cache = React.createContext<ReturnType<typeof useTitleArtwork>>(art);
+  let snapshot: ReturnType<typeof useTitleArtwork> = art;
+  hook.mockImplementation(() => React.useContext(cache));
   const card = {key: 'film', artTarget: 'movie/42', title: 'Example', image: 'old-poster.jpg', details: jest.fn()};
-  const render = () => <HeroCarousel cards={[card]} active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
+  const render = () => <cache.Provider value={snapshot}><HeroCarousel cards={[card]} active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} /></cache.Provider>;
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(render()); });
@@ -216,17 +218,17 @@ test('Hero shows the approved logo, falls back on PNG failure and keeps titled b
     expect(title()).toBeUndefined();
     await act(async () => logo.props.onError!({} as any));
     expect(title()).toBeDefined();
-    hook.mockReturnValue({...art, logoUrl: null});
+    snapshot = {...art, logoUrl: null};
     await act(async () => tree.update(render()));
     expect(image('tamil.png')).toBeUndefined();
     expect(title()).toBeDefined();
-    hook.mockReturnValue({...art, heroBackdropIsTextless: false});
+    snapshot = {...art, heroBackdropIsTextless: false};
     await act(async () => tree.update(render()));
     expect(image(art.heroBackdropUrl)).toBeDefined();
     expect(image('tamil.png')).toBeUndefined();
     expect(title()).toBeUndefined();
     expect(vignette()).toHaveLength(0);
-    hook.mockReturnValue(undefined);
+    snapshot = undefined;
     await act(async () => tree.update(render()));
     expect(image('old-poster.jpg')).toBeDefined();
     expect(title()).toBeUndefined();
@@ -261,6 +263,7 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
       expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 200}));
     } else expect(image(logo)).toBeUndefined();
     if (kind === 'unavailable') return;
+    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith(url.replace('/w1280/', '/w780/'));
     const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
     expect(rows).toContainEqual({url, hasBakedTitle: kind !== 'clean'});
     await act(async () => tree.unmount());
@@ -442,8 +445,8 @@ test('Hero keeps quality at the right and centers the active page dots below the
     expect(cards.every(card => !card.details.mock.calls.length)).toBe(true);
     await act(async () => action.props.onPress!({} as any));
     expect(cards[3].details).toHaveBeenCalledTimes(1);
-    const taps = pager.findAll(n => n.props.focusable === false && n.props.onPress === cards[1].details);
-    await act(async () => taps[0].props.onPress());
+    // Slot zero is the loop clone. The second real card is at slot two.
+    await act(async () => pager.findByProps({testID: 'hero-slide-2'}).props.onPress());
     expect(cards[1].details).toHaveBeenCalledTimes(1);
   } finally { await act(async () => tree?.unmount()); }
 });

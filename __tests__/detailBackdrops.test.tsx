@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, Image, Pressable, ScrollView, StyleSheet, Text} from 'react-native';
+import {Animated, Dimensions, Image, Pressable, ScrollView, StyleSheet, Text} from 'react-native';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
 
 jest.setTimeout(20000);
@@ -8,9 +8,12 @@ jest.setTimeout(20000);
 const NextButton = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
 let tree: Renderer.ReactTestRenderer | undefined;
 let scroll: Animated.Value;
+const originalSize = {window: Dimensions.get('window'), screen: Dimensions.get('screen')};
 
 beforeEach(() => {
   jest.useFakeTimers();
+  const phone = {width: 390, height: 844, fontScale: 1, scale: 2};
+  Dimensions.set({window: phone, screen: phone});
   scroll = new Animated.Value(0);
   jest.spyOn(Animated, 'timing').mockImplementation((_value, config) => {
     let timer: ReturnType<typeof setTimeout>;
@@ -21,6 +24,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => tree?.unmount());
   tree = undefined;
+  Dimensions.set(originalSize);
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -143,15 +147,15 @@ test('the monogram appears only with no candidates or after every still and back
 test('a cached original and its w1280 URL share one mobile-sized image and a decoded backup survives list replacement', async () => {
   const cdn = 'https://image.tmdb.org/t/p/';
   await render([], cdn + 'original/backup.jpg');
-  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w1280/backup.jpg');
+  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w780/backup.jpg');
   await load();
   const backup = image('base');
   await render([cdn + 'original/still.jpg', cdn + 'w1280/still.jpg']);
   expect(image('base')).toBe(backup);
-  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w1280/still.jpg');
+  expect(image('incoming')?.props.source.uri).toBe(cdn + 'w780/still.jpg');
   await load();
   await tick(900);
-  expect(image('base')?.props.source.uri).toBe(cdn + 'w1280/still.jpg');
+  expect(image('base')?.props.source.uri).toBe(cdn + 'w780/still.jpg');
   expect(image('incoming')).toBeUndefined();
 });
 
@@ -178,6 +182,7 @@ test('scrolling offscreen, blurring and unmounting cancel timers and in-progress
   expect(fades()).toHaveLength(2);
   await act(async () => tree!.unmount());
   tree = undefined;
+  Dimensions.set(originalSize);
   const count = jest.mocked(Animated.timing).mock.calls.length;
   await tick(12000);
   expect(Animated.timing).toHaveBeenCalledTimes(count);

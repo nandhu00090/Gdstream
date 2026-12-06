@@ -1,11 +1,12 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
+import {displayArtwork, largeArtworkScreen} from './imageSizing';
 import {heroTextCache} from './heroTextDetection';
 
 export interface HeroCard {
   key: string; title: string; image?: string; artTarget?: string;
-  certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: () => void;
+  certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: (key: string) => void;
 }
 type ButtonType = React.ComponentType<any>;
 
@@ -43,16 +44,27 @@ function HeroTitle({title, art, width, active}: {title: string; art: TitleArtwor
   </>;
 }
 
-function HeroArt({card, width, active}: {card: HeroCard; width: number; active: boolean}) {
-  const art = useTitleArtwork(card.artTarget || '', undefined, false, active);
-  const image = art?.heroBackdropUrl || card.image;
-  return <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={card.details}>
-    {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" style={StyleSheet.absoluteFill} />}
-    {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
-      key={JSON.stringify([image, card.title, art.logoUrl, art.unverifiedTextlessBackdrop])}
-      title={card.title} art={art} active={active} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
-  </Pressable>;
-}
+const HeroSlide = React.memo(function HeroSlide({id, title, target, fallback, details, width, large, active, slot, scrollX}: {
+  id: string; title: string; target?: string; fallback?: string; details: HeroCard['details'];
+  width: number; large: boolean; active: boolean; slot: number; scrollX: Animated.Value;
+}) {
+  const art = useTitleArtwork(target || '', undefined, false, active);
+  const image = displayArtwork(art?.heroBackdropUrl || fallback, 'hero', large);
+  const open = useCallback(() => details(id), [details, id]);
+  const motion = useMemo(() => {
+    const inputRange = [(slot - 1) * width, slot * width, (slot + 1) * width];
+    return {opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
+      transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]};
+  }, [scrollX, slot, width]);
+  return <Animated.View style={[{width, aspectRatio: 16/9, justifyContent: 'flex-end'}, motion]}>
+    <Pressable testID={'hero-slide-' + slot} accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={open}>
+      {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={150} style={StyleSheet.absoluteFill} />}
+      {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
+        key={JSON.stringify([image, title, art.logoUrl, art.unverifiedTextlessBackdrop])}
+        title={title} art={art} active={active} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
+    </Pressable>
+  </Animated.View>;
+});
 
 function HeroMetadata({card, selected}: {card: HeroCard; selected: boolean}) {
   const rating = card.rating && Number.isFinite(card.rating) && card.rating > 0 ? '★ ' + card.rating.toFixed(1) : '';
@@ -100,7 +112,8 @@ function footerMotion(scrollX: Animated.Value, width: number, count: number) {
 
 export function HeroCarousel({cards, active, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; artworkActive?: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
-  const {width: windowWidth, fontScale} = useWindowDimensions();
+  const {width: windowWidth, height, fontScale} = useWindowDimensions();
+  const large = largeArtworkScreen(windowWidth, height, Platform.isTV);
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const width = measuredWidth || windowWidth || 360;
   const [page, setPage] = useState(0);
@@ -179,12 +192,13 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
     });
     return () => sub.remove();
   }, [active, tvFocus, loop, step, restoreFocus]);
+  const openCurrent = useCallback(() => current?.details(current.key), [current?.details, current?.key]);
   if (!current) return null;
   return <View style={s.section} onLayout={e => setMeasuredWidth(Math.max(0, e.nativeEvent.layout.width))}>
     <Button catalog touchScaleOnly focusScale={1} activeScale={1} glowBorderRadius={18}
       focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
       onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
-      style={s.hero} onPress={current.details}>
+      style={s.hero} onPress={openCurrent}>
       <Animated.ScrollView horizontal focusable={false} accessible={false} importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden pointerEvents={Platform.isTV ? 'none' : 'auto'} pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll}
         contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
@@ -194,13 +208,9 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
         onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
         {slots.map((card, i) => {
           const clone = loop && (i === 0 || i === count + 1);
-          const inputRange = [(i - 1) * width, i * width, (i + 1) * width];
-          return <Animated.View key={(clone ? 'edge-' + i : 'real') + card.key}
-            style={{width, aspectRatio: 16/9, justifyContent: 'flex-end',
-              opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
-              transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]}}>
-            <HeroArt card={card} width={width} active={artworkActive} />
-          </Animated.View>;
+          return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
+            target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
+            active={artworkActive} slot={i} scrollX={scrollX} />;
         })}
       </Animated.ScrollView>
     </Button>

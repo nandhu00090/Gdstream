@@ -20,6 +20,7 @@ import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuali
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
+import {displayArtwork} from './src/components/imageSizing';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
@@ -40,7 +41,7 @@ import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
-import {DetailDiscovery} from './src/components/DetailDiscovery';
+import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
 import {detailsTarget, resolveTitleMetadata, saveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
@@ -90,7 +91,7 @@ import {
   isSeriesContainerItem,
   highestResolutionLabel,
   classifyFolderContents,
-  processCatalogItems,
+  prepareCatalogItems, selectCatalogItems, processCatalogItems,
   metadataCacheKey,
   legacyMetadataCacheKeys,
   isStaleMovieCache,
@@ -636,8 +637,8 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget);
-  const imageUri = artwork?.posterUrl || fallbackImage;
-  const tint = artwork?.heroBackdropUrl || fallbackTint;
+  const imageUri = displayArtwork(artwork?.posterUrl || fallbackImage, seriesCard ? 'thumbnail' : 'poster');
+  const tint = numColumns === 1 ? displayArtwork(artwork?.heroBackdropUrl || fallbackTint, 'thumbnail') : undefined;
   const cardFocusId = (isFolderCard ? 'fcard_' : 'card_') + index;
   const handleFocus = useCallback(() => onRecordFocus(isFolderCard, cardFocusId),
     [onRecordFocus, isFolderCard, cardFocusId]);
@@ -650,6 +651,10 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     onSelect(id, isFolderCard, canPlay);
   }, [handleFocus, id, isFolderCard, canPlay]);
 
+  const [decodedUri, setDecodedUri] = useState<string>();
+  const didLoad = useCallback(() => setDecodedUri(imageUri), [imageUri]);
+  const didFail = useCallback(() => setDecodedUri(undefined), []);
+  const showFallback = !imageUri || decodedUri !== imageUri;
   const [awaitImage, setAwaitImage] = useState(episodePending);
   React.useLayoutEffect(() => {
     if (episodePending) setAwaitImage(true);
@@ -668,8 +673,8 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog focusId={cardFocusId} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View style={styles.listPosterFallback}><Icon name={fallbackIcon} size={20} color="#AA92A1" />
-          {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoadEnd={imageReady} style={styles.fillArt} />}
+        <View style={styles.listPosterFallback}>{showFallback && <Icon name={fallbackIcon} size={20} color="#AA92A1" />}
+          {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} />}
         </View>
         <View style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
@@ -692,8 +697,8 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     style={[styles.posterGridSlot, {width: `${100 / numColumns - 2.4}%`}]}>
     <FocusableButton catalog focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
       <View style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}]}>
-        <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>
-        {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoadEnd={imageReady} style={styles.fillArt} resizeMode="cover" />}
+        {showFallback && <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>}
+        {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} resizeMode="cover" />}
         <ArtShade subtle />
         <View style={styles.posterTopBadges}>{badges}</View>
         <View style={styles.posterBottomRow}>
@@ -709,6 +714,64 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       </View>
     </FocusableButton>
   </CatalogCardFrame>;
+});
+
+const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
+  id, idx, title, subtitle, target, still, showBackdrop, parentBackdrop, historyBackdrop, detailBackdrops,
+  showPoster, parentPoster, historyPoster, cwPct, vaultReady, resume, remove,
+}: {
+  id: string; idx: number; title: string; subtitle: string; target: string; still?: string;
+  showBackdrop?: string; parentBackdrop?: string; historyBackdrop?: string; detailBackdrops?: string[];
+  showPoster?: string; parentPoster?: string; historyPoster?: string; cwPct: number; vaultReady: boolean;
+  resume: (id: string) => void; remove: (id: string) => void;
+}) {
+  const resumeCard = useCallback(() => resume(id), [resume, id]);
+  const removeCard = useCallback(() => remove(id), [remove, id]);
+  return (
+    <WaveCascadeCard index={idx} transitionKey={id} style={styles.cwCard}>
+      {IS_TV && (
+        <FocusableButton
+          focusId={`cw_remove_${idx}`}
+          catalog style={styles.cwTvRemove}
+          accessibilityLabel={`Remove ${title} from Continue Watching`}
+          onPress={removeCard}>
+          <Text style={{ color: '#9BA6B8', fontSize: 10, fontWeight: '800' }} numberOfLines={1}>
+            Remove
+          </Text>
+          <Icon name="close" size={14} color="#FFFFFF" />
+        </FocusableButton>
+      )}
+      {!IS_TV && (
+        <TouchableOpacity
+          style={styles.cwRemoveBtn}
+          accessibilityLabel={`Remove ${title} from Continue Watching`}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          onPress={removeCard}>
+          <Icon name="close" size={15} color="#FFFFFF" />
+        </TouchableOpacity>
+      )}
+      <FocusableButton
+        focusId={`cw_play_${idx}`}
+        catalog style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
+        disabled={!vaultReady}
+        onPress={resumeCard}>
+        <View style={styles.cwImageWrap}>
+          <ContinueWatchingArt itemKey={id} target={target} still={still}
+            landscapes={[showBackdrop, parentBackdrop, historyBackdrop, ...(detailBackdrops || [])]}
+            posters={[showPoster, parentPoster, historyPoster]} />
+          <ArtShade />
+          <View style={styles.cwBadgeWrap}><View style={styles.cwPlayBadge}><Icon name="play-arrow" size={20} color="white" /></View></View>
+          <View style={styles.cwFooter}>
+            <Text style={styles.cwTitle} numberOfLines={1}>{title}</Text>
+            <Text style={styles.cwTimeText} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          </View>
+          <View style={styles.resumeBarBg}><View style={[styles.resumeBarFill, {width: `${cwPct}%`}]}/></View>
+        </View>
+      </FocusableButton>
+    </WaveCascadeCard>
+  );
 });
 
 type AccountProps = {homeVisible?: boolean; uid: string; idToken?: string; onLogout: () => void; onHomeReady?: (uid: string) => void};
@@ -909,7 +972,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const structural = {folderClassifications, metadataMap: identities, mediaInfoMap, watchlist};
   const continueWatchingItems = useMemo(() => historyRows.filter(isContinuable)
     .map(row => ({name: row.fileName, id: row.mediaKey, _history: row})), [historyRows]);
-  const homeViewport = useCatalogViewport({...structural, files: homeFiles, hasHistory: continueWatchingItems.length > 0}, viewMode + numColumns);
+  const homeViewport = useCatalogViewport({...structural, files: homeFiles, hasHistory: continueWatchingItems.length > 0}, viewMode + numColumns, true);
   const folderViewport = useCatalogViewport({...structural, files: folderFiles}, currentPath + viewMode + numColumns);
   const resetCatalog = isInsideFolder ? folderViewport.reset : homeViewport.reset;
   const applySearch = useCallback((query: string) => {
@@ -2250,24 +2313,33 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const home = homeViewport.inputs;
   const folder = folderViewport.inputs;
-  const allHome = useMemo(() => allRootItems(home.files, home.folderClassifications, home.metadataMap),
+  const rootCatalog = useMemo(() => prepareCatalogItems({rawList: home.files, isEpFolder: false,
+    folderClassifications: home.folderClassifications, metadataMap: home.metadataMap, getFolderPath: rootPath}),
     [home.files, home.folderClassifications, home.metadataMap]);
+  const allHome = useMemo(() => selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery: '', activeCategory: 'all',
+    sortBy: 'newest'}), [rootCatalog]);
   // The grid holds its rows while scrolling. Hero selection always sees the latest Drive listing.
   const gridIsCurrent = home.files === homeFiles && home.folderClassifications === folderClassifications && home.metadataMap === identities;
   const library = useMemo(() => studioLibrary(gridIsCurrent ? allHome : allRootItems(homeFiles, folderClassifications, identities),
     folderClassifications, identities), [gridIsCurrent, allHome, homeFiles, folderClassifications, identities]);
+  const qualityFilter = activeCategory === '4k' || activeCategory === 'dv';
+  const homeQuality = qualityFilter ? home.mediaInfoMap : undefined;
+  const homeFavorites = activeCategory === 'watchlist' ? home.watchlist : undefined;
   const homeDisplayedFiles = useMemo(() => {
     if (activeCategory === 'all' && sortBy === 'newest' && !searchQuery) return allHome;
-    return processCatalogItems({...home, rawList: home.files, isEpFolder: false, searchQuery, activeCategory,
-      sortBy, getFolderPath: rootPath});
-  }, [allHome, home.files, home.folderClassifications, home.metadataMap, home.mediaInfoMap, home.watchlist, searchQuery, activeCategory, sortBy]);
-  const folderDisplayedFiles = useMemo(() => {
-    if (!isInsideFolder) return [];
-    const files = folder.files;
-    const isEp = seasonFolders.length > 0 || (files.length > 1 && files.every(f => parseMediaFilename(f.name, false).episodeNum > 0));
-    return processCatalogItems({...folder, rawList: files, isEpFolder: isEp, searchQuery, activeCategory, sortBy,
-      getFolderPath: item => currentPath + encodeLibraryName(item.name) + '/'});
-  }, [isInsideFolder, folder.files, folder.folderClassifications, folder.metadataMap, folder.mediaInfoMap, folder.watchlist, seasonFolders, searchQuery, activeCategory, sortBy, currentPath]);
+    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, mediaInfoMap: homeQuality, watchlist: homeFavorites});
+  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy]);
+  const isEpisodeFolder = useMemo(() => seasonFolders.length > 0 ||
+    (folder.files.length > 1 && folder.files.every(f => parseMediaFilename(f.name).episodeNum > 0)), [folder.files, seasonFolders.length]);
+  const folderCatalog = useMemo(() => isInsideFolder ? prepareCatalogItems({rawList: folder.files, isEpFolder: isEpisodeFolder,
+    metadataMap: folder.metadataMap, folderClassifications: folder.folderClassifications,
+    getFolderPath: item => currentPath + encodeLibraryName(item.name) + '/'}) : [],
+    [isInsideFolder, isEpisodeFolder, folder.files, folder.folderClassifications, folder.metadataMap, currentPath]);
+  const folderQuality = qualityFilter ? folder.mediaInfoMap : undefined;
+  const folderFavorites = activeCategory === 'watchlist' ? folder.watchlist : undefined;
+  const folderDisplayedFiles = useMemo(() => selectCatalogItems(folderCatalog, {isEpFolder: isEpisodeFolder,
+    searchQuery, activeCategory, sortBy, mediaInfoMap: folderQuality, watchlist: folderFavorites}),
+    [folderCatalog, isEpisodeFolder, folderQuality, folderFavorites, searchQuery, activeCategory, sortBy]);
   const searchResultsCount = useRef(0);
   React.useLayoutEffect(() => { searchResultsCount.current = homeDisplayedFiles.length; }, [homeDisplayedFiles]);
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
@@ -2675,6 +2747,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const selectedFileInfo = useMemo(() => selectedFile ? parseMediaFilename(selectedFile.name) : null, [selectedFile]);
   const selectedProbe: RealMediaInfo | undefined = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
   const metrics = useMemo(() => videoMetrics(selectedProbe || {}), [selectedProbe]);
+  const topChips = useMemo(() => {
+    const info = selectedFileInfo;
+    if (!info) return [];
+    const realMi = selectedProbe;
+    const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
+    const effectiveHasHDR = hasHdr10Base(realMi ?? info);
+    const chips: string[] = [];
+    if (realMi?.hasAtmos || info.badges.includes('Atmos')) chips.push('Atmos');
+    if (effectiveHasDV) chips.push('Dolby Vision');
+    if (effectiveHasHDR) chips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
+    else if ((realMi ?? info).hasHLG) chips.push('HLG');
+    if (metrics.codec) chips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
+    else if (info.badges.includes('HEVC')) chips.push('HEVC');
+    info.badges.forEach(b => {
+      if (b !== 'DV' && b !== 'HDR' && b !== 'Atmos' && b !== 'HEVC' && !chips.includes(b)) chips.push(b);
+    });
+    return chips;
+  }, [selectedFileInfo, selectedProbe, metrics.codec]);
   const specTracks = useMemo(() => {
     if (!specsPicker.visible || !selectedProbe) return;
     const counts = new Map<string, number>();
@@ -4535,6 +4625,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   };
 
   // 🔥 2. MOVIE / EPISODE DETAIL OVERLAY (Keeps Catalog FlatLists mounted underneath!) 🔥
+  const episodeIndex = useMemo(() => selectedFile ? playableFolderEpisodes.findIndex(episode => episode.name === selectedFile.name) : -1,
+    [playableFolderEpisodes, selectedFile]);
+  const nextEpisode = episodeIndex >= 0 ? playableFolderEpisodes[episodeIndex + 1] : undefined;
+  const openRelatedRef = useRef(openRelatedDetails);
+  React.useLayoutEffect(() => { openRelatedRef.current = openRelatedDetails; });
+  const selectRelated = useCallback((entry: StudioEntry) => openRelatedRef.current(entry), []);
   const renderDetailOverlay = () => {
     if (!selectedFile || (playMode !== null && playMode !== 'external')) return null;
     const info = selectedFileInfo!;
@@ -4544,7 +4640,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
-    const poster = detailArt?.posterUrl || meta?.poster;
+    const poster = displayArtwork(detailArt?.posterUrl || meta?.poster, 'poster');
     const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || detailArt?.heroBackdropUrl || meta?.backdrop || poster;
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
@@ -4553,22 +4649,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const isFav = !!watchlist[selectedFile.name];
 
     const effectiveResolution = realMi?.resolution || info.resolution;
-    const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
-    const effectiveHasHDR = hasHdr10Base(realMi ?? info);
     const route = selectedHdrRoute;
-
-    const topChips: string[] = [];
-    if (realMi?.hasAtmos || info.badges.includes('Atmos')) topChips.push('Atmos');
-    if (effectiveHasDV) topChips.push('Dolby Vision');
-    if (effectiveHasHDR) topChips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
-    else if ((realMi ?? info).hasHLG) topChips.push('HLG');
     const entryBytes = (selectedFile.isZipEntry && Number(selectedFile.size)) || realMi?.totalBytes || Number(selectedFile.size) || 0;
-    if (metrics.codec) topChips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
-    else if (info.badges.includes('HEVC')) topChips.push('HEVC');
-    info.badges.forEach(b => {
-      if (b !== 'DV' && b !== 'HDR' && b !== 'Atmos' && b !== 'HEVC' && !topChips.includes(b)) topChips.push(b);
-    });
-
     const vItem = selectedFile;
     const vMi = realMi;
     const vRes = effectiveResolution;
@@ -4591,8 +4673,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       extrapolate: 'clamp',
     });
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
-    const episodeIndex = playableFolderEpisodes.findIndex((episode: any) => episode.name === selectedFile.name);
-    const nextEpisode = episodeIndex >= 0 ? playableFolderEpisodes[episodeIndex + 1] : undefined;
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
     const trailerDisabled = trailerState.loading || !trailerState.available;
@@ -4652,7 +4732,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         <View style={styles.detailContent}>
           <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
             {!!poster && <View style={styles.detailPosterThumb}>
-              <Image source={{uri: poster}} resizeMode="cover" style={styles.detailPosterArt} />
+              <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
             </View>}
             <View style={{flex: 1}}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
@@ -4768,8 +4848,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
-            data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={openRelatedDetails} />
+          <DeferredDetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+            data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
         {specsPicker.visible && <FocusLayerContext.Provider value="specs"><ChoiceModal control={specsPicker} sheet>
@@ -5055,6 +5135,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const homeRowLayout = useCallback((_: ArrayLike<any> | null | undefined, index: number) => ({
     length: rowMetrics.row, offset: (headerHeight || 0) + index * rowMetrics.row, index,
   }), [headerHeight, rowMetrics.row]);
+  // Mixed folders can contain both 2:3 posters and 16:9 episodes. Let RN measure those grids.
+  const episodeGrid = useMemo(() => folderCatalog.length > 0 && folderCatalog.every(entry =>
+    !entry.item.mimeType?.includes('folder') && !entry.isSeriesItem && entry.info.episodeNum > 0), [folderCatalog]);
+  const folderRowLayout = useCallback((_: ArrayLike<any> | null | undefined, index: number) => ({
+    length: rowMetrics.episodeRow, offset: index * rowMetrics.episodeRow, index,
+  }), [rowMetrics.episodeRow]);
   const homeCards = useMemo(() => new Map(homeDisplayedFiles.map(item => [catalogItemKey(item), item])), [homeDisplayedFiles]);
   const folderCards = useMemo(() => new Map(folderDisplayedFiles.map(item => [catalogItemKey(item), item])), [folderDisplayedFiles]);
   const selectCurrentCard = (id: string, inFolder: boolean, play: boolean) => {
@@ -5229,8 +5315,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!cancelled()) onCatalogCardPress(item);
     }
   };
-  const heroDetailsRef = useRef(openHeroDetails);
-  React.useLayoutEffect(() => { heroDetailsRef.current = openHeroDetails; });
+  const heroDetailsRef = useRef({library, open: openHeroDetails});
+  React.useLayoutEffect(() => { heroDetailsRef.current = {library, open: openHeroDetails}; });
+  const selectHeroCard = useCallback((key: string) => {
+    const {library: entries, open} = heroDetailsRef.current;
+    const entry = entries.find(candidate => candidate.key === key);
+    if (entry) void open(entry);
+  }, []);
   const makeHeroCard = useCallback((entry: StudioEntry): HeroCard => {
     const file = entry.item;
     const meta = titleMeta(file, metadataMap);
@@ -5241,10 +5332,46 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       image: meta.backdrop || meta.poster, year: meta.year || info.year || classification?.year,
       resolution: highestResolutionLabel(file, mediaInfoMap) || highestResolutionLabel({_versions: entry.episodes}, mediaInfoMap)
         || info.resolution || (format.hasDV ? 'DV' : format.hasHDR ? 'HDR' : format.hasHLG ? 'HLG' : undefined),
-      details: () => { void heroDetailsRef.current(entry); }};
-  }, [metadataMap, folderClassifications, mediaInfoMap]);
-  const resumeHistory = useRef(resumeFromHistory);
-  React.useLayoutEffect(() => { resumeHistory.current = resumeFromHistory; });
+      details: selectHeroCard};
+  }, [metadataMap, folderClassifications, mediaInfoMap, selectHeroCard]);
+  const historyActions = useRef({resume: resumeFromHistory, remove: removeContinueWatchingItem, items: continueWatchingItems});
+  React.useLayoutEffect(() => {
+    historyActions.current = {resume: resumeFromHistory, remove: removeContinueWatchingItem, items: continueWatchingItems};
+  });
+  const resumeCard = useCallback((id: string) => {
+    const {resume, items} = historyActions.current;
+    const item = items.find(candidate => candidate.id === id);
+    if (item) void resume(item._history);
+  }, []);
+  const removeCard = useCallback((id: string) => {
+    const {remove, items} = historyActions.current;
+    const item = items.find(candidate => candidate.id === id);
+    if (item) remove(item);
+  }, []);
+  const renderHistoryCard = useCallback(({item: cwItem, index: idx}: {item: typeof continueWatchingItems[number]; index: number}) => {
+    const cwInfo = parseMediaFilename(cwItem.name, false);
+    const cwMeta = metadataMap[cwItem.name];
+    const row = cwItem._history;
+    const cwSec = row.positionMs / 1000;
+    const cwDur = row.durationMs / 1000;
+    const cwPct = cwDur > 0 ? Math.min(98, Math.max(5, (cwSec / cwDur) * 100)) : 45;
+    const ep = row.isSeries && describeEpisode({name: row.fileName, _historyKey: row.mediaKey, metadata: {title: row.title}, archiveEntryPath: row.archiveEntryPath,
+      outerName: row.mediaType === 'direct' ? undefined : row.filePath?.split('/').pop()}, row.title, 1, row.filePath?.split('/').slice(0, -1).join('/'));
+    const still = ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode]?.stillUrl;
+    const show = ep ? episodeMetadata.series(ep.show) : undefined;
+    const parentMeta = ep ? metadataMap[ep.show.title] || (cwMeta?.mediaType === 'tv' ? cwMeta : undefined) : cwMeta;
+    const target = artworkTarget(ep ? {...parentMeta, mediaType: 'tv', title: ep.show.title,
+      tmdbId: show?.id || ep.show.tmdbId || parentMeta?.tmdbId,
+      originalLanguage: show?.original_language || parentMeta?.originalLanguage} : cwMeta, !!row.isSeries,
+      row.title || cwInfo.searchTitle, cwInfo.year);
+    const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
+
+    return <ContinueWatchingCard id={row.mediaKey} idx={idx} title={title} target={target} still={still || undefined}
+      subtitle={[row.episodeLabel, formatRemainingLabel(cwSec, cwDur)].filter(Boolean).join(' • ')}
+      cwPct={cwPct} showBackdrop={show?.backdrop_path} parentBackdrop={parentMeta?.backdrop} historyBackdrop={row.backdropUrl}
+      detailBackdrops={parentMeta?.detailBackdrops} showPoster={show?.poster_path} parentPoster={parentMeta?.poster}
+      historyPoster={row.posterUrl} vaultReady={vaultReady} resume={resumeCard} remove={removeCard} />;
+  }, [describeEpisode, episodeRevision, metadataMap, vaultReady, resumeCard, removeCard]);
   const renderContinueWatching = useCallback(() => {
     if (!rootHistoryVisible || !home.hasHistory) return null;
     // If the last entry disappears above the viewport, retain only its measured space.
@@ -5253,84 +5380,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <View style={styles.cwSection} onLayout={e => { historyRailHeight.current = e.nativeEvent.layout.height; }}>
         <Text style={styles.cwSectionTitle}>Continue Watching</Text>
         <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false}
-          data={continueWatchingItems} keyExtractor={item => item.id} initialNumToRender={4} maxToRenderPerBatch={4}
+          data={continueWatchingItems} removeClippedSubviews={false} keyExtractor={item => item.id} initialNumToRender={4} maxToRenderPerBatch={4}
           windowSize={5} contentContainerStyle={{gap: 10, paddingHorizontal: 6}}
-          renderItem={({item: cwItem, index: idx}) => {
-            const cwInfo = parseMediaFilename(cwItem.name, false);
-            const cwMeta = metadataMap[cwItem.name];
-            const row = cwItem._history;
-            const cwSec = row.positionMs / 1000;
-            const cwDur = row.durationMs / 1000;
-            const cwPct = cwDur > 0 ? Math.min(98, Math.max(5, (cwSec / cwDur) * 100)) : 45;
-            const ep = row.isSeries && describeEpisode({name: row.fileName, _historyKey: row.mediaKey, metadata: {title: row.title}, archiveEntryPath: row.archiveEntryPath,
-              outerName: row.mediaType === 'direct' ? undefined : row.filePath?.split('/').pop()}, row.title, 1, row.filePath?.split('/').slice(0, -1).join('/'));
-            const still = ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode]?.stillUrl;
-            const show = ep ? episodeMetadata.series(ep.show) : undefined;
-            const parentMeta = ep ? metadataMap[ep.show.title] || (cwMeta?.mediaType === 'tv' ? cwMeta : undefined) : cwMeta;
-            const target = artworkTarget(ep ? {...parentMeta, mediaType: 'tv', title: ep.show.title,
-              tmdbId: show?.id || ep.show.tmdbId || parentMeta?.tmdbId,
-              originalLanguage: show?.original_language || parentMeta?.originalLanguage} : cwMeta, !!row.isSeries,
-              row.title || cwInfo.searchTitle, cwInfo.year);
-            const title = catalogTitle(cwMeta?.title, row.title || cwInfo.cleanTitle);
-            return (
-              <WaveCascadeCard index={idx} transitionKey={row.mediaKey} style={styles.cwCard}>
-                {IS_TV && (
-                  <FocusableButton
-                    focusId={`cw_remove_${idx}`}
-                    catalog style={styles.cwTvRemove}
-                    accessibilityLabel={`Remove ${title} from Continue Watching`}
-                    onPress={() => removeContinueWatchingItem(cwItem)}>
-                    <Text style={{ color: '#9BA6B8', fontSize: 10, fontWeight: '800' }} numberOfLines={1}>
-                      Remove
-                    </Text>
-                    <Icon name="close" size={14} color="#FFFFFF" />
-                  </FocusableButton>
-                )}
-                {!IS_TV && (
-                  <TouchableOpacity
-                    style={styles.cwRemoveBtn}
-                    accessibilityLabel={`Remove ${title} from Continue Watching`}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    onPress={() => removeContinueWatchingItem(cwItem)}>
-                    <Icon name="close" size={15} color="#FFFFFF" />
-                  </TouchableOpacity>
-                )}
-                <FocusableButton
-                  focusId={`cw_play_${idx}`}
-                  catalog style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
-                  disabled={!vaultReady}
-                  onPress={() => { void resumeHistory.current(row); }}>
-                  <View style={styles.cwImageWrap}>
-                    <ContinueWatchingArt itemKey={row.mediaKey} target={target} still={still || undefined}
-                      landscapes={[show?.backdrop_path, parentMeta?.backdrop, row.backdropUrl, ...(parentMeta?.detailBackdrops || [])]}
-                      posters={[show?.poster_path, parentMeta?.poster, row.posterUrl]} />
-                    <ArtShade />
-                    <View style={styles.cwBadgeWrap}><View style={styles.cwPlayBadge}><Icon name="play-arrow" size={20} color="white" /></View></View>
-                    <View style={styles.cwFooter}>
-                      <Text style={styles.cwTitle} numberOfLines={1}>{title}</Text>
-                      <Text style={styles.cwTimeText} numberOfLines={1}>
-                        {[row.episodeLabel, formatRemainingLabel(cwSec, cwDur)].filter(Boolean).join(' • ')}
-                      </Text>
-                    </View>
-                    <View style={styles.resumeBarBg}><View style={[styles.resumeBarFill, {width: `${cwPct}%`}]}/></View>
-                  </View>
-                </FocusableButton>
-              </WaveCascadeCard>
-            );
-          }} />
+          renderItem={renderHistoryCard} />
       </View>
     );
-  }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, metadataMap, episodeRevision, removeContinueWatchingItem, vaultReady]);
+  }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, renderHistoryCard]);
 
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
-      {hasFeatured && <FeaturedHero Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
-        apiKey={artworkKey} active={heroActive}
-        focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />}
+      {hasFeatured && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
+        <FeaturedHero Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
+          apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
+      </View>}
       <ContinueWatchingHeader render={renderContinueWatching} />
     </View>
-  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader]);
+  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5540,6 +5606,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   data={folderDisplayedFiles}
                   numColumns={numColumns}
                   {...catalogWindow}
+                  getItemLayout={listWidth > 0 && (numColumns === 1 || episodeGrid) ? folderRowLayout : undefined}
                   ref={folderViewport.list}
                   onScrollBeginDrag={folderViewport.hold}
                   onScroll={folderViewport.onScroll}

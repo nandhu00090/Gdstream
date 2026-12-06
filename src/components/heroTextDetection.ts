@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {NativeModules} from 'react-native';
+import {displayArtwork} from './imageSizing';
 
 interface Detection {complete?: boolean; hasText: boolean; blocks: string[]; maxTextHeightRatio: number}
 const storageKey = 'onyx.hero.bakedTitles.v1';
@@ -75,7 +76,8 @@ export class HeroTextCache {
     const existing = this.pending.get(url);
     if (existing) return existing;
     const scan = async () => {
-      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(url);
+      // The detector samples at 640px. Keep verdicts keyed by the canonical backdrop across devices.
+      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(displayArtwork(url, 'hero'));
       if (!result || result.complete === false || typeof result.hasText !== 'boolean' || !Array.isArray(result.blocks)) return;
       return this.remember(url, matchesBakedTitle(title, result));
     };

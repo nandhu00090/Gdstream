@@ -1,13 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, Easing, StyleSheet, View} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, useWindowDimensions, View} from 'react-native';
+import {displayArtwork, largeArtworkScreen} from './imageSizing';
 
 const displayMs = 5000;
 const dissolveMs = 900;
 const loadTimeoutMs = 7000;
-
-function mobileUri(uri?: string) {
-  return uri?.trim().replace(/^(https?:\/\/image\.tmdb\.org\/t\/p\/)original\//i, '$1w1280/') || '';
-}
 
 function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFailure}: {
   uri: string; slot: number; base: boolean; hasBase: boolean; reveal: boolean; drift: boolean; active: boolean;
@@ -61,8 +58,11 @@ export function DetailBackdrops({stills, fallback, active, scrollY, height, Butt
   const [advance, setAdvance] = useState(false);
   const [visible, setVisible] = useState(true);
   const onScreen = useRef(true);
-  const options = [...new Set((stills || []).map(mobileUri))].filter(uri => uri && !failed.includes(uri));
-  const backup = mobileUri(fallback);
+  const window = useWindowDimensions();
+  const large = largeArtworkScreen(window.width, window.height, Platform.isTV);
+  const options = [...new Set(stills?.map(uri => displayArtwork(uri, 'hero', large)))].filter(
+    (uri): uri is string => !!uri && !failed.includes(uri));
+  const backup = displayArtwork(fallback, 'hero', large);
   if (!options.length && backup && !failed.includes(backup)) options.push(backup);
   const index = front ? options.indexOf(front.uri) : -1;
   const next = options[index + 1] || options[0];

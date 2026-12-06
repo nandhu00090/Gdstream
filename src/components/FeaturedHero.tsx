@@ -7,10 +7,10 @@ import {artworkTarget, inactiveSubscription, titleArtwork} from './tmdbArtwork';
 import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
-  library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>; apiKey: string; makeCard: (entry: StudioEntry) => HeroCard;
+  inView: boolean; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>; apiKey: string; makeCard: (entry: StudioEntry) => HeroCard;
 };
 
-export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}: Props) {
+export function FeaturedHero({inView, library, metadata, apiKey, makeCard, ...carousel}: Props) {
   const today = new Date().toISOString().slice(0, 10);
   const candidates = useMemo(() => heroCandidates(library, metadata), [library, metadata]);
   const releases = useSyncExternalStore(carousel.active ? heroReleases.subscribe : inactiveSubscription, heroReleases.snapshot);
@@ -33,5 +33,6 @@ export function FeaturedHero({library, metadata, apiKey, makeCard, ...carousel}:
     void heroReleases.enrich(plan.split(','), apiKey, () => cancelled, featuredKeys.split(',').filter(Boolean));
     return () => { cancelled = true; };
   }, [plan, featuredKeys, apiKey, carousel.active, today]);
-  return <HeroCarousel {...carousel} artworkActive={carousel.active} cards={cards} />;
+  const visible = carousel.active && inView;
+  return <HeroCarousel {...carousel} active={visible} artworkActive={visible} cards={cards} />;
 }

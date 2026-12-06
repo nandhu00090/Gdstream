@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.37]
+
+- Home and Series render smaller batches of cards and request artwork at its display size. The Hero carousel pauses when scrolled offscreen.
+- Details opens before loading the cast and recommendation rails, which now render cards as they enter view.
+
 ## [1.9.36]
 
 - Playback ticks and swipe indicators update independently of the catalog. Progress saves every 12 seconds and on pause or exit.

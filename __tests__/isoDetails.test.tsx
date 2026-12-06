@@ -1022,6 +1022,37 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
   } finally { api.mockRestore(); foreground.mockRestore(); }
 }, 30000);
 
+test('the Home carousel stops beyond its own measured height and restarts on returning to the top', async () => {
+  const files = ['First', 'Second', 'Third'].map((title, i) => ({
+    name: title + '.2026.WEB-DL.mkv', id: 'hero-' + i, mimeType: 'video/x-matroska',
+    metadata: {title, backdrop: 'https://art.example/' + i + '.jpg'},
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  try {
+    await mount();
+    const list = renderer.root.findAllByType(FlatList)[0];
+    const carousel = renderer.root.findByType(HeroCarousel);
+    const label = () => renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel;
+    const scroll = (y: number) => Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {y}}}));
+    await Renderer.act(async () => renderer.root.findByProps({testID: 'home-hero-viewport'}).props.onLayout(
+      {nativeEvent: {layout: {height: 220}}}));
+    await scroll(219);
+    expect(carousel.props.active).toBe(true);
+    const first = label();
+    await scroll(221);
+    expect(carousel.props.active).toBe(false);
+    await Renderer.act(async () => { jest.advanceTimersByTime(6000); });
+    expect(label()).toBe(first);
+    await scroll(90);
+    expect(carousel.props.active).toBe(false);
+    await scroll(0);
+    expect(carousel.props.active).toBe(true);
+    await Renderer.act(async () => { jest.advanceTimersByTime(5500); });
+    expect(label()).not.toBe(first);
+  } finally { foreground.mockRestore(); }
+}, 20000);
+
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',
@@ -1051,8 +1082,8 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     const keys = () => list.props.data.map(list.props.keyExtractor);
     expect(originalData).toHaveLength(224);
     expect(new Set(keys()).size).toBe(224);
-    expect(list.props).toMatchObject({initialNumToRender: 12, maxToRenderPerBatch: 14,
-      windowSize: 13, updateCellsBatchingPeriod: 30, removeClippedSubviews: false});
+    expect(list.props).toMatchObject({initialNumToRender: 8, maxToRenderPerBatch: 6,
+      windowSize: 5, updateCellsBatchingPeriod: 50, removeClippedSubviews: true});
     const header = renderer.root.findByProps({focusId: 'featured_details'});
     await Renderer.act(async () => {
       list.props.onLayout({nativeEvent: {layout: {width: 390}}});
@@ -1688,6 +1719,37 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
 
+test('a long episode grid windows 16:9 rows and keeps the selected episode’s quality and resume progress', async () => {
+  const vault = NativeModules.SecurityVault;
+  const previous = vault.securePostDirectory.getMockImplementation();
+  const files = Array.from({length: 100}, (_, i) => ({id: 'ep-' + i, mimeType: 'video/x-matroska',
+    name: 'Crest.S01E' + String(i + 1).padStart(2, '0') + '.1080p.mkv'}));
+  const selected = files[1];
+  await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({times: {[selected.name]: 120}, durations: {[selected.name]: 600}}));
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+    [{name: 'Crest', mimeType: 'application/vnd.google-apps.folder'}] : files}}));
+  try {
+    await mount();
+    const home = renderer.root.findAllByType(FlatList)[0];
+    await Renderer.act(async () => home.props.onLayout({nativeEvent: {layout: {width: 390}}}));
+    await pressControl('card_0');
+    const folder = renderer.root.findAllByType(FlatList).find(list => list.props.data?.length === 100)!;
+    expect(folder.props).toMatchObject({numColumns: 2, windowSize: 5, maxToRenderPerBatch: 6});
+    expect(folder.findAllByProps({focusId: 'fcard_99'})).toHaveLength(0);
+    const frame = folder.props.getItemLayout(folder.props.data, 25);
+    const footer = 9 + Math.ceil(50 * Dimensions.get('window').fontScale);
+    const stride = (390 - 20) * (0.5 - 0.024) * 9 / 16 + footer + 15;
+    expect(frame.length).toBeCloseTo(stride);
+    expect(frame.offset).toBeCloseTo(stride * 25);
+    const card = folder.findByProps({focusId: 'fcard_1'});
+    expect(renderedText(card)).toContain('1080p');
+    expect(card.findAll(node => StyleSheet.flatten(node.props.style)?.width === '20%').length).toBeGreaterThan(0);
+    await Renderer.act(async () => card.props.onPress());
+    expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}))).toContain('Resume');
+    expect(renderedText(renderer.toJSON())).toContain('S01E02');
+  } finally { vault.securePostDirectory.mockImplementation(previous); }
+}, 20000);
+
 test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thumbnail after an episode still %s', async failure => {
   const fileName = 'Loki.S02E02.1080p.mkv', filePath = '/0:/Series/Loki/' + fileName;
   const row = {mediaKey: JSON.stringify([filePath, '']), title: 'Loki', fileName, filePath, mediaType: 'direct',
@@ -1702,12 +1764,12 @@ test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thum
   try {
     await mount();
     const image = () => renderer.root.findByProps({focusId: 'cw_play_0'}).findByProps({testID: 'cw-thumbnail'});
-    expect(image().props.source.uri).toBe(cdn + 'w780/episode.jpg');
+    expect(image().props.source.uri).toBe(cdn + 'w500/episode.jpg');
     await Renderer.act(async () => {
       if (failure === 'timeout') jest.advanceTimersByTime(7001);
       else image().props.onError();
     });
-    expect(image().props.source.uri).toBe(cdn + 'w780/asgard.jpg');
+    expect(image().props.source.uri).toBe(cdn + 'w500/asgard.jpg');
     await Renderer.act(async () => image().props.onError());
     expect(image().props).toMatchObject({source: {uri: row.posterUrl}, resizeMode: 'cover'});
     await Renderer.act(async () => { image().props.onLoad(); jest.advanceTimersByTime(8000); });
@@ -1739,8 +1801,8 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
     await mount();
     const hero = renderer.root.findAllByProps({accessibilityLabel: 'Details • ' + title})[0];
     expect(uris(hero)).toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
-    expect(uris(renderer.root.findByProps({focusId: 'card_0'}))).toContain('https://image.tmdb.org/t/p/w500/portrait.jpg');
-    expect(uris(renderer.root.findByProps({focusId: 'cw_play_0'}))).toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'card_0'}))).toContain('https://image.tmdb.org/t/p/w342/portrait.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'cw_play_0'}))).toContain('https://image.tmdb.org/t/p/w500/hero.jpg');
     await Renderer.act(async () => hero.props.onPress());
     const header = renderer.root.findByType(DetailBackdrops);
     expect(uris(header)).toContain('https://image.tmdb.org/t/p/w1280/scene.jpg');
@@ -1876,7 +1938,10 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
     expect(healed).toMatchObject({tmdbId: id, overview: 'A goddess returns.', rating: '3.0',
       runtimeMinutes: 144, director: 'Sundar C', certification: 'U', cast: [{profileUrl: expect.stringContaining('/person-1.jpg')},
         {profileUrl: expect.stringContaining('/person-2.jpg')}, {profileUrl: expect.stringContaining('/person-3.jpg')}]});
-    if (action === 'Home Refresh') await open();
+    if (action === 'Home Refresh') {
+      await open();
+      await Renderer.act(async () => { jest.advanceTimersByTime(20); });
+    }
     expect(renderer.root.findByType(DetailBackdrops).props.stills).toEqual(stills);
     const ui = renderedText(renderer.toJSON());
     for (const value of ['★ 3.0', 'A goddess returns.', 'Sundar C', '2h 24m', 'Fantasy, Drama', 'Urvashi', 'Regena Cassandrra']) expect(ui).toContain(value);

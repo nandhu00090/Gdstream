@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Pressable, Image, Text} from 'react-native';
+import {FlatList, Pressable, Image, Text} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {DetailDiscovery} from '../src/components/DetailDiscovery';
@@ -48,6 +48,29 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     expect(labels()).not.toContain('MORE LIKE THIS');
     await loadTitleDetails('movie', 93, 'test');
     expect(api).toHaveBeenCalledTimes(1);
+  } finally { await act(async () => tree?.unmount()); }
+});
+
+test('large casts and related libraries mount a window of focusable cards at thumbnail resolution', async () => {
+  const cast = Array.from({length: 24}, (_, i) => ({id: i, name: 'Actor ' + i, character: 'Role ' + i,
+    profileUrl: 'https://image.tmdb.org/t/p/original/actor' + i + '.jpg'}));
+  const series = Array.from({length: 12}, (_, i) => libraryEntry('Match' + i + '.mkv', 100 + i, [53]));
+  const metadata = Object.fromEntries(series.map(entry => [entry.item.name, {...entry.item.metadata,
+    poster: 'https://image.tmdb.org/t/p/w780/' + entry.key + '.jpg'}]));
+  const open = jest.fn();
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<DetailDiscovery file={film.item} meta={{cast, genreIds: [53]}}
+      library={series} metadata={metadata} Button={Pressable} open={open} />); });
+    const [people, posters] = tree.root.findAllByType(FlatList);
+    expect(people.props.data).toHaveLength(24);
+    expect(posters.props.data).toHaveLength(12);
+    expect(people.findAllByType(Image).length).toBeLessThan(24);
+    expect(posters.findAllByType(Image).length).toBeLessThan(12);
+    expect((people.findAllByType(Image)[0].props.source as any).uri).toContain('/w185/actor0.jpg');
+    expect((posters.findAllByType(Image)[0].props.source as any).uri).toContain('/w342/movie-100.jpg');
+    posters.findByProps({focusId: 'detail_related_0'}).props.onPress();
+    expect(open).toHaveBeenCalledWith(series[0]);
   } finally { await act(async () => tree?.unmount()); }
 });
 

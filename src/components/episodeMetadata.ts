@@ -1,3 +1,4 @@
+import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
 import {catalogJson} from '../../catalogRequests';
@@ -152,9 +153,10 @@ export class EpisodeMetadataCache {
 
   private warm(season: Season) {
     for (const ep of Object.values(season.episodes)) {
-      if (!ep?.stillUrl || this.warmed.has(ep.stillUrl)) continue;
-      this.warmed.add(ep.stillUrl);
-      this.prefetchQueue.push(ep.stillUrl);
+      const uri = displayArtwork(ep?.stillUrl, 'thumbnail');
+      if (!uri || this.warmed.has(uri)) continue;
+      this.warmed.add(uri);
+      this.prefetchQueue.push(uri);
     }
     this.prefetch();
   }

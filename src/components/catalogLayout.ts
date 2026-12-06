@@ -46,8 +46,8 @@ export function catalogIdentities(metadata: Record<string, Identity>, previous: 
 }
 
 export const catalogWindow = {
-  initialNumToRender: 12, maxToRenderPerBatch: 14, windowSize: 13,
-  updateCellsBatchingPeriod: 30, removeClippedSubviews: false, strictMode: true,
+  initialNumToRender: 8, maxToRenderPerBatch: 6, windowSize: 5,
+  updateCellsBatchingPeriod: 50, removeClippedSubviews: true, strictMode: true,
 } as const;
 
 export function catalogRowMetrics(width: number, columns: number, fontScale: number) {
@@ -56,5 +56,6 @@ export function catalogRowMetrics(width: number, columns: number, fontScale: num
   const listHeight = Math.max(90, footer + 30);
   const artWidth = Math.max(0, width - 20) * (1 / columns - 0.024);
   const row = columns === 1 ? listHeight + 10 : artWidth * 1.5 + footer + 15;
-  return {footer, listHeight, row};
+  const episodeRow = columns === 1 ? row : artWidth * 9 / 16 + footer + 15;
+  return {footer, listHeight, row, episodeRow};
 }

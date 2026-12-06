@@ -564,20 +564,9 @@ export function catalogTmdbId(item: any, map: Record<string, {tmdbId?: number; m
   return sources.find(row => row?.tmdbId && (!row.mediaType || row.mediaType === kind))?.tmdbId || item.tmdbId;
 }
 
-export const processCatalogItems = ({
-  rawList,
-  isEpFolder,
-  searchQuery,
-  activeCategory,
-  sortBy,
-  folderClassifications,
-  getFolderPath,
-  mediaInfoMap = {},
-  metadataMap = {},
-  watchlist = {},
-}: ProcessCatalogOptions): any[] => {
-  const q = searchQuery.trim().toLowerCase();
-
+export function prepareCatalogItems({
+  rawList, isEpFolder, folderClassifications, getFolderPath, metadataMap = {},
+}: Pick<ProcessCatalogOptions, 'rawList' | 'isEpFolder' | 'folderClassifications' | 'getFolderPath' | 'metadataMap'>) {
   const resolveEntry = (file: any) => {
     const classified = file?.mimeType?.includes('folder') ? folderClassifications[getFolderPath(file)] : undefined;
     const isSeriesItem = isSeriesContainerItem(file, classified);
@@ -698,14 +687,24 @@ export const processCatalogItems = ({
     entry.item = {...primary, _versions: versions, versions, files: versions};
   }
 
-  const filtered = catalog.filter((entry) => {
+  return catalog.map(entry => ({
+    ...entry,
+    modMs: Math.max(Date.parse(entry.item?.modifiedTime) || 0, ...(entry.versions || []).map(v => Date.parse(v.modifiedTime) || 0)),
+  }));
+}
+
+export function selectCatalogItems(catalog: ReturnType<typeof prepareCatalogItems>, {
+  isEpFolder, searchQuery, activeCategory, sortBy, mediaInfoMap = {}, watchlist = {},
+}: Pick<ProcessCatalogOptions, 'isEpFolder' | 'searchQuery' | 'activeCategory' | 'sortBy' | 'mediaInfoMap' | 'watchlist'>) {
+  const q = searchQuery.trim().toLowerCase();
+  const queryWords = q.split(/\s+/).filter(Boolean);
+  const indexed = catalog.filter((entry) => {
     const { item, rawName, isSeriesItem, isCollectionFolder, isPendingAmbiguous, info, versions } = entry;
     const realMi = item.mediaInfo ?? mediaInfoMap[mediaInfoKey(item)];
 
     if (q) {
       const titleLower = info.cleanTitle.toLowerCase();
       const titleWords = titleLower.split(/\s+/);
-      const queryWords = q.split(/\s+/).filter(Boolean);
       const folderTitleLower = rawName.toLowerCase();
       const versionMatch = Boolean(versions?.some((v: any) => String(v?.name || '').toLowerCase().includes(q)));
       const matchesSearch =
@@ -741,11 +740,6 @@ export const processCatalogItems = ({
     }
   });
 
-  const indexed = filtered.map((entry) => ({
-    ...entry,
-    modMs: Math.max(Date.parse(entry.item?.modifiedTime) || 0, ...(entry.versions || []).map(v => Date.parse(v.modifiedTime) || 0)),
-  }));
-
   if (isEpFolder && sortBy === 'newest') {
     indexed.sort((a, b) => {
       if (a.info.episodeNum !== b.info.episodeNum) return a.info.episodeNum - b.info.episodeNum;
@@ -766,4 +760,8 @@ export const processCatalogItems = ({
   }
 
   return indexed.map(entry => entry.item);
-};
+}
+
+export function processCatalogItems(options: ProcessCatalogOptions): any[] {
+  return selectCatalogItems(prepareCatalogItems(options), options);
+}
