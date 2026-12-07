@@ -5776,7 +5776,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       </View>
 
       {inCollection && <FocusLayerContext.Provider value="collection">
-        <View style={[StyleSheet.absoluteFill, {top: IS_TV ? 0 : StatusBar.currentHeight || 0}]}
+        <View testID="collection-viewport" style={StyleSheet.absoluteFill}
           pointerEvents={isCatalogCovered ? 'none' : 'auto'} importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}>
           <MovieCollection key={currentPath} name={directoryName} art={collectionArt[directoryName]} movies={moviesInFolder}
             loading={folderLoading} Button={FocusableButton} open={onCatalogCardPress} start={startCollection} back={closeCollection} recordFocus={onRecordCatalogFocus}/>

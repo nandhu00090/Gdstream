@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StyleSheet, Vibration } from 'react-native';
+import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
@@ -2187,6 +2187,56 @@ test('Home and Search open an owned movie collection, pause Hero, sort parts, an
     await pressControl('f_back');
     expect(renderer.root.findByType(TextInput).props.value).toBe('Vijay');
   } finally { listing.mockImplementation(original); }
+}, 30000);
+
+test('scrolling a collection masks the entire status bar and Back row before the movies reach it', async () => {
+  const name = 'Pirates of the Caribbean Collection';
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  listing.mockReset().mockImplementation(async (p: string) => JSON.stringify({data: {files: p === '/0:/'
+    ? [{name, mimeType: 'folder'}] : [{name: 'Pirates.2003.mkv'}, {name: 'Pirates.2006.mkv'}]}}));
+  const statusBar = jest.replaceProperty(StatusBar, 'currentHeight', 32);
+  // The test renderer delivers scroll events in JS. Verify the actual binding requests the native driver.
+  const event = Animated.event;
+  const binding = jest.spyOn(Animated, 'event').mockImplementation((mapping, config) => event(mapping, {...config, useNativeDriver: false}));
+  try {
+    await mount();
+    await pressControl('card_0');
+    const viewport = renderer.root.findByProps({testID: 'collection-viewport'});
+    const page = viewport.findByProps({testID: 'movie-collection'});
+    expect(StyleSheet.flatten(viewport.props.style)).toMatchObject(StyleSheet.absoluteFill);
+    await Renderer.act(async () => page.props.onChange({insets: {top: 38, left: 0, right: 0, bottom: 0}}));
+    const header = page.findByProps({testID: 'collection-sticky-header'});
+    const headerStyle = StyleSheet.flatten(header.props.style);
+    expect(headerStyle).toMatchObject({position: 'absolute', top: 0, left: 0, right: 0});
+    expect(headerStyle.zIndex).toBeGreaterThan(0);
+    expect(headerStyle.elevation).toBeGreaterThan(0);
+    const title = header.findByType(Animated.Text);
+    const row = title.parent!;
+    expect(title.props).toMatchObject({children: name, numberOfLines: 1, ellipsizeMode: 'tail'});
+    expect(row.findByProps({focusId: 'f_back'})).toBeDefined();
+    expect(StyleSheet.flatten(row.props.style)).toMatchObject({marginTop: 38, height: 56, alignItems: 'center'});
+    const surface = () => StyleSheet.flatten(header.findByProps({testID: 'collection-header-backdrop'}).props.style);
+    expect(surface()).toMatchObject({...StyleSheet.absoluteFill, backgroundColor: '#0B0B0F',
+      borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.08)'});
+    const opacity = () => typeof surface().opacity === 'number' ? surface().opacity : surface().opacity.__getValue();
+    const list = page.findByType(FlatList);
+    expect(binding).toHaveBeenCalledWith([{nativeEvent: {contentOffset: {y: expect.any(Animated.Value)}}}], expect.objectContaining({useNativeDriver: true}));
+    const scrollTo = (y: number) => Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {x: 0, y}}}));
+    const heroTitle = page.findByProps({accessibilityRole: 'header', children: name});
+    const heroHeight = StyleSheet.flatten(heroTitle.parent!.props.style).height;
+    const overlap = heroHeight - (38 + 56);
+    expect(opacity()).toBe(0);
+    await scrollTo(overlap * 0.8);
+    expect(opacity()).toBeGreaterThan(0);
+    expect(opacity()).toBeLessThan(1);
+    await scrollTo(overlap);
+    expect(opacity()).toBe(1);
+    await scrollTo(heroHeight + 500);
+    expect(opacity()).toBe(1);
+    await scrollTo(0);
+    expect(opacity()).toBe(0);
+  } finally { binding.mockRestore(); statusBar.restore(); listing.mockImplementation(original); }
 }, 30000);
 
 test('an official collection can open before Drive responds and episode evidence wins when the listing arrives', async () => {

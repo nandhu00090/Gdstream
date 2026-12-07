@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, Easing, Image, Platform, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {ActivityIndicator, Animated, Easing, Image, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MicroPill} from './CatalogArt';
 import {catalogWindow} from './catalogLayout';
@@ -52,6 +53,7 @@ const MoviePart = React.memo(function MoviePart({movie, part, Button, open, inde
 });
 
 const key = (movie: CollectionMovie) => movie.id;
+const headerRowHeight = 56;
 export const MovieCollection = React.memo(function MovieCollection({name, art, movies, loading, Button, open, start, back, recordFocus}: {
   name: string; art?: CollectionArt | null; movies: CollectionMovie[]; loading: boolean; Button: ButtonType;
   open: (file: any) => void; start: (movie: CollectionMovie) => void; back: () => void; recordFocus: (inFolder: boolean, id: string) => void;
@@ -62,7 +64,15 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
   const intro = useRef(new Animated.Value(0)).current;
   const grid = useRef(new Animated.Value(0)).current;
   const {width, height} = useWindowDimensions();
+  const [insets, setInsets] = useState(initialWindowMetrics?.insets ?? {
+    top: Platform.isTV ? 0 : (StatusBar.currentHeight ?? 0), left: 0, right: 0, bottom: 0,
+  });
   const heroHeight = Math.max(184, Math.min(320, width * 9 / 16, height * 0.54));
+  // Both the Hero and the bar include the top inset. Their bottom edges meet at this scroll offset.
+  const coveredAt = heroHeight - headerRowHeight;
+  const headerOpacity = useMemo(() => scroll.interpolate({
+    inputRange: [coveredAt * 0.5, coveredAt], outputRange: [0, 1], extrapolate: 'clamp',
+  }), [scroll, coveredAt]);
   const title = art?.name || name;
   const image = displayArtwork(art?.backdrop || movies.find(m => m.backdrop)?.backdrop,
     'hero', largeArtworkScreen(width, height, Platform.isTV));
@@ -82,11 +92,11 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
     <MoviePart entrance={grid} movie={item} index={index} part={newest ? movies.length - index : index + 1} Button={Button}
       recordFocus={recordFocus} open={open}/>, [grid, movies.length, newest, Button, open, recordFocus]);
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
-  return <View testID="movie-collection" style={s.page}>
+  return <SafeAreaListener testID="movie-collection" style={s.page} onChange={({insets}) => setInsets(insets)}>
     <Animated.FlatList data={data} numColumns={2} keyExtractor={key} renderItem={renderPart} focusable={false}
       {...catalogWindow} scrollEventThrottle={16} onScroll={onScroll} contentContainerStyle={s.list}
       ListHeaderComponent={<Animated.View style={rise(intro)}>
-        <View style={{height: heroHeight, overflow: 'hidden'}}>
+        <View style={{height: heroHeight + insets.top, overflow: 'hidden'}}>
           {!image && <CollectionPoster poster={art?.poster} name={title} tiles={tiles} />}
           {!!image && <Animated.Image source={{uri: image}} resizeMode="cover" fadeDuration={150} style={[s.fill, {transform: [
             {translateY: scroll.interpolate({inputRange: [0, heroHeight], outputRange: [0, heroHeight * 0.28], extrapolate: 'clamp'})}]}]}/>}
@@ -112,13 +122,16 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
         </View>
       </Animated.View>}
       ListEmptyComponent={loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={s.empty}>No movies available in this folder.</Text>} />
-    <View style={s.nav} pointerEvents="box-none">
-      <Button catalog touchScaleOnly focusId="f_back" focusedStyle={s.focus} style={s.back}
-        accessibilityRole="button" accessibilityLabel="Back" onPress={back}><Icon name="arrow-back" size={22} color="white"/></Button>
-      <Animated.Text pointerEvents="none" numberOfLines={1} style={[s.sticky, {opacity: scroll.interpolate({
-        inputRange: [heroHeight * 0.55, heroHeight * 0.88], outputRange: [0, 1], extrapolate: 'clamp'})}]}>{title}</Animated.Text>
+    <View testID="collection-sticky-header" style={s.nav} pointerEvents="box-none">
+      <Animated.View testID="collection-header-backdrop" pointerEvents="none" style={[s.navBackdrop, {opacity: headerOpacity}]} />
+      <View pointerEvents="box-none" style={[s.navRow, {marginTop: insets.top, paddingLeft: 14 + insets.left, paddingRight: 14 + insets.right}]}>
+        <Button catalog touchScaleOnly focusId="f_back" focusedStyle={s.focus} style={s.back}
+          accessibilityRole="button" accessibilityLabel="Back" onPress={back}><Icon name="arrow-back" size={22} color="white"/></Button>
+        <Animated.Text pointerEvents="none" numberOfLines={1} ellipsizeMode="tail" style={[s.sticky, {opacity: scroll.interpolate({
+          inputRange: [heroHeight * 0.55, heroHeight * 0.88], outputRange: [0, 1], extrapolate: 'clamp'})}]}>{title}</Animated.Text>
+      </View>
     </View>
-  </View>;
+  </SafeAreaListener>;
 });
 
 const hair = StyleSheet.hairlineWidth;
@@ -133,10 +146,12 @@ const s = StyleSheet.create({
   outerEdge: {position: 'absolute', top: 0, left: 5, right: 5, height: 14, borderRadius: 8, backgroundColor: '#34353D'},
   innerEdge: {position: 'absolute', top: 3, left: 0, right: 0, height: 14, borderRadius: 8, backgroundColor: '#4B4C54'},
   gradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, rgba(11,11,15,0.16) 12%, rgba(11,11,15,0.08) 40%, #0B0B0F 100%)'},
-  nav: {position: 'absolute', top: 10, left: 14, right: 14, flexDirection: 'row', alignItems: 'center', gap: 10},
+  nav: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1, elevation: 1},
+  navBackdrop: {...StyleSheet.absoluteFill, backgroundColor: '#0B0B0F', borderBottomWidth: hair, borderBottomColor: 'rgba(255,255,255,0.08)'},
+  navRow: {height: headerRowHeight, flexDirection: 'row', alignItems: 'center', gap: 10},
   back: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(12,13,18,0.84)', borderWidth: hair,
     borderColor: '#777881', borderRadius: 22},
-  sticky: {maxWidth: '80%', paddingHorizontal: 12, paddingVertical: 6, backgroundColor: '#101116', color: 'white', borderRadius: 8,
+  sticky: {flex: 1, color: 'white',
     fontFamily: 'PlusJakartaSans-Bold', fontSize: 16},
   heading: {position: 'absolute', left: 18, right: 18, bottom: 8, color: 'white', fontFamily: 'PlusJakartaSans-Bold', fontSize: 29},
   content: {paddingHorizontal: 18, paddingTop: 4, paddingBottom: 14, gap: 10}, line: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6},
