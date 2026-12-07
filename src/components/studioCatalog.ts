@@ -1,5 +1,5 @@
 import {encodeLibraryName} from '../../archivePlayback';
-import {catalogTmdbId, classifyFolderContents, processCatalogItems, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
+import {catalogTmdbId, classifyFolderContents, processCatalogItems, prepareCatalogItems, hasEpisodeMarker, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
 
 function epoch(value: unknown) {
   if (typeof value === 'number' || typeof value === 'string' && /^\d{10,13}$/.test(value)) {
@@ -57,16 +57,39 @@ export async function indexCatalogFolder(info: FolderClassification, rows: any[]
     if (visited.has(identity)) continue;
     visited.add(identity);
     const files = await read(path);
-    children[path] = await indexCatalogFolder(classifyFolderContents(file.name, files, path), files, read, cancelled, visited);
+    children[path] = await indexCatalogFolder(classifyFolderContents(file.name, files, path, !!file.metadata?.tmdbId && file.metadata.mediaType === 'tv'), files, read, cancelled, visited);
   }
-  const entries = processCatalogItems({rawList: rows, isEpFolder: false, activeCategory: 'all',
+  const entries = processCatalogItems({rawList: rows.map(file => ({...file, _parentPath: file._parentPath || parent})), isEpFolder: false, activeCategory: 'all',
     searchQuery: '', sortBy: 'newest', folderClassifications: children, getFolderPath});
   const catalogItems = entries.flatMap(file => {
     if (!file.mimeType?.includes('folder')) return [{...file, _parentPath: file._parentPath || parent}];
     const child = children[getFolderPath(file)];
     return child?.catalogItems || (child?.kind === 'series' ? [{...file, _parentPath: parent, _studioInfo: child}] : []);
   });
-  return {...info, catalogItems};
+  // Promote a folder of per-film edition directories only after all children are
+  // identified. A mixed library must retain navigation to its series and folders.
+  const movies = ownedCollectionFiles(catalogItems, parent);
+  const movieChildren = Object.values(children).every(child => child.kind === 'movie' || child.kind === 'collection');
+  const kind = movieChildren && movies.length >= 2 ? 'collection' : 'folder';
+  return {...info, kind, catalogItems: kind === 'collection' ? movies : catalogItems};
+}
+
+export function isCollectionMovie(file: any) {
+  return !file.mimeType?.includes('folder') && (isVideoFileItem(file) || /\.(zip|rar)$/i.test(file.name)) &&
+    !/\b(sample|trailer)\b/i.test(file.name) && !hasEpisodeMarker(file.name);
+}
+
+// Group again after flattening: another encode of a loose movie may live in a
+// different child directory. Older cached edition arrays lack their parent path.
+export function ownedCollectionFiles(files: any[], parent: string, metadataMap = {}) {
+  const rawList = files.filter(isCollectionMovie).map(file => {
+    const path = file._parentPath || parent;
+    const editions: any[] | undefined = file._versions;
+    if (file._parentPath && !editions?.some(edition => !edition._parentPath)) return file;
+    return {...file, _parentPath: path, _versions: editions?.map(v => v._parentPath ? v : {...v, _parentPath: path})};
+  });
+  return prepareCatalogItems({rawList, isEpFolder: false, folderClassifications: {}, metadataMap,
+    getFolderPath: file => file._folderPath}).map(entry => entry.item);
 }
 
 export type StudioEntry = {key: string; item: any; upload: number; series: boolean; episodes: any[]};
@@ -84,7 +107,7 @@ export function studioLibrary(items: any[], classifications: Record<string, Fold
     const folder = !!item.mimeType?.includes('folder');
     const info = parseMediaFilename(item.name, folder);
     const classified: FolderClassification | undefined = item._studioInfo || classifications[(item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/'];
-    if (folder && (!classified && !isSeriesContainerItem(item) || classified?.kind === 'collection')) continue;
+    if (folder && (!classified && !isSeriesContainerItem(item) || (classified?.kind === 'collection' || classified?.kind === 'folder'))) continue;
     if (!folder && !isVideoFileItem(item) && !/\.(zip|rar)$/i.test(item.name)) continue;
     const series = folder ? classified?.kind === 'series' || isSeriesContainerItem(item, classified) : !!info.seasonEpisode;
     const titleKey = (classified?.searchTitle || info.searchTitle).toLowerCase() + '|' + (info.year || '');

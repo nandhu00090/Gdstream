@@ -19,7 +19,7 @@ export interface ParsedMediaInfo {
 }
 
 export interface FolderClassification {
-  kind: 'movie' | 'series' | 'collection';
+  kind: 'movie' | 'series' | 'collection' | 'folder';
   folderPath: string;
   folderName: string;
   title: string;
@@ -212,6 +212,7 @@ export const isSeriesContainerItem = (item: any, classified?: FolderClassificati
   if (!item || item.isZipEntry) return false;
   if (item.mimeType?.includes('folder')) {
     if (classified) return classified.kind === 'series';
+    if (item.metadata?.tmdbId && item.metadata.mediaType === 'tv') return true;
     return hasExplicitSeriesFolderMarker(String(item.name || ''));
   }
   const n = String(item.name || '');
@@ -281,6 +282,7 @@ export const classifyFolderContents = (
   folderName: string,
   subFiles: any[],
   folderPath: string,
+  knownSeries = false,
 ): FolderClassification => {
   const folderInfo = parseMediaFilename(folderName, false);
   const folderBase = normalizeComparisonTitle(folderInfo.cleanTitle);
@@ -297,6 +299,9 @@ export const classifyFolderContents = (
   const folderExplicitSeries = hasExplicitSeriesFolderMarker(folderName);
   const subFolderExplicitSeries = subFolders.some(sf => hasExplicitSeriesFolderMarker(String(sf.name || '')));
   const videoHasEpisode = videos.some(v => hasEpisodeMarker(String(v.name || '')));
+  const firstShow = videos[0]?.metadata;
+  const sameResolvedShow = firstShow?.mediaType === 'tv' && !!firstShow.tmdbId && videos.every(file =>
+    file.metadata?.mediaType === 'tv' && file.metadata.tmdbId === firstShow.tmdbId);
 
   const buildSeriesResult = (): FolderClassification => {
     const seasons = [...new Set(seasonNumbers.length ? seasonNumbers : seasonNumbersInName(folderName))].sort((a, b) => a - b);
@@ -316,13 +321,13 @@ export const classifyFolderContents = (
     };
   };
 
-  if (folderExplicitSeries || subFolderExplicitSeries || seasonNumbers.length > 0 || videoHasEpisode) {
+  if (knownSeries || sameResolvedShow || folderExplicitSeries || subFolderExplicitSeries || seasonNumbers.length > 0 || videoHasEpisode) {
     return buildSeriesResult();
   }
 
   if (videos.length === 0) {
     return {
-      kind: 'collection',
+      kind: 'folder',
       folderPath,
       folderName,
       title: folderInfo.cleanTitle,
@@ -348,9 +353,10 @@ export const classifyFolderContents = (
   const uniqueBases = Array.from(new Set(nonEmptyBases));
   const uniqueYears = Array.from(new Set(parsedVideos.map(({ info }) => info.year).filter(Boolean)));
 
-  const sameTitleGroup =
-    uniqueBases.length <= 1 ||
-    (Boolean(folderBase) && nonEmptyBases.every(b => b === folderBase || b.startsWith(`${folderBase} `)));
+  const ids = videos.map(v => v.metadata?.tmdbId || v.tmdbId);
+  const movieIds = new Set(ids.filter(Boolean));
+  const sameTmdbMovie = movieIds.size === 1 && ids.every(Boolean);
+  const sameTitleGroup = movieIds.size <= 1 && uniqueBases.length <= 1;
 
   if (videos.length === 1 && significantSubFolders.length === 0) {
     const only = parsedVideos[0].info;
@@ -375,7 +381,7 @@ export const classifyFolderContents = (
     };
   }
 
-  if (videos.length >= 2 && sameTitleGroup && uniqueYears.length <= 1 && significantSubFolders.length === 0) {
+  if (videos.length >= 2 && (sameTmdbMovie || (sameTitleGroup && uniqueYears.length <= 1)) && significantSubFolders.length === 0) {
     const inferredYear = folderInfo.year || uniqueYears[0] || '';
     const langMatch = parsedVideos.find(({ info }) => Boolean(info.langCode))?.info;
     const inferredLangCode = folderInfo.langCode || langMatch?.langCode || '';
@@ -402,26 +408,23 @@ export const classifyFolderContents = (
     };
   }
 
-  // Multiple distinct titles inside a folder without season/episode markers:
-  // If files carry separate release years or subfolders exist, treat as a browsable collection folder;
-  // otherwise distinct episode titles (e.g. "01 - Pilot", "02 - ...") belong to a series.
-  if (significantSubFolders.length > 0 || uniqueYears.length > 1) {
-    return {
-      kind: 'collection',
-      folderPath,
-      folderName,
-      title: folderInfo.cleanTitle,
-      searchTitle: folderInfo.searchTitle,
-      year: folderInfo.year,
-      langCode: folderInfo.langCode,
-      langName: folderInfo.langName,
-      versions: [],
-      minSeason: 0,
-      maxSeason: 0,
-    };
-  }
+  // Some shows use numbered filenames like "01 - Pilot" without an SxxExx marker.
+  if (!significantSubFolders.length && uniqueYears.length <= 1 && !movieIds.size &&
+      videos.every(file => /^\s*\d{1,3}\s*[-._ ]+\D/.test(file.name))) return buildSeriesResult();
 
-  return buildSeriesResult();
+  return {
+    kind: significantSubFolders.length ? 'folder' : 'collection',
+    folderPath,
+    folderName,
+    title: folderInfo.cleanTitle,
+    searchTitle: folderInfo.searchTitle,
+    year: folderInfo.year,
+    langCode: folderInfo.langCode,
+    langName: folderInfo.langName,
+    versions: [],
+    minSeason: 0,
+    maxSeason: 0,
+  };
 };
 
 export const metadataCacheKey = (info: ParsedMediaInfo): string => {
@@ -555,6 +558,7 @@ export interface ProcessCatalogOptions {
   mediaInfoMap?: Record<string, any>;
   metadataMap?: Record<string, {tmdbId?: number; mediaType?: string}>;
   watchlist?: Record<string, boolean>;
+  collectionTitles?: ReadonlyMap<string, string>;
 }
 
 // A catalog snapshot can outlive a repaired title. The live identity drives edition grouping as well as the Hero.
@@ -570,7 +574,7 @@ export function prepareCatalogItems({
   const resolveEntry = (file: any) => {
     const classified = file?.mimeType?.includes('folder') ? folderClassifications[getFolderPath(file)] : undefined;
     const isSeriesItem = isSeriesContainerItem(file, classified);
-    const isCollectionFolder = Boolean(file?.mimeType?.includes('folder') && classified?.kind === 'collection');
+    const isCollectionFolder = Boolean(file?.mimeType?.includes('folder') && (classified?.kind === 'collection' || classified?.kind === 'folder'));
     const isMovieFolder = Boolean(
       file?._movieFolder || (file?.mimeType?.includes('folder') && classified?.kind === 'movie' && classified.versions.length > 0),
     );
@@ -643,7 +647,8 @@ export function prepareCatalogItems({
     if (isEpFolder || entry.isSeriesItem || entry.isCollectionFolder || entry.isPendingAmbiguous ||
         entry.info.seasonEpisode || !(isVideoFileItem(entry.item) || /\.(zip|rar)$/i.test(entry.item.name))) return null;
     const id = catalogTmdbId(entry.item, metadataMap, 'movie');
-    const title = normalizeComparisonTitle(entry.info.searchTitle);
+    const title = normalizeComparisonTitle(entry.item._folderName && isQualityOnlyTitle(entry.info.searchTitle)
+      ? parseMediaFilename(entry.item._folderName, true).searchTitle : entry.info.searchTitle);
     return {id, fallback: title + '|' + (entry.info.year || entry.item._folderYear || '')};
   };
   const identities = resolvedEntries.map(movieIdentity);
@@ -694,8 +699,8 @@ export function prepareCatalogItems({
 }
 
 export function selectCatalogItems(catalog: ReturnType<typeof prepareCatalogItems>, {
-  isEpFolder, searchQuery, activeCategory, sortBy, mediaInfoMap = {}, watchlist = {},
-}: Pick<ProcessCatalogOptions, 'isEpFolder' | 'searchQuery' | 'activeCategory' | 'sortBy' | 'mediaInfoMap' | 'watchlist'>) {
+  isEpFolder, searchQuery, activeCategory, sortBy, mediaInfoMap = {}, watchlist = {}, collectionTitles,
+}: Pick<ProcessCatalogOptions, 'isEpFolder' | 'searchQuery' | 'activeCategory' | 'sortBy' | 'mediaInfoMap' | 'watchlist' | 'collectionTitles'>) {
   const q = searchQuery.trim().toLowerCase();
   const queryWords = q.split(/\s+/).filter(Boolean);
   const indexed = catalog.filter((entry) => {
@@ -710,6 +715,7 @@ export function selectCatalogItems(catalog: ReturnType<typeof prepareCatalogItem
       const matchesSearch =
         titleLower.includes(q) ||
         folderTitleLower.includes(q) ||
+        (!isSeriesItem && (entry.classified?.kind === 'collection' || isPendingAmbiguous) && collectionTitles?.get(rawName)?.toLowerCase().includes(q)) ||
         queryWords.every(qw => titleWords.some(tw => tw.startsWith(qw))) ||
         info.year.toLowerCase().startsWith(q) ||
         info.langName.toLowerCase().includes(q) ||

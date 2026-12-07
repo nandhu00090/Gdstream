@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.41]
+
+- Open movie collections from Home or Search to browse the films you own in release order, resume a part, or start the next one. Collection cards use official TMDB artwork or a collage of your movie posters.
+
 ## [1.9.40]
 
 - In Details → Full Specs, swipe down on the header or a spec tile at the top of the list to dismiss MediaInfo.

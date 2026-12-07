@@ -2141,3 +2141,105 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
     expect(cards().find(c => c.title === title)).toMatchObject({rating: 3, certification: 'U'});
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 30000);
+
+test('Home and Search open an owned movie collection, pause Hero, sort parts, and return from Details', async () => {
+  const folder = {name: 'Vijay Hits', mimeType: 'folder', id: 'hits'};
+  const files = ['Harbour.2011', 'Tide.2003', 'Storm.2017', 'Voyage.2006', 'Coral.2007'].map((stem, i) => {
+    const [title, year] = stem.split('.');
+    return {name: stem + '.2160p.mkv', id: 'owned-' + i, metadata: {title, year, poster: '/' + title + '.jpg', backdrop: '/' + title + '-wide.jpg'}};
+  });
+  for (const file of files) await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify(file.metadata));
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  listing.mockReset().mockImplementation(async (p: string) => JSON.stringify({data: {files: p === '/0:/' ? [folder] : files}}));
+  const hero = () => renderer.root.findByType(HeroCarousel).props.active;
+  try {
+    await mount();
+    const card = renderer.root.findByProps({focusId: 'card_0'});
+    expect(card.findByProps({testID: 'collection-collage'}).findAllByType(require('react-native').Image)).toHaveLength(4);
+    expect(card.findByType(MicroPill).props.label).toBe('5 Movies');
+    expect(hero()).toBe(true);
+    await pressControl('card_0');
+    const page = () => renderer.root.findByProps({testID: 'movie-collection'});
+    const parts = () => page().findByType(FlatList).props.data.map((m: any) => m.year);
+    expect(parts()).toEqual(['2003', '2006', '2007', '2011', '2017']);
+    expect(hero()).toBe(false);
+    await pressControl('collection_sort');
+    expect(parts()).toEqual(['2017', '2011', '2007', '2006', '2003']);
+    await pressControl('collection_start');
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+    await pressControl('detail_play_btn');
+    const player = renderer.root.findByType('Video' as any);
+    expect(player.props.source.uri).toContain('/Vijay%20Hits/Tide.2003.2160p.mkv');
+    await Renderer.act(async () => player.props.onLoad({duration: 7200}));
+    await Renderer.act(async () => player.props.onEnd());
+    await pressControl('detail_back_btn');
+    expect(parts()[0]).toBe('2017');
+    expect(renderedText(page().findByProps({focusId: 'collection_start'}).findAllByType(Text).map(n => n.props.children)))
+      .toBe('Play Next • Part 2');
+    await pressControl('f_back');
+    expect(hero()).toBe(true);
+    await pressControl('hdr_search');
+    await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Vijay'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    await pressControl('card_0');
+    expect(parts()).toHaveLength(5);
+    await pressControl('f_back');
+    expect(renderer.root.findByType(TextInput).props.value).toBe('Vijay');
+  } finally { listing.mockImplementation(original); }
+}, 30000);
+
+test('an official collection can open before Drive responds and episode evidence wins when the listing arrives', async () => {
+  const title = 'Tales of the Sea';
+  const folder = {id: 'tales', name: title, mimeType: 'folder'};
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  let finish!: (json: string) => void;
+  const children = new Promise<string>(resolve => { finish = resolve; });
+  listing.mockReset().mockImplementation((path: string) => path === '/0:/' ? Promise.resolve(JSON.stringify({data: {files: [folder]}})) : children);
+  const match = {id: 17003, name: title + ' Collection', poster_path: '/official.jpg', backdrop_path: '/sea.jpg'};
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) =>
+    String(args[0]).includes('/search/collection?') ? {results: [match]} :
+    String(args[0]).includes('/collection/17003?') ? {...match, overview: 'Voyages across the sea.'} : {results: []});
+  try {
+    await mount();
+    const card = renderer.root.findByProps({focusId: 'card_0'});
+    expect(card.findAll(node => node.props.source?.uri?.endsWith('/w342/official.jpg')).length).toBeGreaterThan(0);
+    await pressControl('card_0');
+    const page = renderer.root.findByProps({testID: 'movie-collection'});
+    expect(page.findAllByType(Text).some(node => node.props.children === 'Voyages across the sea.')).toBe(true);
+    const {width, height} = Dimensions.get('window');
+    const size = Math.min(width, height) >= 600 || require('react-native').Platform.isTV ? 'w1280' : 'w780';
+    expect(page.findAll(node => node.props.source?.uri?.endsWith('/' + size + '/sea.jpg')).length).toBeGreaterThan(0);
+    await Renderer.act(async () => finish(JSON.stringify({data: {files: [{name: 'Tales.S01E01.mkv'}]}})));
+    expect(renderer.root.findAllByProps({testID: 'movie-collection'})).toHaveLength(0);
+    expect(renderer.root.findByProps({focusId: 'fcard_0'})).toBeDefined();
+  } finally { listing.mockImplementation(original); api.mockRestore(); }
+}, 30000);
+
+test('Back from an archive in a nested movie directory returns to the collection that opened it', async () => {
+  const parent = '/0:/Voyages/';
+  const folder = (name: string) => ({name, mimeType: 'folder'});
+  const movie = {name: 'East.2001.mkv', metadata: {title: 'East', year: '2001', poster: '/east.jpg'}};
+  const archive = {name: 'West.2004.zip', metadata: {title: 'West', year: '2004', poster: '/west.jpg'}};
+  for (const item of [movie, archive]) await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(item.name)), JSON.stringify(item.metadata));
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  vault.securePostDirectory.mockReset().mockImplementation(async (p: string) => JSON.stringify({data: {
+    files: p === '/0:/' ? [folder('Voyages')] : p === parent ? [movie, folder('Restorations')] : [archive],
+  }}));
+  vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{name: 'West.2004.mkv', size: '1024', isZipEntry: true,
+    link: 'http://127.0.0.1/zip/collection/west.mkv', archiveFormat: 'ZIP', mimeType: 'video/x-matroska'}]));
+  try {
+    await mount();
+    await pressControl('card_0');
+    const parts = () => renderer.root.findByProps({testID: 'movie-collection'}).findByType(FlatList).props.data;
+    expect(parts().map((part: any) => part.file._parentPath)).toEqual([parent, parent + 'Restorations/']);
+    await pressControl('fcard_1');
+    expect(renderer.root.findAllByProps({testID: 'movie-collection'})).toHaveLength(0);
+    expect(vault.listZipMediaEntries.mock.calls.some(([url]: [string]) => url.includes('/Voyages/Restorations/West.2004.zip'))).toBe(true);
+    await pressControl('f_back');
+    expect(parts().map((part: any) => part.title)).toEqual(['East', 'West']);
+  } finally { vault.securePostDirectory.mockImplementation(original); }
+}, 30000);

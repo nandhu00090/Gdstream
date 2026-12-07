@@ -18,8 +18,11 @@ import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
-import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
+import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
+import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
+import {collectionMovies, collectionPosters, collectionProgressLookup, type CollectionMovie} from './src/components/collectionMovies';
 import {displayArtwork} from './src/components/imageSizing';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
@@ -90,7 +93,7 @@ import {
   isAmbiguousDriveFolder,
   isSeriesContainerItem,
   highestResolutionLabel,
-  classifyFolderContents,
+  hasExplicitSeriesFolderMarker, classifyFolderContents,
   prepareCatalogItems, selectCatalogItems, processCatalogItems,
   metadataCacheKey,
   legacyMetadataCacheKeys,
@@ -626,6 +629,7 @@ interface CatalogCardItemProps {
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
   fallbackIcon: string; canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
+  collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
   seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
   onSelect: (id: string, folder: boolean, play: boolean) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
@@ -633,7 +637,7 @@ interface CatalogCardItemProps {
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
   id, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
-  progress, footer, listDetail, fallbackIcon, canPlay, artTarget, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
+  progress, footer, listDetail, fallbackIcon, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget);
@@ -663,6 +667,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const resolving = episodePending || (awaitImage && !!imageUri);
   const imageReady = awaitImage ? () => setAwaitImage(false) : undefined;
   const badges = <>
+    {collection && <MicroPill amber label={collection.count ? collection.count + (collection.count === 1 ? ' Movie' : ' Movies') : 'Collection'} />}
     {!!season && <MicroPill label={season} />}
     {!!cardRes && <MicroPill label={cardRes} />}
     {hasDV && <MicroPill label="Dolby Vision" />}
@@ -672,8 +677,9 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
-      <FocusableButton catalog focusId={cardFocusId} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View style={styles.listPosterFallback}>{showFallback && <Icon name={fallbackIcon} size={20} color="#AA92A1" />}
+      <FocusableButton catalog focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
+        <View style={styles.listPosterFallback}>{collection && <CollectionPoster name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+          {!collection && showFallback && <Icon name={fallbackIcon} size={20} color="#AA92A1" />}
           {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} />}
         </View>
         <View style={styles.listCardBody}>
@@ -695,9 +701,12 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
 
   return <CatalogCardFrame {...frameProps}
     style={[styles.posterGridSlot, {width: `${100 / numColumns - 2.4}%`}]}>
-    <FocusableButton catalog focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
-      <View style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}]}>
-        {showFallback && <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>}
+    {collection && <CollectionEdges/>}
+    <FocusableButton catalog activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
+      <View style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
+        {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
+          <CollectionPoster name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
+        {!collection && showFallback && <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>}
         {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} resizeMode="cover" />}
         <ArtShade subtle />
         <View style={styles.posterTopBadges}>{badges}</View>
@@ -888,6 +897,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [activeTab, setActiveTab] = useState<'catalog' | 'downloads'>('catalog');
 
   const isInsideFolder = pathStack.length > 1;
+  const folderFromSearch = useRef<string | null>(null);
+  const searchReturnCard = useRef<string | undefined>(undefined);
   const activeRawFiles = isInsideFolder ? folderFiles : homeFiles;
 
   const [seasonFolders, setSeasonFolders] = useState<SeasonFolderItem[]>([]);
@@ -960,6 +971,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   
   const [folderClassifications, setFolderClassifications] = React.useState<Record<string, FolderClassification>>({});
+  const directoryName = isInsideFolder ? decodeURIComponent(currentPath.split('/').filter(Boolean).pop() || '') : '';
+  const knownTv = (name: string, file?: any) => {
+    const meta = metadataMap[name];
+    return (file?.metadata?.mediaType === 'tv' && !!file.metadata.tmdbId) || (meta?.mediaType === 'tv' && !!meta.tmdbId) ||
+      !!episodeMetadata.series({title: parseMediaFilename(name, true).searchTitle})?.id;
+  };
+  const knownTvRef = useRef(knownTv);
+  knownTvRef.current = knownTv;
+  const directoryInfo = folderClassifications[currentPath];
+  const collectionQueries = useMemo(() => activeRawFiles.filter(file => {
+    if (!file.mimeType?.includes('folder') || hasExplicitSeriesFolderMarker(file.name) || knownTvRef.current(file.name, file)) return false;
+    const kind = folderClassifications[(file._parentPath || currentPath) + encodeLibraryName(file.name) + '/']?.kind;
+    return !kind || kind === 'collection';
+  }).map(file => file.name as string), [activeRawFiles, currentPath, folderClassifications]);
+  const probeCollection = directoryName && !/\.(?:zip|rar|iso)$/i.test(directoryName) && !hasExplicitSeriesFolderMarker(directoryName) && !knownTv(directoryName)
+    && (!directoryInfo || directoryInfo.kind === 'collection') ? directoryName : '';
+  const collectionArt = useCollectionMetadata(collectionQueries, probeCollection,
+    vaultReady && catalogActive ? vaultRef.current.tmdbKey : '');
+  const inCollection = !!probeCollection && (directoryInfo?.kind === 'collection' || !!collectionArt[probeCollection]);
   const mergeFolders = useCallback((entries: Record<string, FolderClassification>) =>
     setFolderClassifications(prev => ({...prev, ...entries})), []);
   const mergeMetadata = useCallback((entries: Record<string, MediaMetadata>) =>
@@ -1502,10 +1532,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }).catch(() => {});
   }, [queueHistoryWrite, writeHistorySnapshot, history, recordFor, legacy, scope]);
 
-  const removeContinueWatchingItem = useCallback((fileToRemove: any) => {
+  const removeContinueWatchingItem = useCallback((fileToRemove: any, reason: 'finished' | 'removed' = 'finished') => {
     const item = { ...fileToRemove, metadata: metadataMap[fileToRemove.name] };
     const row: WatchEntry | undefined = fileToRemove._history ?? recordFor(fileToRemove, 0, 0);
-    if (row) history.update([{...row, deleted: true, updatedAt: Date.now()}], true);
+    if (row) {
+      // Completion and manual removal both leave the Home rail. Collections need the former.
+      const watched = reason === 'finished' && !row.isSeries;
+      const durationMs = Math.round((durationRef.current || fileToRemove.durationSec || currentTimeRef.current || 0) * 1000);
+      history.update([{...row, ...(watched && {positionMs: durationMs, durationMs, progressPct: 100}),
+        deleted: !watched, updatedAt: Date.now()}], true);
+    }
     const purge = (keys: string[]) => {
       for (const key of keys) {
         removedHistoryRef.current.add(key);
@@ -2102,7 +2138,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           if (!raw) return;
           try {
             const snapshot = JSON.parse(raw);
-            if (Array.isArray(snapshot.episodes) || Array.isArray(snapshot.catalogItems)) cachedBatch[snapshot.folderPath] = snapshot;
+            if (Array.isArray(snapshot.episodes) || Array.isArray(snapshot.catalogItems)) {
+              if (snapshot.kind === 'collection' && (!snapshot.catalogItems?.length ||
+                snapshot.catalogItems.filter(isCollectionMovie).length < 2 || snapshot.catalogItems.some((f: any) => f.mimeType?.includes('folder')))) snapshot.kind = 'folder';
+              cachedBatch[snapshot.folderPath] = snapshot;
+            }
           } catch {}
         });
         const dirKeys = pendingFolders.map(f => directoryKey(folderPathForItem(f)));
@@ -2120,7 +2160,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 const rows = Array.isArray(parsed.seasons) && parsed.seasons.length && parsed.displayPath !== subPath
                   ? parsed.seasons.map((season: SeasonFolderItem) => ({name: season.folderName, mimeType: 'folder'}))
                   : parsed.files;
-                const classified = classifyFolderContents(String(item.name), rows, subPath);
+                const classified = classifyFolderContents(String(item.name), rows, subPath, knownTvRef.current(item.name, item));
                 if (!cachedBatch[subPath]) applyClassified(item, subPath, classified, cachedBatch);
                 if (classified.kind === 'movie' && refreshAt === undefined) {
                   checkedFolderPaths.current.add(subPath);
@@ -2162,7 +2202,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           try {
             const subFiles = await requestRawDirectory(subPath, refreshAt);
             if (cancelled || checkedFolderPaths.current.has(subPath) || !Array.isArray(subFiles)) continue;
-            const classified = classifyFolderContents(String(item.name), subFiles, subPath);
+            const classified = classifyFolderContents(String(item.name), subFiles, subPath, knownTvRef.current(item.name, item));
             if (classified.kind !== 'movie' && currentPath === '/0:/') {
               // Publish the folder immediately, even if a season listing is slow or offline.
               if (!cachedBatch[subPath]?.episodes && !cachedBatch[subPath]?.catalogItems) classificationBatch.add({[subPath]: classified});
@@ -2212,7 +2252,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         const itemKey = item.name;
         const classified: FolderClassification | undefined = item._studioInfo || (item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined);
         if (isAmbiguousDriveFolder(item)) {
-          if (!classified || classified.kind === 'collection') continue;
+          if (!classified || classified.kind === 'collection' || classified.kind === 'folder') continue;
         }
         if (classified?.kind === 'movie' && metadataMap[itemKey]?.mediaType === 'tv') {
           fetchedKeysRef.current.delete(itemKey);
@@ -2328,6 +2368,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const home = homeViewport.inputs;
   const folder = folderViewport.inputs;
+  const collectionTitles = useMemo(() => new Map(Object.entries(collectionArt).flatMap(
+    ([name, art]) => art ? [[name, art.name] as const] : [])), [collectionArt]);
   const rootCatalog = useMemo(() => prepareCatalogItems({rawList: home.files, isEpFolder: false,
     folderClassifications: home.folderClassifications, metadataMap: home.metadataMap, getFolderPath: rootPath}),
     [home.files, home.folderClassifications, home.metadataMap]);
@@ -2342,8 +2384,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const homeFavorites = activeCategory === 'watchlist' ? home.watchlist : undefined;
   const homeDisplayedFiles = useMemo(() => {
     if (activeCategory === 'all' && sortBy === 'newest' && !searchQuery) return allHome;
-    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, mediaInfoMap: homeQuality, watchlist: homeFavorites});
-  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy]);
+    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles, mediaInfoMap: homeQuality, watchlist: homeFavorites});
+  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy, collectionTitles]);
   const isEpisodeFolder = useMemo(() => seasonFolders.length > 0 ||
     (folder.files.length > 1 && folder.files.every(f => parseMediaFilename(f.name).episodeNum > 0)), [folder.files, seasonFolders.length]);
   const folderCatalog = useMemo(() => isInsideFolder ? prepareCatalogItems({rawList: folder.files, isEpFolder: isEpisodeFolder,
@@ -2355,6 +2397,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const folderDisplayedFiles = useMemo(() => selectCatalogItems(folderCatalog, {isEpFolder: isEpisodeFolder,
     searchQuery, activeCategory, sortBy, mediaInfoMap: folderQuality, watchlist: folderFavorites}),
     [folderCatalog, isEpisodeFolder, folderQuality, folderFavorites, searchQuery, activeCategory, sortBy]);
+  const indexedCollections = useMemo(() => {
+    const result = new Map<string, any[]>();
+    for (const folderInfo of Object.values(folderClassifications)) {
+      if (folderInfo.kind === 'collection' && folderInfo.catalogItems)
+        result.set(folderInfo.folderPath, ownedCollectionFiles(folderInfo.catalogItems, folderInfo.folderPath, identities));
+    }
+    return result;
+  }, [folderClassifications, identities]);
+  const moviesInFolder = useMemo(() => {
+    if (!inCollection) return [];
+    const files = indexedCollections.get(currentPath) || (folderLoading ? [] :
+      ownedCollectionFiles(folderCatalog.map(entry => entry.item), currentPath, identities));
+    const progress = collectionProgressLookup(historyRows, savedTimesMap, savedDurationsMap);
+    return collectionMovies(files, metadataMap, mediaInfoMap, progress);
+  }, [inCollection, indexedCollections, currentPath, identities, folderLoading, folderCatalog, metadataMap, mediaInfoMap, historyRows, savedTimesMap, savedDurationsMap]);
   const searchResultsCount = useRef(0);
   React.useLayoutEffect(() => { searchResultsCount.current = homeDisplayedFiles.length; }, [homeDisplayedFiles]);
   const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
@@ -2442,7 +2499,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const prevBackup = {
       pathStack: [...pathStack],
       folderFiles: [...folderFiles],
-      currentPath: effectiveBasePath,
+      currentPath: inCollection ? currentPath : effectiveBasePath,
       seriesParentTitle,
       seasonFolders: [...seasonFolders],
       activeSeason,
@@ -2827,6 +2884,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     ? 'detail'
     : activeTab === 'downloads'
     ? 'downloads'
+    : inCollection ? 'collection'
     : isInsideFolder
     ? 'folder'
     : 'home';
@@ -2837,6 +2895,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     if (currentActiveLayer === 'home') {
       if (searchOpen) {
+        if (searchReturnCard.current && lastFocusedScreenKeyRef.current.startsWith('collection:')) {
+          const i = homeDisplayedFiles.findIndex(item => catalogItemKey(item) === searchReturnCard.current);
+          if (i >= 0) requestInitialScreenFocus('card_' + i);
+          searchReturnCard.current = undefined;
+        }
         setHeaderFocusUnlocked(true);
         lastFocusedScreenKeyRef.current = 'home';
         return;
@@ -2862,6 +2925,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         setHeaderFocusUnlocked(true);
       }, 180);
       return () => { clearTimeout(t1); clearTimeout(t2); };
+    }
+
+    if (currentActiveLayer === 'collection') {
+      const screenKey = 'collection:' + currentPath;
+      if (lastFocusedScreenKeyRef.current === screenKey) return;
+      const returning = lastFocusedScreenKeyRef.current.startsWith('detail:');
+      const target = moviesInFolder.length ? (returning ? lastFolderCardIdRef.current : 'collection_start') : 'f_back';
+      if (moviesInFolder.length || !folderLoading) lastFocusedScreenKeyRef.current = screenKey;
+      setHeaderFocusUnlocked(true);
+      requestInitialScreenFocus(target);
+      return;
     }
 
     if (currentActiveLayer === 'folder') {
@@ -2951,7 +3025,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     hasFeatured,
     rootHistoryVisible, home.hasHistory, continueWatchingItems.length,
     homeDisplayedFiles.length,
-    folderDisplayedFiles.length,
+    folderDisplayedFiles.length, moviesInFolder.length,
     selectedFile,
     downloads.length,
     seasonFolders,
@@ -3147,7 +3221,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return () => { active = false; };
   }, [selectedFile]);
 
-  const fetchDirectory = async (path: string, isPullRefresh = false, isSeasonSwitch = false) => {
+  const fetchDirectory = async (path: string, isPullRefresh = false, isSeasonSwitch = false, sourceFolder?: any) => {
     const { baseUrl } = vaultRef.current;
     if (!baseUrl) { setLoading(false); setFolderLoading(false); return; }
     const isRoot = path === '/0:/';
@@ -3221,9 +3295,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!isSeasonSwitch && !isRoot) {
         // Navigation has the complete parent listing, even when the screen will show just one season.
         const folderName = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
-        const classified = classifyFolderContents(folderName, incomingFiles, path);
+        const classified = classifyFolderContents(folderName, incomingFiles, path, knownTvRef.current(folderName, sourceFolder));
+        if (classified.kind === 'series' || classified.kind === 'movie') folderFromSearch.current = null;
+        if (classified.kind === 'collection' || classified.kind === 'folder') {
+          // A navigation request can overtake Home's background folder index.
+          void indexCatalogFolder(classified, incomingFiles, child => requestRawDirectory(child, refreshAt), () => !current())
+            .then(index => {
+              if (!current()) return;
+              setFolderClassifications(prev => ({...prev, [path]: index}));
+              if (index.kind === 'folder' && folderFromSearch.current !== null) {
+                folderFromSearch.current = null;
+                clearSearchQuery();
+              }
+              void AsyncStorage.setItem(scope + 'studio.catalog.' + path, JSON.stringify(index)).catch(() => {});
+            }).catch(() => {});
+        }
         if (classified.kind !== 'series') checkedFolderPaths.current.add(path);
-        setFolderClassifications(prev => ({...prev, [path]: {...prev[path], ...classified}}));
+        setFolderClassifications(prev => ({...prev, [path]: classified.kind === 'folder' && prev[path]?.kind === 'collection'
+          ? prev[path] : classified}));
         const subFolders = incomingFiles.filter((f: any) => f.mimeType?.includes('folder'));
         const videoFiles = incomingFiles.filter((f: any) => !f.mimeType?.includes('folder'));
         const detectedSeasons: SeasonFolderItem[] = [];
@@ -3297,7 +3386,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       }
       remember(incomingFiles);
       setCurrentPath(path);
-      if (!isPullRefresh && !isRoot) clearSearchQuery();
+      if (!isPullRefresh && !isRoot && folderFromSearch.current === null) clearSearchQuery();
     } catch (error) {
       if (current() && !showingCache) Alert.alert('Error', `Folder load aagala! (${(error as any)?.message || 'Network'})`);
     } finally {
@@ -3559,11 +3648,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
     if (item.mimeType?.includes('folder')) {
+      const folderPath = (item._parentPath || currentPath) + encodeLibraryName(item.name) + '/';
+      const kind = folderClassifications[folderPath]?.kind;
+      if (kind !== 'series' && knownTvRef.current(item.name, item))
+        setFolderClassifications(prev => ({...prev, [folderPath]: classifyFolderContents(item.name, [], folderPath, true)}));
+      if (!isInsideFolder && searchOpen && (!kind || kind === 'collection') && !knownTvRef.current(item.name, item)) {
+        folderFromSearch.current = searchQuery;
+        searchReturnCard.current = catalogItemKey(item);
+        Keyboard.dismiss();
+      }
+      setFolderFiles([]);
       lastFolderCardIdRef.current = 'fcard_0';
-      const newPath = `${item._parentPath || currentPath}${encodeLibraryName(item.name)}/`;
-      setPathStack([...pathStack, newPath]);
-      setCurrentPath(newPath);
-      fetchDirectory(newPath, false, false);
+      setPathStack([...pathStack, folderPath]);
+      setCurrentPath(folderPath);
+      fetchDirectory(folderPath, false, false, item);
     } else {
       const vers = item._versions && item._versions.length > 1 ? item._versions : [item];
       setVersionGroup(item._editionGroup || vers);
@@ -3601,7 +3699,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (targetPath === '/0:/' && homeFiles.length > 0) {
         setCurrentPath('/0:/');
         setFolderFiles([]);
-        clearSearchQuery();
+        if (folderFromSearch.current === null) clearSearchQuery();
+        else setSearchQuery(folderFromSearch.current);
+        folderFromSearch.current = null;
       } else {
         fetchDirectory(targetPath, false, false);
       }
@@ -5120,8 +5220,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   // 🔥 4. POSTER CATALOG HOME + SERIES OVERLAY SCREEN 🔥
   const activeDownloadsCount = downloads.filter(d => d.status === 'downloading').length;
 
+  const backFromFolder = useRef(goBack);
+  backFromFolder.current = goBack;
+  const closeCollection = useCallback(() => backFromFolder.current(), []);
   const handlePressRef = useRef<(it: any) => void>(() => {});
   handlePressRef.current = handlePress;
+  const collectionTarget = useRef<(movie: CollectionMovie) => void>(() => {});
+  collectionTarget.current = movie => {
+    if (movie.progress > 0 && movie.progress < 95) {
+      if (movie.historyRow && movie.historyRow.mediaType !== 'direct') {
+        void resumeFromHistory(movie.historyRow);
+        return;
+      }
+      selectEdition(movie.resumeEdition || movie.file, movie.file._versions || [movie.file]);
+    } else handlePress(movie.file);
+  };
+  const startCollection = useCallback((movie: CollectionMovie) => collectionTarget.current(movie), []);
   const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
   const playCatalogItem = (item: any) => {
     const versions = item._versions?.length ? item._versions : [item];
@@ -5180,10 +5294,33 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
     return ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode];
   };
+  const previousCollectionCards = useRef(new Map<string, NonNullable<CatalogCardItemProps['collection']>>());
+  const collectionCards = useMemo(() => {
+    const cards = new Map<string, NonNullable<CatalogCardItemProps['collection']>>();
+    for (const [list, parent] of [[homeFiles, '/0:/'], [isInsideFolder ? folderFiles : [], currentPath]] as const) {
+      for (const file of list) {
+        if (!file.mimeType?.includes('folder')) continue;
+        const path = (file._parentPath || parent) + encodeLibraryName(file.name) + '/';
+        const info = folderClassifications[path];
+        const art = collectionArt[file.name];
+        if (!(info?.kind === 'collection' || (!info && art)) ||
+            hasExplicitSeriesFolderMarker(file.name) || knownTvRef.current(file.name, file)) continue;
+        const files = indexedCollections.get(path);
+        const previous = previousCollectionCards.current.get(path);
+        const tiles = collectionPosters(files || [], metadataMap);
+        cards.set(path, previous && previous.art === art && previous.count === files?.length &&
+          previous.tiles.length === tiles.length && tiles.every((uri, i) => uri === previous.tiles[i])
+          ? previous : {name: art?.name || file.name, art, count: files?.length, tiles});
+      }
+    }
+    return cards;
+  }, [homeFiles, folderFiles, currentPath, isInsideFolder, folderClassifications, indexedCollections, collectionArt, metadataMap]);
+  React.useLayoutEffect(() => { previousCollectionCards.current = collectionCards; }, [collectionCards]);
   const renderCatalogCard = useCallback((item: any, index: number, isFolderCard: boolean) => {
     const parentPath = isFolderCard ? currentPath : '/0:/';
     const classified = item?.mimeType?.includes('folder')
       ? folderClassifications[parentPath + encodeLibraryName(item.name) + '/'] : undefined;
+    const collection = item.mimeType?.includes('folder') ? collectionCards.get(parentPath + encodeLibraryName(item.name) + '/') : undefined;
     const isFolder = isSeriesContainerItem(item, classified);
     const rawInfo = parseMediaFilename(item.name, isFolder);
     const meta = titleMeta(item, metadataMap);
@@ -5226,16 +5363,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const versions = versionCount > 1 ? versionCount + ' versions' : '';
     const language = realMi?.languages?.[0] || rawInfo.badges[0] || item._folderLangName || classified?.langName;
     return <CatalogCardItem id={catalogItemKey(item)} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
-      title={title} year={year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
+      collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
-      isFav={isFav} progress={progress} footer={remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
+      isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
       listDetail={remaining || versions} fallbackIcon={item.mimeType?.includes('folder') && !item._movieFolder && classified?.kind !== 'movie' ? 'folder-open' : 'local-movies'}
-      artTarget={!isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
-      canPlay={canPlayFromCatalog(item)} imageUri={imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
+      artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
+      canPlay={canPlayFromCatalog(item)} imageUri={collection ? undefined : imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
       seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
       episodePending={!!ep && isFolderCard && !selectedFile && !playMode && !seasonData && (!vaultReady || (!!vaultRef.current.tmdbKey && finishedPlan !== planKey))}
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
-  }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, metadataMap, mediaInfoMap,
+  }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, selectedFile, playMode,
     vaultReady, finishedPlan, planKey, selectCard, onRecordCatalogFocus]);
   const renderHomeItem = useCallback(({item, index}: {item: any; index: number}) =>
@@ -5358,7 +5495,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const removeCard = useCallback((id: string) => {
     const {remove, items} = historyActions.current;
     const item = items.find(candidate => candidate.id === id);
-    if (item) remove(item);
+    if (item) remove(item, 'removed');
   }, []);
   const renderHistoryCard = useCallback(({item: cwItem, index: idx}: {item: typeof continueWatchingItems[number]; index: number}) => {
     const cwInfo = parseMediaFilename(cwItem.name, false);
@@ -5448,8 +5585,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <AnimationActiveProvider active={!isCatalogCovered}>
       <View
         style={styles.catalogViewport}
-        importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}
-        pointerEvents={isCatalogCovered ? 'none' : 'auto'}>
+        importantForAccessibility={isCatalogCovered || inCollection ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={isCatalogCovered || inCollection ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
           <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
@@ -5574,7 +5711,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusLayerContext.Provider>
 
           {/* Series / Folder Overlay Layer */}
-          {isInsideFolder && (
+          {isInsideFolder && !inCollection && (
             <FocusLayerContext.Provider value="folder">
             <AnimationActiveProvider active={!isCatalogCovered && isInsideFolder}>
             <View style={styles.seriesFolderOverlay}>
@@ -5638,6 +5775,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         </View>
       </View>
 
+      {inCollection && <FocusLayerContext.Provider value="collection">
+        <View style={[StyleSheet.absoluteFill, {top: IS_TV ? 0 : StatusBar.currentHeight || 0}]}
+          pointerEvents={isCatalogCovered ? 'none' : 'auto'} importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}>
+          <MovieCollection key={currentPath} name={directoryName} art={collectionArt[directoryName]} movies={moviesInFolder}
+            loading={folderLoading} Button={FocusableButton} open={onCatalogCardPress} start={startCollection} back={closeCollection} recordFocus={onRecordCatalogFocus}/>
+        </View>
+      </FocusLayerContext.Provider>}
       </AnimationActiveProvider>
       </ActiveLayerContext.Provider>
       </CatalogSurface>
