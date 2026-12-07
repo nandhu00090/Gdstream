@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Modal, Pressable, ScrollView, StyleSheet, View, type ScrollViewProps} from 'react-native';
+import {Animated, Modal, Pressable, ScrollView, StyleSheet, View, type ScrollViewProps, type StyleProp, type ViewStyle} from 'react-native';
 
 import {useSheetDrag} from './useSheetDrag';
 
@@ -11,14 +11,14 @@ export function useChoiceModal() {
   return {visible: state !== 'closed', closing: state === 'closing', show, close, onClosed};
 }
 
-type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean;
+type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
   dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
 }
 
-function ChoiceDialog({control, sheet = false, children}: ModalProps) {
+function ChoiceDialog({control, sheet = false, cardStyle, children}: ModalProps) {
   const {closing, close, onClosed} = control;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -31,7 +31,7 @@ function ChoiceDialog({control, sheet = false, children}: ModalProps) {
     <View style={[styles.layer, sheet && styles.bottom]}>
       <Animated.View pointerEvents="none" style={[styles.dim, {opacity: phase}]} />
       <Pressable testID="choice-backdrop" accessible={false} focusable={false} onPress={close} style={StyleSheet.absoluteFill} />
-      <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[sheet ? styles.sheet : styles.card,
+      <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[sheet ? styles.sheet : styles.card, cardStyle,
         {opacity: phase}, sheet
           ? {transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [64, 0]})}]}
           : {transform: [{scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>

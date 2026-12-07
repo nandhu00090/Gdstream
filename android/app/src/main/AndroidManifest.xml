@@ -58,6 +58,12 @@
       <service android:name="androidx.work.impl.foreground.SystemForegroundService"
         android:foregroundServiceType="dataSync" tools:node="merge" />
 
+      <provider android:name=".DebugClipProvider"
+        android:authorities="${applicationId}.debugclipboard"
+        android:exported="false" android:grantUriPermissions="true">
+        <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/debug_clip_paths" />
+      </provider>
+
       <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <activity
         android:name=".MainActivity"

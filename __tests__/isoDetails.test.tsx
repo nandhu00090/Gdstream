@@ -88,8 +88,8 @@ async function closeSpecs() {
   await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
 }
 
-async function mount(onRender?: React.ProfilerOnRenderCallback) {
-  const app = <AuthenticatedApp uid="test-user" onLogout={jest.fn()} />;
+async function mount(onRender?: React.ProfilerOnRenderCallback, onLogout = jest.fn()) {
+  const app = <AuthenticatedApp uid="test-user" onLogout={onLogout} />;
   await Renderer.act(async () => {
     renderer = Renderer.create(onRender ? <React.Profiler id="details" onRender={onRender}>{app}</React.Profiler> : app);
   });
@@ -494,11 +494,102 @@ test('Home exposes logs through its existing title and device specs inside Logs'
   expect(renderer.root.findAllByProps({focusId: 'hdr_logs'})).toHaveLength(0);
   const press = async (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
   await press('hdr_brand');
-  expect(renderedText(renderer.toJSON())).toContain('[DEVICE_HDR_CAPS] dv=true');
+  expect(renderedText(renderer.toJSON())).toMatch(/\[DEVICE_HDR_CAPS\]\s+dv=true/);
   await press('logs_device');
   expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
   await press('diagnostics_close');
   expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+});
+
+test('Copy All requests the full live buffer and shows temporary success only after the clipboard accepts it', async () => {
+  const manager = NativeModules.VideoPlayerManager;
+  manager.getRecentDebugLog = jest.fn().mockResolvedValue('[2026-12-07 00:00:00.001] [PCM_BOOST] preview');
+  const copyAll = jest.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('Clipboard unavailable'));
+  NativeModules.DebugClipboard = {copyAll};
+  try {
+    await mount();
+    await pressControl('hdr_brand');
+    await pressControl('logs_copy');
+    expect(copyAll).toHaveBeenCalledWith();
+    expect(renderedText(renderer.toJSON())).toContain('Copied');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
+    expect(renderedText(renderer.toJSON())).toContain('Copy All');
+    await pressControl('logs_copy');
+    expect(renderedText(renderer.toJSON())).toContain('Could not copy the debug log.');
+    expect(renderedText(renderer.toJSON())).not.toContain('Copied');
+  } finally { delete NativeModules.DebugClipboard; }
+});
+
+test('Device specs shows HDR tiles and decoders, and signs out only on explicit confirmation', async () => {
+  const logout = jest.fn();
+  NativeModules.VideoPlayerManager.getDeviceHdrCapabilities.mockResolvedValueOnce({
+    manufacturer: 'Acme', model: 'Panel', androidVersion: '15', sdkInt: 35, displayHdrTypes: [1, 2],
+    hardwareDecoders: ['vendor.hardware.hevc'], dv: true, hdr10: true, hdr10Plus: false, hlg: false,
+  });
+  await mount(undefined, logout);
+  await pressControl('hdr_brand');
+  await pressControl('logs_device');
+  const read = () => renderedText(renderer.toJSON());
+  for (const text of ['Acme Panel', 'Android 15 • SDK 35', 'Dolby Vision', 'HDR10+', 'HLG', 'Not Supported',
+    '1 • 2', 'vendor.hardware.hevc']) expect(read()).toContain(text);
+  await pressControl('account_logout');
+  expect(read()).toContain('Log out of Onyx?');
+  expect(logout).not.toHaveBeenCalled();
+  await Renderer.act(async () => renderer.root.findByType(Modal).props.onRequestClose());
+  expect(read()).toContain('Device & Display Specs');
+  await pressControl('account_logout');
+  await pressControl('studio_cancel');
+  expect(read()).toContain('Device & Display Specs');
+  expect(logout).not.toHaveBeenCalled();
+  await pressControl('account_logout');
+  await pressControl('studio_confirm');
+  await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
+  expect(logout).toHaveBeenCalledTimes(1);
+});
+
+test('Android Back unwinds diagnostics and Search before offering Stay or Exit at root Home', async () => {
+  type Listener = Parameters<typeof BackHandler.addEventListener>[1];
+  const listeners = new Set<Listener>();
+  const sub = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
+    listeners.add(handler);
+    return {remove: () => listeners.delete(handler)};
+  });
+  const exit = jest.spyOn(BackHandler, 'exitApp').mockImplementation(() => {});
+  const back = async () => {
+    await Renderer.act(async () => {
+      const [dialog] = renderer.root.findAllByType(Modal);
+      if (dialog) dialog.props.onRequestClose();
+      else expect(Array.from(listeners).reverse().some(handle =>
+        handle({type: 'hardwareBackPress', timeStamp: Date.now()}))).toBe(true);
+    });
+    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
+  };
+  try {
+    await mount();
+    await pressControl('hdr_search');
+    await pressControl('hdr_brand');
+    await pressControl('logs_device');
+    await back();
+    expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+    await back();
+    expect(renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded).toBe(true);
+    await back();
+    expect(renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded).toBe(false);
+    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+    await back();
+    expect(renderedText(renderer.toJSON())).toContain('Exit Onyx?');
+    await pressControl('studio_cancel');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
+    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+    await back();
+    await back();
+    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+    expect(exit).not.toHaveBeenCalled();
+    await back();
+    await pressControl('studio_confirm');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
+    expect(exit).toHaveBeenCalledTimes(1);
+  } finally { sub.mockRestore(); exit.mockRestore(); }
 });
 
 test('Continue Watching appears only on Home and returns after leaving a series folder', async () => {

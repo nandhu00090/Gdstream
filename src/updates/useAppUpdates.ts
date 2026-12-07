@@ -123,13 +123,14 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [active, atHome, model.modal]);
 
+  const dismiss = useCallback(() => {
+    if (['installing', 'downloading'].includes(state.current.phase)) return;
+    sequence.current++;
+    dismissed.current = state.current.release?.latestVersion || '';
+    patch({modal: false, banner: false, phase: state.current.phase === 'checking' ? 'idle' : state.current.phase});
+  }, [patch]);
   return {model, supported: !!updater && Platform.OS === 'android', check: () => check('settings'),
-    open: () => patch({modal: true, banner: false}), dismiss: () => {
-      if (['installing', 'downloading'].includes(state.current.phase)) return;
-      sequence.current++;
-      dismissed.current = state.current.release?.latestVersion || '';
-      patch({modal: false, banner: false, phase: state.current.phase === 'checking' ? 'idle' : state.current.phase});
-    }, submit: () => {
+    open: () => patch({modal: true, banner: false}), dismiss, submit: () => {
       if (model.phase === 'ready' || model.phase === 'permission') return install();
       if (model.phase === 'installing') return;
       if (model.phase === 'available' && model.release) return download(model.release);

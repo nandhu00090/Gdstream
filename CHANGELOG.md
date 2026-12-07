@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.46]
+
+- Copy the full session from Debug Logs and inspect HDR support and hardware decoders in the redesigned device panel.
+- Onyx asks before signing out or exiting from Home. Back still dismisses the current overlay first.
+
 ## [1.9.45]
 
 - Home and Search show saved posters with the first catalog rows. New titles load in parallel, with visible posters and the current Hero backdrop warmed ahead of offscreen artwork.

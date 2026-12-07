@@ -9,6 +9,7 @@ class VideoPlayerPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
             AppUpdaterModule(reactContext),
+            DebugClipboardModule(reactContext),
             VideoPlayerModule(reactContext),
             SubtitleFileModule(reactContext),
             DownloadEngineModule(reactContext),

@@ -110,6 +110,7 @@ internal object DebugLogger {
     }
 
     fun recent(): String = synchronized(this) { store }?.recent().orEmpty()
+    fun snapshot(): String = synchronized(this) { store }?.snapshot().orEmpty()
 
     fun crash(thread: Thread, error: Throwable) {
         // Write the small marker first. An OOM may prevent log rotation or the deferred Downloads export.

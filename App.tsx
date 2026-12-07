@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, c
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   Alert, NativeModules, Keyboard, ScrollView, BackHandler, Animated,
-  Platform, DeviceEventEmitter, Dimensions, Image, Modal, PanResponder, useWindowDimensions,
+  Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
@@ -42,6 +42,7 @@ import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
+import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
@@ -937,17 +938,34 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     });
     return () => { mounted = false; };
   }, []);
-  const [diagnostics, setDiagnostics] = useState<'logs' | 'specsFromLogs' | null>(null);
-  const [logExcerpt, setLogExcerpt] = useState('');
-  useEffect(() => {
-    if (diagnostics !== 'logs') return;
-    let visible = true;
-    setLogExcerpt('Loading…');
-    Promise.resolve(VideoPlayerManager?.getRecentDebugLog?.()).then(text => {
-      if (visible) setLogExcerpt(text || 'No log entries available.');
-    }).catch(() => { if (visible) setLogExcerpt('Could not read the debug log.'); });
-    return () => { visible = false; };
-  }, [diagnostics]);
+  const studio = useChoiceModal();
+  const [studioPage, setStudioPage] = useState<StudioPage>('logs');
+  const diagnostics = studio.visible ? studioPage : null;
+  const afterStudioClose = useRef<(() => void) | null>(null);
+  const studioReturnFocus = useRef('');
+  const openStudio = useCallback((page: 'logs' | 'exit') => {
+    studioReturnFocus.current = page === 'logs' ? 'hdr_brand' : currentFocusedId;
+    setStudioPage(page);
+    studio.show();
+  }, [studio.show]);
+  const finishStudio = useCallback(() => {
+    studio.onClosed();
+    const action = afterStudioClose.current;
+    afterStudioClose.current = null;
+    if (action) action();
+    else if (IS_TV && studioReturnFocus.current) requestInitialScreenFocus(studioReturnFocus.current);
+  }, [studio.onClosed]);
+  const closeStudio = () => {
+    if (studio.closing || afterStudioClose.current) return;
+    if (studioPage === 'logout') setStudioPage('specs');
+    else if (studioPage === 'specs') setStudioPage('logs');
+    else studio.close();
+  };
+  const closeStudioThen = (action: () => void) => {
+    if (studio.closing || afterStudioClose.current) return;
+    afterStudioClose.current = action;
+    studio.close();
+  };
   const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
   const formatPicker = useChoiceModal();
@@ -1915,6 +1933,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
   }, [playMode, selectedFile, pathStack, activeMenu, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+
+  // Native modals receive Back via onRequestClose. Register the exit handler only
+  // while the authenticated root catalog is visible; nested screens own their Back.
+  const canExitHome = Platform.OS === 'android' && updateHome && appInForeground && homeVisible !== false &&
+    !securityCompromised && !updateModalOpen && !qualityPicker.visible && !specsPicker.visible && !showHdrChoiceModal;
+  useEffect(() => {
+    if (!canExitHome) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (updateBannerVisible) updates.dismiss();
+      else openStudio('exit');
+      return true;
+    });
+    return () => sub.remove();
+  }, [canExitHome, updateBannerVisible, updates.dismiss, openStudio]);
 
   const propagateShowMetadataToParent = useCallback((showMeta: MediaMetadata, showTitle: string) => {
     if (!showMeta.poster) return;
@@ -3037,7 +3069,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
-    if (!IS_TV || currentActiveLayer === 'updateModal' || currentActiveLayer === 'playerLock') return;
+    if (!IS_TV || currentActiveLayer === 'updateModal' || currentActiveLayer === 'diagnostics' || currentActiveLayer === 'playerLock') return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode !== 19 && keyCode !== 20 && keyCode !== 21 && keyCode !== 22) return;
@@ -5559,7 +5591,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
-  const closeDiagnostics = () => setDiagnostics(diagnostics === 'specsFromLogs' ? 'logs' : null);
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen || showSeasonModal;
 
@@ -5580,7 +5611,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         pointerEvents={isCatalogCovered || inCollection ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
           <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
-            style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => setDiagnostics('logs')}>
+            style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => openStudio('logs')}>
             <OnyxHeaderBrand revealed={!isCatalogCovered} />
           </FocusableButton>
 
@@ -5788,54 +5819,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       {renderPlayerOverlay()}
       {renderSeasonModal()}
       {renderHdrChoiceModal()}
-      {diagnostics && (
-        <Modal visible transparent animationType="fade" onRequestClose={closeDiagnostics}>
-          <FocusLayerContext.Provider value="diagnostics">
-            <View style={styles.diagnosticBackdrop}>
-              <View style={styles.diagnosticCard}>
-                <View style={styles.diagnosticHeader}>
-                  <Text accessibilityRole="header" style={styles.diagnosticTitle}>{diagnostics === 'logs' ? 'Debug Logs' : 'Device & Display Specs'}</Text>
-                  {diagnostics === 'logs' && <FocusableButton focusId="logs_device" accessibilityLabel="Device and display specs"
-                    style={styles.devicePill} onPress={() => setDiagnostics('specsFromLogs')}>
-                    <Text style={styles.devicePillText}>Device specs</Text>
-                  </FocusableButton>}
-                  {diagnostics !== 'logs' && <FocusableButton focusId="account_logout" accessibilityLabel="Logout"
-                    style={styles.devicePill} onPress={() => Alert.alert('Log out of Onyx?', 'You can sign in again on this device.', [
-                      {text: 'Cancel', style: 'cancel'}, {text: 'Logout', style: 'destructive', onPress: onLogout},
-                    ])}><Text style={styles.devicePillText}>Logout</Text></FocusableButton>}
-                  <FocusableButton focusId="diagnostics_close" hasTVPreferredFocus accessibilityLabel={diagnostics === 'specsFromLogs' ? 'Back to logs' : 'Close'}
-                    style={styles.headerIconBtn} onPress={closeDiagnostics}>
-                    <Icon name={diagnostics === 'specsFromLogs' ? 'arrow-back' : 'close'} size={21} color="white" />
-                  </FocusableButton>
-                </View>
-                <ScrollView key={diagnostics} contentContainerStyle={{gap: 10}} style={{flexShrink: 1}}>
-                  {diagnostics !== 'logs' && updates.supported && <View style={styles.diagnosticRow}>
-                    <Text style={styles.diagnosticLabel}>{updates.model.current ? 'Onyx v' + updates.model.current : 'Onyx'}</Text>
-                    <FocusableButton accessibilityLabel="Check for Updates" style={styles.devicePill}
-                      onPress={() => { setDiagnostics(null); void updates.check(); }}>
-                      <Text style={styles.devicePillText}>Check for Updates</Text>
-                    </FocusableButton>
-                  </View>}
-                  {diagnostics === 'logs' ? <Text selectable style={styles.diagnosticRaw}>{logExcerpt}</Text> : !hdrCaps ?
-                    <Text style={styles.diagnosticLabel}>{hdrCaps === undefined ? 'Checking display…' : 'Device information unavailable.'}</Text> : <>
-                    <Text style={styles.diagnosticModel}>{[hdrCaps.manufacturer, hdrCaps.model].filter(Boolean).join(' ')}</Text>
-                    <Text style={styles.diagnosticLabel}>Android {hdrCaps.androidVersion} • SDK {hdrCaps.sdkInt}</Text>
-                    {([['Dolby Vision', hdrCaps.dv], ['HDR10', hdrCaps.hdr10], ['HDR10+', hdrCaps.hdr10Plus], ['HLG', hdrCaps.hlg]] as const)
-                      .map(([name, supported]) => <View key={name} style={styles.diagnosticRow}>
-                        <Text style={styles.diagnosticLabel}>{name}</Text>
-                        <Text style={[styles.supportBadge, supported && styles.supportedBadge]}>{supported ? 'Supported' : 'Not Supported'}</Text>
-                      </View>)}
-                    <Text style={styles.diagnosticLabel}>Reported display HDR types</Text>
-                    <Text selectable style={styles.diagnosticRaw}>{JSON.stringify(hdrCaps.displayHdrTypes ?? [])}</Text>
-                    <Text style={styles.diagnosticLabel}>Hardware video decoders</Text>
-                    <Text selectable style={styles.diagnosticRaw}>{hdrCaps.hardwareDecoders?.join('\n') || 'None reported'}</Text>
-                  </>}
-                </ScrollView>
-              </View>
-            </View>
-          </FocusLayerContext.Provider>
-        </Modal>
-      )}
+      {diagnostics && <StudioDiagnostics page={diagnostics} show={setStudioPage}
+        control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
+        check={updates.supported ? () => closeStudioThen(updates.check) : undefined}
+        confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : () => BackHandler.exitApp())} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
           visible={true}
@@ -5871,18 +5858,6 @@ const styles = StyleSheet.create({
   homeHeaderDivider: {height: StyleSheet.hairlineWidth, backgroundColor: '#25232B', marginTop: -4, marginBottom: 8},
   topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: 16, marginBottom: 12 },
   homeHeaderActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', maxWidth: '100%', gap: 8 },
-  devicePill: {paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14, backgroundColor: '#25313D', alignItems: 'center'},
-  devicePillText: {fontSize: 11, fontWeight: '700', color: '#CBE6FB'},
-  diagnosticBackdrop: {flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.76)', padding: 16},
-  diagnosticCard: {backgroundColor: '#171C24', padding: 16, borderRadius: 16, width: '100%', maxWidth: 540, maxHeight: '92%'},
-  diagnosticHeader: {flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12},
-  diagnosticTitle: {flex: 1, color: 'white', fontSize: 19, fontWeight: '700'},
-  diagnosticModel: {color: 'white', fontSize: 16, fontWeight: '600'},
-  diagnosticRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  diagnosticLabel: {color: '#C9D2DF', fontSize: 14},
-  diagnosticRaw: {fontFamily: 'monospace', color: '#DDE6EE', fontSize: 12},
-  supportBadge: {color: '#D4D7DB', backgroundColor: '#353A40', borderRadius: 6, paddingVertical: 3, paddingHorizontal: 8, fontSize: 12},
-  supportedBadge: {color: '#ADF0C0', backgroundColor: '#213E30'},
   headerTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', letterSpacing: 0.4 },
   sortToggleBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: '#1A1D24', borderWidth: 1, borderColor: '#2E3646' },
   sortToggleText: { color: '#F2F5F8', fontSize: 12, fontWeight: '800' },
