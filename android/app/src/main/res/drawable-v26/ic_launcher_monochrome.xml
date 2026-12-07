@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scale the existing monochrome ring to the 62dp diameter of the color emblem. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="19%"
+    android:drawable="@drawable/ic_update_status" />

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.43]
+
+- The ruby-and-chrome Onyx ring now appears on the Android launcher, TV banner, splash, and in-app header. Launcher icons use a dark crimson background and support Android 13+ themed colors.
+
 ## [1.9.42]
 
 - The Collection header fades to solid Onyx as you scroll, keeping movie cards clear of the Back button, collection title, and status bar.

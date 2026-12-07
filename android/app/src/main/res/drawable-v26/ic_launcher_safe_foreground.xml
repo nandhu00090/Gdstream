@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The cutout occupies 62/108 of its canvas. A 10% inset yields a 50dp gem in the 72dp viewport. -->
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:inset="10%"
-    android:drawable="@drawable/ic_launcher_foreground" />
