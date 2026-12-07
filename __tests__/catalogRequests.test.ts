@@ -44,3 +44,24 @@ test('a stalled transport aborts after ten seconds and gets two bounded retries'
     expect(await catalogRequest('stalled', async () => 'recovered')).toBe('recovered');
   } finally { jest.useRealTimers(); }
 });
+
+test('an eight-title TMDB burst runs while all three directory slots are occupied', async () => {
+  const {catalogJson} = require('../catalogRequests');
+  const {TMDB_API} = require('../tmdbEndpoints');
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const original = globalThis.fetch;
+  const transport = jest.fn(async () => {
+    await gate;
+    return {ok: true, json: async () => ({})} as Response;
+  });
+  globalThis.fetch = transport;
+  try {
+    const listings = [1, 2, 3].map(i => catalogRequest('folder-' + i, () => gate));
+    const requests = Array.from({length: 12}, (_, i) => catalogJson(TMDB_API + '/movie/' + i));
+    expect(transport).toHaveBeenCalledTimes(8);
+    finish();
+    await Promise.all([...listings, ...requests]);
+    expect(transport).toHaveBeenCalledTimes(12);
+  } finally { finish(); globalThis.fetch = original; }
+});

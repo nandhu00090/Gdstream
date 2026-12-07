@@ -12,6 +12,7 @@ import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './c
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
+import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
@@ -45,8 +46,8 @@ import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
-import {detailsTarget, resolveTitleMetadata, saveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
-import {editionCacheKeys, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
+import {detailsTarget, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
+import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
@@ -97,7 +98,6 @@ import {
   prepareCatalogItems, selectCatalogItems, processCatalogItems,
   metadataCacheKey,
   legacyMetadataCacheKeys,
-  isStaleMovieCache,
   isUsableCachedMetadata,
   isQualityOnlyTitle,
 } from './mediaClassification';
@@ -640,7 +640,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   progress, footer, listDetail, fallbackIcon, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
-  const artwork = useTitleArtwork(artTarget);
+  const artwork = useTitleArtwork(artTarget, ''); // The viewport schedules artwork requests for these cells.
   const imageUri = displayArtwork(artwork?.posterUrl || fallbackImage, seriesCard ? 'thumbnail' : 'poster');
   const tint = numColumns === 1 ? displayArtwork(artwork?.heroBackdropUrl || fallbackTint, 'thumbnail') : undefined;
   const cardFocusId = (isFolderCard ? 'fcard_' : 'card_') + index;
@@ -673,7 +673,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
-  const fadeDuration = seriesCard ? 0 : 150;
+  const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
@@ -800,22 +800,24 @@ const catalogViewKey = (uid: string) => 'gdstream.account.' + encodeURIComponent
 
 export const AuthenticatedApp = (props: AccountProps) => {
   const trackStore = useMemo(() => new TrackPreferences(props.uid), [props.uid]);
+  const titleCache = useMemo(() => new CatalogTitleCache(), [props.uid]);
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), episodeMetadata.hydrate(), trackStore.hydrate(), heroReleases.hydrate(), titleArtwork.hydrate()])
+    void Promise.all([titleCache.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(), titleArtwork.hydrate()]);
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), trackStore.hydrate()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
     return () => { live = false; };
-  }, [props.uid, trackStore]);
+  }, [props.uid, trackStore, titleCache]);
   return settings?.uid === props.uid
-    ? <AccountLibrary key={props.uid} {...props} trackStore={trackStore} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
+    ? <AccountLibrary key={props.uid} {...props} trackStore={trackStore} titleCache={titleCache} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
     : null;
 };
 
-const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legacy, initialViewMode, trackStore}: AccountProps & {
-  trackStore: TrackPreferences; legacy: boolean; initialViewMode: CatalogViewMode;
+const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legacy, initialViewMode, trackStore, titleCache}: AccountProps & {
+  trackStore: TrackPreferences; titleCache: CatalogTitleCache; legacy: boolean; initialViewMode: CatalogViewMode;
 }) => {
   const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
   const snapshotKey = scope + CW_STORAGE_KEY;
@@ -987,14 +989,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }).map(file => file.name as string), [activeRawFiles, currentPath, folderClassifications]);
   const probeCollection = directoryName && !/\.(?:zip|rar|iso)$/i.test(directoryName) && !hasExplicitSeriesFolderMarker(directoryName) && !knownTv(directoryName)
     && (!directoryInfo || directoryInfo.kind === 'collection') ? directoryName : '';
+  const scanScope = useMemo(() => ({files: activeRawFiles, searchQuery, sortBy, activeCategory}),
+    [activeRawFiles, searchQuery, sortBy, activeCategory]);
+  const [visibleDone, setVisibleDone] = useState<typeof scanScope>();
+  const firstCatalogNames = useRef<ReadonlySet<string>>(new Set());
   const collectionArt = useCollectionMetadata(collectionQueries, probeCollection,
-    vaultReady && catalogActive ? vaultRef.current.tmdbKey : '');
+    vaultReady && catalogActive ? vaultRef.current.tmdbKey : '', visibleDone === scanScope, firstCatalogNames, scanScope);
   const inCollection = !!probeCollection && (directoryInfo?.kind === 'collection' || !!collectionArt[probeCollection]);
   const mergeFolders = useCallback((entries: Record<string, FolderClassification>) =>
     setFolderClassifications(prev => ({...prev, ...entries})), []);
   const mergeMetadata = useCallback((entries: Record<string, MediaMetadata>) =>
     setMetadataMap(prev => mergeCatalogMetadata(prev, entries)), []);
   const publishFolders = useVisibleCatalogUpdates(catalogActive, mergeFolders);
+  const restorePosters = (files: any[]) => {
+    const entries = titleCache.forFiles(files);
+    if (Object.keys(entries).length) mergeMetadata(entries);
+  };
   const publishMetadata = useVisibleCatalogUpdates(catalogActive, mergeMetadata);
   const previousIdentities = useRef<Record<string, Pick<MediaMetadata, 'tmdbId' | 'mediaType'>>>({});
   const identities = useMemo(() => catalogIdentities(metadataMap, previousIdentities.current), [metadataMap]);
@@ -1090,7 +1100,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const id = (isSeriesEp && selectedEpisode?.show.tmdbId) ||
             (cached.mediaType === kind && cached.tmdbId) || selectedFile.tmdbId;
           const previous: MediaMetadata = id ? {...cached, tmdbId: id, mediaType: kind} : cached;
-          const resolved = await resolveTitleMetadata(kind, tmdbKey, searchTitle, year, effectiveLangCode, previous, 'explicit');
+          const resolved = await resolveTitleMetadata(kind, tmdbKey, searchTitle, year, effectiveLangCode, previous, 'explicit', titleCache);
           if (cancelled) return;
           if (resolved?.meta.tmdbId) {
             const {meta, details} = resolved;
@@ -1106,7 +1116,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             } else if (selectedFile.archiveFormat === 'ISO' && selectedFile.outerName) {
               aliases.set(selectedFile.outerName, metadataCacheKey(parseMediaFilename(selectedFile.outerName)));
             }
-            for (const key of new Set(aliases.values())) void saveTitleMetadata(key, meta);
+            for (const key of new Set(aliases.values())) titleCache.save(key, meta);
             const updates = Object.fromEntries([...aliases.keys()].map(name => [name, meta]));
             if (isSeriesEp && !cancelled) updates[rawName] = meta;
             setMetadataMap(prev => mergeCatalogMetadata(prev, updates));
@@ -1654,6 +1664,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (nextState === 'active' || nextState === 'background') {
         VideoPlayerManager?.setArchiveBridgeAppForeground?.(nextState === 'active');
       }
+      if (nextState === 'background') void titleCache.flush();
       if (nextState === 'active') { void history.refresh(); void myList.refresh(); }
       const activeFile = selectedFileRef.current;
       if ((nextState === 'background' || nextState === 'inactive') && playing.current && activeFile?.name && currentTimeRef.current > 0) {
@@ -1662,77 +1673,26 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     });
 
     let mounted = true;
-    const hydrateColdBootCache = async () => {
-      try {
-        const lastRootKey = await AsyncStorage.getItem('gdstream_last_root_dir_key_v1');
-        if (!mounted || !lastRootKey) return;
-        const raw = await AsyncStorage.getItem(lastRootKey);
-        if (!mounted || !raw) return;
-        const cache = JSON.parse(raw);
-        if (!Array.isArray(cache?.files) || cache.files.length === 0) return;
-
-        // Restore previously visited series alongside the root, before its cards become interactive.
-        const [, base, user] = lastRootKey.startsWith('[') ? JSON.parse(lastRootKey) : [];
-        const folders: string[] = cache.files.filter((file: any) => file.mimeType?.includes('folder') &&
-          episodeMetadata.series({title: parseMediaFilename(file.name, true).searchTitle})).map((file: any) =>
-          JSON.stringify(['directory_v1', base, user, (file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/']));
-        for (let i = 0; i < folders.length; i += 24) {
-          const pairs = await readStoragePairs(folders.slice(i, i + 24));
-          if (!mounted) return;
-          for (const [key, value] of pairs) {
-            if (!value) continue;
-            try {
-              const view = JSON.parse(value);
-              if (hasEpisodeRows(view)) seriesViews.set(key, view);
-            } catch {}
-          }
-        }
-        setHomeFiles(cache.files);
-        setLoading(false);
-        setSyncingCatalog(true);
-
-        const metaKeys: string[] = Array.from(new Set<string>(
-          cache.files
-            .filter((f: any) => f?.name)
-            .map((f: any) => metadataCacheKey(parseMediaFilename(String(f.name), isSeriesContainerItem(f)))),
-        ));
-        if (metaKeys.length > 0) {
-          const pairs = await readStoragePairs(metaKeys);
-          if (!mounted) return;
-          const hydratedMeta: Record<string, MediaMetadata> = {};
-          const lookup: Record<string, MediaMetadata> = {};
-          for (const [k, v] of pairs) {
-            if (v) {
-              try { lookup[k] = JSON.parse(v); } catch {}
-            }
-          }
-          for (const f of cache.files) {
-            if (!f?.name) continue;
-            const info = parseMediaFilename(String(f.name), isSeriesContainerItem(f));
-            const hit = lookup[metadataCacheKey(info)];
-            if (hit && isUsableCachedMetadata(hit, info)) {
-              hydratedMeta[f.name] = hit;
-            }
-          }
-          if (Object.keys(hydratedMeta).length > 0) {
-            setMetadataMap(prev => ({ ...hydratedMeta, ...prev }));
-          }
-        }
-      } catch {}
-    };
-
     const initVaultAndFetch = async () => {
-      const cacheHydration = hydrateColdBootCache();
       try {
         if (SecurityVault?.getVaultConfig) {
-          const cfg = await SecurityVault.getVaultConfig();
+          const cfg = await SecurityVault.getVaultConfig().catch(() => undefined);
           if (cfg?.s || cfg?.compromised) { setSecurityCompromised(true); setLoading(false); return; }
           vaultRef.current = {
             baseUrl: cfg?.a || cfg?.baseUrl || '', username: cfg?.b || cfg?.username || '',
             password: cfg?.c || cfg?.password || '', tmdbKey: cfg?.d || cfg?.tmdbKey || '',
           };
         }
-        await cacheHydration;
+        if (!vaultRef.current.baseUrl) {
+          const key = await AsyncStorage.getItem('gdstream_last_root_dir_key_v1');
+          const cached = key && JSON.parse(await AsyncStorage.getItem(key) || 'null');
+          await Promise.all([titleCache.hydrate(), titleArtwork.hydrate(), episodeMetadata.hydrate()]);
+          if (mounted && Array.isArray(cached?.files) && cached.files.length) {
+            restorePosters(cached.files);
+            setHomeFiles(cached.files);
+            void restoreSeriesViews(key!, cached.files).catch(() => {});
+          }
+        }
         if (!mounted) return;
         setVaultReady(true);
         setNavigationReady(true);
@@ -1744,6 +1704,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     initVaultAndFetch();
     return () => {
       mounted = false;
+      void titleCache.flush();
       selectedFileRef.current = null;
       archiveOpenRequestRef.current++;
       directoryRequest.current++;
@@ -1989,37 +1950,34 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     for (const name of candidateNames) {
       updates[name] = showMeta;
       const parentInfo = parseMediaFilename(name, true);
-      void saveTitleMetadata(metadataCacheKey(parentInfo), showMeta);
+      titleCache.save(metadataCacheKey(parentInfo), showMeta);
     }
     if (Object.keys(updates).length > 0) {
       setMetadataMap(prev => mergeCatalogMetadata(prev, updates));
     }
   }, [pathStack, currentPath, homeFiles]);
 
-  const fetchSingleMetadata = useCallback(async (info: ParsedMediaInfo, needLanguage = false, explicit = false, known?: MediaMetadata): Promise<MediaMetadata | null> => {
+  const fetchSingleMetadata = useCallback(async (info: ParsedMediaInfo, needLanguage = false, explicit = false, known?: MediaMetadata,
+    onMatch?: (meta: MediaMetadata) => void): Promise<MediaMetadata | null> => {
     const isTvQuery = Boolean(info.seasonEpisode || info.seasonNum > 0 || info.isFolder);
     const cacheKey = metadataCacheKey(info);
     const tmdbKey = vaultRef.current.tmdbKey.trim();
-    let previous = known;
-    try {
-      const cached = JSON.parse(await AsyncStorage.getItem(cacheKey) || 'null');
-      if (isUsableCachedMetadata(cached, info)) {
-        previous = mergeTitleMetadata(cached, previous);
-        if (!tmdbKey || (needLanguage ? previous.originalLanguage !== undefined : !needsTitleDetails(previous, explicit))) return previous;
-      }
-    } catch {}
+    await titleCache.hydrate();
+    const cached = titleCache.get(cacheKey);
+    const previous = isUsableCachedMetadata(cached, info) ? mergeTitleMetadata(cached, known) : known;
+    if (isUsableCachedMetadata(previous, info) && (!tmdbKey || (needLanguage ? previous?.originalLanguage !== undefined :
+      previous?.poster && !needsTitleDetails(previous, explicit)))) return previous || null;
 
     const explicitYear = info.yearExplicit ? info.year : '';
     const infoYearNum = Number(explicitYear);
     if (tmdbKey) {
       try {
         const result = await resolveTitleMetadata(isTvQuery ? 'tv' : 'movie', tmdbKey, info.searchTitle, explicitYear,
-          info.langCode, previous, needLanguage ? 'language' : explicit ? 'explicit' : 'background');
+          info.langCode, previous, needLanguage ? 'language' : explicit ? 'explicit' : 'background', titleCache, onMatch);
         if (result?.meta.tmdbId) {
           const {meta} = result;
           if (!needLanguage) {
-            void titleArtwork.load(artworkTarget(meta, isTvQuery), tmdbKey);
-            await saveTitleMetadata(cacheKey, meta);
+            titleCache.save(cacheKey, meta);
           }
           return meta;
         }
@@ -2051,7 +2009,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           cast: match.s || undefined,
         };
         if (meta.poster) {
-          await saveTitleMetadata(cacheKey, meta);
+          titleCache.save(cacheKey, meta);
         }
         return meta;
       }
@@ -2114,7 +2072,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           ...legacyMetadataCacheKeys(movieInfo),
           ...legacyMetadataCacheKeys(enrichedInfo),
         ];
-        void AsyncStorage.removeMany(Array.from(new Set(staleKeys))).catch(() => {});
+        titleCache.remove(staleKeys);
         fetchedKeysRef.current.delete(String(item.name));
         setMetadataMap(prev => {
           if (prev[item.name]?.mediaType !== 'tv') return prev;
@@ -2230,142 +2188,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return () => { cancelled = true; classificationBatch.flush(); };
   }, [activeRawFiles, vaultReady, catalogActive, folderPathForItem, searchQuery]);
 
-  useEffect(() => {
-    if (!activeRawFiles.length || !vaultReady || !catalogActive) return;
-    let cancelled = false;
-
-    const artworkBatch = catalogBatch<MediaMetadata>(publishMetadata);
-    const enrichAllFast = async () => {
-      await loadSavedTimesForFiles(activeRawFiles);
-      if (cancelled) return;
-
-      const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
-      const orderedItems = catalogItems.sort((a, b) => {
-        const ma = a?.modifiedTime ? Date.parse(a.modifiedTime) || 0 : 0;
-        const mb = b?.modifiedTime ? Date.parse(b.modifiedTime) || 0 : 0;
-        return mb - ma;
-      });
-
-      const pendingItems: Array<{ itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[] }> = [];
-      for (const item of orderedItems) {
-        if (!item?.name) continue;
-        const itemKey = item.name;
-        const classified: FolderClassification | undefined = item._studioInfo || (item?.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined);
-        if (isAmbiguousDriveFolder(item)) {
-          if (!classified || classified.kind === 'collection' || classified.kind === 'folder') continue;
-        }
-        if (classified?.kind === 'movie' && metadataMap[itemKey]?.mediaType === 'tv') {
-          fetchedKeysRef.current.delete(itemKey);
-        }
-        const isFolder = isSeriesContainerItem(item, classified);
-        const parsedItem = parseMediaFilename(itemKey, isFolder);
-        const rawInfo = item._folderName && isQualityOnlyTitle(parsedItem.cleanTitle)
-          ? parseMediaFilename(item._folderName, isFolder) : parsedItem;
-        const info: ParsedMediaInfo = classified?.kind === 'movie'
-          ? {
-              ...rawInfo,
-              year: rawInfo.year || classified.year,
-              yearExplicit: rawInfo.yearExplicit || Boolean(classified.year),
-              langCode: rawInfo.langCode || classified.langCode,
-              langName: rawInfo.langName || classified.langName,
-            }
-          : rawInfo;
-        const cacheKey = metadataCacheKey(info);
-        const known = titleMeta(item, metadataMap);
-        const explicit = !!refreshAttempts && !refreshAttempts.has(cacheKey);
-        if (!explicit && Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
-        if (fetchedKeysRef.current.has(itemKey) && (known.poster || known.tmdbId) &&
-          (!vaultRef.current.tmdbKey || !needsTitleDetails(known, explicit))) continue;
-        pendingItems.push({ itemKey, info, cacheKey, known, versions: classified?.kind === 'movie' ? classified.versions : undefined });
-      }
-
-      if (!pendingItems.length) return;
-
-      const uncachedQueue: Array<{ itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[] }> = [];
-      try {
-        const uniqueCacheKeys = Array.from(new Set(pendingItems.map(p => p.cacheKey)));
-        const cachedPairs = await readStoragePairs(uniqueCacheKeys);
-        const cacheLookup: Record<string, MediaMetadata> = {};
-        for (const [k, v] of cachedPairs) {
-          if (v) {
-            try { cacheLookup[k] = JSON.parse(v); } catch {}
-          }
-        }
-        const instantBatch: Record<string, MediaMetadata> = {};
-        for (const p of pendingItems) {
-          const hit = mergeTitleMetadata(cacheLookup[p.cacheKey], p.known);
-          if (hit && isUsableCachedMetadata(hit, p.info)) {
-            instantBatch[p.itemKey] = hit;
-            if (p.versions) {
-              for (const v of p.versions) {
-                if (v?.name && !isQualityOnlyTitle(parseMediaFilename(v.name).cleanTitle)) instantBatch[v.name] = hit;
-              }
-            }
-            if (vaultRef.current.tmdbKey && needsTitleDetails(hit, !!refreshAttempts && !refreshAttempts.has(p.cacheKey))) uncachedQueue.push(p);
-            else fetchedKeysRef.current.add(p.itemKey);
-          } else {
-            uncachedQueue.push(p);
-          }
-        }
-        if (!cancelled && Object.keys(instantBatch).length > 0) {
-          publishMetadata(instantBatch);
-        }
-      } catch {
-        uncachedQueue.push(...pendingItems);
-      }
-
-      if (cancelled || !uncachedQueue.length) return;
-
-      if (!cancelled) setIsEnrichingMetadata(true);
-      const inflightByCacheKey = new Map<string, Promise<MediaMetadata | null>>();
-      let cursor = 0;
-      const CONCURRENCY = 3;
-      const runWorker = async () => {
-        while (!cancelled && cursor < uncachedQueue.length) {
-          if (selectedFileRef.current) break;
-          const current = uncachedQueue[cursor++];
-          if (!current) break;
-          let p = inflightByCacheKey.get(current.cacheKey);
-          if (!p) {
-            const explicit = !!refreshAttempts && !refreshAttempts.has(current.cacheKey);
-            p = fetchSingleMetadata(current.info, false, explicit, current.known);
-            inflightByCacheKey.set(current.cacheKey, p);
-          }
-          const meta = await p;
-          if (!cancelled) refreshAttempts?.add(current.cacheKey);
-          if (!cancelled && vaultRef.current.tmdbKey && needsTitleDetails(meta || undefined)) {
-            retryMetadataAfter.current.set(current.itemKey, Date.now() + 15 * 60000);
-          }
-          if (meta && !cancelled) {
-            if (meta.poster || meta.tmdbId) fetchedKeysRef.current.add(current.itemKey);
-            const entries = {[current.itemKey]: meta};
-            if (current.versions) {
-              for (const [name, key] of editionCacheKeys(current.versions)) {
-                entries[name] = meta;
-                if (key !== current.cacheKey && meta.detailsFetchedAt) void saveTitleMetadata(key, meta);
-              }
-            }
-            artworkBatch.add(entries);
-          }
-        }
-      };
-
-      try {
-        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, uncachedQueue.length) }, () => runWorker()));
-        artworkBatch.flush();
-      } finally {
-        if (!cancelled) setIsEnrichingMetadata(false);
-      }
-    };
-
-    enrichAllFast();
-    return () => {
-      cancelled = true;
-      artworkBatch.flush();
-      setIsEnrichingMetadata(false);
-    };
-  }, [activeRawFiles, vaultReady, catalogActive, refreshAttempts, fetchSingleMetadata, loadSavedTimesForFiles, folderClassifications, folderPathForItem]);
-
   const home = homeViewport.inputs;
   const folder = folderViewport.inputs;
   const collectionTitles = useMemo(() => new Map(Object.entries(collectionArt).flatMap(
@@ -2412,9 +2234,156 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const progress = collectionProgressLookup(historyRows, savedTimesMap, savedDurationsMap);
     return collectionMovies(files, metadataMap, mediaInfoMap, progress);
   }, [inCollection, indexedCollections, currentPath, identities, folderLoading, folderCatalog, metadataMap, mediaInfoMap, historyRows, savedTimesMap, savedDurationsMap]);
+  const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
+  const ahead = searchQuery ? 12 : 16;
+  const heroFiles = useRef<any[]>([]);
+  const reportHeroFiles = useCallback((files: any[]) => { heroFiles.current = files; }, []);
+  const [posterWindow, setPosterWindow] = useState({scope: scanScope, first: 0});
+  const viewScope = useRef(scanScope);
+  viewScope.current = scanScope;
+  const onPosterView = useCallback(({viewableItems}: {viewableItems: Array<{index?: number | null}>}) => {
+    const first = viewableItems[0]?.index;
+    if (first == null) return;
+    const scope = viewScope.current;
+    setPosterWindow(old => old.scope === scope && old.first === first ? old : {scope, first});
+  }, []);
+  const insideRef = useRef(isInsideFolder);
+  insideRef.current = isInsideFolder;
+  const onHomePosterView = useCallback((event: Parameters<typeof onPosterView>[0]) => {
+    if (!insideRef.current) onPosterView(event);
+  }, [onPosterView]);
+  const posterStart = posterWindow.scope === scanScope ? posterWindow.first : 0;
+  // Keep the title scan stable during a fling. Only the small image prefetch window follows scrolling.
+  const firstNames = useMemo(() => JSON.stringify(displayedFiles.slice(0, ahead).flatMap(item =>
+    [item.name, item._folderName, ...(item._versions || []).map((v: any) => v.name)].filter(Boolean))), [displayedFiles, ahead]);
+  React.useLayoutEffect(() => { firstCatalogNames.current = new Set(JSON.parse(firstNames)); }, [firstNames]);
+  const [prefetch] = useState(() => new ArtworkPrefetch());
+  const posterPlan = useMemo(() => JSON.stringify(catalogActive ? displayedFiles.slice(posterStart, posterStart + ahead + numColumns).map(item => {
+    const meta = titleMeta(item, metadataMap);
+    const target = !isInsideFolder && (meta.tmdbId || meta.title || meta.poster) ? artworkTarget(meta, meta.mediaType === 'tv') : '';
+    return [target, displayArtwork(titleArtwork.snapshot(target)?.posterUrl || meta.poster || item.posterUrl, 'poster')];
+  }) : []), [catalogActive, displayedFiles, posterStart, ahead, numColumns, metadataMap, isInsideFolder]);
+  const enrichVisibleArt = visibleDone === scanScope && vaultReady;
+  useEffect(() => {
+    let live = true;
+    const plan: [string, string | undefined][] = JSON.parse(posterPlan);
+    const urls = plan.map(([, uri]) => uri);
+    prefetch.update(urls);
+    let next = 0;
+    const apiKey = vaultRef.current.tmdbKey;
+    async function warmArt() {
+      while (live && next < plan.length && enrichVisibleArt && apiKey) {
+        const index = next++;
+        const [target] = plan[index];
+        if (!target) continue;
+        const art = await titleArtwork.load(target, apiKey);
+        const uri = displayArtwork(art?.posterUrl, 'poster');
+        if (live && uri && urls[index] !== uri) {
+          urls[index] = uri;
+          prefetch.update(urls);
+        }
+      }
+    }
+    void Promise.all([warmArt(), warmArt()]);
+    return () => { live = false; prefetch.update([]); };
+  }, [prefetch, posterPlan, enrichVisibleArt]);
+
+  const catalogFlights = useRef(new Map<string, Promise<MediaMetadata | null>>());
+  useEffect(() => {
+    if (catalogActive && vaultReady && activeRawFiles.length) void loadSavedTimesForFiles(activeRawFiles);
+  }, [activeRawFiles, catalogActive, vaultReady, loadSavedTimesForFiles]);
+
+  useEffect(() => {
+    if (!vaultReady || !catalogActive) return;
+    let cancelled = false;
+    const first = new Set(firstCatalogNames.current);
+    if (!isInsideFolder && !searchOpen && !searchQuery && activeCategory === 'all') {
+      for (const file of heroFiles.current) {
+        first.add(file.name);
+        if (file._folderName) first.add(file._folderName);
+      }
+    }
+    const priorityOrder = new Map(Array.from(first, (name, i) => [name, i]));
+    const visibleBatch = catalogBatch<MediaMetadata>(publishMetadata, 100);
+    const backgroundBatch = catalogBatch<MediaMetadata>(publishMetadata);
+    type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]};
+    const visible: Job[] = [], background: Job[] = [];
+    const restored: Record<string, MediaMetadata> = {};
+    const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
+    for (const item of catalogItems) {
+      if (!item?.name) continue;
+      const itemKey = item.name;
+      const classified: FolderClassification | undefined = item._studioInfo || (item.mimeType?.includes('folder') ? folderClassifications[folderPathForItem(item)] : undefined);
+      if (isAmbiguousDriveFolder(item) && (!classified || classified.kind === 'collection' || classified.kind === 'folder')) continue;
+      const isFolder = isSeriesContainerItem(item, classified);
+      const parsed = parseMediaFilename(itemKey, isFolder);
+      const raw = item._folderName && isQualityOnlyTitle(parsed.cleanTitle) ? parseMediaFilename(item._folderName, isFolder) : parsed;
+      const info = classified?.kind === 'movie' ? {...raw, year: raw.year || classified.year,
+        yearExplicit: raw.yearExplicit || Boolean(classified.year), langCode: raw.langCode || classified.langCode,
+        langName: raw.langName || classified.langName} : raw;
+      const cacheKey = metadataCacheKey(info);
+      const saved = titleCache.get(cacheKey);
+      const cached = isUsableCachedMetadata(saved, info) ? saved : undefined;
+      const known = mergeTitleMetadata(cached, titleMeta(item, metadataMap));
+      const versions = classified?.kind === 'movie' ? classified.versions : undefined;
+      if (cached && cached !== metadataMap[itemKey] && !fetchedKeysRef.current.has(itemKey)) {
+        restored[itemKey] = known;
+        for (const v of versions || []) if (!isQualityOnlyTitle(parseMediaFilename(v.name).cleanTitle)) restored[v.name] = known;
+      }
+      const explicit = !!refreshAttempts && !refreshAttempts.has(cacheKey);
+      if (!explicit && Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
+      if (isUsableCachedMetadata(known, info) && (!vaultRef.current.tmdbKey || (known.poster &&
+        (explicit ? !incompleteTitle(known) : !needsTitleDetails(known))))) {
+        fetchedKeysRef.current.add(itemKey);
+        continue;
+      }
+      const priority = first.has(itemKey) || first.has(item._folderName) || versions?.some(version => first.has(version.name));
+      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions});
+    }
+    visible.sort((a, b) => (priorityOrder.get(a.itemKey) ?? first.size) - (priorityOrder.get(b.itemKey) ?? first.size));
+    if (Object.keys(restored).length) publishMetadata(restored);
+    if (visible.length || background.length) setIsEnrichingMetadata(true);
+
+    const load = async (job: Job, priority: boolean) => {
+      const {cacheKey, itemKey, info, known, versions} = job;
+      const explicit = !!refreshAttempts && !refreshAttempts.has(cacheKey);
+      const flightKey = cacheKey + (explicit ? '/repair' : '');
+      let request = catalogFlights.current.get(flightKey);
+      if (!request) {
+        request = fetchSingleMetadata(info, false, explicit, known, meta => {
+          if (!cancelled && priority) visibleBatch.add({[itemKey]: meta});
+        }).finally(() => catalogFlights.current.delete(flightKey));
+        catalogFlights.current.set(flightKey, request);
+      }
+      const meta = await request;
+      if (cancelled) return;
+      refreshAttempts?.add(cacheKey);
+      if (!meta || needsTitleDetails(meta) || !meta.poster) retryMetadataAfter.current.set(itemKey, Date.now() + 15 * 60000);
+      if (!meta) return;
+      fetchedKeysRef.current.add(itemKey);
+      const entries = {[itemKey]: meta};
+      for (const [name, key] of editionCacheKeys(versions || [])) {
+        entries[name] = meta;
+        if (key !== cacheKey && meta.detailsFetchedAt) titleCache.save(key, meta);
+      }
+      (priority ? visibleBatch : backgroundBatch).add(entries);
+    };
+    void hydrateInWaves(visible, background, load, () => {
+      visibleBatch.flush();
+      setVisibleDone(scanScope);
+    }, () => cancelled).finally(() => {
+      if (!cancelled) { backgroundBatch.flush(); setIsEnrichingMetadata(false); }
+    });
+    return () => {
+      cancelled = true;
+      visibleBatch.flush();
+      backgroundBatch.flush();
+      setIsEnrichingMetadata(false);
+    };
+  }, [scanScope, firstNames, vaultReady, catalogActive, refreshAttempts, fetchSingleMetadata, folderClassifications, folderPathForItem, searchOpen]);
+
   const searchResultsCount = useRef(0);
   React.useLayoutEffect(() => { searchResultsCount.current = homeDisplayedFiles.length; }, [homeDisplayedFiles]);
-  const displayedFiles = isInsideFolder ? folderDisplayedFiles : homeDisplayedFiles;
 
   const hasFeatured = !searchQuery && activeCategory === 'all' && library.length > 0;
   const rootHistoryVisible = !searchOpen && !searchQuery && activeCategory === 'all';
@@ -3221,6 +3190,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     return () => { active = false; };
   }, [selectedFile]);
 
+  const restoreSeriesViews = async (key: string, files: any[]) => {
+    const [, base, user] = key.startsWith('[') ? JSON.parse(key) : [];
+    const folders: string[] = files.filter((file: any) => file.mimeType?.includes('folder') &&
+      episodeMetadata.series({title: parseMediaFilename(file.name, true).searchTitle})).map((file: any) =>
+      JSON.stringify(['directory_v1', base, user, (file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/']));
+    for (let i = 0; i < folders.length; i += 24) {
+      const pairs = await readStoragePairs(folders.slice(i, i + 24));
+      if (!catalogMounted.current) return;
+      for (const [key, value] of pairs) {
+        if (!value) continue;
+        try {
+          const view = JSON.parse(value);
+          if (hasEpisodeRows(view)) seriesViews.set(key, view);
+        } catch {}
+      }
+    }
+  };
+
   const fetchDirectory = async (path: string, isPullRefresh = false, isSeasonSwitch = false, sourceFolder?: any) => {
     const { baseUrl } = vaultRef.current;
     if (!baseUrl) { setLoading(false); setFolderLoading(false); return; }
@@ -3246,31 +3233,32 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       setSyncingCatalog(true);
       if (isRoot) seriesRefresh.current = Date.now();
       setRefreshAttempts(new Set());
-      fetchedKeysRef.current.clear();
       retryMetadataAfter.current.clear();
       for (const k of Array.from(checkedFolderPaths.current)) {
         if (k.startsWith(path)) checkedFolderPaths.current.delete(k);
       }
-      setFolderClassifications(prev => {
-        const next: Record<string, FolderClassification> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (!k.startsWith(path)) next[k] = v;
-        }
-        return next;
-      });
-    }
-    else if (isRoot) {
+    } else if (isRoot) {
       if (homeFilesRef.current.length > 0) setSyncingCatalog(true);
       else setLoading(true);
     }
     else setFolderLoading(!seriesViews.has(key));
 
     try {
+      const refreshAt = isPullRefresh ? Date.now() : undefined;
+      const listing = requestRawDirectory(path, refreshAt).then(files => ({files}), error => ({error}));
+      const [raw] = await Promise.all([
+        seriesViews.has(key) || (isPullRefresh && isRoot && homeFilesRef.current.length) ? null : AsyncStorage.getItem(key).catch(() => null),
+        titleCache.hydrate(), titleArtwork.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(),
+      ]);
       try {
-        const cache = seriesViews.get(key) || JSON.parse(await AsyncStorage.getItem(key) || 'null');
+        const cache = seriesViews.get(key) || JSON.parse(raw || 'null');
         if (!current()) return;
         if (Array.isArray(cache?.files)) {
-          if (isRoot) setHomeFiles(cache.files);
+          restorePosters(cache.files);
+          if (isRoot) {
+            setHomeFiles(cache.files);
+            void restoreSeriesViews(key, cache.files).catch(() => {});
+          }
           else {
             setFolderFiles(cache.files);
             if (hasEpisodeRows(cache)) seriesViews.set(key, cache);
@@ -3288,10 +3276,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         }
       } catch {}
       if (!current()) return;
-      const refreshAt = isPullRefresh ? Date.now() : undefined;
-      const incomingFiles = await requestRawDirectory(path, refreshAt);
+      const result = await listing;
+      if ('error' in result) throw result.error;
+      const incomingFiles = result.files;
       if (!current()) return;
 
+      restorePosters(incomingFiles);
       if (!isSeasonSwitch && !isRoot) {
         // Navigation has the complete parent listing, even when the screen will show just one season.
         const folderName = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
@@ -3345,6 +3335,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           setSeasonFolders(detectedSeasons);
           setActiveSeason(targetSeason);
 
+          restorePosters(seasonEpisodes);
           setFolderFiles(seasonEpisodes);
           setCurrentPath(targetSeason.path);
           if (!isPullRefresh) clearSearchQuery();
@@ -5540,12 +5531,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
       {hasFeatured && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
-        <FeaturedHero Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
+        <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
           apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
       </View>}
       <ContinueWatchingHeader render={renderContinueWatching} />
     </View>
-  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
+  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5573,7 +5564,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const isCatalogCovered = !catalogActive || updateModalOpen || showSeasonModal;
 
   return (
-    <ArtworkApiKey.Provider value={heroActive ? artworkKey : ''}>
+    <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
     <HeaderFocusableContext.Provider value={headerFocusUnlocked}>
     <FocusLayerContext.Provider value="home">
@@ -5689,6 +5680,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 focusable={false}
                 key={`home-catalog-${viewMode}-${numColumns}`}
                 data={homeDisplayedFiles}
+                onViewableItemsChanged={onHomePosterView}
                 numColumns={numColumns}
                 {...catalogWindow}
                 ref={homeViewport.list}
@@ -5753,6 +5745,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   focusable={false}
                   key={`folder-catalog-${currentPath}-${viewMode}-${numColumns}`}
                   data={folderDisplayedFiles}
+                  onViewableItemsChanged={onPosterView}
                   numColumns={numColumns}
                   {...catalogWindow}
                   getItemLayout={listWidth > 0 && (numColumns === 1 || episodeGrid) ? folderRowLayout : undefined}

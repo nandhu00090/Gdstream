@@ -1,3 +1,4 @@
+import {flushTmdbRecords, stageTmdbRecord} from './tmdbDiskWrites';
 import {TMDB_API} from '../../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useEffect, useState} from 'react';
@@ -24,10 +25,9 @@ export class CollectionMetadataCache {
   private entries = new Map<string, Cached>();
   private pending = new Map<string, Promise<CollectionArt | null>>();
   private hydration?: Promise<void>;
-  private saving = Promise.resolve();
 
   hydrate() {
-    return this.hydration ??= AsyncStorage.getItem(storageKey).then(raw => {
+    return this.hydration ??= flushTmdbRecords().then(() => AsyncStorage.getItem(storageKey)).then(raw => {
       for (const [key, entry] of (JSON.parse(raw || '[]') as [string, Cached][]).slice(-limit)) {
         if (typeof key === 'string' && Number.isFinite(entry?.expires) && (entry.art === null || entry.art?.id > 0))
           this.entries.set(key, entry);
@@ -36,12 +36,11 @@ export class CollectionMetadataCache {
   }
   peek(name: string) { return this.entries.get(collectionNameKey(name))?.art; }
 
-  private async save(key: string, entry: Cached) {
+  private save(key: string, entry: Cached) {
     this.entries.delete(key);
     this.entries.set(key, entry);
     while (this.entries.size > limit) this.entries.delete(this.entries.keys().next().value!);
-    this.saving = this.saving.then(() => AsyncStorage.setItem(storageKey, JSON.stringify([...this.entries]))).catch(() => {});
-    await this.saving;
+    stageTmdbRecord(storageKey, [...this.entries]);
     return entry.art;
   }
 
@@ -82,7 +81,7 @@ export class CollectionMetadataCache {
 
 const collectionCache = new CollectionMetadataCache();
 
-export function useCollectionMetadata(names: string[], openName: string, apiKey: string) {
+export function useCollectionMetadata(names: string[], openName: string, apiKey: string, backgroundReady: boolean, visibleNames: React.RefObject<ReadonlySet<string>>, scope: object) {
   const [art, setArt] = useState<Record<string, CollectionArt | null>>({});
   useEffect(() => {
     let active = true;
@@ -92,7 +91,8 @@ export function useCollectionMetadata(names: string[], openName: string, apiKey:
     const load = async () => {
       await collectionCache.hydrate();
       if (!active) return;
-      const queue = [...new Set([openName, ...names].filter(Boolean))];
+      const visible = visibleNames.current;
+      const queue = [...new Set([openName, ...names.filter(name => visible.has(name)), ...names].filter(Boolean))];
       for (const name of queue) {
         const cached = collectionCache.peek(name);
         if (cached !== undefined) batch.add({[name]: cached});
@@ -102,6 +102,7 @@ export function useCollectionMetadata(names: string[], openName: string, apiKey:
       async function worker() {
         while (active && next < queue.length) {
           const name = queue[next++];
+          if (!apiKey || (!backgroundReady && name !== openName && !visible.has(name))) continue;
           try {
             const result = await collectionCache.lookup(name, apiKey, name === openName);
             if (active) batch.add({[name]: result});
@@ -113,6 +114,6 @@ export function useCollectionMetadata(names: string[], openName: string, apiKey:
     };
     void load();
     return () => { active = false; batch.flush(); };
-  }, [names, openName, apiKey]);
+  }, [names, openName, apiKey, backgroundReady, visibleNames, scope]);
   return art;
 }

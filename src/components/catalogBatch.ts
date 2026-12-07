@@ -2,7 +2,7 @@ import {useCallback, useLayoutEffect, useRef} from 'react';
 
 // Coalesce completed lookups. Flush at the end of a scan even when moving to
 // another directory, since completed entries have already been marked fetched.
-export function catalogBatch<T>(publish: (entries: Record<string, T>) => void) {
+export function catalogBatch<T>(publish: (entries: Record<string, T>) => void, delay = 300) {
   let pending: Record<string, T> = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
@@ -16,7 +16,7 @@ export function catalogBatch<T>(publish: (entries: Record<string, T>) => void) {
   return {
     add(entries: Record<string, T>) {
       Object.assign(pending, entries);
-      timer ??= setTimeout(flush, 300);
+      timer ??= setTimeout(flush, delay);
     },
     flush,
   };

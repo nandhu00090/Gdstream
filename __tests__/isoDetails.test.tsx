@@ -54,11 +54,11 @@ jest.mock('react-native-video', () => 'Video');
 jest.mock('axios', () => ({ get: jest.fn().mockRejectedValue(new Error('offline')) }));
 jest.mock('@react-native-async-storage/async-storage', () => {
   const values: Record<string, string> = {};
-  const meta = JSON.stringify({ title: 'TMDB Movie Title', year: '2009', rating: '7.8', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' });
-  const get = (key: string) => values[key] ?? (key.startsWith('meta_v8_') ? meta : null);
+  const get = (key: string) => values[key] ?? null;
   return {
     getItem: jest.fn(async (key: string) => get(key)),
     getMany: jest.fn(async (keys: string[]) => Object.fromEntries(keys.map(key => [key, get(key)]))),
+    setMany: jest.fn(async (rows: Record<string, string>) => { Object.assign(values, rows); }),
     setItem: jest.fn(async (key: string, value: string) => { values[key] = value; }),
     removeItem: jest.fn(async (key: string) => { delete values[key]; }),
     removeMany: jest.fn(async (keys: string[]) => keys.forEach(key => { delete values[key]; })),
@@ -100,6 +100,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   jest.useFakeTimers();
   await AsyncStorage.clear();
+  await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename('Example.2009.iso')), JSON.stringify({ title: 'TMDB Movie Title', year: '2009', rating: '7.8', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' }));
   jest.clearAllMocks();
   globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({d: []}), {status: 200}));
 });
@@ -1069,21 +1070,16 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',
   }));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
-  const storage = jest.mocked(AsyncStorage.getMany);
-  const original = storage.getMockImplementation()!;
-  const get = jest.mocked(AsyncStorage.getItem);
-  const originalGet = get.getMockImplementation()!;
-  // This movie has no metadata in either the batch or the per-title fallback.
-  get.mockImplementation(key => key.startsWith('meta_v8_movie220_') ? Promise.resolve(null) : originalGet(key));
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
   let hydrate!: () => void;
-  storage.mockImplementation(async keys => {
-    if (keys.length !== files.length || !keys.every(key => key.startsWith('meta_v8_'))) return original(keys);
-    await new Promise<void>(resolve => { hydrate = resolve; });
-    return Object.fromEntries(keys.map(key => [key, /movie22[23]_/.test(key) ? JSON.stringify({
-      title: 'A longer hydrated title for two editions', poster: 'https://image/merged',
-      rating: '8.2', tmdbId: 321, mediaType: 'movie',
-    }) : null]));
-  });
+  const waiting = new Promise<void>(resolve => { hydrate = resolve; });
+  const resolve = jest.spyOn(require('../src/components/titleDiscovery'), 'resolveTitleMetadata')
+    .mockImplementation(async (...args: unknown[]) => {
+      if (!/^Movie22[23]$/i.test(String(args[2]))) return;
+      await waiting;
+      return {meta: {title: 'A longer hydrated title for two editions', poster: 'https://image/merged',
+        rating: '8.2', tmdbId: 321, mediaType: 'movie'}};
+    });
   try {
     await mount();
     const list = renderer.root.findAllByType(FlatList)[0];
@@ -1134,7 +1130,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     await pressControl('hdr_refresh');
     expect(scroll).toHaveBeenCalledTimes(4);
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(2);
-  } finally { storage.mockImplementation(original); get.mockImplementation(originalGet); }
+  } finally { hydrate(); resolve.mockRestore(); }
 }, 30000);
 
 test('only an explicit refresh bypasses the library edge cache', async () => {
@@ -2064,6 +2060,7 @@ test('an open Details screen repairs an IMDb-only sequel and persists full TMDB 
       expect(uris).toContain(TMDB_IMAGES + '/w185/cast-1.jpg');
     };
     assertDetails();
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(100); });
     expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({tmdbId: id, rating: '3.0',
       overview: 'The goddess returns to the village.', backdrop: TMDB_IMAGES + '/w780/landscape.jpg'});
     await pressControl('detail_back_btn');
@@ -2294,3 +2291,107 @@ test('Back from an archive in a nested movie directory returns to the collection
     expect(parts().map((part: any) => part.title)).toEqual(['East', 'West']);
   } finally { vault.securePostDirectory.mockImplementation(original); }
 }, 30000);
+
+test('Drive starts alongside the summary cache and the first nonempty grid already has its saved posters', async () => {
+  const files = ['Aster', 'Birch'].map(title => ({id: title, name: title + '.2026.mkv', mimeType: 'video/x-matroska'}));
+  const keys = files.map(file => metadataCacheKey(parseMediaFilename(file.name)));
+  for (const [index, file] of files.entries()) {
+    await AsyncStorage.setItem(keys[index], JSON.stringify({title: file.id, tmdbId: 310040 + index,
+      mediaType: 'movie', rating: '7.1', poster: 'https://image.tmdb.org/t/p/original/' + file.id + '.jpg'}));
+  }
+  const storage = jest.mocked(AsyncStorage.getMany);
+  const original = storage.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  storage.mockImplementation(async names => {
+    if (names.includes(keys[0])) await gate;
+    return original(names);
+  });
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const posters = files.map(file => TMDB_IMAGES + '/w342/' + file.id + '.jpg').sort();
+  const frames: string[][] = [];
+  try {
+    await mount(() => {
+      const cells = renderer.root.findAll(n => typeof n.props.focusId === 'string' && /^card_[01]$/.test(n.props.focusId));
+      if (cells.length) frames.push([...new Set(cells.flatMap(n => n.findAll(c => posters.includes(c.props.source?.uri))
+        .map(c => c.props.source.uri as string)))].sort());
+    });
+    expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalled();
+    expect(frames).toEqual([]);
+    await Renderer.act(async () => release());
+    expect(frames[0]).toEqual(posters);
+    expect(storage.mock.calls.filter(([names]) => names.includes(keys[0]))).toHaveLength(1);
+    expect(jest.mocked(AsyncStorage.getItem).mock.calls.some(([key]) => keys.includes(key))).toBe(false);
+  } finally { release(); storage.mockImplementation(original); }
+}, 20000);
+
+test('Refresh retains a complete poster and retries the missing title; the matched poster is warmed before credits finish', async () => {
+  const known = {name: 'Orchid.2026.mkv', id: 'orchid', mimeType: 'video/x-matroska'};
+  const missing = {name: 'Juniper.2026.mkv', id: 'juniper', mimeType: 'video/x-matroska'};
+  const complete = {tmdbId: 820319, mediaType: 'movie', title: 'Orchid', year: '2026', poster: '/orchid.jpg',
+    director: 'Director', overview: 'A film.', rating: '7.5', cast: [{name: 'Actor', profileUrl: '/actor.jpg'}],
+    detailsFetchedAt: Date.now(), detailsRefreshAfter: Date.now() + 86400000};
+  await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(known.name)), JSON.stringify(complete));
+  const listing = JSON.stringify({data: {files: [known, missing]}});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  const warm = jest.spyOn(require('react-native').Image, 'prefetch').mockResolvedValue(true);
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  let live = false, finish!: () => void;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.includes('/search/movie') && url.includes('Juniper')) return {results: live
+      ? [{id: 820320, title: 'Juniper', release_date: '2026-01-01', poster_path: '/juniper.jpg'}] : []};
+    if (url.includes('/movie/820320?') && url.includes('append_to_response=credits')) {
+      await waiting;
+      return {id: 820320, title: 'Juniper', poster_path: '/juniper.jpg', credits: {cast: []}};
+    }
+    return {};
+  });
+  try {
+    await mount();
+    const sources = () => renderer.root.findAll(n => !!n.props.source?.uri).map(n => n.props.source.uri);
+    expect(sources()).toContain(TMDB_IMAGES + '/w342/orchid.jpg');
+    live = true;
+    api.mockClear();
+    await pressControl('hdr_refresh');
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(110); });
+    expect(sources()).toEqual(expect.arrayContaining([TMDB_IMAGES + '/w342/orchid.jpg', TMDB_IMAGES + '/w342/juniper.jpg']));
+    expect(warm).toHaveBeenCalledWith(TMDB_IMAGES + '/w342/juniper.jpg');
+    const calls = api.mock.calls.map(([url]) => String(url));
+    expect(calls.some(url => url.includes('/movie/820320?') && url.includes('append_to_response=credits'))).toBe(true);
+    expect(calls.some(url => url.includes('query=Orchid') || (url.includes('/movie/820319?') && url.includes('append_to_response=credits')))).toBe(false);
+  } finally {
+    await Renderer.act(async () => finish());
+    api.mockRestore(); foreground.mockRestore(); warm.mockRestore();
+  }
+}, 20000);
+
+test('Search moves its visible matches ahead of unstarted Home lookups', async () => {
+  const files = Array.from({length: 32}, (_, index) => ({
+    name: (index === 0 ? 'AsterTarget' : 'Film' + index) + '.2026.mkv', id: 'title-' + index,
+    mimeType: 'video/x-matroska', modifiedTime: new Date(2026, 0, index + 1).toISOString(),
+  }));
+  const vault = NativeModules.SecurityVault;
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const resolve = jest.spyOn(require('../src/components/titleDiscovery'), 'resolveTitleMetadata').mockImplementation(async (...args: unknown[]) => {
+    started.push(String(args[2])); await gate;
+  });
+  try {
+    await mount();
+    expect(started).toHaveLength(8);
+    expect(started).not.toContain('AsterTarget');
+    await pressControl('hdr_search');
+    await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('AsterTarget'));
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(180); });
+    expect(started[8]).toBe('AsterTarget');
+  } finally {
+    await Renderer.act(async () => release());
+    resolve.mockRestore();
+  }
+}, 20000);

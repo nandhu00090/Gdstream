@@ -8,6 +8,7 @@ jest.mock('@react-native-async-storage/async-storage', () => {
   const disk = new Map<string, string>();
   return {getAllKeys: async () => [...disk.keys()],
     getMany: async (keys: string[]) => Object.fromEntries(keys.map(key => [key, disk.get(key)])),
+    setMany: async (rows: Record<string, string>) => Object.entries(rows).forEach(([k, v]) => disk.set(k, v)),
     setItem: async (key: string, value: string) => { disk.set(key, value); }, clear: async () => disk.clear()};
 });
 

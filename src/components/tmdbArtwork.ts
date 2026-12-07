@@ -1,3 +1,4 @@
+import {flushTmdbRecords, stageTmdbRecord} from './tmdbDiskWrites';
 import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -107,6 +108,7 @@ export class TitleArtworkCache {
   }
   hydrate() {
     return this.boot ??= (async () => {
+      await flushTmdbRecords();
       const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix));
       const backdrops = new Map<string, string>();
       for (let i = 0; i < keys.length; i += 64) {
@@ -166,7 +168,7 @@ export class TitleArtworkCache {
         else this.heroBackdrops.delete(key);
       }
       this.listeners.forEach(fn => fn());
-      await AsyncStorage.setItem(prefix + key, JSON.stringify(row)).catch(() => {});
+      stageTmdbRecord(prefix + key, row);
       return row.art;
     }).catch(() => {
       this.retry.set(key, Date.now() + 15 * 60000);

@@ -2,22 +2,26 @@ import {TMDB_API, TMDB_DIRECT_API} from './tmdbEndpoints';
 
 // A slot follows the actual transport through cancellation and body parsing.
 const pending = new Map<string, Promise<unknown>>();
-const waiters: Array<() => void> = [];
-let active = 0;
-
-export async function inCatalogSlot<T>(load: () => Promise<T>): Promise<T> {
-  if (active === 3) await new Promise<void>(resolve => waiters.push(resolve));
-  else active++;
-  try { return await load(); }
-  finally {
-    const next = waiters.shift();
-    if (next) next();
-    else active--;
-  }
+function requestSlots(limit: number) {
+  const waiters: Array<() => void> = [];
+  let active = 0;
+  return async function run<T>(load: () => Promise<T>): Promise<T> {
+    if (active === limit) await new Promise<void>(resolve => waiters.push(resolve));
+    else active++;
+    try { return await load(); }
+    finally {
+      const next = waiters.shift();
+      if (next) next();
+      else active--;
+    }
+  };
 }
 
-function attempt<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  return inCatalogSlot(async () => {
+export const inCatalogSlot = requestSlots(3);
+const inTmdbSlot = requestSlots(8);
+
+function attempt<T>(load: (signal: AbortSignal) => Promise<T>, slot = inCatalogSlot): Promise<T> {
+  return slot(async () => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -68,12 +72,12 @@ export function catalogJson(url: string) {
 
   return singleFlight(proxy, async () => {
     try {
-      return await attempt(signal => fetchJson(proxy, signal));
+      return await attempt(signal => fetchJson(proxy, signal), inTmdbSlot);
     } catch (error) {
       if (error instanceof SyntaxError || (error instanceof MetadataHttpError &&
         error.status !== 429 && !(error.status >= 500 && error.status < 600))) throw error;
       const direct = TMDB_DIRECT_API + proxy.slice(TMDB_API.length);
-      return attempt(signal => fetchJson(direct, signal));
+      return attempt(signal => fetchJson(direct, signal), inTmdbSlot);
     }
   });
 }

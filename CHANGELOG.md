@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.45]
+
+- Home and Search show saved posters with the first catalog rows. New titles load in parallel, with visible posters and the current Hero backdrop warmed ahead of offscreen artwork.
+
 ## [1.9.44]
 
 - Metadata and artwork now load through the Onyx TMDB proxy, including posters saved by earlier versions. If the proxy is unavailable or rate-limited, metadata requests retry directly with TMDB.

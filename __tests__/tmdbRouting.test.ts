@@ -3,7 +3,7 @@ import {CollectionMetadataCache} from '../src/components/collectionMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
-  getItem: async () => null, setItem: async () => {},
+  getItem: async () => null, setMany: async () => {},
 }));
 
 const proxy = 'https://onyx-tmdb-proxy.ambalartssb01.workers.dev/3';

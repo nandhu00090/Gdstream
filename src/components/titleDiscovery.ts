@@ -1,3 +1,4 @@
+import type {CatalogTitleCache} from './catalogHydration';
 import {TMDB_API} from '../../tmdbEndpoints';
 import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -75,14 +76,14 @@ const memory = new Map<string, Saved>();
 type DetailMode = 'background' | 'explicit' | 'reload';
 const pending = new Map<string, Promise<TitleDetails | undefined>>();
 const downloads = new Map<string, Promise<TitleDetails | undefined>>();
-export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background') {
+export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background', cache?: CatalogTitleCache) {
   const key = 'onyx_title_detail_v1_' + type + '_' + id;
   const readKey = key + '/' + mode;
   const existing = pending.get(readKey);
   if (existing) return existing;
   const lookup = async () => {
     let saved = memory.get(key);
-    if (!saved) {
+    if (!saved && (!cache || cache.mayHave(key))) {
       try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null') || undefined; } catch {}
     }
     if (!apiKey) return saved?.data;
@@ -104,7 +105,8 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
       data.summary = mergeTitleMetadata(cached?.summary, data.summary);
       const fresh = {at: Date.now(), data};
       memory.set(key, fresh);
-      await AsyncStorage.setItem(key, JSON.stringify(fresh)).catch(() => {});
+      if (cache) cache.stage(key, fresh);
+      else await AsyncStorage.setItem(key, JSON.stringify(fresh)).catch(() => {});
       return data;
     }).catch(() => cached).finally(() => downloads.delete(key));
     downloads.set(key, network);
@@ -115,20 +117,9 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
   return request;
 }
 
-// Home scans and an explicit Details repair can finish in either order for the same edition.
-const writes = new Map<string, Promise<void>>();
-export function saveTitleMetadata(key: string, meta: DiscoveryMeta) {
-  const write = (writes.get(key) || Promise.resolve()).then(async () => {
-    let saved: DiscoveryMeta | undefined;
-    try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null'); } catch {}
-    await AsyncStorage.setItem(key, JSON.stringify(mergeTitleMetadata(saved, meta)));
-  }).catch(() => {}).finally(() => { if (writes.get(key) === write) writes.delete(key); });
-  writes.set(key, write);
-  return write;
-}
-
 export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: string, year: string, language: string,
-  previous: DiscoveryMeta | undefined, mode: 'language' | 'explicit' | 'background' = 'background') {
+  previous: DiscoveryMeta | undefined, mode: 'language' | 'explicit' | 'background' = 'background',
+  cache?: CatalogTitleCache, onMatch?: (meta: DiscoveryMeta) => void) {
   const languageOnly = mode === 'language';
   const cached = previous?.mediaType && previous.mediaType !== kind ? undefined : previous;
   let hit;
@@ -154,8 +145,10 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
   }
   const id = cached?.tmdbId || hit?.id || artId;
   if (!id) return;
+  let searchMeta = hit ? titleSummary(hit, kind) : undefined;
+  if (searchMeta?.poster && !cached?.poster) onMatch?.(mergeTitleMetadata(cached, searchMeta));
   const detailMode = mode === 'explicit' && incompleteTitle(cached) ? 'reload' : mode === 'explicit' ? 'explicit' : 'background';
-  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey, detailMode);
+  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey, detailMode, cache);
   const summary = details?.summary;
   // Older movie searches could select an unrelated result on year and language alone.
   // Only replace a saved ID when a new search positively identifies the title.
@@ -164,11 +157,11 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
     const verified = await searchTmdbTitle(kind, apiKey, title, year, language).catch(() => null);
     if (verified && verified.id !== id) {
       hit = verified;
-      details = await loadTitleDetails(kind, verified.id, apiKey, detailMode);
+      searchMeta = titleSummary(verified, kind);
+      details = await loadTitleDetails(kind, verified.id, apiKey, detailMode, cache);
     }
   }
   const sameTitle = !hit || !cached?.tmdbId || cached.tmdbId === hit.id ? cached : undefined;
-  const searchMeta = hit ? titleSummary(hit, kind) : undefined;
   const identity: DiscoveryMeta = {year: year || undefined, ...sameTitle, tmdbId: hit?.id || id, mediaType: kind};
   // Older canonical rows kept credits beside the summary. Recover them even on an offline open.
   const credits: DiscoveryMeta | undefined = details && {

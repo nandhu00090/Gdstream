@@ -11,7 +11,7 @@ import {displayArtwork} from '../src/components/imageSizing';
 jest.mock('../catalogRequests', () => ({catalogJson: jest.fn()}));
 jest.mock('@react-native-async-storage/async-storage', () => {
   const values = new Map();
-  return {getItem: async (key: string) => values.get(key) ?? null, setItem: async (key: string, value: string) => values.set(key, value), clear: async () => values.clear()};
+  return {setMany: async (rows: Record<string, string>) => Object.entries(rows).forEach(([k, v]) => values.set(k, v)), getItem: async (key: string) => values.get(key) ?? null, setItem: async (key: string, value: string) => values.set(key, value), clear: async () => values.clear()};
 });
 const name = 'Pirates of the Caribbean';
 const path = '/0:/Pirates%20of%20the%20Caribbean/';

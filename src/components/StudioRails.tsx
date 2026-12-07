@@ -1,3 +1,4 @@
+import {ArtworkPrefetch} from './catalogHydration';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
@@ -50,6 +51,11 @@ const HeroSlide = React.memo(function HeroSlide({id, title, target, fallback, de
 }) {
   const art = useTitleArtwork(target || '', undefined, false, active);
   const image = displayArtwork(art?.heroBackdropUrl || fallback, 'hero', large);
+  const [prefetch] = useState(() => new ArtworkPrefetch());
+  useEffect(() => {
+    if (active) prefetch.update([image]);
+    return () => prefetch.update([]);
+  }, [active, image, prefetch]);
   const open = useCallback(() => details(id), [details, id]);
   const motion = useMemo(() => {
     const inputRange = [(slot - 1) * width, slot * width, (slot + 1) * width];
@@ -58,7 +64,7 @@ const HeroSlide = React.memo(function HeroSlide({id, title, target, fallback, de
   }, [scrollX, slot, width]);
   return <Animated.View style={[{width, aspectRatio: 16/9, justifyContent: 'flex-end'}, motion]}>
     <Pressable testID={'hero-slide-' + slot} accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={open}>
-      {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={150} style={StyleSheet.absoluteFill} />}
+      {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={120} style={StyleSheet.absoluteFill} />}
       {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
         key={JSON.stringify([image, title, art.logoUrl, art.unverifiedTextlessBackdrop])}
         title={title} art={art} active={active} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
@@ -210,7 +216,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
           const clone = loop && (i === 0 || i === count + 1);
           return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
             target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
-            active={artworkActive} slot={i} scrollX={scrollX} />;
+            active={artworkActive && card.key === current.key} slot={i} scrollX={scrollX} />;
         })}
       </Animated.ScrollView>
     </Button>
