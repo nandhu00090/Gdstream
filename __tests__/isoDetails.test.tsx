@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
 import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
@@ -1857,7 +1858,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
       await pressControl('tray_season_' + n);
       const list = renderer.root.findByProps({testID: 'tray-card-list'});
       expect(list.props.data).toHaveLength(1);
-      expect(list.props.data[0]).toMatchObject({title: 'Chapter ' + n, image: 'https://image.tmdb.org/t/p/w500/season-' + n + '.jpg',
+      expect(list.props.data[0]).toMatchObject({title: 'Chapter ' + n, image: TMDB_IMAGES + '/w500/season-' + n + '.jpg',
         synopsis: 'The story of season ' + n, tags: ['S' + n + ' E01', '4 Mar 2025', (43 + n) + 'm']});
     }
     const calls = api.mock.calls.map(([url]) => String(url).match(/\/season\/(\d+)\?/)?.[1]).filter(Boolean);
@@ -1896,13 +1897,13 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
     await Renderer.act(async () => image.props.onLoadEnd());
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
-    expect(sources()).toContain('https://image.tmdb.org/t/p/w500/season-1.jpg');
+    expect(sources()).toContain(TMDB_IMAGES + '/w500/season-1.jpg');
     expect(renderedText(renderer.toJSON())).toContain('Chapter 1');
     expect(renderedText(renderer.toJSON())).toContain('★ 8.5');
     await pressControl('f_back');
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
-    expect(sources()).toContain('https://image.tmdb.org/t/p/w500/season-1.jpg');
+    expect(sources()).toContain(TMDB_IMAGES + '/w500/season-1.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
@@ -1944,7 +1945,7 @@ test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thum
     isSeries: true, episodeLabel: 'S02E02', positionMs: 420000, durationMs: 2700000, progressPct: 16,
     updatedAt: Date.now(), backdropUrl: 'https://image.tmdb.org/t/p/original/asgard.jpg', posterUrl: 'https://image.tmdb.org/t/p/w500/loki.jpg'};
   await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
-  const cdn = 'https://image.tmdb.org/t/p/';
+  const cdn = TMDB_IMAGES + '/';
   const {episodeMetadata} = require('../src/components/episodeMetadata');
   const cached = jest.spyOn(episodeMetadata, 'season').mockImplementation((...args: unknown[]) =>
     (args[0] as {title: string}).title.toLowerCase() === 'loki' && args[1] === 2
@@ -1959,9 +1960,9 @@ test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thum
     });
     expect(image().props.source.uri).toBe(cdn + 'w500/asgard.jpg');
     await Renderer.act(async () => image().props.onError());
-    expect(image().props).toMatchObject({source: {uri: row.posterUrl}, resizeMode: 'cover'});
+    expect(image().props).toMatchObject({source: {uri: cdn + 'w500/loki.jpg'}, resizeMode: 'cover'});
     await Renderer.act(async () => { image().props.onLoad(); jest.advanceTimersByTime(8000); });
-    expect(image().props.source.uri).toBe(row.posterUrl);
+    expect(image().props.source.uri).toBe(cdn + 'w500/loki.jpg');
   } finally { cached.mockRestore(); }
 }, 20000);
 
@@ -1988,13 +1989,13 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
   try {
     await mount();
     const hero = renderer.root.findAllByProps({accessibilityLabel: 'Details • ' + title})[0];
-    expect(uris(hero)).toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
-    expect(uris(renderer.root.findByProps({focusId: 'card_0'}))).toContain('https://image.tmdb.org/t/p/w342/portrait.jpg');
-    expect(uris(renderer.root.findByProps({focusId: 'cw_play_0'}))).toContain('https://image.tmdb.org/t/p/w500/hero.jpg');
+    expect(uris(hero)).toContain(TMDB_IMAGES + '/w1280/hero.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'card_0'}))).toContain(TMDB_IMAGES + '/w342/portrait.jpg');
+    expect(uris(renderer.root.findByProps({focusId: 'cw_play_0'}))).toContain(TMDB_IMAGES + '/w500/hero.jpg');
     await Renderer.act(async () => hero.props.onPress());
     const header = renderer.root.findByType(DetailBackdrops);
-    expect(uris(header)).toContain('https://image.tmdb.org/t/p/w1280/scene.jpg');
-    expect(uris(header)).not.toContain('https://image.tmdb.org/t/p/w1280/hero.jpg');
+    expect(uris(header)).toContain(TMDB_IMAGES + '/w1280/scene.jpg');
+    expect(uris(header)).not.toContain(TMDB_IMAGES + '/w1280/hero.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/' + id + '/images?'))).toHaveLength(2);
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
@@ -2060,11 +2061,11 @@ test('an open Details screen repairs an IMDb-only sequel and persists full TMDB 
       const ui = renderedText(renderer.toJSON());
       for (const value of ['The goddess returns to the village.', '3.0', '2h 24m', 'Sundar C', 'Fantasy, Drama, Comedy']) expect(ui).toContain(value);
       const uris = renderer.root.findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
-      expect(uris).toContain('https://image.tmdb.org/t/p/w185/cast-1.jpg');
+      expect(uris).toContain(TMDB_IMAGES + '/w185/cast-1.jpg');
     };
     assertDetails();
     expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({tmdbId: id, rating: '3.0',
-      overview: 'The goddess returns to the village.', backdrop: 'https://image.tmdb.org/t/p/w780/landscape.jpg'});
+      overview: 'The goddess returns to the village.', backdrop: TMDB_IMAGES + '/w780/landscape.jpg'});
     await pressControl('detail_back_btn');
     await pressControl('card_0');
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });

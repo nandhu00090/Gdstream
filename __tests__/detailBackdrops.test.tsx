@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, Dimensions, Image, Pressable, ScrollView, StyleSheet, Text} from 'react-native';
@@ -145,12 +146,12 @@ test('the monogram appears only with no candidates or after every still and back
 });
 
 test('a cached original and its w1280 URL share one mobile-sized image and a decoded backup survives list replacement', async () => {
-  const cdn = 'https://image.tmdb.org/t/p/';
-  await render([], cdn + 'original/backup.jpg');
+  const cdn = TMDB_IMAGES + '/';
+  await render([], 'https://image.tmdb.org/t/p/original/backup.jpg');
   expect(image('incoming')?.props.source.uri).toBe(cdn + 'w780/backup.jpg');
   await load();
   const backup = image('base');
-  await render([cdn + 'original/still.jpg', cdn + 'w1280/still.jpg']);
+  await render(['https://image.tmdb.org/t/p/original/still.jpg', cdn + 'w1280/still.jpg']);
   expect(image('base')).toBe(backup);
   expect(image('incoming')?.props.source.uri).toBe(cdn + 'w780/still.jpg');
   await load();

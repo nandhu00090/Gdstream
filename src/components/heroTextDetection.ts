@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {NativeModules} from 'react-native';
-import {displayArtwork} from './imageSizing';
+import {nativeHeroScanUrl, tmdbImageUrl} from '../../tmdbEndpoints';
 
 interface Detection {complete?: boolean; hasText: boolean; blocks: string[]; maxTextHeightRatio: number}
 const storageKey = 'onyx.hero.bakedTitles.v1';
@@ -44,14 +44,17 @@ export class HeroTextCache {
   };
   private notify() { this.listeners.forEach(listener => listener()); }
   // The player only reads existing verdicts. Native OCR is initiated by Home.
-  allowsOverlay(url: string) { return this.ready && !this.pending.has(url) && this.saved.get(url) !== true; }
+  allowsOverlay(url: string) {
+    const key = tmdbImageUrl(url, 'w1280');
+    return this.ready && !this.pending.has(key) && this.saved.get(key) !== true;
+  }
 
   hydrate() {
     return this.boot ??= AsyncStorage.getItem(storageKey).then(raw => {
       const entries = JSON.parse(raw || '[]');
       if (!Array.isArray(entries)) return;
       for (const row of entries.slice(-limit)) {
-        if (typeof row?.url === 'string' && typeof row.hasBakedTitle === 'boolean') this.saved.set(row.url, row.hasBakedTitle);
+        if (typeof row?.url === 'string' && typeof row.hasBakedTitle === 'boolean') this.saved.set(tmdbImageUrl(row.url, 'w1280'), row.hasBakedTitle);
       }
     }).catch(() => {}).finally(() => { this.ready = true; this.notify(); });
   }
@@ -70,14 +73,15 @@ export class HeroTextCache {
     return result;
   }
 
-  async check(url: string, title: string, unverified: boolean): Promise<boolean | undefined> {
+  async check(backdrop: string, title: string, unverified: boolean): Promise<boolean | undefined> {
+    const url = tmdbImageUrl(backdrop, 'w1280');
     await this.hydrate();
     if (unverified || this.saved.has(url)) return this.remember(url, unverified);
     const existing = this.pending.get(url);
     if (existing) return existing;
     const scan = async () => {
       // The detector samples at 640px. Keep verdicts keyed by the canonical backdrop across devices.
-      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(displayArtwork(url, 'hero'));
+      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(nativeHeroScanUrl(url));
       if (!result || result.complete === false || typeof result.hasText !== 'boolean' || !Array.isArray(result.blocks)) return;
       return this.remember(url, matchesBakedTitle(title, result));
     };

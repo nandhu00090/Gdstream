@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
@@ -237,8 +238,8 @@ test('Hero shows the approved logo, falls back on PNG failure and keeps titled b
 });
 
 test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s backdrop before displaying any title overlay', async kind => {
-  const title = 'Summer Holidays', url = 'https://image.tmdb.org/t/p/w1280/' + kind + '.jpg';
-  const logo = 'https://image.tmdb.org/t/p/w500/title.png';
+  const title = 'Summer Holidays', url = TMDB_IMAGES + '/w1280/' + kind + '.jpg';
+  const logo = TMDB_IMAGES + '/w500/title.png';
   const hook = jest.mocked(useTitleArtwork);
   hook.mockReturnValue({heroBackdropUrl: url, heroBackdropIsTextless: true, detailBackdrops: [url], posterUrl: null,
     logoUrl: logo, logoAspectRatio: 4, unverifiedTextlessBackdrop: kind === 'unverified'});
@@ -263,7 +264,7 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
       expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 200}));
     } else expect(image(logo)).toBeUndefined();
     if (kind === 'unavailable') return;
-    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith(url.replace('/w1280/', '/w780/'));
+    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith('https://image.tmdb.org/t/p/w780/' + kind + '.jpg');
     const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
     expect(rows).toContainEqual({url, hasBakedTitle: kind !== 'clean'});
     await act(async () => tree.unmount());
@@ -271,6 +272,20 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
     expect(await new HeroTextCache().check(url, title, false)).toBe(kind !== 'clean');
     expect(detect).toHaveBeenCalledTimes(kind === 'unverified' ? 0 : 1);
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); timing.mockRestore(); delete NativeModules.HeroTextDetector; }
+});
+
+test('an existing direct-CDN OCR verdict applies across proxied Hero and thumbnail sizes after restart', async () => {
+  await AsyncStorage.setItem('onyx.hero.bakedTitles.v1', JSON.stringify([
+    {url: 'https://image.tmdb.org/t/p/w1280/regional.jpg', hasBakedTitle: true},
+  ]));
+  const cache = new HeroTextCache();
+  const detect = jest.fn();
+  NativeModules.HeroTextDetector = {detectTextInImage: detect};
+  try {
+    expect(await cache.check(TMDB_IMAGES + '/w780/regional.jpg', 'Regional', false)).toBe(true);
+    expect(cache.allowsOverlay(TMDB_IMAGES + '/w500/regional.jpg')).toBe(false);
+    expect(detect).not.toHaveBeenCalled();
+  } finally { delete NativeModules.HeroTextDetector; }
 });
 
 test('loop clones share an in-flight scan, transient failures retry, and disk entries are capped at 100', async () => {

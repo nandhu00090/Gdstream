@@ -1,3 +1,4 @@
+import {TMDB_API} from '../../tmdbEndpoints';
 import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
@@ -73,7 +74,12 @@ export class EpisodeMetadataCache {
             const record = JSON.parse(raw), k = key.slice(PREFIX.length);
             if (!Number.isFinite(record.at)) continue;
             if (k.startsWith('show.') && record.hit?.id > 0) this.rememberShow(k, record);
-            if (k.startsWith('season.') && record.episodes && typeof record.episodes === 'object') this.seasons.set(k, record);
+            if (k.startsWith('season.') && record.episodes && typeof record.episodes === 'object') {
+              for (const ep of Object.values<EpisodeMetadata>(record.episodes)) {
+                if (ep?.stillUrl) ep.stillUrl = displayArtwork(ep.stillUrl, 'thumbnail') || null;
+              }
+              this.seasons.set(k, record);
+            }
           } catch { /* Skip an unreadable entry without losing the other seasons. */ }
         }
       }
@@ -132,7 +138,7 @@ export class EpisodeMetadataCache {
       const query = '?api_key=' + encodeURIComponent(token);
       let hit: Show['hit'] | undefined;
       if (show.tmdbId) {
-        hit = await catalogJson('https://api.themoviedb.org/3/tv/' + show.tmdbId + query);
+        hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId + query);
         if (hit?.id !== show.tmdbId) return cached?.hit;
       } else {
         hit = await searchTmdbTitle('tv', token, show.title, show.year, show.language);
@@ -182,7 +188,7 @@ export class EpisodeMetadataCache {
       if (cached) this.warm(cached);
       if (fresh(cached) || !token) continue;
       await this.single(key, async () => {
-        const raw = await catalogJson(`https://api.themoviedb.org/3/tv/${id}/season/${n}?api_key=${encodeURIComponent(token)}`);
+        const raw = await catalogJson(`${TMDB_API}/tv/${id}/season/${n}?api_key=${encodeURIComponent(token)}`);
         if (!Array.isArray(raw?.episodes) || (raw.season_number != null && raw.season_number !== n)) return;
         const episodes: Season['episodes'] = {...cached?.episodes};
         for (const ep of raw.episodes) {
@@ -190,7 +196,7 @@ export class EpisodeMetadataCache {
           if (!(number > 0)) continue;
           const old = episodes[number];
           episodes[number] = {seasonNumber: n, episodeNumber: number, episodeTitle: ep.name || old?.episodeTitle || '',
-            stillUrl: ep.still_path ? 'https://image.tmdb.org/t/p/w500' + ep.still_path : old?.stillUrl || null,
+            stillUrl: displayArtwork(ep.still_path || old?.stillUrl, 'thumbnail') || null,
             overview: ep.overview || old?.overview || '', runtime: Number(ep.runtime) || old?.runtime || 0,
             rating: Number(ep.vote_average) || old?.rating || 0, airDate: ep.air_date || old?.airDate || ''};
         }

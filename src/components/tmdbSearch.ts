@@ -1,3 +1,4 @@
+import {TMDB_API} from '../../tmdbEndpoints';
 import {catalogJson} from '../../catalogRequests';
 import {buildTvSearchQueries, selectBestTmdbMovieMatch, selectBestTmdbTvMatch, sequelSearchQueries} from '../../mediaClassification';
 
@@ -6,7 +7,7 @@ export async function searchTmdbTitle(kind: 'tv' | 'movie', apiKey: string, titl
   const candidates: any[] = [];
   for (const query of variants) {
     if (!query.trim()) continue;
-    const base = 'https://api.themoviedb.org/3/search/' + kind + '?api_key=' + encodeURIComponent(apiKey) + '&query=' + encodeURIComponent(query);
+    const base = TMDB_API + '/search/' + kind + '?api_key=' + encodeURIComponent(apiKey) + '&query=' + encodeURIComponent(query);
     const yearFilter = kind === 'tv' ? '&first_air_date_year=' : '&year=';
     for (const suffix of year && query === title ? [yearFilter + encodeURIComponent(year), ''] : ['']) {
       const result = await catalogJson(base + suffix);

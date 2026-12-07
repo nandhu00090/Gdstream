@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {classifyFolderContents} from '../mediaClassification';
@@ -60,7 +61,7 @@ test('collection lookup persists the exact name match, loads details on demand a
   expect(await cache.lookup('Vijay Hits', 'test')).toBeNull();
   expect(await new CollectionMetadataCache().lookup('Vijay Hits', 'test')).toBeNull();
   expect(api).toHaveBeenCalledTimes(3);
-  expect(collectionPosters(files, {})).toEqual(releases.slice(0, 4).map(year => 'https://image.tmdb.org/t/p/w342/' + year + '.jpg'));
+  expect(collectionPosters(files, {})).toEqual(releases.slice(0, 4).map(year => TMDB_IMAGES + '/w342/' + year + '.jpg'));
 });
 
 test('collection actions use chronological part numbers, completed history, and exact source paths across editions', () => {

@@ -1,3 +1,4 @@
+import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
@@ -15,7 +16,6 @@ export interface TitleArtwork {
   logoAspectRatio: number | null; unverifiedTextlessBackdrop?: boolean;
 }
 type Kind = 'movie' | 'tv';
-const cdn = 'https://image.tmdb.org/t/p/';
 const prefix = 'onyx.tmdb.artwork.v1.';
 const ttl = 14 * 86400000;
 const imageLanguages = ['null', 'en', 'ta', 'hi', 'te', 'ml', 'kn'];
@@ -29,7 +29,7 @@ const wide = (a: Asset) => !ratio(a) || ratio(a) > 1;
 const cinematic = (a: Asset) => Math.abs(ratio(a) - 16 / 9) <= 0.12;
 const portrait = (a: Asset) => !ratio(a) || ratio(a) < 1;
 const png = (a: Asset) => /\.png$/i.test(a.file_path) && !/svg/i.test(a.file_type || '');
-const url = (size: string, a?: Asset) => a ? cdn + size + a.file_path : null;
+const url = (size: string, a?: Asset) => a ? tmdbImageUrl(a.file_path, size) : null;
 
 export function selectArtwork(images: Images, original = '', primaryPoster = ''): TitleArtwork {
   const preference = (a: Asset, langs: (string | null)[]) => {
@@ -50,7 +50,7 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '')
   const logo = images.logos.filter(validPath).filter(png).sort((a, b) =>
     preference(a, [lang, 'ta', 'en']) - preference(b, [lang, 'ta', 'en']) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
-  const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? cdn + 'w500' + primaryPoster : null);
+  const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? tmdbImageUrl(primaryPoster, 'w500') : null);
   const aspect = logo && ratio(logo);
   const neutral = backdrops.filter(asset => asset.iso_639_1 === null);
   const unverifiedTextlessBackdrop = backdrops[0]?.iso_639_1 === null && backdrops[0].vote_count === 0 &&
@@ -72,7 +72,7 @@ export function artworkTarget(meta: DiscoveryMeta | undefined, series: boolean, 
   const kind: Kind = meta?.mediaType || (series ? 'tv' : 'movie');
   const name = meta?.title || title;
   if (!meta?.tmdbId && !name) return '';
-  const poster = meta?.poster?.match(/image\.tmdb\.org\/t\/p\/[^/]+(\/[\w.-]+)$/)?.[1] || '';
+  const poster = tmdbImagePath(meta?.poster || '') || '';
   return JSON.stringify([kind, meta?.tmdbId || 0, name.trim(), meta?.year || year, language(meta?.originalLanguage), poster]);
 }
 type Target = [Kind, number, string, string, string, string];
@@ -117,6 +117,11 @@ export class TitleArtworkCache {
             if (!validSavedArtwork(row)) continue;
             const art = row.art;
             if (art) {
+              if (art.heroBackdropUrl) art.heroBackdropUrl = tmdbImageUrl(art.heroBackdropUrl);
+              if (art.posterUrl) art.posterUrl = tmdbImageUrl(art.posterUrl);
+              if (art.logoUrl) art.logoUrl = tmdbImageUrl(art.logoUrl);
+              if (art.watchBackdropUrl) art.watchBackdropUrl = tmdbImageUrl(art.watchBackdropUrl);
+              art.detailBackdrops = art.detailBackdrops.map(uri => tmdbImageUrl(uri));
               const hasRatio = art.logoAspectRatio === null || (Number.isFinite(art.logoAspectRatio) && art.logoAspectRatio > 0);
               if (typeof art.heroBackdropIsTextless !== 'boolean' || !hasRatio ||
                 (art.heroBackdropIsTextless && art.logoUrl && typeof art.unverifiedTextlessBackdrop !== 'boolean')) {
@@ -172,7 +177,6 @@ export class TitleArtworkCache {
   }
 
   private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string, forWatchNext: boolean): Promise<Omit<SavedArtwork, 'at'>> {
-    const base = 'https://api.themoviedb.org/3/';
     const auth = 'api_key=' + encodeURIComponent(apiKey);
     if (!id) {
       const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
@@ -182,7 +186,7 @@ export class TitleArtworkCache {
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return {art, resolvedId: hit.id};
     }
-    const titleUrl = base + kind + '/' + id;
+    const titleUrl = TMDB_API + '/' + kind + '/' + id;
     const langs = [...new Set([...imageLanguages, original].filter(Boolean))];
     const filter = '&include_image_language=' + langs.join(',');
     // Older metadata can lack the original language. An appended response supplies it in the same trip.

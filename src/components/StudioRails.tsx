@@ -36,7 +36,7 @@ function HeroTitle({title, art, width, active}: {title: string; art: TitleArtwor
     <View pointerEvents="none" style={s.vignette} />
     <View pointerEvents="none" style={[s.content, {width, height: 50, justifyContent: 'flex-end'}]}>
       {(!logoUrl || status !== 'loaded') && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-      {!!logoUrl && status !== 'failed' && <Animated.Image accessible={false} source={{uri: logoUrl}} resizeMode="contain"
+      {!!logoUrl && status !== 'failed' && <Animated.Image accessible={false} source={{uri: displayArtwork(logoUrl, 'thumbnail')}} resizeMode="contain"
           onLoad={() => setStatus('loaded')} onError={() => setStatus('failed')}
           style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio, opacity,
             filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}

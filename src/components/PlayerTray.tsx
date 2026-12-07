@@ -1,3 +1,4 @@
+import {displayArtwork} from './imageSizing';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, FlatList, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -128,7 +129,7 @@ function WatchLogo({backdrop, logo}: {backdrop: string; logo: string}) {
   const allowed = React.useSyncExternalStore(heroTextCache.subscribe, () => heroTextCache.allowsOverlay(backdrop));
   useEffect(() => { void heroTextCache.hydrate(); }, []);
   return allowed ? <View pointerEvents="none" style={s.logoSlot}>
-    <Image accessible={false} source={{uri: logo}} resizeMode="contain" style={s.logo} />
+    <Image accessible={false} source={{uri: displayArtwork(logo, 'thumbnail')}} resizeMode="contain" style={s.logo} />
   </View> : null;
 }
 
@@ -137,20 +138,17 @@ function WatchThumbnail({card, apiKey}: {card: TrayCard; apiKey: string}) {
   return <TrayThumbnail card={card} artwork={artwork} />;
 }
 
-// TMDB serves the same still at different widths in the catalog and the player.
-function stillKey(uri: string) {
-  return uri.replace(/^(https?:\/\/image\.tmdb\.org\/t\/p)\/(?:w\d+|original)\//i, '$1/');
-}
-
 function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean; animateBadge?: boolean}) {
   const [failed, setFailed] = useState<string[]>([]);
-  const uri = [artwork?.watchBackdropUrl, artwork?.detailBackdrops.length ? artwork.heroBackdropUrl : undefined,
-    card.image, card.fallbackImage, artwork?.posterUrl].find((src): src is string => !!src && !failed.includes(stillKey(src)));
+  const watchBackdrop = displayArtwork(artwork?.watchBackdropUrl, 'thumbnail');
+  const heroBackdrop = displayArtwork(artwork?.heroBackdropUrl, 'thumbnail');
+  const uri = [watchBackdrop, artwork?.detailBackdrops.length ? heroBackdrop : undefined,
+    displayArtwork(card.image, 'thumbnail'), displayArtwork(card.fallbackImage, 'thumbnail'), displayArtwork(artwork?.posterUrl, 'thumbnail')]
+    .find(src => src && !failed.includes(src));
   return <View testID="tray-thumbnail" style={[s.thumbnail, card.current && s.activeThumbnail]}>
     {uri ? <Image source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
       onError={() => {
-        const key = stillKey(uri);
-        setFailed(old => old.includes(key) ? old : [...old, key]);
+        setFailed(old => old.includes(uri) ? old : [...old, uri]);
       }} /> :
       <View style={s.fallback}><Image source={require('../../assets/onyx-logo.png')} resizeMode="contain" style={s.watermark} /></View>}
     <ArtShade subtle />
@@ -162,7 +160,7 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
         </View>}
         {!!card.quality && <View style={s.quality}><MicroPill label={card.quality} /></View>}
       </View>
-      {!!uri && uri === artwork?.heroBackdropUrl && uri !== artwork.watchBackdropUrl && artwork.heroBackdropIsTextless &&
+      {!!uri && uri === heroBackdrop && uri !== watchBackdrop && artwork?.heroBackdropIsTextless &&
         artwork.unverifiedTextlessBackdrop === false && !!artwork.logoUrl && <WatchLogo backdrop={uri} logo={artwork.logoUrl} />}
     </View>
     {playable && <View style={s.playMark}><Icon name="play-arrow" size={19} color="white" /></View>}

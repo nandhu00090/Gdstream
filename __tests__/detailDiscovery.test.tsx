@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {FlatList, Pressable, Image, Text} from 'react-native';
@@ -39,7 +40,7 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     const labels = () => tree.root.findAllByType(Text).map(t => t.props.children);
     expect(labels()).toEqual(expect.arrayContaining(['CAST & CREW', 'Directed by  Director A', 'MD', 'Anu', 'ABOUT', 'Thriller', 'MORE LIKE THIS']));
     expect(labels()).not.toContain('Released');
-    expect(tree.root.findAllByType(Image).map(n => n.props.source.uri)).toEqual(['https://image.tmdb.org/t/p/w185/bell.jpg']);
+    expect(tree.root.findAllByType(Image).map(n => n.props.source.uri)).toEqual([TMDB_IMAGES + '/w185/bell.jpg']);
     const cards = tree.root.findAllByType(Button).filter(n => n.props.accessibilityRole === 'button');
     expect(cards.map(n => n.props.accessibilityLabel)).toEqual(['Details • Also Here', 'Details • In Library']);
     cards[0].props.onPress!({} as any);
@@ -128,7 +129,7 @@ test('an unexpired details row that lost its cast photos is repaired on open', a
   const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({id, name: 'Harbor', overview: summary.overview,
     vote_average: 6, episode_run_time: [42], created_by: [{name: 'Creator'}], credits: {cast: [{id: 4, name: 'Actor', profile_path: '/actor.jpg'}]}});
   const details = await loadTitleDetails('tv', id, 'test');
-  expect(details).toMatchObject({runtimeMinutes: 42, cast: [{profileUrl: 'https://image.tmdb.org/t/p/w185/actor.jpg'}]});
+  expect(details).toMatchObject({runtimeMinutes: 42, cast: [{profileUrl: TMDB_IMAGES + '/w185/actor.jpg'}]});
   expect(api.mock.calls[0][0]).toContain('credits,images,content_ratings,videos');
   await loadTitleDetails('tv', id, 'test');
   expect(api).toHaveBeenCalledTimes(1);

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.44]
+
+- Metadata and artwork now load through the Onyx TMDB proxy, including posters saved by earlier versions. If the proxy is unavailable or rate-limited, metadata requests retry directly with TMDB.
+
 ## [1.9.43]
 
 - The ruby-and-chrome Onyx ring now appears on the Android launcher, TV banner, splash, and in-app header. Launcher icons use a dark crimson background and support Android 13+ themed colors.

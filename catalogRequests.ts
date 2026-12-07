@@ -1,3 +1,5 @@
+import {TMDB_API, TMDB_DIRECT_API} from './tmdbEndpoints';
+
 // A slot follows the actual transport through cancellation and body parsing.
 const pending = new Map<string, Promise<unknown>>();
 const waiters: Array<() => void> = [];
@@ -29,25 +31,49 @@ function attempt<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
   });
 }
 
-export function catalogRequest<T>(key: string, load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+function singleFlight<T>(key: string, run: () => Promise<T>): Promise<T> {
   const existing = pending.get(key);
   if (existing) return existing as Promise<T>;
-  const request = (async () => {
+  const request = run().finally(() => pending.delete(key));
+  pending.set(key, request);
+  return request;
+}
+
+export function catalogRequest<T>(key: string, load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return singleFlight(key, async () => {
     for (let retry = 0; ; retry++) {
       try { return await attempt(load); } catch (error) {
         if (retry === 2) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, 400 + Math.floor(Math.random() * 801)));
       }
     }
-  })().finally(() => pending.delete(key));
-  pending.set(key, request);
-  return request;
+  });
+}
+
+class MetadataHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Metadata request returned HTTP ${status}`);
+  }
+}
+
+async function fetchJson(url: string, signal: AbortSignal) {
+  const response = await fetch(url, {signal});
+  if (!response.ok) throw new MetadataHttpError(response.status);
+  return response.json();
 }
 
 export function catalogJson(url: string) {
-  return catalogRequest(url, async signal => {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error(`Metadata request returned HTTP ${response.status}`);
-    return response.json();
+  const proxy = url.startsWith(TMDB_DIRECT_API + '/') ? TMDB_API + url.slice(TMDB_DIRECT_API.length) : url;
+  if (!proxy.startsWith(TMDB_API + '/')) return catalogRequest(url, signal => fetchJson(url, signal));
+
+  return singleFlight(proxy, async () => {
+    try {
+      return await attempt(signal => fetchJson(proxy, signal));
+    } catch (error) {
+      if (error instanceof SyntaxError || (error instanceof MetadataHttpError &&
+        error.status !== 429 && !(error.status >= 500 && error.status < 600))) throw error;
+      const direct = TMDB_DIRECT_API + proxy.slice(TMDB_API.length);
+      return attempt(signal => fetchJson(direct, signal));
+    }
   });
 }

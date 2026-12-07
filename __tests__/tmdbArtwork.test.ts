@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {artworkTarget, selectArtwork, TitleArtworkCache} from '../src/components/tmdbArtwork';
@@ -19,7 +20,7 @@ const frame = asset('frame.jpg', null);
 const poster = asset('poster.jpg', 'ta', 1000, 1500);
 const logo = asset('title.png', 'ta', 900, 300);
 const artwork = {backdrops: [en, ta, frame], posters: [poster], logos: [logo]};
-const cdn = 'https://image.tmdb.org/t/p/';
+const cdn = TMDB_IMAGES + '/';
 const request = jest.mocked(catalogJson);
 
 beforeEach(async () => { await AsyncStorage.clear(); request.mockReset(); });
@@ -183,4 +184,14 @@ test('a verified name-to-ID artwork match survives restart for the details and c
   await restored.hydrate();
   expect(restored.resolvedId('movie', title, year)).toBe(id);
   expect(restored.resolvedId('tv', title, year)).toBeUndefined();
+});
+
+test('a fresh legacy artwork cache serves proxied Hero, logo, poster and stills without refreshing TMDB', async () => {
+  const art = selectArtwork(artwork, 'ta');
+  const legacyJson = JSON.stringify({at: Date.now(), art}).split(TMDB_IMAGES).join('https://image.tmdb.org/t/p');
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/45', legacyJson);
+  const cache = new TitleArtworkCache();
+  expect(await cache.load(artworkTarget({tmdbId: 45}, false), 'test', true)).toEqual(art);
+  expect(cache.getHeroBackdrops().get('movie/45')).toBe(art.heroBackdropUrl);
+  expect(request).not.toHaveBeenCalled();
 });

@@ -3602,7 +3602,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       ? `${file.link}?offline=m2ts#${file.outerSize || 0}:${encodeURIComponent(file.outerUrl)}`
       : getRemoteDownloadUrl(file);
     try {
-      await DownloadEngine?.startDownload(url, file.innerName || file.name, info.cleanTitle, meta?.poster || '');
+      await DownloadEngine?.startDownload(url, file.innerName || file.name, info.cleanTitle, displayArtwork(meta?.poster, 'poster') || '');
     } catch {
       Alert.alert('Error', 'Could not start download!');
     }
@@ -4243,7 +4243,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     ...(playingArt.mediaType === 'tv' ? playingArt : {}),
   } : playingArt, !!selectedEpisode, detailInfo?.searchTitle, detailInfo?.year) : '';
   const detailArt = useTitleArtwork(detailTarget, artworkKey, false, detailActive);
-  const trayArt = seriesArt.backdrop || playingArt.backdrop || (cachedShow?.backdrop_path && 'https://image.tmdb.org/t/p/w780' + cachedShow.backdrop_path)
+  const trayArt = seriesArt.backdrop || playingArt.backdrop || displayArtwork(cachedShow?.backdrop_path, 'hero')
     || seriesArt.poster || playingArt.poster;
   const selectedSeason = selectedEpisode && episodeMetadata.season(selectedEpisode.show, selectedEpisode.season);
   const selectedMeta = selectedEpisode && selectedSeason?.episodes[selectedEpisode.episode];
@@ -4495,7 +4495,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     </View>;
     if (!selectedFile || playMode !== 'internal') return null;
     const art = selectedFile.metadata || metadataMap[selectedFile.outerName || selectedFile.name];
-    const previewImage = previewFrameUri || (playbackStill?.id === playbackIdentity && playbackStill.uri) || art?.backdrop || art?.poster;
+    const previewImage = previewFrameUri || (playbackStill?.id === playbackIdentity && playbackStill.uri) || displayArtwork(art?.backdrop || art?.poster, 'thumbnail');
     const playerInfo = selectedFileInfo!;
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
     const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
@@ -5151,8 +5151,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               const subtitle = info.episodeNum > 0
                 ? episodeDisplayTitle(item.fileName, episodeForFile({name: item.fileName})?.episodeTitle, info.seasonNum || 1, info.episodeNum)
                 : [meta?.year || info.year, info.resolution, ...info.badges].filter(Boolean).join(' • ');
-              const poster = item.poster || meta?.poster;
-              const tint = meta?.backdrop || poster;
+              const poster = displayArtwork(item.poster || meta?.poster, 'poster');
+              const tint = displayArtwork(meta?.backdrop || poster, 'thumbnail');
               return (
                 <View style={styles.dlItemCard}>
                   {!!tint && <View pointerEvents="none" style={styles.dlArtTint}>
@@ -5345,8 +5345,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const seasonData = ep ? episodeMetadata.season(ep.show, ep.season) : undefined;
     const epCardMeta = ep ? seasonData?.episodes[ep.episode] : undefined;
     const show = ep ? episodeMetadata.series(ep.show) : undefined;
-    const showArt = show && {poster: show.poster_path && 'https://image.tmdb.org/t/p/w342' + show.poster_path,
-      backdrop: show.backdrop_path && 'https://image.tmdb.org/t/p/w780' + show.backdrop_path};
+    const showArt = show && {poster: displayArtwork(show.poster_path, 'poster'),
+      backdrop: displayArtwork(show.backdrop_path, 'hero')};
 
     const isEpisode = !isFolder && rawInfo.episodeNum > 0;
     const seriesCard = isFolderCard && isEpisode;

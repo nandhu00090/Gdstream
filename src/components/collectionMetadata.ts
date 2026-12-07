@@ -1,3 +1,4 @@
+import {TMDB_API} from '../../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useEffect, useState} from 'react';
 import {catalogJson} from '../../catalogRequests';
@@ -10,7 +11,6 @@ type Cached = {art: CollectionArt | null; details: boolean; expires: number};
 const ttl = 14 * 86400000;
 const storageKey = 'tmdb.collections.v1';
 const limit = 100;
-const api = 'https://api.themoviedb.org/3';
 
 export const collectionNameKey = (name: string) => name.normalize('NFKC').toLowerCase()
   .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().replace(/\s+collection$/, '').trim();
@@ -64,13 +64,13 @@ export class CollectionMetadataCache {
       if (details) {
         const match = await this.lookup(name, apiKey);
         if (!match) return null;
-        const raw = await catalogJson(api + '/collection/' + match.id + query);
+        const raw = await catalogJson(TMDB_API + '/collection/' + match.id + query);
         if (raw?.id !== match.id || !raw.name) throw new Error('Incomplete collection details');
         const full = artwork(raw);
         return this.save(key, {art: {...full, poster: full.poster || match.poster, backdrop: full.backdrop || match.backdrop,
           overview: full.overview || match.overview}, details: true, expires: Date.now() + ttl});
       }
-      const raw = await catalogJson(api + '/search/collection' + query + '&query=' + encodeURIComponent(key));
+      const raw = await catalogJson(TMDB_API + '/search/collection' + query + '&query=' + encodeURIComponent(key));
       if (!Array.isArray(raw?.results)) throw new Error('Incomplete collection search');
       const match = raw.results.find((row: any) => row.id > 0 && typeof row.name === 'string' && collectionNameKey(row.name) === key);
       return this.save(key, {art: match ? artwork(match) : null, details: false, expires: Date.now() + ttl});

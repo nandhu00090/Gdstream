@@ -1,3 +1,4 @@
+import {TMDB_API, tmdbImageUrl} from '../../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
 import {uploadTime, type StudioEntry} from './studioCatalog';
@@ -152,7 +153,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     }
     const age = (now - date) / DAY;
     const backdrop = (releaseKey && artwork?.get(releaseKey)) || (release?.backdropPath
-      ? 'https://image.tmdb.org/t/p/w780' + release.backdropPath
+      ? tmdbImageUrl(release.backdropPath, 'w780')
       : (meta.backdrop !== meta.poster && meta.backdrop) || meta.detailBackdrops?.find(Boolean));
     // Even without a source tag a recent TMDB movie can rank by its release day. Only WEB editions use a Drive date.
     const datedMovie = recentMovie && !!releaseKey && !!backdrop && !!standard;
@@ -219,7 +220,7 @@ export class HeroReleaseCache {
     if (existing) return existing;
     const [kind, id] = key.split('/');
     const append = kind === 'movie' ? 'release_dates' : 'content_ratings';
-    const url = 'https://api.themoviedb.org/3/' + key + '?api_key=' + encodeURIComponent(apiKey) + '&append_to_response=' + append;
+    const url = TMDB_API + '/' + key + '?api_key=' + encodeURIComponent(apiKey) + '&append_to_response=' + append;
     const request = catalogJson(url).then(detail => {
       if (detail?.id !== Number(id)) throw new Error('Title detail mismatch');
       this.staged.set(key, {...extractHeroRelease(kind as Kind, detail), at: Date.now()});

@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React, {useState} from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, FlatList, Image, Pressable, StyleSheet, Text, View, NativeModules} from 'react-native';
@@ -141,7 +142,8 @@ test('Watch Next chooses a titled landscape first and only overlays a logo on it
     await act(async () => card().findAllByType(Image)[0].props.onError!({} as any));
     expect(images()).toEqual(['fallback.jpg']);
     const cdn = 'https://image.tmdb.org/t/p/';
-    await update({watchBackdropUrl: cdn + 'w780/same.jpg', heroBackdropUrl: cdn + 'w1280/same.jpg'});
+    await update({watchBackdropUrl: cdn + 'w780/same.jpg', heroBackdropUrl: TMDB_IMAGES + '/w1280/same.jpg'});
+    expect(images()).toEqual([TMDB_IMAGES + '/w500/same.jpg']);
     await act(async () => card().findAllByType(Image)[0].props.onError!({} as any));
     expect(images()).toEqual(['fallback.jpg']);
     expect(scan).not.toHaveBeenCalled();

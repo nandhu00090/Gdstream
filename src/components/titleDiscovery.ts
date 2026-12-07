@@ -1,3 +1,5 @@
+import {TMDB_API} from '../../tmdbEndpoints';
+import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
 import {artworkTarget, selectArtwork, titleArtwork} from './tmdbArtwork';
@@ -22,7 +24,6 @@ type Kind = 'movie' | 'tv';
 
 function titleSummary(raw: any, mediaType: Kind): DiscoveryMeta {
   const date = raw.release_date || raw.first_air_date;
-  const imageUrl = (size: string, path?: string) => path ? 'https://image.tmdb.org/t/p/' + size + path : undefined;
   const art = raw.images && selectArtwork({backdrops: raw.images.backdrops || [], posters: raw.images.posters || [],
     logos: raw.images.logos || []}, raw.original_language, raw.poster_path);
   const summary: DiscoveryMeta = {
@@ -31,7 +32,7 @@ function titleSummary(raw: any, mediaType: Kind): DiscoveryMeta {
     genreIds: raw.genres?.map((genre: Genre) => genre.id) || raw.genre_ids,
     overview: realOverview(raw.overview), voteAverage: raw.vote_average > 0 ? Number(raw.vote_average) : undefined,
     rating: raw.vote_average > 0 ? Number(raw.vote_average).toFixed(1) : undefined,
-    poster: art?.posterUrl || imageUrl('w342', raw.poster_path), backdrop: art?.detailBackdrops.length ? art.heroBackdropUrl : imageUrl('w780', raw.backdrop_path),
+    poster: art?.posterUrl || displayArtwork(raw.poster_path, 'poster'), backdrop: art?.detailBackdrops.length ? art.heroBackdropUrl : displayArtwork(raw.backdrop_path, 'hero'),
     detailBackdrops: art?.detailBackdrops.length ? art.detailBackdrops : undefined,
   };
   // Partial responses must preserve usable search and offline fields during repair.
@@ -43,7 +44,7 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   const data: TitleDetails = {
     runtimeMinutes: raw.runtime || raw.episode_run_time?.[0] || raw.last_episode_to_air?.runtime || undefined,
     cast: (raw.credits?.cast || []).filter((c: any) => c.id && c.name).slice(0, 24).map((c: any) => ({
-      id: c.id, name: c.name, character: c.character || '', profileUrl: c.profile_path ? 'https://image.tmdb.org/t/p/w185' + c.profile_path : undefined,
+      id: c.id, name: c.name, character: c.character || '', profileUrl: displayArtwork(c.profile_path, 'avatar'),
     })),
     videos: (raw.videos?.results || []).filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser')),
     creators: names(raw.created_by || []),
@@ -96,7 +97,7 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
     const active = downloads.get(key);
     if (active) return active;
     const releases = type === 'movie' ? 'release_dates' : 'content_ratings';
-    const url = `https://api.themoviedb.org/3/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=null,en,ta,hi,te,ml,kn&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
+    const url = `${TMDB_API}/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=null,en,ta,hi,te,ml,kn&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
     const network = catalogJson(url).then(async raw => {
       if (raw?.id !== id) return cached;
       const data = normalizeDetails(raw, type);
@@ -148,7 +149,7 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
       }
     }
   } else if (apiKey && languageOnly && cached?.tmdbId && !cached.originalLanguage) {
-    const raw = await catalogJson('https://api.themoviedb.org/3/' + kind + '/' + cached.tmdbId + '?api_key=' + encodeURIComponent(apiKey));
+    const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId + '?api_key=' + encodeURIComponent(apiKey));
     if (raw?.id === cached.tmdbId) hit = raw;
   }
   const id = cached?.tmdbId || hit?.id || artId;

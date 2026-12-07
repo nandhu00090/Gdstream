@@ -1,3 +1,4 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
 import {catalogJson} from '../catalogRequests';
@@ -26,11 +27,15 @@ test('season snapshots survive restart, prefetch stills and coalesce concurrent 
     await Promise.all([initial.load(show, [2, 1], 'test', live), initial.load(show, [2, 1], 'test', live)]);
     expect(json).toHaveBeenCalledTimes(3);
     expect(json.mock.calls.map(([url]) => url.match(/season\/(\d+)/)?.[1]).filter(Boolean)).toEqual(['2', '1']);
+    // Simulate a season persisted before artwork moved behind the proxy.
+    const legacySeason = initial.season(show, 2)!;
+    await AsyncStorage.setItem('onyx.tmdb.episodes.v1.season.19.2',
+      JSON.stringify(legacySeason).split(TMDB_IMAGES).join('https://image.tmdb.org/t/p'));
     const restarted = new EpisodeMetadataCache();
     await restarted.hydrate();
     const id = {title: 'A local alias', tmdbId: 19};
     const ep = restarted.season(id, 2)?.episodes[1];
-    expect(ep).toEqual({seasonNumber: 2, episodeNumber: 1, episodeTitle: 'Tide', stillUrl: 'https://image.tmdb.org/t/p/w500/tide.jpg',
+    expect(ep).toEqual({seasonNumber: 2, episodeNumber: 1, episodeTitle: 'Tide', stillUrl: TMDB_IMAGES + '/w500/tide.jpg',
       overview: 'A storm arrives.', runtime: 51, rating: 8.3, airDate: '2023-02-03'});
     expect(restarted.series(show)?.poster_path).toBe('/show.jpg');
     await restarted.load({...show, title: 'NORTH.COAST'}, [2, 1], 'test', live);
