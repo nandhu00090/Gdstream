@@ -19,8 +19,9 @@ import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
-import {currentTitle, followingEpisode, indexCatalogFolder, indexSeries, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {currentTitle, followingEpisode, indexCatalogFolder, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
+import {SeriesDetail, type SeriesEpisodeRow, type SeriesAction, type SeriesSeason} from './src/components/SeriesDetail';
 import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
 import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
 import {collectionMovies, collectionPosters, collectionProgressLookup, type CollectionMovie} from './src/components/collectionMovies';
@@ -75,9 +76,6 @@ import {
   type TactileSpringPressableProps,
   AnimationActiveProvider,
   useIsAppActive,
-  SeasonTriggerPill,
-  SeasonBottomSheet,
-  SeasonOptionRow,
 } from './LoadingAnimations';
 import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
@@ -302,20 +300,26 @@ const copyTextSafely = (value: string) => {
 const parseSeasonFolderSpecs = (folderName: string): string[] => {
   const raw = String(folderName || '');
   const specs: string[] = [];
-  if (/(2160p|4K|UHD)/i.test(raw)) specs.push('4K UHD');
+  if (/(2160p|4K|UHD)/i.test(raw)) specs.push('4K');
   else if (/1080p/i.test(raw)) specs.push('1080p');
   else if (/720p/i.test(raw)) specs.push('720p');
 
   if (/REMUX/i.test(raw)) specs.push('REMUX');
   else if (/Blu-?Ray|BDRip|BRRip/i.test(raw)) specs.push('BluRay');
-  else if (/WEB-?DL|WEBRip/i.test(raw)) specs.push('WEB-DL');
+  else if (/WEB[ ._-]?DL/i.test(raw)) specs.push('WEB-DL');
+  else if (/WEB[ ._-]?Rip/i.test(raw)) specs.push('WEBRip');
 
   if (/\b(DoVi|DV|Dolby\.?Vision)\b/i.test(raw)) specs.push('DV');
-  else if (/HDR10\+?|HDR/i.test(raw)) specs.push('HDR10');
+  else if (/HDR10\+/i.test(raw)) specs.push('HDR10+');
+  else if (/HDR10/i.test(raw)) specs.push('HDR10');
+  else if (/HDR/i.test(raw)) specs.push('HDR');
 
   if (/Atmos/i.test(raw)) specs.push('Atmos');
   else if (/TrueHD/i.test(raw)) specs.push('TrueHD');
-  else if (/DDP|DD\+|EAC3/i.test(raw)) specs.push('DDP 5.1');
+  else if (/DDP|DD\+|EAC3/i.test(raw)) {
+    const channels = /(?:DDP|DD\+|EAC3)[ ._-]*(\d\.\d)/i.exec(raw)?.[1];
+    specs.push(channels ? 'DDP ' + channels : 'DDP');
+  }
   else if (/DTS-?HD/i.test(raw)) specs.push('DTS-HD');
   else if (/\bDTS\b/i.test(raw)) specs.push('DTS');
 
@@ -326,7 +330,7 @@ const parseSeasonFolderSpecs = (folderName: string): string[] => {
   } else if (/\b(Hindi|Hin)\b/i.test(raw)) {
     specs.push('Hindi');
   }
-  return specs.slice(0, 4);
+  return specs;
 };
 
 const PlayerViewport = Platform.OS === 'android'
@@ -908,10 +912,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [seasonFolders, setSeasonFolders] = useState<SeasonFolderItem[]>([]);
   const [activeSeason, setActiveSeason] = useState<SeasonFolderItem | null>(null);
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
-  const seasonPicker = useChoiceModal();
   const specsPicker = useChoiceModal();
   const qualityPicker = useChoiceModal();
-  const {visible: showSeasonModal, show: openSeasonModal, close: closeSeasonModal} = seasonPicker;
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
@@ -1014,7 +1016,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const firstCatalogNames = useRef<ReadonlySet<string>>(new Set());
   const collectionArt = useCollectionMetadata(collectionQueries, probeCollection,
     vaultReady && catalogActive ? vaultRef.current.tmdbKey : '', visibleDone === scanScope, firstCatalogNames, scanScope);
-  const inCollection = !!probeCollection && (directoryInfo?.kind === 'collection' || !!collectionArt[probeCollection]);
+  const seriesPath = pathStack[pathStack.length - 1];
+  const seriesFolderName = isInsideFolder ? decodeURIComponent(seriesPath.split('/').filter(Boolean).pop() || '') : '';
+  const seriesIndex = folderClassifications[seriesPath];
+  const resolvedSeries = isInsideFolder && knownTv(seriesFolderName);
+  const inSeries = useMemo(() => isInsideFolder && (
+    seasonFolders.length > 0 || seriesIndex?.kind === 'series' || resolvedSeries ||
+    hasExplicitSeriesFolderMarker(seriesFolderName) || folderFiles.some(file => !!episodeIdentity(file, seriesFolderName))
+  ), [isInsideFolder, seasonFolders, seriesIndex, seriesFolderName, folderFiles, resolvedSeries]);
+  const inCollection = !inSeries && !!probeCollection && (directoryInfo?.kind === 'collection' || !!collectionArt[probeCollection]);
   const mergeFolders = useCallback((entries: Record<string, FolderClassification>) =>
     setFolderClassifications(prev => ({...prev, ...entries})), []);
   const mergeMetadata = useCallback((entries: Record<string, MediaMetadata>) =>
@@ -1196,7 +1206,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const resumePosition = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
   const updateHome = navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
-    !showSeasonModal && activeTab === 'catalog' && !isInsideFolder;
+    activeTab === 'catalog' && !isInsideFolder;
   const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
   const updateModalOpen = updates.model.modal;
   const updateBannerVisible = updateHome && updates.model.banner && !updateModalOpen;
@@ -1906,7 +1916,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         fromContinueWatching.current = false;
         return true;
       }
-      if (showSeasonModal) { closeSeasonModal(); return true; }
       if (qualityPicker.visible) { qualityPicker.close(); return true; }
       if (specsPicker.visible) { specsPicker.close(); return true; }
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
@@ -1933,7 +1942,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, showSeasonModal, closeFormatModal, closeSeasonModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [playMode, selectedFile, pathStack, activeMenu, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   // Native modals receive Back via onRequestClose. Register the exit handler only
   // while the authenticated root catalog is visible; nested screens own their Back.
@@ -2250,8 +2259,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const folderQuality = qualityFilter ? folder.mediaInfoMap : undefined;
   const folderFavorites = activeCategory === 'watchlist' ? folder.watchlist : undefined;
   const folderDisplayedFiles = useMemo(() => selectCatalogItems(folderCatalog, {isEpFolder: isEpisodeFolder,
-    searchQuery, activeCategory, sortBy, mediaInfoMap: folderQuality, watchlist: folderFavorites}),
-    [folderCatalog, isEpisodeFolder, folderQuality, folderFavorites, searchQuery, activeCategory, sortBy]);
+    searchQuery: inSeries ? '' : searchQuery, activeCategory: inSeries ? 'all' : activeCategory, sortBy, mediaInfoMap: folderQuality, watchlist: folderFavorites}),
+    [folderCatalog, isEpisodeFolder, folderQuality, folderFavorites, searchQuery, activeCategory, sortBy, inSeries]);
   const indexedCollections = useMemo(() => {
     const result = new Map<string, any[]>();
     for (const folderInfo of Object.values(folderClassifications)) {
@@ -2583,6 +2592,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             selectedFileRef.current = null;
             enterArchiveFolder();
           }
+          if (registered.some(file => episodeIdentity(file, info.cleanTitle))) {
+            // A series pack promoted out of a Drive folder must return to the screen
+            // that opened it, even when its files live at a different base path.
+            prevBackup.currentPath = currentPath;
+            if (!isInsideFolder && searchOpen) {
+              Keyboard.dismiss();
+              searchReturnCard.current = catalogItemKey(zipItem);
+            }
+          }
           archiveListing.current = { path: virtualZipPath, url: zipUrl, size: sizeHint };
           setFolderFiles(choosingEdition ? registered.map(file => ({...file, _editionGroup: editions})) : registered);
           setFolderLoading(false);
@@ -2878,15 +2896,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const currentActiveLayer = qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
-    : showSeasonModal
-    ? 'seasonModal'
+
     : playMode === 'internal' || playMode === 'resuming'
     ? (isLocked ? 'playerLock' : activeMenu ? 'playerMenu' : 'player')
     : selectedFile
     ? 'detail'
     : activeTab === 'downloads'
     ? 'downloads'
-    : inCollection ? 'collection'
+    : inSeries ? 'series' : inCollection ? 'collection'
     : isInsideFolder
     ? 'folder'
     : 'home';
@@ -2897,7 +2914,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     if (currentActiveLayer === 'home') {
       if (searchOpen) {
-        if (searchReturnCard.current && lastFocusedScreenKeyRef.current.startsWith('collection:')) {
+        if (searchReturnCard.current && /^(collection|series):/.test(lastFocusedScreenKeyRef.current)) {
           const i = homeDisplayedFiles.findIndex(item => catalogItemKey(item) === searchReturnCard.current);
           if (i >= 0) requestInitialScreenFocus('card_' + i);
           searchReturnCard.current = undefined;
@@ -2929,6 +2946,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return () => { clearTimeout(t1); clearTimeout(t2); };
     }
 
+    if (currentActiveLayer === 'series') {
+      const key = 'series:' + seriesPath;
+      if (lastFocusedScreenKeyRef.current !== key) {
+        const returning = lastFocusedScreenKeyRef.current.startsWith('detail:');
+        lastFocusedScreenKeyRef.current = key;
+        setHeaderFocusUnlocked(true);
+        requestInitialScreenFocus(returning ? lastFolderCardIdRef.current : 'f_back');
+      }
+      return;
+    }
     if (currentActiveLayer === 'collection') {
       const screenKey = 'collection:' + currentPath;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
@@ -3004,20 +3031,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
 
-    if (currentActiveLayer === 'seasonModal') {
-      lastFocusedScreenKeyRef.current = 'seasonModal';
-      const selIdx = Math.max(0, seasonFolders.findIndex(s => s.seasonNum === activeSeason?.seasonNum));
-      requestInitialScreenFocus(`season_opt_${selIdx}`);
-      return;
-    }
-
     if (currentActiveLayer === 'hdrModal') {
       lastFocusedScreenKeyRef.current = 'hdrModal';
       requestInitialScreenFocus('hdr_dv_btn');
       return;
     }
   }, [
-    currentActiveLayer,
+    currentActiveLayer, seriesPath,
     detailFocusId,
     selectedVersionIndex,
     searchOpen,
@@ -3315,18 +3335,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!current()) return;
 
       restorePosters(incomingFiles);
+      const archiveFiles = incomingFiles.filter(f => /\.(zip|rar|iso)$/i.test(f.name));
+      const inspectArchive = !isRoot && archiveFiles.length === 1 && SecurityVault?.listZipMediaEntries &&
+        incomingFiles.every(f => f === archiveFiles[0] || f.mimeType?.includes('folder'));
+      const inspectEpisodePack = inspectArchive && /\.(zip|rar)$/i.test(archiveFiles[0].name);
       if (!isSeasonSwitch && !isRoot) {
         // Navigation has the complete parent listing, even when the screen will show just one season.
         const folderName = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
         const classified = classifyFolderContents(folderName, incomingFiles, path, knownTvRef.current(folderName, sourceFolder));
-        if (classified.kind === 'series' || classified.kind === 'movie') folderFromSearch.current = null;
+        if (classified.kind === 'movie' && !inspectEpisodePack) folderFromSearch.current = null;
         if (classified.kind === 'collection' || classified.kind === 'folder') {
           // A navigation request can overtake Home's background folder index.
           void indexCatalogFolder(classified, incomingFiles, child => requestRawDirectory(child, refreshAt), () => !current())
             .then(index => {
               if (!current()) return;
               setFolderClassifications(prev => ({...prev, [path]: index}));
-              if (index.kind === 'folder' && folderFromSearch.current !== null) {
+              if (index.kind === 'folder' && !inspectEpisodePack && folderFromSearch.current !== null) {
                 folderFromSearch.current = null;
                 clearSearchQuery();
               }
@@ -3335,7 +3359,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         }
         if (classified.kind !== 'series') checkedFolderPaths.current.add(path);
         setFolderClassifications(prev => ({...prev, [path]: classified.kind === 'folder' && prev[path]?.kind === 'collection'
-          ? prev[path] : classified}));
+          ? prev[path] : classified.kind === 'series' && prev[path]?.kind === 'series'
+            ? {...prev[path], ...classified} : classified}));
         const subFolders = incomingFiles.filter((f: any) => f.mimeType?.includes('folder'));
         const videoFiles = incomingFiles.filter((f: any) => !f.mimeType?.includes('folder'));
         const detectedSeasons: SeasonFolderItem[] = [];
@@ -3368,10 +3393,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           setSeasonFolders(detectedSeasons);
           setActiveSeason(targetSeason);
 
+          if (seasonEpisodes.length === 1 && /\.(zip|rar)$/i.test(seasonEpisodes[0].name)) {
+            // Use the same archive listing path as subsequent season selections.
+            setCurrentPath(targetSeason.path);
+            await fetchDirectory(targetSeason.path, false, true);
+            return;
+          }
           restorePosters(seasonEpisodes);
           setFolderFiles(seasonEpisodes);
           setCurrentPath(targetSeason.path);
-          if (!isPullRefresh) clearSearchQuery();
+          if (!isPullRefresh && folderFromSearch.current === null) clearSearchQuery();
           return;
         }
       }
@@ -3382,9 +3413,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         setSeriesParentTitle('');
         setHomeFiles(incomingFiles);
       } else {
-        const archiveFiles = incomingFiles.filter((f: any) => /\.(zip|rar|iso)$/i.test(String(f?.name || '')));
-        const normalVideos = incomingFiles.filter((f: any) => !f.mimeType?.includes('folder') && !/\.(zip|rar|iso)$/i.test(String(f?.name || '')));
-        if (archiveFiles.length === 1 && normalVideos.length === 0 && SecurityVault?.listZipMediaEntries) {
+        if (inspectArchive) {
           try {
             const archItem = archiveFiles[0];
             const listedUrl = getPlayableUrl(baseUrl, path, archItem.name, archItem.link);
@@ -3397,13 +3426,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               const rawFolderTitle = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
               archiveListing.current = { path, url: namedArchiveUrl, size: Number(archItem.size || 0) };
               remember(incomingFiles); // Archive proxy URLs are scoped to the running process.
-              setSeriesParentTitle(parseMediaFilename(rawFolderTitle, true).cleanTitle);
-              setFolderFiles(archiveRows(entries, archItem, path, namedArchiveUrl));
+              if (!isSeasonSwitch) setSeriesParentTitle(parseMediaFilename(rawFolderTitle, true).cleanTitle);
+              const rows = archiveRows(entries, archItem, path, namedArchiveUrl);
+              if (inspectEpisodePack && !isSeasonSwitch) {
+                if (rows.some(file => episodeIdentity(file, rawFolderTitle))) {
+                  setFolderClassifications(prev => ({...prev, [path]: classifyFolderContents(rawFolderTitle, rows, path, true)}));
+                } else {
+                  folderFromSearch.current = null;
+                }
+              }
+              setFolderFiles(rows);
               setCurrentPath(path);
-              if (!isPullRefresh) clearSearchQuery();
+              if (!isPullRefresh && folderFromSearch.current === null) clearSearchQuery();
               return;
             }
           } catch (_archErr) {}
+          if (inspectEpisodePack && !isSeasonSwitch) folderFromSearch.current = null;
         }
         if (!current()) return;
         setFolderFiles(incomingFiles);
@@ -3423,11 +3461,36 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
   };
 
-  const handleSelectSeason = useCallback(async (seasonItem: SeasonFolderItem) => {
-    closeSeasonModal();
-    setActiveSeason(seasonItem);
-    await fetchDirectory(seasonItem.path, false, true);
-  }, [closeSeasonModal]);
+  // An opened archive has a virtual directory. Refresh its episode listing at the
+  // original archive URL; the Drive directory endpoint only accepts real folders.
+  const refreshSeriesArchive = async () => {
+    const archive = archiveListing.current;
+    const first = folderFiles[0];
+    if (!archive || !first?.outerName || refreshing) return;
+    const request = ++directoryRequest.current;
+    setRefreshing(true);
+    try {
+      const raw = await inCatalogSlot(() => SecurityVault.listZipMediaEntries(archive.url, archive.size) as Promise<string>);
+      if (directoryRequest.current !== request) return;
+      const entries = JSON.parse(raw);
+      if (Array.isArray(entries) && entries.length) {
+        const outer = {name: first.outerName, size: archive.size};
+        setFolderFiles(archiveRows(entries, outer, first._parentPath, archive.url)
+          .map(file => ({...file, outerPath: first.outerPath, _editionGroup: first._editionGroup})));
+      }
+    } catch { /* Keep the last playable episode listing when reloading fails. */ }
+    finally { if (directoryRequest.current === request) setRefreshing(false); }
+  };
+
+  const handleSelectSeason = (path: string) => {
+    if (IS_TV) focusById('f_season');
+    const season = seasonFolders.find(option => option.path === path);
+    if (!season || season.path === activeSeason?.path) return;
+    setActiveSeason(season);
+    setFolderFiles([]);
+    setCurrentPath(season.path);
+    void fetchDirectory(season.path, false, true);
+  };
 
   const handleRefresh = useCallback(() => {
     resetCatalog();
@@ -3678,12 +3741,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const kind = folderClassifications[folderPath]?.kind;
       if (kind !== 'series' && knownTvRef.current(item.name, item))
         setFolderClassifications(prev => ({...prev, [folderPath]: classifyFolderContents(item.name, [], folderPath, true)}));
-      if (!isInsideFolder && searchOpen && (!kind || kind === 'collection') && !knownTvRef.current(item.name, item)) {
+      if (!isInsideFolder && searchOpen) {
         folderFromSearch.current = searchQuery;
         searchReturnCard.current = catalogItemKey(item);
         Keyboard.dismiss();
       }
       setFolderFiles([]);
+      setSeasonFolders([]);
+      setActiveSeason(null);
+      setSeriesParentTitle('');
       lastFolderCardIdRef.current = 'fcard_0';
       setPathStack([...pathStack, folderPath]);
       setCurrentPath(folderPath);
@@ -4128,44 +4194,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
     closeInternalPlayer();
-  };
-
-  const renderSeasonModal = () => {
-    if (!showSeasonModal) return null;
-    return (
-      <ChoiceModal control={seasonPicker} sheet>
-        <FocusLayerContext.Provider value="seasonModal">
-        <SeasonBottomSheet
-          seriesTitle={seriesParentTitle || 'SERIES'}
-          seasonCount={seasonFolders.length}
-          onClose={closeSeasonModal}
-          closeIcon={<Icon name="close" size={18} color="#E2E8F0" />}>
-          <ScrollView style={{ maxHeight: 360 }} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
-            {seasonFolders.map((sItem, sIdx) => {
-              const isSelected = activeSeason?.seasonNum === sItem.seasonNum;
-              return (
-                <FocusableButton
-                  key={sItem.seasonNum}
-                  focusId={`season_opt_${sIdx}`}
-                  catalog disabled={seasonPicker.closing} accessibilityRole="button" accessibilityState={{selected: isSelected}}
-                  Component={SeasonOptionRow}
-                  index={sIdx}
-                  seasonNumber={sItem.seasonNum}
-                  label={sItem.label}
-                  specs={parseSeasonFolderSpecs(sItem.folderName)}
-                  active={isSelected}
-                  onPress={() => handleSelectSeason(sItem)}
-                  rightIcon={isSelected
-                    ? <View style={styles.seasonCheck}><Icon name="check" size={15} color="#F48C9F" /></View>
-                    : <Icon name="chevron-right" size={19} color="#A49CAB" />}
-                />
-              );
-            })}
-          </ScrollView>
-        </SeasonBottomSheet>
-        </FocusLayerContext.Provider>
-      </ChoiceModal>
-    );
   };
 
   const renderHdrChoiceModal = () => {
@@ -5323,6 +5351,109 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
     return ep && episodeMetadata.season(ep.show, ep.season)?.episodes[ep.episode];
   };
+  // Archive entry URLs live only for this visit. Retain browsed seasons for the
+  // series-wide CTA without writing temporary proxy URLs into the directory cache.
+  const browsedSeasons = useMemo(() => new Map<string, any[]>(), [seriesPath]);
+  React.useLayoutEffect(() => {
+    if (inSeries && activeSeason?.path === currentPath && !folderLoading && folderFiles.length) {
+      browsedSeasons.set(currentPath, folderFiles);
+    }
+  }, [inSeries, activeSeason, currentPath, folderLoading, folderFiles, browsedSeasons]);
+  const seriesPage = useMemo(() => {
+    if (!inSeries) return null;
+    const rootFile = homeFiles.find(f => f.name === seriesFolderName);
+    const parentMeta = titleMeta(rootFile || {name: seriesFolderName}, metadataMap);
+    const hint = seriesParentTitle || seriesIndex?.title || parseMediaFilename(seriesFolderName, true).cleanTitle;
+    const ids = folderFiles.map(file => describeEpisode(file, hint, activeSeason?.seasonNum, currentPath));
+    const identity = ids.find(ep => ep)?.show || {title: hint, tmdbId: parentMeta.tmdbId};
+    const show = episodeMetadata.series(identity);
+    const title = show?.name || parentMeta.title || identity.title;
+    const backdrop = show?.backdrop_path || parentMeta.backdrop || show?.poster_path || parentMeta.poster;
+    const episodes: SeriesEpisodeRow[] = [];
+    const otherFiles: any[] = [];
+    const options = new Map<string, SeriesSeason>();
+    const formatBySeason = new Map<number, string[]>();
+    for (const [i, file] of folderFiles.entries()) {
+      const ep = ids[i];
+      if (!ep) { otherFiles.push(file); continue; }
+      const season = episodeMetadata.season(ep.show, ep.season);
+      const meta = season?.episodes[ep.episode];
+      const key = historyKey(file, currentPath) || catalogItemKey(file);
+      const saved = progressFor(file);
+      const historyRow = byMediaKey.get(key);
+      const probe = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
+      const pending = !season && !selectedFile && !playMode && (!vaultReady || (!!vaultRef.current.tmdbKey && finishedPlan !== planKey));
+      const fileSpecs = parseSeasonFolderSpecs([file.name, activeSeason?.folderName, file.outerName].filter(Boolean).join(' '));
+      const res = fileTrayQuality(file, mediaInfoMap);
+      const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|DV|HDR(?:10\+?)?)$/.test(tag)) ||
+        (probe?.hasDV ? 'DV' : probe?.hasHDR ? 'HDR' : undefined);
+      const audio = probe?.audioTracks?.[0];
+      const specs = fileSpecs.filter(tag => tag !== quality && !/^(?:4K|\d+p)$/.test(tag));
+      if (audio?.codec && !specs.some(tag => /DD|DTS|Atmos|TrueHD/i.test(tag))) specs.push([audio.codec, audio.channels].filter(Boolean).join(' '));
+      if (!specs.length && Number(file.size) > 0) specs.push(formatBytes(Number(file.size)));
+      if (!formatBySeason.has(ep.season)) formatBySeason.set(ep.season, [...new Set([...(quality ? [quality] : []), ...fileSpecs])]);
+      episodes.push({file, key, season: ep.season, episode: ep.episode, title: meta?.episodeTitle || ep.title,
+        overview: meta?.overview || file.overview, rating: meta?.rating, quality, specs,
+        runtime: Math.max(0, Math.round(meta?.runtime || file.runtimeMinutes || (probe?.durationSec || saved.duration) / 60 || 0)),
+        image: meta?.stillUrl || file.stillUrl || (!pending ? backdrop || metadataMap[file.name]?.backdrop : undefined),
+        pending, progress: historyRow ? historyRow.deleted ? 0 : historyRow.progressPct : progressPercent(saved.seconds, saved.duration)});
+    }
+    // The primary action belongs to the whole show, even while browsing another season.
+    const owned = new Map<string, {file: any; season: number; episode: number}>();
+    const add = (file: any, parent: string, number?: number) => {
+      const ep = describeEpisode(file, hint, number, parent);
+      if (!ep) return;
+      if (!formatBySeason.has(ep.season)) {
+        const tags = parseSeasonFolderSpecs(file.name);
+        if (tags.length) formatBySeason.set(ep.season, tags);
+      }
+      const key = historyKey(file, parent) || catalogItemKey(file);
+      owned.set(key, {file: file._parentPath ? file : {...file, _parentPath: parent}, season: ep.season, episode: ep.episode});
+    };
+    for (const file of seriesIndex?.episodes || []) {
+      if (file._parentPath !== currentPath) add(file, file._parentPath || seriesPath, file._seriesSeason);
+    }
+    const first = seriesViews.get(directoryKey(seriesPath));
+    for (const option of seasonFolders) {
+      if (option.path === currentPath) continue;
+      const cached = seriesViews.get(directoryKey(option.path)) || (first?.displayPath === option.path ? first : undefined);
+      for (const file of browsedSeasons.get(option.path) || cached?.files || []) add(file, option.path, option.seasonNum);
+    }
+    for (const row of episodes) owned.set(row.key, row);
+    for (const option of seasonFolders) options.set(option.path, {number: option.seasonNum, key: option.path,
+      specs: [...new Set([...parseSeasonFolderSpecs(option.folderName), ...(formatBySeason.get(option.seasonNum) || [])])]});
+    if (!seasonFolders.length) for (const [number, specs] of formatBySeason) {
+      options.set(String(number), {number, key: String(number), specs});
+    }
+    episodes.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
+    const seasons = [...options.values()].sort((a, b) => a.number - b.number);
+    let action: SeriesAction | undefined;
+    for (const row of historyRows) {
+      if (!isContinuable(row)) continue;
+      const source = owned.get(row.mediaKey);
+      const belongs = row.filePath?.startsWith(seriesPath) || seriesPath === row.filePath + '/';
+      const ep = source || (belongs && episodeIdentity({name: row.fileName, archiveEntryPath: row.archiveEntryPath}, hint, 1, row.filePath));
+      if (!ep) continue;
+      const remaining = Math.ceil((row.durationMs - row.positionMs) / 60000);
+      action = {label: 'Continue S' + ep.season + ' E' + ep.episode + (remaining > 0 ? ' • ' + remaining + 'm left' : ''),
+        file: source?.file, history: source ? undefined : row};
+      break;
+    }
+    if (!action && owned.size) {
+      const order = [...owned.values()].sort((a,b) => a.season - b.season || a.episode - b.episode);
+      const partial = order.find(entry => progressFor(entry.file).seconds > 0);
+      const target = partial || order.find(entry => (byMediaKey.get(historyKey(entry.file, currentPath) || '')?.progressPct || 0) < 95) || order[0];
+      const saved = progressFor(target.file);
+      const remaining = Math.ceil((saved.duration - saved.seconds) / 60);
+      action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
+        (partial && remaining > 0 ? ' • ' + remaining + 'm left' : '')};
+    }
+    return {title, overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
+      year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
+  }, [inSeries, seriesPath, seriesFolderName, seriesParentTitle, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
+    currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
+    playMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
+
   const previousCollectionCards = useRef(new Map<string, NonNullable<CatalogCardItemProps['collection']>>());
   const collectionCards = useMemo(() => {
     const cards = new Map<string, NonNullable<CatalogCardItemProps['collection']>>();
@@ -5464,30 +5595,26 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const item = entry.item;
     const file = item._versions?.find((v: any) => progressFor(v).seconds > 3) || item._versions?.[0] || item;
     const isArchive = (f: any) => !f.isZipEntry && /\.(zip|rar)$/i.test(f.name);
-    if (!entry.series && !isArchive(file)) { onCatalogCardPress(item); return; }
+    if (entry.series) {
+      if (item.mimeType?.includes('folder') || isArchive(item)) { onCatalogCardPress(item); return; }
+      // A Hero can represent loose episodes at the library root, without a Drive folder.
+      const title = parseMediaFilename(item.name).searchTitle;
+      setSeriesParentTitle(title);
+      setPathStack(['/0:/', 'episodes:' + encodeLibraryName(title)]);
+      setFolderFiles(entry.episodes.map(ep => ({...ep, _parentPath: ep._parentPath || '/0:/'})));
+      lastFolderCardIdRef.current = 'fcard_0';
+      return;
+    }
+    if (!isArchive(file)) { onCatalogCardPress(item); return; }
     try {
-      let episodes = entry.episodes;
-      if (entry.series && !episodes.length && item.mimeType?.includes('folder')) {
-        // A tap can beat Home's background folder index. Reuse the same directory cache.
-        const path = (item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/';
-        episodes = (await indexSeries(await requestRawDirectory(path), path, requestRawDirectory, cancelled)).episodes;
-      }
+      const path = file._parentPath || item._parentPath || '/0:/';
+      const source = archiveSourceUrl(file.name, vaultRef.current.baseUrl, path, getStreamUrl(file));
+      const url = source.split('#')[0] + '#name=' + encodeURIComponent(file.name);
+      const entries = JSON.parse(await fetchZipRawJsonFast(url, Number(file.size) || 0));
       if (cancelled()) return;
-      let target = entry.series ? detailsTarget({...entry, episodes}) : undefined;
-      if (!target) {
-        const archive = entry.series ? episodes.find(isArchive) || (isArchive(item) ? item : undefined) : file;
-        if (archive) {
-          const path = archive._parentPath || item._parentPath || '/0:/';
-          const source = archiveSourceUrl(archive.name, vaultRef.current.baseUrl, path, getStreamUrl(archive));
-          const url = source.split('#')[0] + '#name=' + encodeURIComponent(archive.name);
-          const entries = JSON.parse(await fetchZipRawJsonFast(url, Number(archive.size) || 0));
-          if (cancelled()) return;
-          const rows = archiveRows(entries, archive, path, url);
-          const first = detailsTarget({...entry, series: true, episodes: rows});
-          if (first) target = {...first, _archiveSiblings: rows};
-        }
-      }
-      if (target) openRelatedDetails(entry, target);
+      const rows = archiveRows(entries, file, path, url);
+      const first = detailsTarget({...entry, series: true, episodes: rows});
+      if (first) openRelatedDetails(entry, {...first, _archiveSiblings: rows});
       else onCatalogCardPress(item);
     } catch {
       if (!cancelled()) onCatalogCardPress(item);
@@ -5598,7 +5725,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
-  const isCatalogCovered = !catalogActive || updateModalOpen || showSeasonModal;
+  const isCatalogCovered = !catalogActive || updateModalOpen;
 
   return (
     <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
@@ -5612,9 +5739,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
       <View
-        style={styles.catalogViewport}
-        importantForAccessibility={isCatalogCovered || inCollection ? 'no-hide-descendants' : 'auto'}
-        pointerEvents={isCatalogCovered || inCollection ? 'none' : 'auto'}>
+        style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
+        importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
         <View style={styles.topHeaderBar}>
           <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
             style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => openStudio('logs')}>
@@ -5740,7 +5867,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusLayerContext.Provider>
 
           {/* Series / Folder Overlay Layer */}
-          {isInsideFolder && !inCollection && (
+          {isInsideFolder && !inCollection && !inSeries && (
             <FocusLayerContext.Provider value="folder">
             <AnimationActiveProvider active={!isCatalogCovered && isInsideFolder}>
             <View style={styles.seriesFolderOverlay}>
@@ -5752,26 +5879,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   </Text>
                 </FocusableButton>
 
-                {seasonFolders.length > 0 && activeSeason && (() => {
-                  const activeSeasonIdx = Math.max(
-                    0,
-                    seasonFolders.findIndex(sf => sf.seasonNum === activeSeason.seasonNum),
-                  );
-                  return (
-                    <FocusableButton
-                      focusId="f_season"
-                      Component={SeasonTriggerPill}
-                      isHeaderControl={true}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      label={activeSeason.label}
-                      currentIndex={activeSeasonIdx}
-                      totalCount={seasonFolders.length}
-                      isOpen={showSeasonModal}
-                      onPress={openSeasonModal}
-                      chevronIcon={<Icon name="keyboard-arrow-down" size={20} color="#E2E8F0" />}
-                    />
-                  );
-                })()}
+
               </View>
               <TopSyncProgressBar visible={refreshing && isInsideFolder} />
 
@@ -5805,6 +5913,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         </View>
       </View>
 
+      {seriesPage && <FocusLayerContext.Provider value="series">
+        <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton} chooseSeason={handleSelectSeason}
+          recordFocus={onRecordCatalogFocus} active={!isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
+          refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
+          refreshing={refreshing} back={closeCollection} details={onCatalogCardPress} play={onPlayCatalogCard}
+          start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
+      </FocusLayerContext.Provider>}
       {inCollection && <FocusLayerContext.Provider value="collection">
         <View testID="collection-viewport" style={StyleSheet.absoluteFill}
           pointerEvents={isCatalogCovered ? 'none' : 'auto'} importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}>
@@ -5823,7 +5938,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           control={qualityPicker} choose={index => selectEdition(versionGroup[index], versionGroup)} />
       </FocusLayerContext.Provider>}
       {renderPlayerOverlay()}
-      {renderSeasonModal()}
       {renderHdrChoiceModal()}
       {diagnostics && <StudioDiagnostics page={diagnostics} show={setStudioPage}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
@@ -5856,6 +5970,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
+  concealedCatalog: {opacity: 0},
   catalogViewport: { flex: 1, paddingTop: IS_TV ? 16 : (StatusBar.currentHeight || 30) + 6 },
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
@@ -5879,12 +5994,6 @@ const styles = StyleSheet.create({
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },
   backFolderText: { color: '#DDD', fontSize: 13, fontWeight: '600', flex: 1 },
-  seasonDropdownBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#E50914', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, borderWidth: 1, borderColor: '#FF4B55' },
-  seasonDropdownBtnText: { color: 'white', fontSize: 13, fontWeight: '900' },
-  seasonOptionItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1B1F2C', padding: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#283042', gap: 12, marginBottom: 8 },
-  seasonOptionItemActive: { borderColor: '#E50914', backgroundColor: 'rgba(229,9,20,0.12)' },
-  seasonNumberCircle: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#252B3B', alignItems: 'center', justifyContent: 'center' },
-  seasonNumberText: { color: '#F5C518', fontSize: 12, fontWeight: '900' },
   catalogFocused: {zIndex: 2, boxShadow: '0 0 8px rgba(255,255,255,0.35)'},
   fillArt: {position: 'absolute', width: '100%', height: '100%', left: 0, top: 0},
   feature: {height: IS_TV ? 204 : 218, marginHorizontal: 5, marginBottom: 17, borderRadius: 18, overflow: 'hidden',

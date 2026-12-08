@@ -245,11 +245,11 @@ test('reopening the same archive member while its native MediaInfo scan is pendi
   const inspect = NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await mount();
   await pressControl('card_0');
-  await pressControl('fcard_0');
+  await pressControl('episode_details_0');
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
   expect(inspect).toHaveBeenCalledWith(url, name, '');
   await pressControl('detail_back_btn');
-  await pressControl('fcard_0');
+  await pressControl('episode_details_0');
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
   expect(inspect).toHaveBeenCalledTimes(1);
   await Renderer.act(async () => finish({width: 1920, height: 1080, totalBytes: 1200000000,
@@ -660,29 +660,58 @@ test('Continue Watching appears only on Home and returns after leaving a series 
     expect(renderer.root.findAllByProps({nativeID: 'cw_play_0'}).length).toBeGreaterThan(0);
   } finally { list.mockImplementation(initial); }
 });
-test('the season sheet marks the selected folder and switches to the chosen season path', async () => {
+test('Series Detail covers the catalog, switches inline between seasons and restores Search and its list on Back', async () => {
   const list = NativeModules.SecurityVault.securePostDirectory;
   const original = list.getMockImplementation();
   const folder = (name: string) => ({id: name, name, mimeType: 'application/vnd.google-apps.folder'});
+  const root = '/0:/FROM/';
+  const back = jest.spyOn(BackHandler, 'addEventListener');
   list.mockImplementation(async (path: string) => {
-    const files = path === '/0:/' ? [folder('Series')] : path === '/0:/Series/'
-      ? [folder('S01.1080p.WEB-DL.Multi'), folder('S02')]
-      : [{name: path.includes('S02') ? 'Series.S02E01.mkv' : 'Series.S01E01.mkv', mimeType: 'video/x-matroska'}];
+    const files = path === '/0:/' ? [folder('FROM')] : path === root ? [folder('S01.1080p.WEB-DL.Multi'), folder('S02')] :
+      [{name: path.includes('S02') ? 'FROM.S02E01.Return.2160p.WEB-DL.mkv' : 'FROM.S01E01.Pilot.1080p.WEB-DL.mkv', mimeType: 'video/x-matroska'}];
     return JSON.stringify({data: {files}});
   });
   const control = (focusId: string) => renderer.root.findByProps({focusId});
   try {
     await mount();
-    await Renderer.act(async () => control('card_0').props.onPress());
-    await Renderer.act(async () => control('f_season').props.onPress());
-    const first = control('season_opt_0');
-    expect(first.props.accessibilityState.selected).toBe(true);
-    expect(first.props.specs).toEqual(['1080p', 'WEB-DL', 'Multi Audio']);
-    await Renderer.act(async () => control('season_opt_1').props.onPress());
-    expect(list).toHaveBeenCalledWith('/0:/Series/S02/', 0, expect.anything());
-    expect(control('f_season').props.currentIndex).toBe(1);
-  } finally { list.mockImplementation(original); }
-});
+    await pressControl('hdr_search');
+    const input = renderer.root.findByType(TextInput);
+    await Renderer.act(async () => input.props.onChangeText('FROM'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    const home = renderer.root.findAllByType(FlatList)[0];
+    const reset = jest.spyOn(home.instance, 'scrollToOffset');
+    await Renderer.act(async () => home.props.onScroll({nativeEvent: {contentOffset: {y: 360}}}));
+    await pressControl('card_0');
+    const screen = renderer.root.findByProps({testID: 'series-detail'});
+    expect(screen.findAllByProps({focusId: 'chip_all'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({importantForAccessibility: 'no-hide-descendants', pointerEvents: 'none'})
+      .some(layer => layer.findAllByProps({focusId: 'hdr_brand'}).length > 0)).toBe(true);
+    expect(renderedText(screen)).toContain('Start S1 E1');
+    await pressControl('f_season');
+    expect(screen.findByProps({testID: 'inline-seasons'})).toBeTruthy();
+    expect(screen.findAllByType(Modal)).toHaveLength(0);
+    expect(control('season_opt_0').props.accessibilityState.selected).toBe(true);
+    expect(renderedText(control('season_opt_0'))).toContain('Multi Audio');
+    await pressControl('season_opt_1');
+    expect(list).toHaveBeenCalledWith(root + 'S02/', 0, expect.anything());
+    expect(screen.findAllByProps({testID: 'inline-seasons'})).toHaveLength(0);
+    expect(renderedText(control('fcard_0'))).toContain('Return');
+    expect(renderedText(control('fcard_0'))).toContain('4K');
+    expect(renderedText(control('series_start'))).toContain('Start S1 E1');
+    await pressControl('f_back');
+    expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    expect(renderer.root.findAllByType(FlatList)[0] === home).toBe(true);
+    expect(renderer.root.findByType(TextInput)).toBe(input);
+    expect(renderer.root.findByType(TextInput).props.value).toBe('FROM');
+    await pressControl('card_0');
+    const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+    await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
+    expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    expect(renderer.root.findByType(TextInput).props.value).toBe('FROM');
+    expect(renderer.root.findAllByType(FlatList)[0] === home).toBe(true);
+    expect(reset).not.toHaveBeenCalled();
+  } finally { back.mockRestore(); list.mockImplementation(original); }
+}, 20000);
 
 test('Home reads all seasons in a restored parent and reconciles them with the fresh directory', async () => {
   const vault = NativeModules.SecurityVault;
@@ -2024,18 +2053,19 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
     await Renderer.act(async () => image.props.onLoadEnd());
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
-    expect(sources()).toContain(TMDB_IMAGES + '/w500/season-1.jpg');
+    expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
+    expect(renderedText(renderer.root.findByProps({focusId: 'fcard_0'}))).toContain('The story of season 1');
     expect(renderedText(renderer.toJSON())).toContain('Chapter 1');
     expect(renderedText(renderer.toJSON())).toContain('★ 8.5');
     await pressControl('f_back');
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
-    expect(sources()).toContain(TMDB_IMAGES + '/w500/season-1.jpg');
+    expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
 
-test('a long episode grid windows 16:9 rows and keeps the selected episode’s quality and resume progress', async () => {
+test('a long single-season series windows vertical rows and resumes its partially watched episode', async () => {
   const vault = NativeModules.SecurityVault;
   const previous = vault.securePostDirectory.getMockImplementation();
   const files = Array.from({length: 100}, (_, i) => ({id: 'ep-' + i, mimeType: 'video/x-matroska',
@@ -2050,19 +2080,19 @@ test('a long episode grid windows 16:9 rows and keeps the selected episode’s q
     await Renderer.act(async () => home.props.onLayout({nativeEvent: {layout: {width: 390}}}));
     await pressControl('card_0');
     const folder = renderer.root.findAllByType(FlatList).find(list => list.props.data?.length === 100)!;
-    expect(folder.props).toMatchObject({numColumns: 2, windowSize: 5, maxToRenderPerBatch: 6});
+    expect(folder.props).toMatchObject({numColumns: 1, windowSize: 5, maxToRenderPerBatch: 6});
     expect(folder.findAllByProps({focusId: 'fcard_99'})).toHaveLength(0);
-    const frame = folder.props.getItemLayout(folder.props.data, 25);
-    const footer = 9 + Math.ceil(50 * Dimensions.get('window').fontScale);
-    const stride = (390 - 20) * (0.5 - 0.024) * 9 / 16 + footer + 15;
-    expect(frame.length).toBeCloseTo(stride);
-    expect(frame.offset).toBeCloseTo(stride * 25);
+    expect(renderer.root.findAllByProps({focusId: 'f_season'})).toHaveLength(0);
+    expect(renderedText(renderer.root.findByProps({focusId: 'series_start'}))).toContain('Continue S1 E2 • 8m left');
     const card = folder.findByProps({focusId: 'fcard_1'});
     expect(renderedText(card)).toContain('1080p');
     expect(card.findAll(node => StyleSheet.flatten(node.props.style)?.width === '20%').length).toBeGreaterThan(0);
-    await Renderer.act(async () => card.props.onPress());
+    await pressControl('episode_details_1');
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}))).toContain('Resume');
     expect(renderedText(renderer.toJSON())).toContain('S01E02');
+    await pressControl('detail_back_btn');
+    await pressControl('series_start');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);
 
@@ -2127,7 +2157,7 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
-test.each(['mkv', 'zip'])('the series Hero opens the first episode Details directly for a %s library', async format => {
+test.each(['mkv', 'zip'])('the series Hero opens Series Detail for a %s library', async format => {
   const vault = NativeModules.SecurityVault;
   const savedListing = vault.securePostDirectory.getMockImplementation();
   const savedArchive = vault.listZipMediaEntries.getMockImplementation();
@@ -2141,14 +2171,51 @@ test.each(['mkv', 'zip'])('the series Hero opens the first episode Details direc
   try {
     await mount();
     await pressControl('featured_details');
-    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
-    expect(renderedText(renderer.toJSON())).toContain('Featured Series S01E01');
-    expect(renderedText(renderer.toJSON())).not.toContain('S01E02');
+    const screen = renderer.root.findByProps({testID: 'series-detail'});
+    expect(renderedText(screen)).toContain('Start S1 E1');
+    expect(screen.findByProps({focusId: 'fcard_1'})).toBeDefined();
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
   } finally {
     vault.securePostDirectory.mockImplementation(savedListing);
     vault.listZipMediaEntries.mockImplementation(savedArchive);
+  }
+}, 20000);
+
+test('Series Detail groups archive entry paths by season and plays the selected episode without reopening Search', async () => {
+  const vault = NativeModules.SecurityVault;
+  const previous = vault.securePostDirectory.getMockImplementation();
+  const previousArchive = vault.listZipMediaEntries.getMockImplementation();
+  const pack = {name: 'Harbor.S01-S02.zip', mimeType: 'application/zip', id: 'harbor-pack', size: 20480};
+  const entry = (n: number) => ({name: 'E01.1080p.mkv', isZipEntry: true, archiveEntryPath: 'Season ' + n + '/E01.1080p.mkv',
+    link: 'http://127.0.0.1/zip/harbor/s' + n + '/episode.mkv'});
+  const filePath = '/0:/' + pack.name;
+  const second = entry(2);
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([{
+    fileName: second.name, filePath, mediaKey: JSON.stringify([filePath, second.archiveEntryPath]), isSeries: true,
+    title: 'Harbor', mediaType: 'zip', archiveEntryPath: second.archiveEntryPath, durationMs: 600000, positionMs: 120000,
+    progressPct: 20, updatedAt: 10,
+  }]));
+  vault.securePostDirectory.mockResolvedValue(JSON.stringify({data: {files: [pack]}}));
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([second, entry(1)]));
+  try {
+    await mount();
+    await pressControl('hdr_search');
+    await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Harbor'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    await pressControl('card_0');
+    expect(renderedText(renderer.root.findByProps({focusId: 'series_start'}))).toContain('Continue S2 E1 • 8m left');
+    expect(renderer.root.findByProps({focusId: 'fcard_0'}).props.accessibilityLabel).toContain('Play S1 E1');
+    await pressControl('f_season');
+    await pressControl('season_opt_1');
+    const row = renderer.root.findByProps({focusId: 'fcard_0'});
+    expect(row.props.accessibilityLabel).toContain('Play S2 E1');
+    expect(row.findAll(node => StyleSheet.flatten(node.props.style)?.width === '20%').length).toBeGreaterThan(0);
+    await pressControl('fcard_0');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(second.link);
+  } finally {
+    vault.securePostDirectory.mockImplementation(previous);
+    vault.listZipMediaEntries.mockImplementation(previousArchive);
   }
 }, 20000);
 
