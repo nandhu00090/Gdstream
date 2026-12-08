@@ -3,9 +3,11 @@ import Renderer, {act} from 'react-test-renderer';
 import { Animated, AppState, NativeModules, Text } from 'react-native';
 import {LaunchLockup} from '../src/components/OnyxLogo';
 import {displayName, WelcomeOverlay} from '../src/components/AuthScreens';
+import * as startupSound from '../src/startupSound';
 import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
 
+jest.mock('@react-native-async-storage/async-storage', () => ({getItem: jest.fn().mockResolvedValue(null)}));
 jest.mock('../src/auth/firebaseAuth', () => ({
   signInWithUsernamePassword: jest.fn(), signOut: jest.fn(), verifyAndRefreshSession: jest.fn(),
 }));
@@ -49,6 +51,24 @@ beforeEach(() => {
   });
 });
 afterEach(async () => { await act(async () => tree?.unmount()); jest.restoreAllMocks(); jest.useRealTimers(); });
+
+test('the splash finishes if the sound preference is slow, and drops the late cue', async () => {
+  let revealing!: () => boolean;
+  let finishRead!: () => void;
+  jest.spyOn(startupSound, 'playColdStartIntro').mockImplementationOnce(isRevealing => {
+    revealing = isRevealing;
+    return new Promise<void>(resolve => { finishRead = resolve; });
+  });
+  verify.mockResolvedValueOnce(null);
+  await mount();
+  await act(async () => { jest.advanceTimersByTime(120); });
+  await finishStage(1050);
+  await finishStage(200);
+  expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
+  expect(revealing()).toBe(false);
+  await act(async () => finishRead());
+  expect(stages.has(1050)).toBe(false);
+});
 
 test('the library never mounts while verifying, after rejection, or while signed out', async () => {
   let finish!: (x: null) => void;

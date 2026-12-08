@@ -32,7 +32,7 @@ export function OnyxLogo({size, wordmark = true}: {size: number; wordmark?: bool
 export function LaunchLockup({clock, dissolve}: {clock: Animated.Value; dissolve: Animated.Value}) {
   const [width, setWidth] = useState(207);
   const origin = (width - 63) / 2;
-  const impact = 230;
+  const impact = 270; // Downbeat of the startup cue, in milliseconds.
   return <Animated.View accessible accessibilityRole="image" accessibilityLabel="Onyx"
     onLayout={e => setWidth(e.nativeEvent.layout.width)} style={[s.lockup, {
       opacity: tween(dissolve, [0, 1], [1, 0]), transform: [{scale: tween(dissolve, [0, 1], [1, 1.03])}],

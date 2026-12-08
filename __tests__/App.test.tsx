@@ -21,6 +21,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 test('cold start with no verified account shows login before any library request', async () => {
+  NativeModules.IntroSoundModule = {playIntroSound: jest.fn(), stopIntroSound: jest.fn()};
   NativeModules.SecurityVault = { getDeviceId: jest.fn(async () => 'tv'), setAuthToken: jest.fn(async () => {}),
     getVaultConfig: jest.fn(), securePostDirectory: jest.fn() };
   jest.useFakeTimers();
@@ -28,6 +29,9 @@ test('cold start with no verified account shows login before any library request
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(<App />);
   });
+  expect(NativeModules.IntroSoundModule.playIntroSound).toHaveBeenCalledTimes(1);
+  await ReactTestRenderer.act(async () => renderer.update(<App />));
+  expect(NativeModules.IntroSoundModule.playIntroSound).toHaveBeenCalledTimes(1);
   const intro = renderer.root.findByType(CinemaSplash);
   expect(intro.props.verificationComplete).toBe(true);
   expect(NativeModules.SecurityVault.securePostDirectory).not.toHaveBeenCalled();

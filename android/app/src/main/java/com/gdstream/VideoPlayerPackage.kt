@@ -10,6 +10,7 @@ class VideoPlayerPackage : ReactPackage {
         return listOf(
             AppUpdaterModule(reactContext),
             DebugClipboardModule(reactContext),
+            IntroSoundModule(reactContext),
             VideoPlayerModule(reactContext),
             SubtitleFileModule(reactContext),
             DownloadEngineModule(reactContext),

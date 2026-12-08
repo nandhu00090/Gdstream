@@ -1,5 +1,6 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {AppState, NativeModules, Platform, View} from 'react-native';
+import {stopIntroSound} from '../startupSound';
 import {CinemaSplash, LoginScreen} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
 
@@ -63,6 +64,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     void verify();
     const sub = AppState.addEventListener('change', state => {
       active.current = state === 'active';
+      if (!active.current) stopIntroSound();
       clearTimeout(timer.current);
       if (active.current && session.current) {
         if (Date.now() >= due.current) void verify();

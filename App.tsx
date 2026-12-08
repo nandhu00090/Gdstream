@@ -42,6 +42,7 @@ import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
+import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
 import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
@@ -3492,6 +3493,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
     if (!file || file.isoPending || preparingFile.current?.file === file) return;
+    stopIntroSound();
     const request = {file};
     preparingFile.current = request;
     setPlayMode('resuming');
@@ -3548,6 +3550,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   };
 
   const resumeFromHistory = async (row: WatchEntry) => {
+    stopIntroSound();
     const request = ++archiveOpenRequestRef.current;
     fromContinueWatching.current = true;
     setPlayMode('resuming');
@@ -3733,6 +3736,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const openInExternalPlayer = async (targetFile = selectedFile, vlc = false) => {
     if (!targetFile || targetFile.isoPending) return;
+    stopIntroSound();
     mediaInspection.current?.abort();
     closeInternalPlayer(false);
     setPlayMode('external'); // Suppress metadata probes while the external player owns the stream.
@@ -4920,8 +4924,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   ['Play trailer', trailerState.bestQuality].filter(Boolean).join(', ')}
                 glowBorderRadius={18} style={[styles.detailActionPill, trailerDisabled && styles.detailDisabled]}
                 onPress={() => {
-                  if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer)
+                  if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer) {
+                    stopIntroSound();
                     SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
+                  }
                 }}>
                 <Icon name="movie" size={18} color="#EEEAF0" />
                 <Text style={styles.detailActionLabel}>Trailer</Text>

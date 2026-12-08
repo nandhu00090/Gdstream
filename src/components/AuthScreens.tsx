@@ -1,4 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
+import {playColdStartIntro} from '../startupSound';
 import {ActivityIndicator, Animated, Easing, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {brandType, LaunchLockup, OnyxLogo, tween} from './OnyxLogo';
 import {CinemaSpectrumBackdrop} from './CinemaSpectrumBackdrop';
@@ -33,8 +34,23 @@ export function CinemaSplash({intro, verificationComplete, homeReady, welcome, o
     if (!intro) return;
     const motion = Animated.timing(formation, {toValue: 1050, duration: 1050, easing: Easing.linear,
       useNativeDriver: true, isInteraction: false});
-    motion.start(({finished}) => { if (finished) setFormed(true); });
-    return () => motion.stop();
+    let revealing = true;
+    let started = false;
+    const startFormation = () => {
+      if (!revealing || started) return;
+      started = true;
+      motion.start(({finished}) => {
+        if (finished) { revealing = false; setFormed(true); }
+      });
+    };
+    // The entry point preloads the preference. Launch both together on the fast
+    // path, but let the logo proceed if storage is slow or unavailable.
+    const deadline = setTimeout(startFormation, 120);
+    void playColdStartIntro(() => revealing).finally(() => {
+      clearTimeout(deadline);
+      startFormation();
+    });
+    return () => { revealing = false; clearTimeout(deadline); motion.stop(); };
   }, [formation, intro]);
   useEffect(() => {
     // Slow verification holds the complete wordmark until there is somewhere to go.

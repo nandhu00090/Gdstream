@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.50]
+
+- The Onyx logo reveal has an original two-beat startup sound. Tap the Onyx logo to preview it or turn it off. Opening a movie or trailer cuts the sound immediately.
+
 ## [1.9.49]
 
 - YouTube trailers center the picture in the embed viewport and start with captions off. Settings now offers available caption languages and playback speeds, with room above the scrubber for subtitles.

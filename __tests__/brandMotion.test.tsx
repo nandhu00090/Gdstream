@@ -15,7 +15,7 @@ test('the cold gemstone strikes, rings out and settles into the spaced lockup', 
   const value = (v: any) => typeof v === 'number' ? v : v.__getValue();
   const scale = (id: string) => value(read(id).transform.find((t: any) => t.scale !== undefined).scale);
   expect(scale('impact-stone')).toBeCloseTo(1.35);
-  await act(async () => clock.setValue(230));
+  await act(async () => clock.setValue(270));
   expect(scale('impact-stone')).toBeCloseTo(0.96);
   expect(value(read('impact-ring').opacity)).toBeCloseTo(0.7);
   await act(async () => clock.setValue(1050));

@@ -30,6 +30,7 @@ jest.mock('react-native', () => {
     registerFolderSubtitles: jest.fn().mockResolvedValue(true),
   };
   rn.NativeModules.SecurityVault.prepareArchivePlayback = jest.fn().mockResolvedValue(true);
+  rn.NativeModules.IntroSoundModule = {playIntroSound: jest.fn(), stopIntroSound: jest.fn()};
   rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn() };
   rn.NativeModules.DownloadEngine = {
     getDownloads: jest.fn().mockResolvedValue([]), openDownloadFolder: jest.fn(),
@@ -294,6 +295,8 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   let prepared!: () => void;
   NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { prepared = done; }));
   await pressControl('detail_play_btn');
+  expect(NativeModules.IntroSoundModule.stopIntroSound.mock.invocationCallOrder[0]).toBeLessThan(
+    NativeModules.SecurityVault.prepareArchivePlayback.mock.invocationCallOrder[0]);
   expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   await Renderer.act(async () => prepared());
@@ -518,6 +521,43 @@ test('Copy All requests the full live buffer and shows temporary success only af
     expect(renderedText(renderer.toJSON())).toContain('Could not copy the debug log.');
     expect(renderedText(renderer.toJSON())).not.toContain('Copied');
   } finally { delete NativeModules.DebugClipboard; }
+});
+
+test('Onyx logo opens Startup Sound; Preview auditions the cue even with cold starts disabled', async () => {
+  await mount();
+  await pressControl('hdr_brand');
+  const toggle = () => renderer.root.findByProps({accessibilityLabel: 'Startup Sound'});
+  expect(toggle().props.accessibilityState.checked).toBe(true);
+  await Renderer.act(async () => toggle().props.onPress());
+  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('false');
+  await pressControl('logs_device');
+  await pressControl('diagnostics_close');
+  expect(toggle().props.accessibilityState.checked).toBe(false);
+  await pressControl('sound_preview');
+  expect(NativeModules.IntroSoundModule.playIntroSound).toHaveBeenCalledTimes(1);
+  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('false');
+  await Renderer.act(async () => toggle().props.onPress());
+  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('true');
+});
+
+test('Details silences the intro before handing a verified trailer to Android', async () => {
+  const vault = NativeModules.SecurityVault;
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'film', name: 'Movie.2025.mkv', mimeType: 'video/x-matroska'},
+  ]}}));
+  vault.resolveVerifiedTrailer = jest.fn(async (cacheKey: string) => ({available: true, cacheKey}));
+  vault.playYoutubeTrailer = jest.fn();
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_trailer_btn');
+    expect(vault.playYoutubeTrailer).toHaveBeenCalledTimes(1);
+    expect(NativeModules.IntroSoundModule.stopIntroSound.mock.invocationCallOrder[0])
+      .toBeLessThan(vault.playYoutubeTrailer.mock.invocationCallOrder[0]);
+  } finally {
+    delete vault.resolveVerifiedTrailer;
+    delete vault.playYoutubeTrailer;
+  }
 });
 
 test('Device specs shows HDR tiles and decoders, and signs out only on explicit confirmation', async () => {
