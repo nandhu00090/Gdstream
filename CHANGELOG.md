@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.49]
+
+- YouTube trailers center the picture in the embed viewport and start with captions off. Settings now offers available caption languages and playback speeds, with room above the scrubber for subtitles.
+
 ## [1.9.48]
 
 - Blu-ray seeks align DTS-HD and video to the indexed video timestamp. Playback can keep reading for a starved track at its buffer target, with bounded allocator headroom.

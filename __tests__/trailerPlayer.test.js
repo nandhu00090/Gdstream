@@ -6,7 +6,7 @@ const script = fs.readFileSync(path.join(__dirname, '../android/app/src/main/ass
 const english = 'P3uI5sLosKU';
 const tamil = 'eY5bSz-o5xo';
 
-function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto']) {
+function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto'], extras = {}) {
   const player = {
     getVideoData: () => ({video_id: id}),
     getAvailableQualityLevels: () => options,
@@ -15,13 +15,31 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto']) {
     getCurrentTime: () => 42,
     getDuration: () => 120,
     getPlayerState: () => 1,
-    seekTo: jest.fn(), pauseVideo: jest.fn(), playVideo: jest.fn(),
+    seekTo: jest.fn(), pauseVideo: jest.fn(), playVideo: jest.fn(), ...extras.player,
   };
-  const context = {window: {}, location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
-    document: {getElementById: () => player, createElement: () => ({}), head: {appendChild: jest.fn()}}};
+  const viewport = {};
+  const attrs = new Map();
+  const css = new Map();
+  const video = extras.video || {videoHeight: 1080, videoWidth: 1920};
+  const body = {appendChild: jest.fn(), animate: extras.animate};
+  const context = {
+    window: {innerWidth: 900, innerHeight: 400, ytplayer: {config: {args: {cc_load_policy: '1'}}}},
+    location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
+    document: {
+      documentElement: {
+        removeAttribute: key => attrs.delete(key), setAttribute: (key, value) => attrs.set(key, value),
+        style: {setProperty: (key, value) => css.set(key, value)},
+      },
+      getElementById: () => player,
+      querySelector: name => name === 'video' ? video : viewport,
+      createElement: tag => tag === 'div' ? {style: {}, animate: extras.animate} : {},
+      head: {appendChild: jest.fn()}, body,
+    },
+  };
   const install = () => vm.runInNewContext(script, context);
   const installedId = install();
-  return {api: context.window.gdTrailer, player, installedId, install, head: context.document.head};
+  return {api: context.window.gdTrailer, player, installedId, install, head: context.document.head, body,
+    args: context.window.ytplayer.config.args, attrs, css, viewport, video, window: context.window};
 }
 
 test('the native sheet lists the active trailer renditions and requests a range in place', () => {
@@ -92,4 +110,107 @@ test('both trailer engines use the studio HUD and the same Android arc as the mo
   expect(hud).toContain('openSettings(true, gear)');
   expect(hud).toContain('OnyxStudioArc(context)');
   expect(vault).not.toContain('ProgressBar(activity)');
+});
+
+test('WebView fills its viewport and centers the picture before Android applies Fit or Fill', () => {
+  const {head, viewport, api, video} = embed();
+  expect(viewport.content).toContain('viewport-fit=cover');
+  const css = head.appendChild.mock.calls[0][0].textContent;
+  const media = css.match(/#player, #movie_player, #movie_player \.html5-video-container,[^{]+\{([^}]+)\}/)[1];
+  for (const rule of ['inset: 0', 'width: 100%', 'height: 100%', 'margin: 0', 'padding: 0']) {
+    expect(media).toContain(rule);
+  }
+  expect(media).not.toContain('safe-area-inset');
+  expect(css).toContain('object-fit: contain !important; object-position: 50% 50%');
+  expect(api.status().aspect).toBe(16 / 9);
+  video.videoWidth = 2048;
+  expect(api.status().aspect).toBe(2048 / 1080);
+});
+
+function captionEngine() {
+  let loaded = true;
+  const tracks = [
+    {languageCode: 'en', languageName: 'English', vss_id: '.en'},
+    {languageCode: 'ta', languageName: 'Tamil', vss_id: '.ta'},
+  ];
+  const player = {
+    getOptions: () => loaded ? ['captions'] : [],
+    getOption: () => loaded ? tracks : [],
+    getPlayerResponse: () => ({videoDetails: {videoId: tamil}, captions: {playerCaptionsTracklistRenderer: {
+      captionTracks: tracks.map(t => ({languageCode: t.languageCode, name: {simpleText: t.languageName}, vssId: t.vss_id})),
+    }}}),
+    unloadModule: jest.fn(() => { loaded = false; }), loadModule: jest.fn(() => { loaded = true; }),
+    setOption: jest.fn(), getAvailablePlaybackRates: () => [1, 1.5, 2], getPlaybackRate: () => 1, setPlaybackRate: jest.fn(),
+  };
+  return {...embed(tamil, ['hd1080', 'auto'], {player}), reenable: () => { loaded = true; }};
+}
+
+test('account-default and late auto-captions are suppressed on every open, before rendering', () => {
+  const session = captionEngine();
+  expect(session.args.cc_load_policy).toBe('0');
+  expect(session.attrs.has('data-onyx-captions')).toBe(false);
+  expect(session.player.unloadModule).toHaveBeenCalledWith('captions');
+  session.api.status();
+  session.reenable();
+  session.api.status();
+  session.api.status();
+  expect(session.player.unloadModule).toHaveBeenCalledTimes(2);
+  expect(session.api.choose(tamil, 'Captions · Turn on')).toBe(true);
+  expect(captionEngine().attrs.has('data-onyx-captions')).toBe(false);
+});
+
+test('the settings bridge toggles captions, selects a real track or speed, and retains quality selection', () => {
+  const {api, attrs, player, css, window} = captionEngine();
+  expect(api.qualities().levels).toEqual(['hd1080', 'auto', 'Captions · Turn on', 'Captions · English',
+    'Captions · Tamil', 'Speed · 1× ✓', 'Speed · 1.5×', 'Speed · 2×']);
+  expect(api.choose(english, 'Captions · Tamil')).toBe(false);
+  expect(api.choose(tamil, 'Captions · Tamil')).toBe(true);
+  expect(attrs.has('data-onyx-captions')).toBe(true);
+  expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', expect.objectContaining({languageCode: 'ta'}));
+  const gutter = parseFloat(css.get('--onyx-caption-clearance'));
+  const zoom = (window.innerWidth / window.innerHeight) / (16 / 9);
+  expect(gutter * zoom - (zoom - 1) * window.innerHeight / 2).toBeGreaterThanOrEqual(60);
+  expect(api.qualities().levels).toContain('Captions · Tamil ✓');
+  expect(api.choose(tamil, 'Speed · 1.5×')).toBe(true);
+  expect(player.setPlaybackRate).toHaveBeenCalledWith(1.5);
+  expect(api.choose(tamil, 'Captions · Turn off')).toBe(true);
+  expect(attrs.has('data-onyx-captions')).toBe(false);
+  expect(api.qualities().requested).toBe('auto');
+  expect(player.setPlaybackQualityRange).not.toHaveBeenCalled();
+});
+
+test('HTML text tracks display timed cues in the reserved gutter and detach on disabling', () => {
+  const listeners = new Map();
+  const track = {language: 'en', label: 'English', kind: 'subtitles', mode: 'showing', activeCues: [],
+    addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)};
+  const metadata = {kind: 'metadata', mode: 'hidden'};
+  const {api, body} = embed(english, [], {video: {videoWidth: 1920, videoHeight: 1080, textTracks: [track, metadata]}});
+  expect(track.mode).toBe('disabled');
+  expect(api.choose(english, 'Captions · Turn on')).toBe(true);
+  expect(track.mode).toBe('hidden');
+  track.activeCues = [{text: 'A timed cue'}];
+  listeners.get('cuechange')();
+  const box = body.appendChild.mock.calls[0][0];
+  expect(box.textContent).toBe('A timed cue');
+  api.choose(english, 'Captions · Turn off');
+  expect(box.textContent).toBe('');
+  expect(listeners.size).toBe(0);
+  expect(metadata.mode).toBe('hidden');
+});
+
+test('skip feedback follows seek direction, reuses its layer and honors reduced motion', () => {
+  const cancel = jest.fn();
+  const animate = jest.fn(() => ({cancel}));
+  const {api, body, window} = embed(english, ['auto'], {animate});
+  api.seek(10, true);
+  const pulse = body.appendChild.mock.calls[0][0];
+  expect(pulse.style.left).toBe('75%');
+  api.seek(-10, true);
+  expect(pulse.style.left).toBe('25%');
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(body.appendChild).toHaveBeenCalledTimes(1);
+  window.matchMedia = () => ({matches: true});
+  api.seek(10, true);
+  api.seek(30, false);
+  expect(animate).toHaveBeenCalledTimes(2);
 });
