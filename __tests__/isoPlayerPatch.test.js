@@ -7,6 +7,7 @@ test('native ISO policy hooks are idempotent and fail loudly if upstream method 
                     true,
                 source.getBufferConfig()
         );
+    .setLoadControl(loadControl)
     private void initializePlayerSource(Source runningSource) {
         MediaSource mediaSource = Objects.requireNonNullElse(mediaSourceWithAds, videoSource);
     }
@@ -57,17 +58,20 @@ new ProgressiveMediaSource.Factory(
   expect(patched).toContain('getMethod("selectTextTrackFromCatalog"');
   expect(patched).toContain('setSelectedTrack(C.TRACK_TYPE_TEXT, type, value);');
   expect(patched.match(/gdArchiveExtractors\(uri\)/g)).toHaveLength(4);
-  expect(patched).toContain('getMethod("archiveExtractors", String.class, long.class)');
+  expect(patched).toContain('getMethod("archiveExtractors", String.class, long.class, Object.class)');
   expect(patched).toContain('source.getMinLoadRetryCount(), gdDiscStartPositionMs()');
   expect(() => patchIsoPlayer('incompatible dependency')).toThrow('anchor missing');
 });
 
-test('the installed primary player uses the time-first allocator policy', () => {
+test('the installed primary player dispatches registered Blu-ray discs and keeps the ordinary time-first allocator', () => {
   const java = require('fs').readFileSync(require.resolve(
     'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
   const constructor = java.split('public RNVLoadControl(')[1].split('runtime = Runtime.getRuntime()')[0];
   expect(constructor).toMatch(/super\(allocator,[\s\S]*C\.LENGTH_UNSET,[^\n]*\n\s+true,/);
-  expect(java).toContain('.setLoadControl(loadControl)');
+  expect(java).toContain('.setLoadControl(gdLoadControl(source.getUri(), allocator, loadControl))');
+  expect(java).toContain('.getMethod("bluRayLoadControl", String.class, DefaultAllocator.class)');
+  expect(java).toContain('gdDiscStartPositionMs(), gdIsoPolicy)');
+  expect(java).toContain('return regular;');
   expect(java).not.toContain('gdDiscBufferTarget(');
 });
 

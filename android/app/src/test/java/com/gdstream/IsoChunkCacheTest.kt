@@ -62,16 +62,17 @@ class IsoChunkCacheTest {
         } finally { caches.clear() }
     }
 
-    @Test fun allDiscsShareThirtyTwoDiskSlotsAndTrimDuringAFetchPreventsReadmission() {
+    @Test fun allDiscsShareBoundedDiskSlotsAndTrimDuringAFetchPreventsReadmission() {
         val caches = IsoChunkCaches()
         val session = IsoReadSession()
         val discs = listOf("a", "b").map { caches.acquire("https://origin/$it", session) }
         try {
-            repeat(36) { i ->
+            val slots = IsoChunkCache.CACHE_BYTES / IsoChunkCache.BLOCK_BYTES
+            repeat(slots + 4) { i ->
                 val start = i * 1024L
-                discs[i % 2].read(start, start, 0, 36 * 1024L - 1, session, blockBytes = 1024) { _, _, _ -> ByteArray(1024) }
+                discs[i % 2].read(start, start, 0, (slots + 4) * 1024L - 1, session, blockBytes = 1024) { _, _, _ -> ByteArray(1024) }
             }
-            assertEquals(32 * 1024, discs.sumOf { it.cachedBytes() })
+            assertEquals(slots * 1024, discs.sumOf { it.cachedBytes() })
             discs.first().read(0, 0, 0, 99, session) { _, _, _ ->
                 caches.evict()
                 ByteArray(100)
@@ -127,7 +128,7 @@ class IsoChunkCacheTest {
             error("duplicate upstream fetch for block $i")
         }.single()
         try {
-            // Seven simultaneous requests compete for the real pool of six 8 MiB arrays.
+            // Seven simultaneous requests compete for the real pool of six block arrays.
             val pending = cache.prefetch(listOf(block until 8 * block), size, warm, priority = true, fetch = ::fetch)
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             for (client in listOf(audio, video))
@@ -137,11 +138,12 @@ class IsoChunkCacheTest {
             pending.forEach { it.get(10, TimeUnit.SECONDS) }
             for (i in 1..7) assertEquals(i.toByte(), readFromDisk(i))
             video.cancel()
-            // Change the retention window, then fill all 32 shared disk slots from another source.
+            // Change the retention window, then fill all shared disk slots from another source.
             cache.requestHlsSegment(file, 15 * block, 16 * block, size, warm, seek = true, fetch = ::fetch)
             assertEquals(15.toByte(), readFromDisk(15))
-            repeat(36) { i ->
-                other.read(i.toLong(), i.toLong(), 0, 35, warm, blockBytes = 1) { _, _, _ -> byteArrayOf(42) }
+            val pressure = IsoChunkCache.CACHE_BYTES / IsoChunkCache.BLOCK_BYTES + 4
+            repeat(pressure) { i ->
+                other.read(i.toLong(), i.toLong(), 0, pressure - 1L, warm, blockBytes = 1) { _, _, _ -> byteArrayOf(42) }
             }
             assertEquals(2.toByte(), readFromDisk(2))
             assertEquals(3.toByte(), readFromDisk(3))
@@ -437,6 +439,7 @@ class IsoChunkCacheTest {
                     throw java.io.IOException("end fixture")
                 }, session = owner, playbackWindow = true)
             }
+            assertTrue(work.size * block <= 24L * 1024 * 1024)
             assertEquals(6, work.size)
             assertTrue(started.await(3, TimeUnit.SECONDS))
             assertEquals((8L..13L).map { it * block }, starts.toList())

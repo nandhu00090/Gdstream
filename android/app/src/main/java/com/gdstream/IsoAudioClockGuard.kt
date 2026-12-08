@@ -22,13 +22,21 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer, private val onF
             PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED
         )
     }
+    // The progressive factory survives prepare(), while the failed period and its samples do not.
+    // Publish immutable snapshots across the player and extractor threads.
+    @Volatile var corePids = emptySet<Int>()
+        private set
+    private val coreCapable = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    fun registerHdPid(pid: Int) { coreCapable.add(pid) }
+    @Volatile private var pendingCorePid: Int? = null
+    fun skipAudio(pid: Int) = audioDisabled || pendingCorePid?.let { it != pid } == true
+    @Volatile private var audioDisabled = false
     private val policy = IsoAudioPolicy()
     private val handler = Handler(player.applicationLooper)
     private var lastAudioGroups = emptyList<Tracks.Group>()
     private var configured = false
     private var closed = false
     private var firstFrame = false
-    private var audioDisabled = false
     private var selectedKey: String? = null
     private var retriedDiscontinuity = false
     private val clock = IsoClockProgress { android.os.SystemClock.elapsedRealtime() }
@@ -41,7 +49,7 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer, private val onF
             val failed = groups.firstNotNullOfOrNull { group ->
                 (0 until group.length).firstOrNull { i ->
                     val format = group.getTrackFormat(i)
-                    failedFormat?.id != null && format.id == failedFormat.id && format.sampleMimeType == failedFormat.sampleMimeType
+                    failedFormat?.id != null && format.id == failedFormat.id
                 }?.let { key(group, it) }
             }
             val selected = groups.firstNotNullOfOrNull { group ->
@@ -90,6 +98,25 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer, private val onF
     override fun onTracksChanged(tracks: Tracks) {
         val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         if (groups.isNotEmpty()) lastAudioGroups = groups
+        pendingCorePid?.let { pid ->
+            for (group in groups) for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                if (format.id?.substringAfterLast('/')?.toIntOrNull() == pid && format.sampleMimeType == "audio/vnd.dts") {
+                    pendingCorePid = null
+                    configured = true
+                    if (!group.isTrackSupported(i)) {
+                        selectAudio(true, format)
+                        return
+                    }
+                    selectedKey = key(group, i)
+                    player.trackSelectionParameters = AudioTrackCatalog.clearedParameters(player, C.TRACK_TYPE_AUDIO)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i)).build()
+                    clock.reset()
+                    return
+                }
+            }
+        }
         val selected = groups.firstNotNullOfOrNull { group ->
             (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { key(group, it) }
         }
@@ -127,6 +154,20 @@ internal class IsoAudioClockGuard(private val player: ExoPlayer, private val onF
             player.prepare()
             return true
         }
+        val failed = renderer?.rendererFormat
+        val pid = failed?.id?.substringAfterLast('/')?.toIntOrNull()
+        if (failed?.sampleMimeType == "audio/vnd.dts.hd" && pid != null && pid in coreCapable && pid !in corePids &&
+            (generateSequence<Throwable>(error) { it.cause }.take(12).any { it.javaClass.simpleName == "FfmpegDecoderException" } ||
+                renderer.rendererName == "FfmpegAudioRenderer" && error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_DECODING_FAILED, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))) {
+            corePids = corePids + pid
+            pendingCorePid = pid
+            clock.reset()
+            DebugLogger.log("ISO_AUDIO_CORE_FALLBACK", "pid=$pid language=${failed.language} positionMs=${player.currentPosition}")
+            player.prepare()
+            return true
+        }
+        pendingCorePid = null
         val ac3 = (renderer?.rendererFormat?.sampleMimeType ?: selectedKey?.substringAfterLast(':')) == "audio/ac3"
         if (ac3 && !timestampJump && error.errorCode !in ac3FailureCodes) return false
         if (!selectAudio(true, renderer?.rendererFormat)) return false

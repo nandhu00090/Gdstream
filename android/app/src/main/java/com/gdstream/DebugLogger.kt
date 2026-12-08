@@ -35,6 +35,15 @@ internal class DebugLogStore(private val file: File) {
         }
         file.appendBytes(line)
     }
+    // A dying process must not rotate/read a multi-MiB file or wait for the export worker.
+    @Synchronized fun appendCrash(message: String) {
+        file.parentFile?.mkdirs()
+        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        java.io.FileOutputStream(file, true).use { out ->
+            out.write("[$timestamp] [APP_CRASH] $message\n".toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+    }
     @Synchronized fun snapshot(): String = if (file.exists()) file.readText() else ""
     @Synchronized fun recent(): String {
         if (!file.exists()) return ""
@@ -113,10 +122,22 @@ internal object DebugLogger {
     fun snapshot(): String = synchronized(this) { store }?.snapshot().orEmpty()
 
     fun crash(thread: Thread, error: Throwable) {
-        // Write the small marker first. An OOM may prevent log rotation or the deferred Downloads export.
-        val message = "${System.currentTimeMillis()} thread=${thread.name} ${error.javaClass.name} ${error.message.orEmpty().take(512)}"
-        crashMarker?.writeText(message)
-        log("APP_CRASH", message + " at " + error.stackTrace.take(8).joinToString(" <- "))
+        val detail = try {
+            buildString {
+                append(System.currentTimeMillis()).append(" thread=").append(thread.name)
+                append(' ').append(error.javaClass.name).append(": ").append(error.message.orEmpty().take(512))
+                error.stackTrace.take(8).forEach { append("\n    at ").append(it) }
+            }
+        } catch (_: OutOfMemoryError) { error.javaClass.name }
+        // APP_BOOT replaces the session log. Preserve the same stack for replay after restart.
+        try {
+            crashMarker?.outputStream()?.use { out ->
+                out.write(detail.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        } finally {
+            synchronized(this) { store }?.appendCrash(detail)
+        }
     }
 
     @Synchronized fun log(tag: String, message: String) {

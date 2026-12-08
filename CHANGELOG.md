@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.47]
+
+- Blu-ray seeks align DTS-HD audio to a complete core frame. If FFmpeg rejects the HD stream, Onyx retries the selected language in DTS core.
+- Blu-ray playback now caps its sample buffer and ISO read-ahead memory. Fatal Java exceptions retain their top stack frames in Debug Logs after restart.
+
 ## [1.9.46]
 
 - Copy the full session from Debug Logs and inspect HDR support and hardware decoders in the redesigned device panel.

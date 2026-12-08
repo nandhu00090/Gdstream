@@ -164,7 +164,7 @@ private object IsoFetchBuffers {
     fun acquire() = slots.acquire()
     @Synchronized fun buffer(size: Int): ByteArray = idle.removeLastOrNull()?.takeIf { it.size == size } ?: ByteArray(size)
     @Synchronized fun release(bytes: ByteArray?) {
-        if (bytes?.size == IsoChunkCache.BLOCK_BYTES) idle.addLast(bytes)
+        if (bytes?.size == IsoChunkCache.BLOCK_BYTES && idle.size < 2) idle.addLast(bytes)
         slots.release()
     }
     @Synchronized fun trim() = idle.clear()
@@ -179,7 +179,8 @@ internal class IsoChunkCache(
     companion object {
         const val CACHE_BYTES = 256 * 1024 * 1024
         const val HLS_TRAILING_BYTES = 64L * 1024 * 1024
-        const val BLOCK_BYTES = IsoRangeReader.WINDOW_BYTES
+        // Six concurrent 4 MiB flights share 24 MiB across sources. Completed blocks live on disk.
+        const val BLOCK_BYTES = 4 * 1024 * 1024
         const val HLS_AHEAD_BYTES = IsoRangeReader.PLAYBACK_LANES * BLOCK_BYTES.toLong()
         const val METADATA_BLOCK_BYTES = 2 * 1024 * 1024
         private val orphanTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
@@ -291,7 +292,7 @@ internal class IsoChunkCache(
                                demand: Boolean = false): List<java.util.concurrent.Future<Int>> {
         val target = ranges.firstOrNull()?.first ?: return emptyList()
         val limit = when {
-            retained != null -> Int.MAX_VALUE
+            demand -> Int.MAX_VALUE
             playback -> IsoRangeReader.PLAYBACK_LANES
             discSeek -> IsoRangeReader.MAX_CONCURRENT_READS
             else -> Int.MAX_VALUE
@@ -306,9 +307,10 @@ internal class IsoChunkCache(
                 if (!demand && blocks.hasDemand() && (!priority || retained != null)) return emptyList()
                 if (retained == null && !priority && flights.any { it.value.discSeek } && desired.none { flights[it]?.discSeek == true })
                     return emptyList()
+                val windowMoved = playbackBlocks != keep
                 if (playback) playbackBlocks = keep
                 val far = retained == null && window.isNotEmpty() && window.all {
-                    target < it.first - 32L * 1024 * 1024 || target - it.last - 1 > 32L * 1024 * 1024
+                    target < it.first - 4L * BLOCK_BYTES || target - it.last - 1 > 4L * BLOCK_BYTES
                 }
                 window = ranges
                 if (discSeek) {
@@ -319,10 +321,14 @@ internal class IsoChunkCache(
                         flight.discSeek = key in desired
                     }
                 }
-                abandoned = if (discSeek || far || priority && !demand) flights.filter { (key, flight) ->
-                    (flight.readers == 0 || playback && discSeek && !demand) && key !in keepFlights && !blocks.pinned(key)
+                val replaceWindow = discSeek || far || priority && !demand
+                val progressive = playback && retained == null
+                if (replaceWindow || progressive && windowMoved) {
+                    abandoned = flights.filter { (key, flight) ->
+                        val obsolete = replaceWindow || flight.warmers.size == 1 && session in flight.warmers
+                        obsolete && (flight.readers == 0 || progressive && discSeek) && key !in keepFlights && !blocks.pinned(key)
+                    }.also { flights.keys.removeAll(it.keys) }.values
                 }
-                    .also { flights.keys.removeAll(it.keys) }.values else emptyList()
                 desired.mapNotNull { key ->
                     if (blocks.contains(key)) return@mapNotNull null
                     val flight = flight(key, fetch)
@@ -454,6 +460,7 @@ internal class IsoChunkCache(
     fun read(start: Long, end: Long, extentStart: Long, extentEnd: Long,
              session: IsoReadSession, blockBytes: Int = BLOCK_BYTES,
              fetch: (Long, Long, IsoReadSession) -> ByteArray): ByteArray {
+        require(blockBytes in 1..BLOCK_BYTES)
         require(start >= extentStart && end >= start && end <= extentEnd && end - start < Int.MAX_VALUE)
         val result = ByteArray((end - start + 1).toInt())
         var cursor = start

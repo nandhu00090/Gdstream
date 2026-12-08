@@ -47,7 +47,31 @@ function patchIsoPlayer(content) {
   replace(': DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS ,', ': 2000 , // ISO fast startup; explicit source config still takes precedence');
   return patchDiscPresentation(patchArchiveHttp(patchIsoTextCatalog(patchIsoAudioCatalog(patchBluRayFactory(content)))));
 }
-module.exports = { patchIsoPlayer };
+// Resolve app-owned settings once for each new player/source. Only a registered
+// Blu-ray disc gets a bounded allocator; the regular RNV policy stays time-first.
+function patchBluRayRecovery(content) {
+  const oldFactory = '.getMethod("archiveExtractors", String.class, long.class).invoke(null, uri.toString(), gdDiscStartPositionMs())';
+  const factory = '.getMethod("archiveExtractors", String.class, long.class, Object.class).invoke(null, uri.toString(), gdDiscStartPositionMs(), gdIsoPolicy)';
+  if (content.includes(factory) && content.includes('.setLoadControl(gdLoadControl(')) return content;
+  const anchor = '    private class RNVLoadControl';
+  if (!content.includes(oldFactory) || !content.includes('.setLoadControl(loadControl)') || !content.includes(anchor))
+    throw new Error('Blu-ray recovery/load control anchor missing');
+  return content.replace(oldFactory, factory).replace('.setLoadControl(loadControl)',
+    '.setLoadControl(gdLoadControl(source.getUri(), allocator, loadControl))')
+    .replace(anchor, `    private androidx.media3.exoplayer.LoadControl gdLoadControl(Uri uri, DefaultAllocator allocator, RNVLoadControl regular) {
+        if (uri != null && "127.0.0.1".equals(uri.getHost())) {
+            try {
+                Object disc = Class.forName("com.gdstream.VideoPlayerModule")
+                    .getMethod("bluRayLoadControl", String.class, DefaultAllocator.class).invoke(null, uri.toString(), allocator);
+                if (disc != null) return (androidx.media3.exoplayer.LoadControl) disc;
+            } catch (ReflectiveOperationException error) { DebugLog.e(TAG, "Blu-ray load control: " + error); }
+        }
+        return regular;
+    }
+
+` + anchor);
+}
+module.exports = { patchIsoPlayer: content => patchBluRayRecovery(patchIsoPlayer(content)) };
 
 // ProgressiveMediaSource creates its own extractors; changing DefaultMediaSourceFactory is insufficient.
 function patchBluRayFactory(content) {

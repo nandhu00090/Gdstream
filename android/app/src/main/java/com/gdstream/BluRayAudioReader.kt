@@ -93,71 +93,119 @@ internal class HdmvPcmReader(tracks: List<BluRayAudio>, language: String?) : Blu
 }
 
 /** Keep the core and its EXTSS together: decoding them as separate samples discards MA residuals. */
-internal class BluRayDtsReader(private val hd: Boolean, tracks: List<BluRayAudio>, language: String?) : BluRayAudioReader(tracks, language) {
+internal class BluRayDtsReader(
+    private val hd: Boolean, tracks: List<BluRayAudio>, language: String?,
+    private val coreOnly: Boolean = false, private val requiresCore: Boolean = hd
+) : BluRayAudioReader(tracks, language) {
+    private val empty = ByteArray(0)
+    private val noFormat = Format.Builder().build()
     private var knownFormat: Format? = null
     private var knownDuration = 0L
-    override fun resetFrameState() { knownFormat = null; knownDuration = 0L }
+    private var neededBytes = 4
+    private fun waitFor(count: Int): Frame? { neededBytes = count; return null }
+    override fun resetFrameState() { knownFormat = null; knownDuration = 0L; neededBytes = 4 }
+    private fun skip(count: Int) = Frame(count, empty, noFormat, 0)
     private fun type(data: ByteArray, at: Int): Int {
         var sync = 0
         repeat(4) { sync = (sync shl 8) or (data[at + it].toInt() and 255) }
         return DtsUtil.getFrameType(sync)
     }
-    private fun extension(data: ByteArray, at: Int, length: Int): DtsUtil.DtsHeader? {
-        if (length - at < 10) return null
-        val size = DtsUtil.parseDtsHdHeaderSize(data.copyOfRange(at, at + 10))
-        require(size in 10..4096)
-        if (length - at < size) return null
-        return DtsUtil.parseDtsHdHeader(data.copyOfRange(at, at + size))
-    }
-    override fun frame(data: ByteArray, length: Int, end: Boolean): Frame? = try {
-        parseFrame(data, length, end)
-    } catch (_: IllegalArgumentException) {
-        resetFrameState()
-        Frame(1, ByteArray(0), Format.Builder().build(), 0)
-    } catch (_: java.io.IOException) {
-        resetFrameState()
-        Frame(1, ByteArray(0), Format.Builder().build(), 0)
-    }
-    private fun parseFrame(data: ByteArray, length: Int, end: Boolean): Frame? {
-        if (length < 4) return null
-        val type = type(data, 0)
-        if (type == DtsUtil.FRAME_TYPE_UNKNOWN) return Frame(1, ByteArray(0), Format.Builder().build(), 0)
-        var size: Int
-        var format: Format
-        var duration: Long
-        if (type == DtsUtil.FRAME_TYPE_CORE) {
-            if (length < 18) return null
-            val header = data.copyOf(18)
-            format = DtsUtil.parseDtsFormat(header, null, null, 0, MimeTypes.VIDEO_MP2T, null)
-            require(format.sampleRate > 0)
-            duration = DtsUtil.parseDtsAudioSampleCount(header).toLong() * 1_000_000 / format.sampleRate
-            size = DtsUtil.getDtsFrameSize(header)
-            require(size in 18..2 * 1024 * 1024)
-            if (length < size) return null
-            if (hd) {
-                if (length < size + 4 && !end) return null
-                if (length >= size + 4 && type(data, size) == DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM) {
-                    val ext = extension(data, size, length) ?: return null
-                    require(ext.frameSize in 10..1024 * 1024)
-                    size += ext.frameSize
-                    if (length < size) return null
-                    if (ext.channelCount > 0 && ext.sampleRate > 0) format = format.buildUpon()
-                        .setChannelCount(ext.channelCount).setSampleRate(ext.sampleRate).build()
-                }
-                format = format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).build()
+
+    // Only the fixed EXTSS prefix is needed to skip its XLL payload, including
+    // assets whose full HD presentation header is unsupported by Media3.
+    private fun extensionSize(data: ByteArray, at: Int): Int {
+        val prefix = data.copyOfRange(at, at + 10)
+        if (prefix[0] == 0x25.toByte()) {
+            for (i in prefix.indices step 2) {
+                val first = prefix[i]; prefix[i] = prefix[i + 1]; prefix[i + 1] = first
             }
-        } else if (type == DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM) {
-            val ext = extension(data, 0, length) ?: return null
-            size = ext.frameSize
-            require(size in 10..1024 * 1024)
-            if (length < size) return null
-            format = if (ext.channelCount > 0 && ext.sampleRate > 0) Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
-                .setChannelCount(ext.channelCount).setSampleRate(ext.sampleRate).build() else knownFormat ?: return Frame(size, ByteArray(0), Format.Builder().build(), 0)
-            duration = if (ext.frameDurationUs > 0) ext.frameDurationUs else knownDuration
-        } else throw java.io.IOException("Unsupported Blu-ray DTS frame type=$type")
+        }
+        val bits = androidx.media3.common.util.ParsableBitArray(prefix)
+        bits.skipBits(42)
+        val wide = bits.readBit()
+        val header = bits.readBits(if (wide) 12 else 8) + 1
+        val size = bits.readBits(if (wide) 20 else 16) + 1
+        require(header in 10..size)
+        return size
+    }
+
+    private fun extensionFormat(data: ByteArray, at: Int): DtsUtil.DtsHeader? {
+        val headerSize = DtsUtil.parseDtsHdHeaderSize(data.copyOfRange(at, at + 10))
+        return try { DtsUtil.parseDtsHdHeader(data.copyOfRange(at, at + headerSize)) }
+        catch (_: java.io.IOException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
+    override fun frame(data: ByteArray, length: Int, end: Boolean): Frame? {
+        if (length < 4 || length < neededBytes && !end) return null
+        neededBytes = 4
+        return try { parseFrame(data, length, end) }
+        catch (_: IllegalArgumentException) { skip(1) }
+        catch (_: IndexOutOfBoundsException) { skip(1) }
+    }
+
+    private fun parseFrame(data: ByteArray, length: Int, end: Boolean): Frame? {
+        when (type(data, 0)) {
+            DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM -> {
+                if (length < 10) return waitFor(10)
+                val size = extensionSize(data, 0)
+                if (length < size) return if (end) skip(length) else waitFor(size)
+                if (requiresCore || coreOnly) return skip(size)
+                // DTS Express permits an independent extension-only presentation.
+                val ext = extensionFormat(data, 0)
+                val format = if (ext != null && ext.channelCount > 0 && ext.sampleRate > 0)
+                    Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
+                        .setChannelCount(ext.channelCount).setSampleRate(ext.sampleRate).build() else knownFormat ?: return skip(size)
+                knownFormat = format
+                if (ext != null && ext.frameDurationUs > 0) knownDuration = ext.frameDurationUs
+                return Frame(size, data.copyOf(size), format, knownDuration)
+            }
+            DtsUtil.FRAME_TYPE_CORE -> Unit
+            else -> {
+                // Preserve the last three bytes for a sync split between PES packets.
+                var next = 1
+                while (next + 4 <= length && type(data, next) !in DtsUtil.FRAME_TYPE_CORE..DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM) next++
+                return skip(next)
+            }
+        }
+        if (length < 18) return waitFor(18)
+        // Media3 removes two padding bits per 14-bit word before parsing the format.
+        val header = data.copyOf(18)
+        val core = DtsUtil.parseDtsFormat(header, null, null, 0, MimeTypes.VIDEO_MP2T, null)
+        require(core.sampleRate > 0 && core.channelCount > 0)
+        val size = DtsUtil.getDtsFrameSize(header)
+        require(size >= 18)
+        if (length < size) return waitFor(size)
+        val duration = DtsUtil.parseDtsAudioSampleCount(header).toLong() * 1_000_000 / core.sampleRate
+        var format = core
+        var consumed = size
+        if (hd && !coreOnly) {
+            val aligned = (size + 3) and -4
+            if (length < size + 4 && !end) return waitFor(size + 4)
+            val extAt = when {
+                length >= size + 4 && type(data, size) == DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM -> size
+                aligned != size && length < aligned + 4 && !end -> return waitFor(aligned + 4)
+                aligned != size && length >= aligned + 4 && type(data, aligned) == DtsUtil.FRAME_TYPE_EXTENSION_SUBSTREAM -> aligned
+                else -> -1
+            }
+            if (extAt >= 0) {
+                if (length < extAt + 10 && !end) return waitFor(extAt + 10)
+                if (length >= extAt + 10) {
+                    val extSize = try { extensionSize(data, extAt) } catch (_: IllegalArgumentException) { 0 }
+                    if (length < extAt + extSize && !end) return waitFor(extAt + extSize)
+                    if (extSize > 0 && length >= extAt + extSize) {
+                        consumed = extAt + extSize
+                        val ext = extensionFormat(data, extAt)
+                        if (ext != null && ext.channelCount > 0 && ext.sampleRate > 0)
+                            format = core.buildUpon().setChannelCount(ext.channelCount).setSampleRate(ext.sampleRate).build()
+                    }
+                }
+            }
+            format = format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).build()
+        }
         knownFormat = format
         knownDuration = duration
-        return Frame(size, data.copyOf(size), format, duration)
+        return Frame(consumed, data.copyOf(consumed), format, duration)
     }
 }
 

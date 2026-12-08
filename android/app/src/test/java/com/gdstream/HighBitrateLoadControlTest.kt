@@ -17,6 +17,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class HighBitrateLoadControlTest {
+    @Test fun bluRayAllocatorStopsAnAudioStarvedLoadAtItsBudgetAndAllowsVideoToStart() {
+        val heap = 256L * 1024 * 1024
+        val segment = C.DEFAULT_BUFFER_SEGMENT_SIZE
+        val allocator = DefaultAllocator(true, segment)
+        val control = BluRayBufferBudget.create(allocator, heap)
+        val id = PlayerId("bluray")
+        val params = LoadControl.Parameters(id, Timeline.EMPTY, MediaSource.MediaPeriodId("video"), 0L,
+            900_000L, 1f, true, true, C.TIME_UNSET, C.TIME_UNSET)
+        control.onPrepared(id)
+        val blocks = ArrayList<androidx.media3.exoplayer.upstream.Allocation>()
+        try {
+            assertTrue(control.shouldContinueLoading(params))
+            while (allocator.totalBytesAllocated < BluRayBufferBudget.bytes(heap)) blocks.add(allocator.allocate())
+            assertFalse(control.shouldContinueLoading(params))
+            assertTrue(control.shouldStartPlayback(params))
+            assertTrue(allocator.totalBytesAllocated <= BluRayBufferBudget.bytes(heap) + segment)
+            assertTrue(BluRayBufferBudget.bytes(2L shl 30) <= 80 * 1024 * 1024)
+        } finally {
+            blocks.forEach { allocator.release(it) }
+            control.onReleased(id)
+        }
+    }
+
     @Test fun reachingTheByteTargetCannotStarveStartupOrRebuffer() {
         // A single allocation crosses the test target, reproducing the same decision
         // as a large remux without allocating a disc-sized sample queue.

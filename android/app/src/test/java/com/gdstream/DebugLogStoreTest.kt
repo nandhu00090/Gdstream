@@ -15,6 +15,19 @@ class DebugLogStoreTest {
         assertTrue(store.snapshot().endsWith("[COMPLETE] done\n"))
         assertTrue(store.capture().generation > 0)
     }
+    @Test fun fatalStackIsInThePrivateLogBeforeTheUncaughtHandlerReturns() {
+        val file = java.io.File.createTempFile("gdstream-fatal", ".txt").apply { deleteOnExit() }
+        DebugLogger.attach(DebugLogStore(file))
+        val error = OutOfMemoryError("heap exhausted")
+        error.stackTrace = Array(12) { StackTraceElement("Decoder", "frame$it", "Decoder.kt", it) }
+        DebugLogger.crash(Thread.currentThread(), error)
+        val log = file.readText()
+        assertTrue(log.contains("[APP_CRASH]"))
+        assertTrue(log.contains("OutOfMemoryError: heap exhausted"))
+        assertTrue(log.contains("Decoder.frame7"))
+        assertFalse(log.contains("Decoder.frame8"))
+    }
+
     @Test fun copySnapshotIncludesOlderEntriesAndWritesAfterOpeningThePreview() {
         val file = java.io.File.createTempFile("gdstream-copy", ".txt").apply { deleteOnExit() }
         val store = DebugLogStore(file)

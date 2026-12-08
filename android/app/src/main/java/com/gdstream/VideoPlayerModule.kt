@@ -214,8 +214,17 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
+        fun bluRayLoadControl(url: String?, allocator: androidx.media3.exoplayer.upstream.DefaultAllocator):
+            androidx.media3.exoplayer.LoadControl? {
+            val entry = url?.let(SecurityVaultModule::archiveEntry) ?: return null
+            if (!entry.isBdavM2ts || entry.standalone || entry.archiveFormat != "ISO") return null
+            return BluRayBufferBudget.create(allocator, Runtime.getRuntime().maxMemory())
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
         @JvmOverloads
-        fun archiveExtractors(url: String?, startPositionMs: Long = 0): ExtractorsFactory {
+        fun archiveExtractors(url: String?, startPositionMs: Long = 0, audioPolicy: Any? = null): ExtractorsFactory {
             if (url == null) return DefaultExtractorsFactory()
             if (!SecurityVaultModule.isIsoStream(url)) return HybridMatroskaExtractors(
                 preferredHdrMode == "hdr" || preferredHdrMode in setOf("sdr", "auto") &&
@@ -225,7 +234,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                     ?.emit("MKV_HDR10_BASE_LAYER", url)
             }
             val regular = isoExtractors(Uri.parse(url), SecurityVaultModule.bluRayProfile(url), preferredHdrMode == "dv",
-                discSubtitles?.takeIf { it.url == url }?.bufferedPgs)
+                discSubtitles?.takeIf { it.url == url }?.bufferedPgs, audioPolicy as? IsoAudioClockGuard)
             val map = discResumeMap(url, startPositionMs) ?: return regular
             val point = map.getSeekPoints(startPositionMs * 1000).first
             return ExtractorsFactory {
@@ -800,9 +809,12 @@ internal class DirectHttpLoadPolicy : DefaultLoadErrorHandlingPolicy() {
     }
 }
 
-internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean, bufferedPgs: BufferedPgsDialogues? = null): ExtractorsFactory = when (uri.videoExtension) {
+internal fun isoExtractors(uri: Uri, profile: BluRayProfile?, dv: Boolean, bufferedPgs: BufferedPgsDialogues? = null,
+                           audioPolicy: IsoAudioClockGuard? = null): ExtractorsFactory = when (uri.videoExtension) {
     "vob" -> PsExtractor.FACTORY
-    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv, bufferedDialogues = bufferedPgs)) }
+    "m2ts", "ts" -> ExtractorsFactory { arrayOf(BluRayTsExtractor(profile, dv, bufferedDialogues = bufferedPgs,
+        corePids = audioPolicy?.corePids.orEmpty(), registerHdPid = { audioPolicy?.registerHdPid(it) },
+        audioMuted = { audioPolicy?.skipAudio(it) == true })) }
     else -> DefaultExtractorsFactory().setSubtitleParserFactory(DefaultSubtitleParserFactory())
 }
 

@@ -152,6 +152,29 @@ class BluRayExtractorTest {
         extractor.release()
     }
 
+    @Test fun coreRetrySeedsTheSamePidAndMutedDiscDropsAudioWhileVideoContinues() {
+        val bytes = javaClass.getResourceAsStream("/bluray/hdmv.ts.bin")!!.use { it.readBytes() }
+        val profile = BluRayProfile(120_000, emptyList(), listOf(BluRayAudio(4353, 0x86, "tam")))
+        fun read(muted: Boolean): Capture {
+            val extractor = BluRayTsExtractor(profile, corePids = setOf(4353), audioMuted = { muted })
+            val capture = Capture()
+            extractor.init(capture)
+            val input = DefaultExtractorInput(bytes.inputStream()::read, 0, C.LENGTH_UNSET.toLong())
+            while (extractor.read(input, PositionHolder()) != Extractor.RESULT_END_OF_INPUT) { }
+            extractor.release()
+            return capture
+        }
+        val audible = read(false)
+        assertTrue(audible.samplesByPid.getOrDefault(4353, 0) > 0)
+        val muted = read(true)
+        val seed = muted.formats.first { it.id?.substringAfterLast('/') == "4353" }
+        assertEquals("audio/vnd.dts", seed.sampleMimeType)
+        assertEquals("ta", seed.language)
+        assertFalse(muted.samplesByPid.containsKey(4353))
+        assertTrue(muted.samplesByPid.getOrDefault(4352, 0) < audible.samplesByPid.getOrDefault(4352, 0))
+        assertEquals(audible.samplesByPid.getValue(0x1011), muted.samplesByPid[0x1011])
+    }
+
     @Test fun fragmentedLpcmPesExposesTamilRawTrackWithExactSamplesAndPts() {
         val capture = Capture()
         val reader = HdmvPcmReader(listOf(BluRayAudio(0x1100, 0x80, "tam")), null)
@@ -169,9 +192,9 @@ class BluRayExtractorTest {
         reader.seek(); reader.packetStarted(8_000_000, 0); reader.consume(ParsableByteArray(frame))
         assertEquals(Sample(8_000_000, 12), capture.samples.last())
     }
-    private fun core(): ByteArray {
-        val data = ByteArray(100)
-        TestBits(data).put(0x7ffe8001, 32).put(1, 1).put(31, 5).put(0, 1).put(15, 7).put(99, 14)
+    private fun core(size: Int = 100): ByteArray {
+        val data = ByteArray(size)
+        TestBits(data).put(0x7ffe8001, 32).put(1, 1).put(31, 5).put(0, 1).put(15, 7).put(size.toLong() - 1, 14)
             .put(9, 6).put(13, 4).put(10, 5).put(0, 10).put(1, 2)
         return data
     }
@@ -207,6 +230,79 @@ class BluRayExtractorTest {
         reader.consume(ParsableByteArray(core() + extension()))
         assertEquals(Sample(9_000_000, 140), capture.samples.last())
     }
+    @Test fun seekDropsOrphanExtensionsAndKeepsAlignedHdAccessUnitsTogether() {
+        val capture = Capture()
+        val reader = BluRayDtsReader(true, listOf(BluRayAudio(4353, 0x86, "tam")), "tam")
+        reader.createTracks(capture, TsPayloadReader.TrackIdGenerator(4353, 8192))
+        for (n in 101..103) {
+            reader.seek()
+            val start = n * 1000000L
+            reader.packetStarted(start, 0)
+            val ext = extension()
+            // Orphan EXTSS contains a false core sync inside its payload.
+            val orphan = ext.clone().also { core().copyInto(it, 22, 0, 18) }
+            val hd = core(n) + ByteArray(104 - n) + ext
+            (byteArrayOf(12, 19, 21) + orphan + hd + hd).forEach {
+                reader.consume(ParsableByteArray(byteArrayOf(it)))
+            }
+            assertEquals(listOf(Sample(start, hd.size), Sample(start + 10666, hd.size)), capture.samples.takeLast(2))
+            assertArrayEquals(hd + hd, capture.data.toByteArray().takeLast(hd.size * 2).toByteArray())
+        }
+        assertEquals(6, capture.samples.size)
+    }
+
+    @Test fun coreRetryPreservesDecodableCoreBytesAndDiscardsEveryExtensionAcrossPes() {
+        val capture = Capture()
+        val reader = BluRayDtsReader(true, listOf(BluRayAudio(4353, 0x82, "tam")), "tam", coreOnly = true)
+        reader.createTracks(capture, TsPayloadReader.TrackIdGenerator(1, 4353, 8192))
+        val file = javaClass.getResourceAsStream("/dvd/tone.dts")!!.use { it.readBytes() }
+        val firstSize = DtsUtil.getDtsFrameSize(file)
+        val first = file.copyOf(firstSize)
+        val rest = file.copyOfRange(firstSize, file.size)
+        val second = rest.copyOf(DtsUtil.getDtsFrameSize(rest))
+        val extension = extension().also { core().copyInto(it, 20, 0, 18) }
+        reader.consume(ParsableByteArray(first.copyOf(30)))
+        reader.seek()
+        reader.packetStarted(38_550_000, 0)
+        val stream = byteArrayOf(4, 5, 6) + extension + first + extension + second + extension
+        stream.toList().chunked(23).forEach {
+            reader.consume(ParsableByteArray(it.toByteArray()))
+            reader.packetFinished(false)
+            reader.packetStarted(C.TIME_UNSET, 0)
+        }
+        reader.packetFinished(true)
+        assertEquals(listOf(first.size, second.size), capture.samples.map { it.size })
+        assertEquals(38_550_000L, capture.samples.first().time)
+        assertArrayEquals(first + second, capture.data.toByteArray())
+        val format = capture.formats.single()
+        assertEquals("1/4353", format.id)
+        assertEquals("audio/vnd.dts", format.sampleMimeType)
+        assertEquals("ta", format.language)
+    }
+
+    @Test fun packed14BitCoreResynchronizesAcrossPesInEitherByteOrder() {
+        val normal = core()
+        val packed = ByteArray(normal.size * 16 / 14)
+        val bits = androidx.media3.common.util.ParsableBitArray(normal)
+        for (at in packed.indices step 2) {
+            val word = bits.readBits(14) or if (at == 2) 0xc000 else 0
+            packed[at] = (word ushr 8).toByte()
+            packed[at + 1] = word.toByte()
+        }
+        val le = packed.copyOf()
+        for (i in le.indices step 2) { le[i] = packed[i + 1]; le[i + 1] = packed[i] }
+        for (bytes in listOf(packed, le)) {
+            val reader = BluRayDtsReader(true, emptyList(), "ta", coreOnly = true)
+            val capture = Capture()
+            reader.createTracks(capture, TsPayloadReader.TrackIdGenerator(4353, 8192))
+            reader.seek()
+            reader.packetStarted(2000, 0)
+            (byteArrayOf(121, 127) + bytes + extension()).forEach { reader.consume(ParsableByteArray(byteArrayOf(it))) }
+            assertEquals(listOf(Sample(2000, bytes.size)), capture.samples)
+            assertArrayEquals(bytes, capture.data.toByteArray())
+        }
+    }
+
     @Test fun seekMapDirectlySelectsEndOfMovieAccessPointAbove40Gb() {
         val profile = BluRayProfile(10009_000_000, listOf(BluRayPoint(0, 0),
             BluRayPoint(9990_000_000, 41_360_000_000), BluRayPoint(10000_000_000, 41_400_000_000)), emptyList())
@@ -391,6 +487,44 @@ class BluRayExtractorTest {
             verify(player).setTrackSelectionParameters(chosen.capture())
             assertEquals(compatible.mediaTrackGroup, chosen.value.overrides.values.single().mediaTrackGroup)
             verify(player).prepare()
+        }
+    }
+
+    @Test fun ffmpegRetriesTheSamePidInCoreBeforeRejectingItsLanguage() {
+        fun format(pid: Int, mime: String) = Format.Builder().setId("1/$pid").setSampleMimeType(mime).build()
+        fun group(format: Format, selected: Boolean) = androidx.media3.common.Tracks.Group(
+            androidx.media3.common.TrackGroup(format.id!!, format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(selected))
+        val french = group(format(4352, "audio/vnd.dts.hd"), false)
+        val hd = format(4353, "audio/vnd.dts.hd")
+        val core = format(4353, "audio/vnd.dts")
+        val tamil = group(core, false)
+        val player = mock(androidx.media3.exoplayer.ExoPlayer::class.java)
+        `when`(player.applicationLooper).thenReturn(android.os.Looper.getMainLooper())
+        `when`(player.trackSelectionParameters).thenReturn(androidx.media3.common.TrackSelectionParameters.Builder().build())
+        `when`(player.currentTracks).thenReturn(androidx.media3.common.Tracks.EMPTY)
+        fun failure(f: Format) = androidx.media3.exoplayer.ExoPlaybackException.createForRenderer(
+            IllegalStateException("Error decoding"), "FfmpegAudioRenderer", 1, f, C.FORMAT_HANDLED, false,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED)
+        var fallbacks = 0
+        IsoAudioClockGuard(player) { fallbacks++ }.use { guard ->
+            guard.registerHdPid(4353)
+            guard.onTracksChanged(androidx.media3.common.Tracks(listOf(french, group(hd, true))))
+            clearInvocations(player)
+            assertTrue(guard.recover(failure(hd)))
+            verify(player).prepare()
+            assertEquals(setOf(4353), guard.corePids)
+            assertFalse(guard.skipAudio(4353))
+            assertTrue(guard.skipAudio(4352))
+            assertEquals(0, fallbacks)
+            guard.onTracksChanged(androidx.media3.common.Tracks(listOf(french, tamil)))
+            val params = org.mockito.ArgumentCaptor.forClass(androidx.media3.common.TrackSelectionParameters::class.java)
+            verify(player).setTrackSelectionParameters(params.capture())
+            assertEquals(tamil.mediaTrackGroup, params.value.overrides.values.single().mediaTrackGroup)
+            clearInvocations(player)
+            assertTrue(guard.recover(failure(core)))
+            verify(player).setTrackSelectionParameters(params.capture())
+            assertEquals(french.mediaTrackGroup, params.value.overrides.values.single().mediaTrackGroup)
+            assertEquals(1, fallbacks)
         }
     }
 

@@ -27,7 +27,9 @@ internal class BluRaySeekMap(private val profile: BluRayProfile) : SeekMap {
 /** Reads the 188-byte view of a registered Blu-ray or standalone BDAV source. */
 internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVision: Boolean = false,
                                 private val subtitleParser: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
-                                bufferedDialogues: BufferedPgsDialogues? = null) : Extractor {
+                                bufferedDialogues: BufferedPgsDialogues? = null, private val corePids: Set<Int> = emptySet(),
+                                private val registerHdPid: (Int) -> Unit = {},
+                                private val audioMuted: (Int) -> Boolean = { false }) : Extractor {
     private val pgsParser = DiscPgsParserFactory(subtitleParser, bufferedDialogues)
     private fun pgsReader(language: String?) = BluRayPgsReader(streams.values.toList(), language) { pgsParser.sampleTimeUs = it }
     private val dv = if (dolbyVision && profile?.streams?.any { it.pid == 0x1011 && it.type == 0x24 && it.height == 2160 } == true &&
@@ -45,6 +47,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     private var inputLength = C.LENGTH_UNSET.toLong()
     private val videoReaders = ArrayList<EndOfInputPayloadReader>()
     private val pidReaders = ArrayList<BluRayPidReader>()
+    private val announcedAudio = HashSet<Int>()
     private val audioTracks = profile?.audio.orEmpty().associateByTo(linkedMapOf()) { it.pid }
     private val streams = profile?.streams.orEmpty().associateByTo(linkedMapOf()) { it.pid }
     private val primaryLanguage = profile?.primaryLanguageHint.orEmpty().ifBlank {
@@ -61,7 +64,8 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
             playlistPgs.forEach { (pid, reader) -> put(pid, reader) }
         }
         override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader =
-            BluRayPidReader(profile?.audio.orEmpty(), streamType, dv != null, ::pmtAudioFormat) { pid, pmtType ->
+            BluRayPidReader(profile?.audio.orEmpty(), streamType, dv != null, ::pmtAudioFormat,
+                { pid -> audioMuted(pid) && pid in announcedAudio }) { pid, pmtType ->
                 val resolved = if (pid in playlistPgs || (pid in 0x1200..0x121f || pid in 0x12a0..0x12bf) &&
                     pmtType in listOf(-1, 6)) 0x90 else pmtType
                 val stream = streams[pid] ?: BluRayStream(pid, resolved)
@@ -69,10 +73,13 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
                     primaryLanguage.takeIf { stream.audio && (audioTracks.keys.firstOrNull() ?: pid) == pid })
                     .firstOrNull { !it.isNullOrBlank() && it != "und" }
                 streams[pid] = stream.copy(type = resolved, language = lang.orEmpty())
-                if (stream.audio) audioTracks[pid] = BluRayAudio(pid, resolved, lang.orEmpty())
-                playlistPgs[pid] ?: reader(resolved, TsPayloadReader.EsInfo(esInfo.streamType, lang, esInfo.audioType, esInfo.dvbSubtitleInfos, esInfo.descriptorBytes))
+                val hd = resolved == 0x85 || resolved == 0x86
+                if (hd) registerHdPid(pid)
+                val coreOnly = hd && pid in corePids
+                if (stream.audio) audioTracks[pid] = BluRayAudio(pid, if (coreOnly) 0x82 else resolved, lang.orEmpty())
+                playlistPgs[pid] ?: reader(resolved, coreOnly, TsPayloadReader.EsInfo(esInfo.streamType, lang, esInfo.audioType, esInfo.dvbSubtitleInfos, esInfo.descriptorBytes))
             }.also(pidReaders::add)
-        private fun reader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? = when (streamType) {
+        private fun reader(streamType: Int, coreOnly: Boolean, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? = when (streamType) {
             0x81, 0x84, 0xa1 -> PesReader(Ac3Reader(esInfo.language, 0, androidx.media3.common.MimeTypes.VIDEO_MP2T))
             0x83 -> PesReader(BluRayTrueHdReader(audioTracks.values.toList(), esInfo.language))
             0x90 -> PesReader(pgsReader(esInfo.language))
@@ -80,7 +87,8 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
                 EndOfInputPayloadReader(dv?.payload(it) ?: BaseLayerPayloadReader(it)).also(videoReaders::add)
             }
             0x80 -> PesReader(HdmvPcmReader(audioTracks.values.toList(), esInfo.language))
-            0x82, 0x85, 0x86, 0x8a, 0xa2 -> PesReader(BluRayDtsReader(streamType != 0x82, audioTracks.values.toList(), esInfo.language))
+            0x82, 0x85, 0x86, 0x8a, 0xa2 -> PesReader(BluRayDtsReader(streamType != 0x82, audioTracks.values.toList(), esInfo.language,
+                coreOnly = coreOnly, requiresCore = streamType == 0x85 || streamType == 0x86))
             else -> fallback.createPayloadReader(streamType, esInfo)
         }
     }
@@ -90,13 +98,13 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
             0x82 -> MimeTypes.AUDIO_DTS
             0x83 -> MimeTypes.AUDIO_TRUEHD
             0x84, 0xa1 -> MimeTypes.AUDIO_E_AC3
-            0x85, 0x86 -> MimeTypes.AUDIO_DTS_HD
+            0x85, 0x86 -> if (pid in corePids) MimeTypes.AUDIO_DTS else MimeTypes.AUDIO_DTS_HD
             else -> return null
         }
         val layout = streams[pid]?.layout.orEmpty().substringBefore(' ').split('.')
         val channels = layout.mapNotNull { it.toIntOrNull() }.sum()
         return Format.Builder().setId(formatId).setContainerMimeType(MimeTypes.VIDEO_MP2T)
-            .setSampleMimeType(mime).setChannelCount(channels.takeIf { it > 0 } ?: Format.NO_VALUE).build()
+            .setSampleMimeType(mime).setChannelCount(channels.takeIf { it > 0 && pid !in corePids } ?: Format.NO_VALUE).build()
     }
 
     private var subtitles: SubtitleTranscodingExtractorOutput? = null
@@ -123,8 +131,10 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
                             format.buildUpon().setLanguage(lang)
                                 .setLabel(audio.copy(language = lang.orEmpty()).displayLabel(audioIdx, ch)).build()
                         } else format
-                        if (type == C.TRACK_TYPE_AUDIO) DebugLogger.log("ISO_AUDIO_FORMAT",
-                            "pid=$id id=${enriched.id} mime=${enriched.sampleMimeType} channels=${enriched.channelCount} rate=${enriched.sampleRate} language=${enriched.language} label=${enriched.label}")
+                        if (type == C.TRACK_TYPE_AUDIO) {
+                            announcedAudio.add(id)
+                            DebugLogger.log("ISO_AUDIO_FORMAT", "pid=$id id=${enriched.id} mime=${enriched.sampleMimeType} channels=${enriched.channelCount} rate=${enriched.sampleRate} language=${enriched.language} label=${enriched.label}")
+                        }
                         if (type == C.TRACK_TYPE_VIDEO) {
                             val mode = if (enriched.sampleMimeType == "video/dolby-vision") "DV"
                                 else if (enriched.colorInfo?.colorTransfer in listOf(C.COLOR_TRANSFER_ST2084, C.COLOR_TRANSFER_HLG)) "HDR10" else "SDR"
@@ -256,15 +266,20 @@ internal class EndOfInputPayloadReader(private val reader: TsPayloadReader) : Ts
 internal class BluRayPidReader(
     private val audio: List<BluRayAudio>, private val advertisedType: Int, private val dualPidDv: Boolean,
     private val pmtFormat: (Int, Int, String) -> Format?,
+    private val audioMuted: (Int) -> Boolean = { false },
     private val create: (Int, Int) -> TsPayloadReader?
 ) : TsPayloadReader {
     private var reader: TsPayloadReader? = null
+    private var pid = -1
+    private var isAudio = false
+    private var skippingAudio = false
     override fun init(adjuster: TimestampAdjuster, output: ExtractorOutput, ids: TsPayloadReader.TrackIdGenerator) {
         ids.generateNewId()
-        val pid = ids.trackId
+        pid = ids.trackId
         val type = if (dualPidDv && (pid == 0x1011 || pid == 0x1015)) 0x24
             else audio.firstOrNull { it.pid == pid && pid in 0x1100..0x111f }?.type ?: advertisedType
         val freshIds = TsPayloadReader.TrackIdGenerator(ids.formatId.substringBefore('/', "").toIntOrNull() ?: Int.MIN_VALUE, pid, 8192)
+        isAudio = pid in 0x1100..0x111f || type in listOf(0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x8a, 0xa1, 0xa2)
         reader = create(pid, type)
         // Publish the PMT format before endTracks, even when the first audio PES is far away.
         // The elementary reader refines the same track and format ID when its first frame arrives.
@@ -273,6 +288,14 @@ internal class BluRayPidReader(
         if (pid in 0x1100..0x111f) DebugLogger.log("ISO_AUDIO_BIND", "pid=$pid type=$type active=${reader != null}")
     }
     override fun consume(data: androidx.media3.common.util.ParsableByteArray, flags: Int) {
+        if (isAudio && audioMuted(pid)) {
+            if (!skippingAudio) reader?.seek()
+            skippingAudio = true
+            data.skipBytes(data.bytesLeft())
+            return
+        }
+        // PesReader waits for the next payload-unit start after seek if audio is re-enabled.
+        skippingAudio = false
         reader?.consume(data, flags) ?: data.skipBytes(data.bytesLeft())
     }
     override fun seek() { reader?.seek() }
