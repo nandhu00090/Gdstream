@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.48]
+
+- Blu-ray seeks align DTS-HD and video to the indexed video timestamp. Playback can keep reading for a starved track at its buffer target, with bounded allocator headroom.
+- UHD Blu-ray playback reads ahead in five 8 MiB ranges and evicts consumed chunks as the window advances.
+
 ## [1.9.47]
 
 - Blu-ray seeks align DTS-HD audio to a complete core frame. If FFmpeg rejects the HD stream, Onyx retries the selected language in DTS core.

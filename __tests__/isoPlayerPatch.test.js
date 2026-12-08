@@ -69,9 +69,12 @@ test('the installed primary player dispatches registered Blu-ray discs and keeps
   const constructor = java.split('public RNVLoadControl(')[1].split('runtime = Runtime.getRuntime()')[0];
   expect(constructor).toMatch(/super\(allocator,[\s\S]*C\.LENGTH_UNSET,[^\n]*\n\s+true,/);
   expect(java).toContain('.setLoadControl(gdLoadControl(source.getUri(), allocator, loadControl))');
-  expect(java).toContain('.getMethod("bluRayLoadControl", String.class, DefaultAllocator.class)');
+  const discPolicy = java.split('LoadControl gdLoadControl(')[1].split('private class RNVLoadControl')[0];
+  expect(discPolicy).toContain('"127.0.0.1".equals(uri.getHost())');
+  expect(discPolicy).toContain('.getMethod("bluRayLoadControl", String.class, DefaultAllocator.class).invoke(null, uri.toString(), allocator)');
+  expect(discPolicy).toContain('if (disc != null) return (androidx.media3.exoplayer.LoadControl) disc;');
   expect(java).toContain('gdDiscStartPositionMs(), gdIsoPolicy)');
-  expect(java).toContain('return regular;');
+  expect(discPolicy).toContain('return regular;');
   expect(java).not.toContain('gdDiscBufferTarget(');
 });
 

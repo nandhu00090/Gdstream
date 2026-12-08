@@ -20,7 +20,9 @@ class BluRayExtractorTest {
         val formats = ArrayList<Format>()
         val samples = ArrayList<Sample>()
         val syncSamples = ArrayList<Long>()
+        val videoKeys = ArrayList<Long>()
         val samplesByPid = HashMap<Int, Int>()
+        val timesByPid = HashMap<Int, MutableList<Long>>()
         val data = java.io.ByteArrayOutputStream()
         var map: SeekMap? = null
         override fun track(id: Int, type: Int): TrackOutput {
@@ -34,7 +36,11 @@ class BluRayExtractorTest {
             }.`when`(output).sampleData(any(ParsableByteArray::class.java), anyInt(), anyInt())
             doAnswer {
                 samples.add(Sample(it.getArgument(0), it.getArgument(2)))
-                if (it.getArgument<Int>(1) and C.BUFFER_FLAG_KEY_FRAME != 0) syncSamples.add(it.getArgument(0))
+                if (it.getArgument<Int>(1) and C.BUFFER_FLAG_KEY_FRAME != 0) {
+                    syncSamples.add(it.getArgument(0))
+                    if (type == C.TRACK_TYPE_VIDEO) videoKeys.add(it.getArgument(0))
+                }
+                timesByPid.getOrPut(id) { mutableListOf() }.add(it.getArgument(0))
                 samplesByPid[id] = (samplesByPid[id] ?: 0) + 1
                 null
             }.`when`(output)
@@ -149,6 +155,61 @@ class BluRayExtractorTest {
         while (extractor.read(input, PositionHolder()) != Extractor.RESULT_END_OF_INPUT) { }
         assertTrue(capture.samples.isEmpty())
         assertTrue(capture.formats.any { it.sampleMimeType == "audio/vnd.dts" && it.label == "Audio 2 • DTS • 5.1" })
+        extractor.release()
+    }
+
+    @Test fun clpiResumeUsesVideoPresentationClockAndCommitsAvcAndContinuousTamilDtsHd() {
+        val fixture = javaClass.getResourceAsStream("/bluray/hdmv.ts.bin")!!.use { it.readBytes() }
+        val packets = (fixture.indices step 188).map { fixture.copyOfRange(it, it + 188) }
+        // Earlier multiplexed audio carries a timestamp twelve seconds ahead of the indexed picture.
+        fun putPts(p: ByteArray, at: Int, pts: Long) {
+            p[at] = (0x21 or ((pts ushr 29).toInt() and 14)).toByte()
+            p[at + 1] = (pts ushr 22).toByte()
+            p[at + 2] = (((pts ushr 14).toInt() and 254) or 1).toByte()
+            p[at + 3] = (pts ushr 7).toByte()
+            p[at + 4] = ((pts shl 1).toInt() or 1).toByte()
+        }
+        fun pes(pid: Int, pts: Long, data: ByteArray, cc: Int): ByteArray {
+            val packet = ByteArray(188) { 0xff.toByte() }
+            packet[0] = 0x47; packet[1] = (0x40 or (pid ushr 8)).toByte(); packet[2] = pid.toByte()
+            packet[3] = (0x10 or (cc and 15)).toByte()
+            val header = byteArrayOf(0, 0, 1, 0xbd.toByte(), 0, (8 + data.size).toByte(),
+                0x80.toByte(), 0x80.toByte(), 5, 0, 0, 0, 0, 0)
+            putPts(header, 9, pts)
+            header.copyInto(packet, 4); data.copyInto(packet, 4 + header.size)
+            return packet
+        }
+        val pointUs = 38_247_822L
+        val pointPos = 101_437_468L
+        val profile = BluRayProfile(84_000_000L, listOf(BluRayPoint(0, 0), BluRayPoint(pointUs, pointPos)),
+            listOf(BluRayAudio(4352, 0x86, "fra"), BluRayAudio(4353, 0x86, "tam")))
+        val hd = core() + extension()
+        // Generated open-GOP AVC starts at a non-IDR I-picture with distinct PTS and DTS.
+        val video = javaClass.getResourceAsStream("/bluray/open-gop-avc.ts.bin")!!.use { it.readBytes() }
+        val videoPts = 154_800L
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            packets.take(3).forEach(::write)
+            write(pes(4352, videoPts + 12 * 90_000L, hd, 0))
+            write(pes(4353, videoPts, byteArrayOf(55, 66) + extension(), 0))
+            write(video)
+            repeat(60) { n -> write(pes(4353, videoPts + n * 960L, hd, n + 1)) }
+        }.toByteArray()
+        val extractor = BluRayTsExtractor(profile)
+        val capture = Capture()
+        extractor.init(capture)
+        repeat(2) {
+            extractor.seek(pointPos, 38_550_000)
+            val input = DefaultExtractorInput(bytes.inputStream()::read, pointPos, pointPos + bytes.size)
+            while (extractor.read(input, PositionHolder()) != Extractor.RESULT_END_OF_INPUT) { }
+            val audio = capture.timesByPid.getValue(4353)
+            assertEquals(60 * (it + 1), audio.size)
+            audio.takeLast(60).forEachIndexed { n, time -> assertEquals(pointUs + n * 1_000_000L * 512 / 48_000, time) }
+            assertTrue("CLPI I-picture must enter the video queue", pointUs in capture.videoKeys)
+            val pictures = capture.timesByPid.getValue(4113)
+            assertTrue(pictures.any { t -> t in pointUs..pointUs + 150_000 })
+            assertTrue(minOf(pictures.last(), audio.last()) > 38_550_000 + 150_000L)
+            assertTrue(capture.formats.any { f -> f.sampleMimeType == "audio/vnd.dts.hd" && f.language == "ta" })
+        }
         extractor.release()
     }
 

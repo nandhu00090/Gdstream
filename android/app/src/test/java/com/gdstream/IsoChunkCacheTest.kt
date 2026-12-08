@@ -186,27 +186,77 @@ class IsoChunkCacheTest {
     }
 
     @Test fun slidingPlaybackWindowFetchesOnlyNewPhysicalBlocksAcrossExtents() {
-        val cache = IsoChunkCache()
+        val discBlock = IsoChunkCache.DISC_BLOCK_BYTES.toLong()
+        val caches = IsoChunkCaches()
         val session = IsoReadSession()
-        val size = 12 * block
-        val file = IsoVirtualFile(listOf(0L to block, 6 * block to 6 * block), true)
+        val size = 24 * discBlock
+        val url = "https://media.test/disc.iso"
+        val cache = caches.acquire(url, session, size)
+        val file = IsoVirtualFile(listOf(2 * discBlock to discBlock, 10 * discBlock to 10 * discBlock), true)
         val requests = java.util.concurrent.ConcurrentLinkedQueue<Long>()
         fun warm(start: Long) {
-            cache.prefetchPlayback(file, start, size, session, seek = start == 0L) { from, to, _ ->
-                requests.add(from / block)
-                ByteArray((to - from + 1).toInt())
-            }.forEach { it.get(3, TimeUnit.SECONDS) }
+            cache.prefetchPlayback(file, start, size, session, seek = start == 0L) { from, to, owner ->
+                assertEquals(8L * 1024 * 1024, to - from + 1)
+                requests.add(from / discBlock)
+                owner.blockBuffer(discBlock.toInt()).apply { this[0] = (from / discBlock).toByte() }
+            }.forEach { it.get(5, TimeUnit.SECONDS) }
         }
         try {
             warm(0)
-            assertEquals(listOf(0L, 6L, 7L, 8L, 9L, 10L), requests.sorted())
-            // Advance into the second extent using the exposed 188-byte packet offsets.
-            warm((block / 192 + 1) * 188)
-            assertEquals(listOf(0L, 6L, 7L, 8L, 9L, 10L, 11L), requests.sorted())
-            for (i in 6L..11L) {
-                cache.read(i * block, i * block, 0, size - 1, session) { _, _, _ -> error("window cache miss") }
+            assertEquals(listOf(2L, 10L, 11L, 12L, 13L), requests.sorted())
+            assertEquals(40L * 1024 * 1024, cache.cachedBytes().toLong())
+            for (i in 1L..8L) {
+                warm((i * discBlock / 192 + 1) * 188)
+                val consumed = if (i == 1L) 2L else 8 + i
+                val head = 9 + i
+                assertNull("consumed block $consumed", caches.peek(url, size, consumed * discBlock, consumed * discBlock))
+                assertEquals(head.toByte(), caches.peek(url, size, head * discBlock, head * discBlock)!!.single())
+                assertEquals(head.toByte(), cache.read(head * discBlock, head * discBlock, 0, size - 1, session) {
+                    _, _, _ -> error("demand must share the 8 MiB flight")
+                }.single())
+                assertTrue(cache.cachedBytes() <= 48 * 1024 * 1024)
             }
-        } finally { session.cancel(); cache.clear() }
+            assertEquals(requests.distinct().size, requests.size)
+        } finally { session.cancel(); caches.clear() }
+    }
+
+    @Test fun overlappingBluRaySourcesShareFiveFetchLeasesAndSixCommittedSlots() {
+        val block = IsoChunkCache.DISC_BLOCK_BYTES.toLong()
+        val size = 12 * block
+        val file = IsoVirtualFile(listOf(block to size - block), true)
+        val caches = IsoChunkCaches()
+        val sessions = List(2) { IsoReadSession() }
+        val discs = sessions.mapIndexed { i, session -> caches.acquire("https://media.test/$i.iso", session, size) }
+        val entered = CountDownLatch(5)
+        val sixth = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        fun load(i: Int) = discs[i].prefetchPlayback(file, 188, size, sessions[i], seek = true) { from, to, owner ->
+            val count = active.incrementAndGet()
+            peak.accumulateAndGet(count, ::maxOf)
+            try {
+                val bytes = owner.blockBuffer((to - from + 1).toInt())
+                if (count > 5) sixth.countDown()
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                bytes
+            } finally { active.decrementAndGet() }
+        }
+        try {
+            val first = load(0)
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            val second = load(1)
+            assertFalse(sixth.await(150, TimeUnit.MILLISECONDS))
+            release.countDown()
+            (first + second).forEach { it.get(5, TimeUnit.SECONDS) }
+            assertEquals(5, peak.get())
+            assertEquals(48L * 1024 * 1024, discs.sumOf { it.cachedBytes().toLong() })
+        } finally {
+            release.countDown()
+            sessions.forEach { it.cancel() }
+            caches.clear()
+        }
     }
 
     @Test fun hlsReadsShareFlightsAndKeepTrailingBlocksForLaggingAudio() {

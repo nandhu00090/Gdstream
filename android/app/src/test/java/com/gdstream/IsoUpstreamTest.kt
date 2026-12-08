@@ -212,14 +212,14 @@ class IsoUpstreamTest {
         } finally { release.countDown(); session.cancel(); cache.clear(); pool.shutdownNow() }
     }
 
-    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithSixDestinationRanges() {
-        val block = IsoChunkCache.BLOCK_BYTES.toLong()
+    @Test fun explicitDiscSeekReplacesBlockedReadAheadWithFiveEightMiBDestinationRanges() {
+        val block = IsoChunkCache.DISC_BLOCK_BYTES.toLong()
         val size = 12 * block
         val cache = IsoChunkCache()
         val client = IsoReadSession()
         val abandoned = CountDownLatch(2)
         val entered = CountDownLatch(2)
-        val active = CountDownLatch(6)
+        val active = CountDownLatch(5)
         val finish = CountDownLatch(1)
         fun fetch(from: Long, to: Long, owner: IsoReadSession): ByteArray {
             return IsoRangeReader.readFully("https://origin/disc.iso", from, to, session = owner, playbackWindow = true, open = { a, b ->
@@ -243,12 +243,12 @@ class IsoUpstreamTest {
             })
         }
         try {
-            cache.prefetch(listOf(0L until 2 * block), size, client, fetch = ::fetch)
+            cache.prefetch(listOf(0L until 2L * IsoChunkCache.BLOCK_BYTES), size, client, fetch = ::fetch)
             assertTrue(entered.await(3, TimeUnit.SECONDS))
             // A nearby seek must retire the old window even below the automatic distance threshold.
-            val file = IsoVirtualFile(listOf(0L to size), true)
+            val file = IsoVirtualFile(listOf(2 * block to size - 2 * block), true)
             val flights = cache.prefetchPlayback(file, 2 * block + 188, size, client, seek = true, fetch = ::fetch)
-            assertEquals(6, flights.size)
+            assertEquals(5, flights.size)
             assertTrue(abandoned.await(2, TimeUnit.SECONDS))
             assertTrue(active.await(2, TimeUnit.SECONDS))
             finish.countDown()

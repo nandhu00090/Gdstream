@@ -42,6 +42,7 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
             SeekMap.SeekPoints(SeekPoint(timeUs, pcr.estimate(timeUs).position))
     } else profile?.let { BluRaySeekMap(it) }?.takeIf { it.isSeekable }
     private val clpi = (indexed as? BluRaySeekMap)?.clpi
+    private var pendingVideoAnchorUs = C.TIME_UNSET
     private var checkSeekUs = 0L
     private var remainingProbes = 0
     private var inputLength = C.LENGTH_UNSET.toLong()
@@ -53,7 +54,11 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
     private val primaryLanguage = profile?.primaryLanguageHint.orEmpty().ifBlank {
         inferLanguageCodeFromName(profile?.discLabel.orEmpty())
     }
-    private val fallback = DefaultTsPayloadReaderFactory(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+    // CLPI can point to an open-GOP I-picture. Read AVC slice headers even when
+    // the transport omits the optional access unit delimiter or random access flag.
+    private val avcFlags = if (clpi == null) 0 else DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+    private val fallback = DefaultTsPayloadReaderFactory(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or avcFlags)
     private val clock = TimestampAdjuster(0)
     // Some discs omit quiet subtitle PIDs from the initial PMT. The MPLS still
     // identifies those streams before Media3 closes track discovery.
@@ -182,11 +187,43 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
         } finally { input.resetPeekPosition() }
     }
 
+    // CLPI indexes video presentation time. DTS preroll or a sparse subtitle PES can arrive
+    // first at the new byte offset. Seed the shared clock before any PID can set its epoch.
+    private fun anchorClpiClock(input: ExtractorInput, pointUs: Long) {
+        val pid = profile?.streams?.firstOrNull { it.video && it.pid != 0x1015 }?.pid ?: 0x1011
+        val bytes = ByteArray(188 * 32)
+        try {
+            repeat(32) {
+                val length = ExtractorUtil.peekToLength(input, bytes, 0, bytes.size)
+                for (p in 0..length - 188 step 188) {
+                    fun u(i: Int) = bytes[i].toInt() and 255
+                    if (u(p) != 0x47 || u(p + 1) and 0xc0 != 0x40 || u(p + 3) and 0xd0 != 0x10 ||
+                        ((u(p + 1) and 31) shl 8 or u(p + 2)) != pid) continue
+                    val pes = p + 4 + if (u(p + 3) and 32 != 0) 1 + u(p + 4) else 0
+                    if (pes + 14 > p + 188 || u(pes) != 0 || u(pes + 1) != 0 || u(pes + 2) != 1 ||
+                        u(pes + 7) and 128 == 0 || u(pes + 8) < 5) continue
+                    val t = pes + 9
+                    if (u(t) and 1 == 0 || u(t + 2) and 1 == 0 || u(t + 4) and 1 == 0) continue
+                    val pts = ((u(t).toLong() and 14) shl 29) or (u(t + 1).toLong() shl 22) or
+                        ((u(t + 2).toLong() and 254) shl 14) or (u(t + 3).toLong() shl 7) or (u(t + 4) ushr 1).toLong()
+                    clock.adjustTsTimestamp(pts)
+                    DebugLogger.log("ISO_CLPI_CLOCK", "pid=$pid videoPts90k=$pts pointUs=$pointUs")
+                    return
+                }
+                if (length < bytes.size) return
+            }
+        } finally { input.resetPeekPosition() }
+    }
+
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
         clpi?.requiredReopen(input.position)?.let { target ->
             DebugLogger.log("ISO_CLPI_REOPEN", "requestedUs=$checkSeekUs opened=${input.position} target=$target")
             seekPosition.position = target
             return Extractor.RESULT_SEEK
+        }
+        if (pendingVideoAnchorUs != C.TIME_UNSET) {
+            anchorClpiClock(input, pendingVideoAnchorUs)
+            pendingVideoAnchorUs = C.TIME_UNSET
         }
         inputLength = input.length
         if (pcr != null && remainingProbes > 0) {
@@ -223,6 +260,10 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
         dv?.reset()
         subtitles?.resetSubtitleParsers()
         delegate.seek(targetPosition, pointTime)
+        if (target != null) {
+            clock.reset(pointTime)
+            pendingVideoAnchorUs = if (targetPosition > 0) pointTime else C.TIME_UNSET
+        }
     }
     override fun release() = delegate.release()
 }

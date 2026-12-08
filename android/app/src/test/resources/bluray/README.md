@@ -30,3 +30,11 @@ This tests demuxing and metadata injection, not UHD hardware decoding.
 (48 kHz, 192 kbps), generated with FFmpeg using `anullsrc`, `-frames:a 1`, and
 `-c:a ac3 -f ac3` / `-c:a eac3 -f eac3`. The extractor regression packetizes these
 alongside LPCM/DTS into all 32 Blu-ray audio PIDs, including Tamil PID 0x1106.
+
+`open-gop-avc.ts.bin` contains 21 synthetic 48×32 AVC pictures starting at the
+second GOP, with video PID 4113. The first I-picture is non-IDR and has PTS
+154800 and DTS 140400 (90 kHz). The extractor test supplies PAT/PMT and audio.
+The source was FFmpeg `testsrc2=size=48x32:rate=25`, encoded for 25 frames
+with libx264 and `keyint=6:min-keyint=6:scenecut=0:bframes=2:b-adapt=0:open-gop=1:aud=1:repeat-headers=1`.
+Only video packets from picture five onward are included. Their transport
+random-access flags are cleared and their AUDs replaced with Annex B leading zeros.
