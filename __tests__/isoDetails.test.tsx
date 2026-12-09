@@ -145,7 +145,7 @@ test('the Details action row preserves My List, expandable synopsis and source f
     const control = (focusId: string) => renderer.root.findByProps({focusId});
     await Renderer.act(async () => control('card_0').props.onPress());
     const row = control('detail_trailer_btn').parent!;
-    expect(row.children.map(child => typeof child !== 'string' && child.props.focusId))
+    expect(row.children.map(child => typeof child !== 'string' && (child.props.focusId || child.props.buttonId)))
       .toEqual(['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']);
     await Renderer.act(async () => control('detail_fav_btn').props.onPress());
     expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
@@ -429,6 +429,75 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }
 });
 
+test('the glass dock and top chips share the catalog filter and My List membership', async () => {
+  const name = 'Solstice.2026.1080p.mkv';
+  const episode = 'Nightfall.S01E01.2160p.mkv';
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'movie', name, mimeType: 'video/x-matroska'},
+    {id: 'episode', name: episode, mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  const control = (focusId: string) => renderer.root.findByProps({focusId});
+  const names = () => renderer.root.findAllByType(FlatList)[0].props.data.map((item: any) => item.name);
+  expect(['all', 'movies', 'series', 'watchlist'].map(id => control('dock_' + id).props.accessibilityLabel))
+    .toEqual(['Home', 'Movies', 'Series', 'My List']);
+  await pressControl('dock_series');
+  expect(names()).toEqual([episode]);
+  expect(control('chip_series').props.accessibilityState.selected).toBe(true);
+  await pressControl('chip_movies');
+  expect(names()).toEqual([name]);
+  expect(control('dock_movies').props.accessibilityState.selected).toBe(true);
+  await pressControl('card_0');
+  expect(renderer.root.findAllByProps({testID: 'liquid-bottom-bar'})).toHaveLength(0);
+  await pressControl('detail_fav_btn');
+  await pressControl('detail_back_btn');
+  await pressControl('dock_watchlist');
+  expect(names()).toEqual([name]);
+  await pressControl('chip_4k');
+  expect(control('dock_watchlist').props.accessibilityState.selected).toBe(false);
+  await pressControl('dock_all');
+  expect(names().sort()).toEqual([episode, name]);
+});
+
+test('episode Details follows real download events and preserves active and completed task actions', async () => {
+  const engine = NativeModules.DownloadEngine;
+  const fileName = 'Nightfall.S01E01.1080p.mkv';
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'ep1', name: fileName, mimeType: 'video/x-matroska', size: 1000},
+  ]}}));
+  engine.startDownload = jest.fn().mockResolvedValue(undefined);
+  const task = {id: 'ep1', fileName, title: 'Nightfall', status: 'downloading', totalBytes: 1000, speedBytesPerSec: 100};
+  const update = async (props: object) => Renderer.act(async () => DeviceEventEmitter.emit('onDownloadUpdate', [{...task, ...props}]));
+  const tile = () => renderer.root.findByProps({focusId: 'detail_dl_btn'});
+  try {
+    await mount();
+    await pressControl('card_0');
+    expect(tile().props.accessibilityLabel).toBe('Download');
+    await pressControl('detail_dl_btn');
+    expect(engine.startDownload).toHaveBeenCalledWith(expect.any(String), fileName, expect.any(String), expect.any(String));
+    await update({progress: 24, downloadedBytes: 240});
+    expect(tile().props.accessibilityLabel).toBe('Downloading, 24%');
+    expect(renderedText(tile().findByProps({testID: 'download-orbit'}))).toContain('24%');
+    await update({progress: 83.5, downloadedBytes: 835});
+    expect(renderedText(tile())).toContain('83%');
+    await update({progress: 100, downloadedBytes: 1000});
+    expect(renderedText(tile())).toContain('99%');
+    await update({status: 'paused', progress: 83, downloadedBytes: 830});
+    expect(tile().props.accessibilityLabel).toBe('Paused');
+    await update({status: 'error', progress: 83, downloadedBytes: 830});
+    expect(tile().props.accessibilityLabel).toBe('Failed');
+    await pressControl('detail_dl_btn');
+    expect(renderer.root.findByProps({focusId: 'dl_item_0'})).toBeTruthy();
+    await pressControl('dl_back_btn');
+    await pressControl('card_0');
+    await update({status: 'completed', progress: 100, downloadedBytes: 1000, filePath: '/downloads/episode.mkv'});
+    expect(renderedText(tile())).toContain('Saved');
+    expect(tile().findAllByProps({testID: 'download-orbit'})).toHaveLength(0);
+    await pressControl('detail_dl_btn');
+    expect(engine.openDownloadFolder).toHaveBeenCalledTimes(1);
+  } finally { delete engine.startDownload; }
+});
+
 test('downloads render a clean episode caption and route glass controls to the native task', async () => {
   const engine = NativeModules.DownloadEngine;
   const task = {id: 'pilot', title: 'Series', fileName: 'Series.S01E01.The.Pilot.1080p.WEB-DL.Multi.mkv',
@@ -699,6 +768,8 @@ test('Series Detail covers the catalog, switches inline between seasons and rest
     await Renderer.act(async () => home.props.onScroll({nativeEvent: {contentOffset: {y: 360}}}));
     await pressControl('card_0');
     const screen = renderer.root.findByProps({testID: 'series-detail'});
+    await pressControl('series_fav_btn');
+    expect(control('series_fav_btn').props.accessibilityState.selected).toBe(true);
     expect(screen.findAllByProps({focusId: 'chip_all'})).toHaveLength(0);
     expect(renderer.root.findAllByProps({importantForAccessibility: 'no-hide-descendants', pointerEvents: 'none'})
       .some(layer => layer.findAllByProps({focusId: 'hdr_brand'}).length > 0)).toBe(true);

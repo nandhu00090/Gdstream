@@ -11,6 +11,9 @@ import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type Watc
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
+import {LiquidBottomBar, dockHeight, dockGap} from './src/components/LiquidBottomBar';
+import {OnyxHeartButton} from './src/components/OnyxHeartButton';
+import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
@@ -74,7 +77,6 @@ import {
   BitrateMeterBar,
   MiniEqualizerPulse,
   CopySpecPill,
-  MyListHeartButton,
   type TactileSpringPressableProps,
   AnimationActiveProvider,
   useIsAppActive,
@@ -888,6 +890,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [searchOpen, setSearchOpen] = useState(false);
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
+  const [dockInset, setDockInset] = useState(initialWindowMetrics?.insets.bottom || 0);
+  const looseSeriesListKey = useRef('');
   const [sortBy, setSortBy] = useState<'newest' | 'az'>('newest');
   const [viewMode, setViewMode] = useState(initialViewMode);
   const {width, height, fontScale} = useWindowDimensions();
@@ -1055,6 +1059,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const homeViewport = useCatalogViewport({...structural, files: homeFiles, hasHistory: continueWatchingItems.length > 0}, viewMode + numColumns, true);
   const folderViewport = useCatalogViewport({...structural, files: folderFiles}, currentPath + viewMode + numColumns);
   const resetCatalog = isInsideFolder ? folderViewport.reset : homeViewport.reset;
+  const selectCategory = useCallback((category: string) => {
+    if (category === activeCategory) return;
+    resetCatalog();
+    setActiveCategory(category);
+  }, [activeCategory, resetCatalog]);
   const applySearch = useCallback((query: string) => {
     if (query === searchQuery) return;
     lastHomeCardIdRef.current = 'card_0';
@@ -4888,8 +4897,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
     const trailerDisabled = trailerState.loading || !trailerState.available;
-    const downloadLabel = !dlTask ? 'Download' : dlTask.status === 'completed' ? 'Open folder'
-      : dlTask.status === 'downloading' ? `${dlTask.progress.toFixed(0)}%` : dlTask.status === 'paused' ? 'Paused' : 'Downloads';
 
     return (
       <FocusLayerContext.Provider value="detail">
@@ -5001,29 +5008,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 <Icon name="movie" size={18} color="#EEEAF0" />
                 <Text style={styles.detailActionLabel}>Trailer</Text>
               </FocusableButton>
-              <FocusableButton catalog focusId="detail_dl_btn" accessibilityRole="button" glowBorderRadius={18}
-                disabled={!dlTask && !!selectedFile.isoPending}
-                style={[styles.detailActionPill, !dlTask && selectedFile.isoPending && styles.detailDisabled]}
-                onPress={() => {
+              <OnyxDownloadButton key={'download:' + (selectedFile.innerName || selectedFile.name)} Button={FocusableButton} buttonId="detail_dl_btn"
+                task={dlTask} disabled={!dlTask && !!selectedFile.isoPending} onPress={() => {
                   if (!dlTask) handleStartDownload(selectedFile);
                   else if (dlTask.status === 'completed') handleOpenDownloadFolder();
                   else { closeDetails(); setActiveTab('downloads'); }
-                }}>
-                <Icon name={dlTask?.status === 'completed' ? 'folder-open' : 'file-download'} size={18} color="#EEEAF0" />
-                <Text numberOfLines={1} adjustsFontSizeToFit style={styles.detailActionLabel}>{downloadLabel}</Text>
-              </FocusableButton>
-              <FocusableButton catalog focusId="detail_fav_btn" accessibilityRole="button" accessibilityState={{selected: isFav}}
-                Component={MyListHeartButton} saved={isFav} style={styles.detailActionPill}
-                onPress={() => toggleWatchlist(selectedFile.name)}
-                renderContent={(heartScale: Animated.Value, ringScale: Animated.Value, ringOpacity: Animated.Value) => <>
-                  <View style={styles.heartBurstWrap}>
-                    <Animated.View pointerEvents="none" style={[styles.heartBurstRing, {opacity: ringOpacity, transform: [{scale: ringScale}]}]} />
-                    <Animated.View style={{transform: [{scale: heartScale}]}}>
-                      <Icon name={isFav ? 'favorite' : 'favorite-border'} size={18} color={isFav ? '#FF7890' : '#EEEAF0'} />
-                    </Animated.View>
-                  </View>
-                  <Text style={styles.detailActionLabel}>My List</Text>
-                </>} />
+                }}/>
+              <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
+                saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}/>
               <FocusableButton catalog focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
                 glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
@@ -5650,6 +5642,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (item.mimeType?.includes('folder') || isArchive(item)) { onCatalogCardPress(item); return; }
       // A Hero can represent loose episodes at the library root, without a Drive folder.
       const title = parseMediaFilename(item.name).searchTitle;
+      looseSeriesListKey.current = detailsTarget(entry)?.name || item.name;
       setSeriesParentTitle(title);
       setPathStack(['/0:/', 'episodes:' + encodeLibraryName(title)]);
       setFolderFiles(entry.episodes.map(ep => ({...ep, _parentPath: ep._parentPath || '/0:/'})));
@@ -5777,6 +5770,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen;
+  const rootDock = !isInsideFolder && !searchOpen;
+  const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
   return (
     <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
@@ -5789,7 +5784,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <CatalogSurface covered={!catalogActive}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
-      <View
+      <SafeAreaListener onChange={({insets}) => setDockInset(insets.bottom)}
         style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
@@ -5870,9 +5865,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                   style={[styles.filterChip, isSelected && styles.filterChipActive]}
                   catalog glowBorderRadius={18} accessibilityRole="button" accessibilityState={{selected: isSelected}}
-                  onPress={() => {
-                    if (!isSelected) { resetCatalog(); setActiveCategory(cat.id); }
-                  }}>
+                  onPress={() => selectCategory(cat.id)}>
                   <Text style={[styles.filterChipText, isSelected && styles.filterChipTextActive]}>{cat.label}</Text>
                 </FocusableButton>
               );
@@ -5908,7 +5901,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 onLayout={measureList}
                 getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}
                 refreshControl={homeRefresh}
-                contentContainerStyle={styles.catalogContent}
+                contentContainerStyle={[styles.catalogContent, !searchOpen && {paddingBottom: dockInset + dockHeight + 2 * dockGap}]}
                 keyExtractor={catalogItemKey}
                 renderItem={renderHomeItem}
               />
@@ -5916,6 +5909,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </View>
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
+
+          {rootDock && !isCatalogCovered && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
+            select={selectCategory} inset={dockInset}/>}
 
           {/* Series / Folder Overlay Layer */}
           {isInsideFolder && !inCollection && !inSeries && (
@@ -5962,10 +5958,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             </FocusLayerContext.Provider>
           )}
         </View>
-      </View>
+      </SafeAreaListener>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
-        <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton} chooseSeason={handleSelectSeason}
+        <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton}
+          listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
+            saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
+          chooseSeason={handleSelectSeason}
           recordFocus={onRecordCatalogFocus} active={!isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
           refreshing={refreshing} back={closeCollection} details={onCatalogCardPress}
@@ -6130,8 +6129,6 @@ const styles = StyleSheet.create({
   specSummary: {flex: 1, color: '#C9CBD0', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, fontVariant: ['tabular-nums']},
   specLink: {color: '#fff', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
   specClose: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.08)'},
-  heartBurstWrap: {width: 18, height: 18, alignItems: 'center', justifyContent: 'center'},
-  heartBurstRing: { position: 'absolute', width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#E50914' },
   miTileLabel: { color: '#78849A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8, marginBottom: 5 },
   miTileBadgesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   miSpecRow: { marginTop: 4 },

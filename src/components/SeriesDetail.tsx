@@ -93,14 +93,14 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  start: (action: SeriesAction) => void; details: (file: any) => void;
+  listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -182,9 +182,15 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
               <Text style={[s.chipText, gold && s.goldText]}>{label}</Text>
             </View>;
           })}</View>}
-          {!!action && <Button catalog touchScaleOnly focusId="series_start" focusedStyle={s.playFocus} style={s.play}
-            accessibilityRole="button" onPress={() => start(action)}><Icon name="play-arrow" size={22} color="#08080B"/>
-            <Text style={s.playText}>{action.label}</Text></Button>}
+          <View style={s.actions}>
+            {!!action && <View style={s.primary}>
+              <Button catalog touchScaleOnly focusId="series_start" focusedStyle={s.playFocus} style={s.play}
+                accessibilityRole="button" onPress={() => start(action)}>
+                <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
+              </Button>
+            </View>}
+            {listAction && <View style={s.listAction}>{listAction}</View>}
+          </View>
           {!!overview && <View>
             <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.measure}>
               <Text style={s.synopsis} onTextLayout={event => setLongSynopsis(event.nativeEvent.lines.length > 2)}>{overview}</Text>
@@ -264,6 +270,8 @@ const s = StyleSheet.create({
   more: {alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
   moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
   controls: {paddingVertical: 8, gap: 12},
+  actions: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  primary: {flex: 1}, listAction: {width: 84, minHeight: 55},
   play: {width: '100%', borderRadius: 26, backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 6, minHeight: 46, alignItems: 'center', justifyContent: 'center'},
   playFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
   playText: {fontFamily: bold, color: '#08080B', fontSize: 15}, selector: {minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},

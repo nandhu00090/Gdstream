@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.58]
+
+- A floating glass dock switches Home filters. Hold the My List heart on a movie or series to choose a reaction and save it.
+- Movie and episode Details show live download progress inside the action tile and a green check when the file is saved.
+
 ## [1.9.57]
 
 - A new Onyx sign-in card lets masked password dots tumble, bounce and respond to touch after a failed attempt. A verified sign-in gathers the dots into a checkmark before the welcome reveal.
