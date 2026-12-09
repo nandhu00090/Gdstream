@@ -3323,7 +3323,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           }
           setCurrentPath(cache.displayPath || path);
           setLoading(false);
-          setFolderLoading(false);
+          const cachedSeasonPack = (isSeasonSwitch || cache.seasons?.length > 0 || folderClassifications[path]?.kind === 'series') &&
+            cache.files.length === 1 && /\.(zip|rar)$/i.test(cache.files[0]?.name);
+          setFolderLoading(!!cachedSeasonPack);
           setSyncingCatalog(true);
           showingCache = true;
         }
@@ -3487,7 +3489,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const season = seasonFolders.find(option => option.path === path);
     if (!season || season.path === activeSeason?.path) return;
     setActiveSeason(season);
-    setFolderFiles([]);
+    setFolderFiles(seriesViews.get(directoryKey(season.path))?.files || []);
     setCurrentPath(season.path);
     void fetchDirectory(season.path, false, true);
   };
@@ -3746,13 +3748,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         searchReturnCard.current = catalogItemKey(item);
         Keyboard.dismiss();
       }
-      setFolderFiles([]);
-      setSeasonFolders([]);
-      setActiveSeason(null);
-      setSeriesParentTitle('');
+      const cachedSeries = seriesViews.get(directoryKey(folderPath));
+      setFolderFiles(cachedSeries?.files || []);
+      setSeasonFolders(cachedSeries?.seasons || []);
+      setActiveSeason(cachedSeries?.season || null);
+      setSeriesParentTitle(cachedSeries?.title || '');
       lastFolderCardIdRef.current = 'fcard_0';
       setPathStack([...pathStack, folderPath]);
-      setCurrentPath(folderPath);
+      setCurrentPath(cachedSeries?.displayPath || folderPath);
       fetchDirectory(folderPath, false, false, item);
     } else {
       const vers = item._versions && item._versions.length > 1 ? item._versions : [item];
@@ -5365,9 +5368,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const parentMeta = titleMeta(rootFile || {name: seriesFolderName}, metadataMap);
     const hint = seriesParentTitle || seriesIndex?.title || parseMediaFilename(seriesFolderName, true).cleanTitle;
     const ids = folderFiles.map(file => describeEpisode(file, hint, activeSeason?.seasonNum, currentPath));
-    const identity = ids.find(ep => ep)?.show || {title: hint, tmdbId: parentMeta.tmdbId};
+    const episodeShow = ids.find(ep => ep)?.show;
+    const identity = {...episodeShow, title: episodeShow?.title || hint,
+      tmdbId: episodeShow?.tmdbId || (parentMeta.mediaType === 'tv' ? parentMeta.tmdbId : undefined)};
     const show = episodeMetadata.series(identity);
     const title = show?.name || parentMeta.title || identity.title;
+    const seriesId = show?.id || identity.tmdbId;
     const backdrop = show?.backdrop_path || parentMeta.backdrop || show?.poster_path || parentMeta.poster;
     const episodes: SeriesEpisodeRow[] = [];
     const otherFiles: any[] = [];
@@ -5387,13 +5393,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const res = fileTrayQuality(file, mediaInfoMap);
       const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|DV|HDR(?:10\+?)?)$/.test(tag)) ||
         (probe?.hasDV ? 'DV' : probe?.hasHDR ? 'HDR' : undefined);
-      const audio = probe?.audioTracks?.[0];
-      const specs = fileSpecs.filter(tag => tag !== quality && !/^(?:4K|\d+p)$/.test(tag));
-      if (audio?.codec && !specs.some(tag => /DD|DTS|Atmos|TrueHD/i.test(tag))) specs.push([audio.codec, audio.channels].filter(Boolean).join(' '));
-      if (!specs.length && Number(file.size) > 0) specs.push(formatBytes(Number(file.size)));
       if (!formatBySeason.has(ep.season)) formatBySeason.set(ep.season, [...new Set([...(quality ? [quality] : []), ...fileSpecs])]);
       episodes.push({file, key, season: ep.season, episode: ep.episode, title: meta?.episodeTitle || ep.title,
-        overview: meta?.overview || file.overview, rating: meta?.rating, quality, specs,
+        quality,
         runtime: Math.max(0, Math.round(meta?.runtime || file.runtimeMinutes || (probe?.durationSec || saved.duration) / 60 || 0)),
         image: meta?.stillUrl || file.stillUrl || (!pending ? backdrop || metadataMap[file.name]?.backdrop : undefined),
         pending, progress: historyRow ? historyRow.deleted ? 0 : historyRow.progressPct : progressPercent(saved.seconds, saved.duration)});
@@ -5448,11 +5450,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
         (partial && remaining > 0 ? ' • ' + remaining + 'm left' : '')};
     }
-    return {title, overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
+    return {title, seriesId, landscape: episodeMetadata.backdrop(seriesId), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
       year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
   }, [inSeries, seriesPath, seriesFolderName, seriesParentTitle, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
     playMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
+
+  const seriesId = seriesPage?.seriesId;
+  useEffect(() => {
+    if (catalogActive && !updateModalOpen && seriesId && artworkKey) void episodeMetadata.loadBackdrop(seriesId, artworkKey);
+  }, [catalogActive, updateModalOpen, seriesId, artworkKey]);
 
   const previousCollectionCards = useRef(new Map<string, NonNullable<CatalogCardItemProps['collection']>>());
   const collectionCards = useMemo(() => {

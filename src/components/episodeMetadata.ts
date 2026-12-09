@@ -1,4 +1,4 @@
-import {TMDB_API} from '../../tmdbEndpoints';
+import {TMDB_API, tmdbImagePath} from '../../tmdbEndpoints';
 import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
@@ -48,9 +48,23 @@ export function episodeIdentity(file: any, seriesTitle = '', folderSeason = 1, p
   return {...presentation, show};
 }
 
+type Landscape = {file_path?: string; iso_639_1?: string | null; aspect_ratio?: number; width?: number; height?: number;
+  vote_average?: number; vote_count?: number};
+type SeriesBackdrop = {at: number; english: string | null; neutral: string | null};
+
+export function selectSeriesBackdrops(images: Landscape[]) {
+  const ranked = images.filter(image => image && tmdbImagePath(image.file_path || '') &&
+    (image.aspect_ratio || (image.width || 0) / (image.height || Infinity)) >= 1.5)
+    .sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0) || (b.vote_count || 0) - (a.vote_count || 0) ||
+      (b.width || 0) - (a.width || 0) || a.file_path!.localeCompare(b.file_path!));
+  const best = (language: string | null) => tmdbImagePath(ranked.find(image => image.iso_639_1 === language)?.file_path || '') || null;
+  return {english: best('en'), neutral: best(null)};
+}
+
 export class EpisodeMetadataCache {
   private shows = new Map<string, Show>();
   private seasons = new Map<string, Season>();
+  private backdrops = new Map<number, SeriesBackdrop>();
   private byId = new Map<number, Show>();
   private pending = new Map<string, Promise<unknown>>();
   private warmed = new Set<string>();
@@ -74,6 +88,10 @@ export class EpisodeMetadataCache {
             const record = JSON.parse(raw), k = key.slice(PREFIX.length);
             if (!Number.isFinite(record.at)) continue;
             if (k.startsWith('show.') && record.hit?.id > 0) this.rememberShow(k, record);
+            if (k.startsWith('landscape.') && [record.english, record.neutral].every(path =>
+                path === null || (typeof path === 'string' && tmdbImagePath(path)))) {
+              this.backdrops.set(Number(k.slice('landscape.'.length)), record);
+            }
             if (k.startsWith('season.') && record.episodes && typeof record.episodes === 'object') {
               for (const ep of Object.values<EpisodeMetadata>(record.episodes)) {
                 if (ep?.stillUrl) ep.stillUrl = displayArtwork(ep.stillUrl, 'thumbnail') || null;
@@ -122,6 +140,22 @@ export class EpisodeMetadataCache {
     return id ? this.seasons.get(seasonKey(id, number)) : undefined;
   }
   series(show: SeriesIdentity) { return this.show(show)?.hit; }
+
+  backdrop(id?: number) { return id ? this.backdrops.get(id) : undefined; }
+
+  async loadBackdrop(id: number, token: string) {
+    await this.hydrate();
+    if (!token || !id || fresh(this.backdrop(id))) return;
+    const key = 'landscape.' + id;
+    await this.single(key, async () => {
+      const raw = await catalogJson(`${TMDB_API}/tv/${id}/images?include_image_language=en,null&api_key=${encodeURIComponent(token)}`);
+      if (raw?.id !== id || !Array.isArray(raw.backdrops)) return;
+      const record = {at: Date.now(), ...selectSeriesBackdrops(raw.backdrops)};
+      this.backdrops.set(id, record);
+      this.changed();
+      await AsyncStorage.setItem(PREFIX + key, JSON.stringify(record));
+    }).catch(() => {}); // Keep the last good image on a transient error.
+  }
 
   async resolve(show: SeriesIdentity, token: string) {
     await this.hydrate();

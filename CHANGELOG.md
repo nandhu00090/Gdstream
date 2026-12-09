@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.52]
+
+- Series headers fill the screen and prefer English title artwork. Season menus show just the season number, and episode thumbnails and titles fade in over a ruby shimmer. Hold an episode for details.
+
 ## [1.9.51]
 
 - Series open on a dedicated page with an inline season picker, episode stills and progress, and one-tap Start or Continue. Back restores the catalog or search results.

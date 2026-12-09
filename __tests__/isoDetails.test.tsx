@@ -1,7 +1,7 @@
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
@@ -245,11 +245,11 @@ test('reopening the same archive member while its native MediaInfo scan is pendi
   const inspect = NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await mount();
   await pressControl('card_0');
-  await pressControl('episode_details_0');
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'fcard_0'}).props.onLongPress());
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
   expect(inspect).toHaveBeenCalledWith(url, name, '');
   await pressControl('detail_back_btn');
-  await pressControl('episode_details_0');
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'fcard_0'}).props.onLongPress());
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
   expect(inspect).toHaveBeenCalledTimes(1);
   await Renderer.act(async () => finish({width: 1920, height: 1080, totalBytes: 1200000000,
@@ -665,8 +665,11 @@ test('Series Detail covers the catalog, switches inline between seasons and rest
   const original = list.getMockImplementation();
   const folder = (name: string) => ({id: name, name, mimeType: 'application/vnd.google-apps.folder'});
   const root = '/0:/FROM/';
+  let deferSeason = false;
+  let finishSeason!: () => void;
   const back = jest.spyOn(BackHandler, 'addEventListener');
   list.mockImplementation(async (path: string) => {
+    if (deferSeason && path === root + 'S02/') await new Promise<void>(resolve => { finishSeason = resolve; });
     const files = path === '/0:/' ? [folder('FROM')] : path === root ? [folder('S01.1080p.WEB-DL.Multi'), folder('S02')] :
       [{name: path.includes('S02') ? 'FROM.S02E01.Return.2160p.WEB-DL.mkv' : 'FROM.S01E01.Pilot.1080p.WEB-DL.mkv', mimeType: 'video/x-matroska'}];
     return JSON.stringify({data: {files}});
@@ -691,9 +694,18 @@ test('Series Detail covers the catalog, switches inline between seasons and rest
     expect(screen.findByProps({testID: 'inline-seasons'})).toBeTruthy();
     expect(screen.findAllByType(Modal)).toHaveLength(0);
     expect(control('season_opt_0').props.accessibilityState.selected).toBe(true);
-    expect(renderedText(control('season_opt_0'))).toContain('Multi Audio');
+    expect(renderedText(control('season_opt_0')).trim()).toBe('Season 01');
+    expect(renderedText(control('season_opt_1')).trim()).toBe('Season 02');
+    expect(renderedText(control('f_season')).trim()).toBe('Season 01');
+    deferSeason = true;
     await pressControl('season_opt_1');
     expect(list).toHaveBeenCalledWith(root + 'S02/', 0, expect.anything());
+    const loader = screen.findByProps({testID: 'series-episode-loader'});
+    expect(loader.findAll(node => typeof node.type === 'string' && node.props.testID === 'episode-skeleton')).toHaveLength(4);
+    expect(screen.findAllByType(ActivityIndicator)).toHaveLength(0);
+    expect(renderedText(control('f_season')).trim()).toBe('Season 02');
+    await Renderer.act(async () => finishSeason());
+    expect(screen.findAllByProps({testID: 'series-episode-loader'})).toHaveLength(0);
     expect(screen.findAllByProps({testID: 'inline-seasons'})).toHaveLength(0);
     expect(renderedText(control('fcard_0'))).toContain('Return');
     expect(renderedText(control('fcard_0'))).toContain('4K');
@@ -1967,6 +1979,10 @@ test('a single-episode library can browse its season from the Watch Next peek', 
 function episodeTmdb(showTitle: string, id: number, beforeSeason?: (season: number) => Promise<void>) {
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
     const url = String(args[0]);
+    if (url.includes('/images?include_image_language=en,null')) return {id, backdrops: [
+      {iso_639_1: 'en', aspect_ratio: 1.78, file_path: '/series-title.jpg', vote_average: 7.3},
+      {iso_639_1: null, aspect_ratio: 1.78, file_path: '/neutral.jpg', vote_average: 8.1},
+    ]};
     if (url.includes('/search/tv')) return {results: [{id, name: showTitle, poster_path: '/generic.jpg', backdrop_path: '/back.jpg'}]};
     const season = url.match(/\/season\/(\d+)\?/);
     if (!season) return {id, name: showTitle, poster_path: '/generic.jpg'};
@@ -2032,7 +2048,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
 
-test('Series cards use a skeleton on the first fetch and mount with the cached still and rating on revisit', async () => {
+test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();
   vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
@@ -2054,9 +2070,23 @@ test('Series cards use a skeleton on the first fetch and mount with the cached s
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
     expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
-    expect(renderedText(renderer.root.findByProps({focusId: 'fcard_0'}))).toContain('The story of season 1');
-    expect(renderedText(renderer.toJSON())).toContain('Chapter 1');
-    expect(renderedText(renderer.toJSON())).toContain('★ 8.5');
+    const row = renderer.root.findByProps({focusId: 'fcard_0'});
+    expect(row.findAllByType(Text).map(text => [text.props.children].flat().join(''))).toEqual(['44m', '1. Chapter 1']);
+    expect(row.findAllByProps({name: 'more-vert'})).toHaveLength(0);
+    const hero = renderer.root.findByProps({testID: 'series-hero'});
+    const imageNode = () => hero.findByProps({testID: 'series-hero-image'});
+    const heroStyle = StyleSheet.flatten(hero.props.style);
+    expect(heroStyle.width).toBe('100%');
+    for (const padding of ['padding', 'paddingHorizontal', 'paddingLeft', 'paddingRight', 'marginHorizontal']) {
+      expect(heroStyle[padding] || 0).toBe(0);
+    }
+    expect(StyleSheet.flatten(imageNode().props.style)).toMatchObject({width: '100%', height: '100%', left: 0, right: 0});
+    expect(imageNode().props.resizeMode).toBe('cover');
+    expect(imageNode().props.source.uri).toMatch(/\/w(?:780|1280)\/series-title\.jpg$/);
+    expect(hero.findAllByProps({testID: 'series-hero-title'})).toHaveLength(0);
+    await Renderer.act(async () => imageNode().props.onError());
+    expect(imageNode().props.source.uri).toContain('/neutral.jpg');
+    expect(renderedText(hero.findByProps({testID: 'series-hero-title'}))).toContain('Summit');
     await pressControl('f_back');
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
@@ -2087,7 +2117,7 @@ test('a long single-season series windows vertical rows and resumes its partiall
     const card = folder.findByProps({focusId: 'fcard_1'});
     expect(renderedText(card)).toContain('1080p');
     expect(card.findAll(node => StyleSheet.flatten(node.props.style)?.width === '20%').length).toBeGreaterThan(0);
-    await pressControl('episode_details_1');
+    await Renderer.act(async () => card.props.onLongPress());
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}))).toContain('Resume');
     expect(renderedText(renderer.toJSON())).toContain('S01E02');
     await pressControl('detail_back_btn');

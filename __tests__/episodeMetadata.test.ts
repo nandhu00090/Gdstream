@@ -1,8 +1,8 @@
-import {TMDB_IMAGES} from '../tmdbEndpoints';
+import {TMDB_API, TMDB_IMAGES} from '../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
 import {catalogJson} from '../catalogRequests';
-import {EpisodeMetadataCache, EPISODE_TTL, episodeIdentity} from '../src/components/episodeMetadata';
+import {EpisodeMetadataCache, EPISODE_TTL, episodeIdentity, selectSeriesBackdrops} from '../src/components/episodeMetadata';
 
 jest.mock('../catalogRequests', () => ({catalogJson: jest.fn()}));
 jest.mock('@react-native-async-storage/async-storage', () => {
@@ -65,4 +65,27 @@ test('archive entry paths and standalone filenames resolve to the same season an
   expect(episodeIdentity({name: 'E01.mkv', _parentPath: '/0:/Downloads/Season%202/', _historyKey: 'saved', metadata: {title: 'Harbor'}})?.show.title).toBe('Harbor');
   expect(episodeIdentity({name: 'North.Coast.S02E01.en.srt'})).toBeUndefined();
   expect(episodeIdentity({name: 'Film.2022.mkv'})).toBeUndefined();
+});
+
+test('Series Detail caches its highest-voted English landscape and neutral fallback across launches', async () => {
+  const art = (file_path: string, iso_639_1: string | null, aspect_ratio: number, vote_average: number, vote_count: number) =>
+    ({file_path, iso_639_1, aspect_ratio, vote_average, vote_count});
+  const images = [
+    art('/portrait.jpg', 'en', 0.67, 10, 300), art('/neutral.jpg', null, 1.78, 9.5, 100),
+    art('/other.jpg', 'fr', 2, 10, 299), art('/popular.jpg', 'en', 1.78, 5, 90),
+    art('/tied.jpg', 'en', 1.78, 8, 2), art('/english.jpg', 'en', 1.5, 8, 16),
+  ];
+  await AsyncStorage.clear();
+  json.mockReset().mockResolvedValue({id: 314, backdrops: images});
+  try {
+    const cache = new EpisodeMetadataCache();
+    await Promise.all([cache.loadBackdrop(314, 'test'), cache.loadBackdrop(314, 'test')]);
+    expect(json).toHaveBeenCalledWith(TMDB_API + '/tv/314/images?include_image_language=en,null&api_key=test');
+    const restarted = new EpisodeMetadataCache();
+    await restarted.loadBackdrop(314, 'test');
+    expect(restarted.backdrop(314)).toMatchObject({english: '/english.jpg', neutral: '/neutral.jpg'});
+    expect(json).toHaveBeenCalledTimes(1);
+    expect(selectSeriesBackdrops(images.slice(0, 3))).toEqual({english: null, neutral: '/neutral.jpg'});
+    expect(selectSeriesBackdrops([])).toEqual({english: null, neutral: null});
+  } finally { json.mockReset(); }
 });
