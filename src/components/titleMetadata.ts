@@ -1,3 +1,4 @@
+import {metadataBackdrop} from './tmdbBackdrops';
 import {isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} from '../../mediaClassification';
 
 export interface Person {id: number; name: string; character: string; profileUrl?: string; photo?: string}
@@ -62,7 +63,7 @@ export function mergeTitleMetadata(previous: DiscoveryMeta | undefined, incoming
         {...person, profileUrl: old.find(p => (person.id > 0 && p.id === person.id) || p.name === person.name)?.profileUrl}) : base.cast;
     }
   }
-  return {...base, ...best, cast, director: best.director || base.director,
+  return {...base, ...best, backdrop: metadataBackdrop(best) || metadataBackdrop(base) || best.backdrop || base.backdrop, cast, director: best.director || base.director,
     runtimeMinutes: best.runtimeMinutes || base.runtimeMinutes, genres: best.genres?.length ? best.genres : base.genres,
     overview: realOverview(best.overview) || realOverview(base.overview), rating: score ? score.toFixed(1) : undefined, voteAverage: score || undefined,
     detailBackdrops: best.detailBackdrops?.length ? best.detailBackdrops : base.detailBackdrops};

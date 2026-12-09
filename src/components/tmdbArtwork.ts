@@ -3,6 +3,8 @@ import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
+import {distinctBackdrop, imageLanguage, isLandscape, metadataBackdrop, selectSeriesBackdrops} from './tmdbBackdrops';
+import {episodeMetadata} from './episodeMetadata';
 import {searchTmdbTitle} from './tmdbSearch';
 import type {DiscoveryMeta} from './titleDiscovery';
 
@@ -19,28 +21,26 @@ export interface TitleArtwork {
 type Kind = 'movie' | 'tv';
 const prefix = 'onyx.tmdb.artwork.v1.';
 const ttl = 14 * 86400000;
-const imageLanguages = ['null', 'en', 'ta', 'hi', 'te', 'ml', 'kn'];
-const language = (s?: string) => /^[a-z]{2}$/i.test(s || '') ? s!.toLowerCase() : '';
+export const artworkLanguages = (original?: string) => [...new Set(['null', 'en', 'ta', 'hi', 'te', 'ml', 'kn', imageLanguage(original)].filter(Boolean))];
 const ratio = (a: Asset) => a.aspect_ratio || (a.height && a.width ? a.width / a.height : 0);
 const area = (a: Asset) => (a.width || 0) * (a.height || 0);
 const byPath = (a: Asset, b: Asset) => a.file_path < b.file_path ? -1 : a.file_path > b.file_path ? 1 : 0;
 const votes = (a: Asset, b: Asset) => (b.vote_average || 0) - (a.vote_average || 0) || (b.vote_count || 0) - (a.vote_count || 0);
 const validPath = (a: Asset) => a && typeof a.file_path === 'string' && /^\/[\w.-]+$/.test(a.file_path);
-const wide = (a: Asset) => !ratio(a) || ratio(a) > 1;
 const cinematic = (a: Asset) => Math.abs(ratio(a) - 16 / 9) <= 0.12;
 const portrait = (a: Asset) => !ratio(a) || ratio(a) < 1;
 const png = (a: Asset) => /\.png$/i.test(a.file_path) && !/svg/i.test(a.file_type || '');
 const url = (size: string, a?: Asset) => a ? tmdbImageUrl(a.file_path, size) : null;
 
-export function selectArtwork(images: Images, original = '', primaryPoster = ''): TitleArtwork {
+export function selectArtwork(images: Images, original = '', primaryPoster = '', primaryBackdrop = ''): TitleArtwork {
   const preference = (a: Asset, langs: (string | null)[]) => {
-    const index = langs.indexOf(a.iso_639_1);
+    const index = langs.indexOf(a.iso_639_1 === null ? null : imageLanguage(a.iso_639_1));
     return index < 0 ? langs.length : index;
   };
-  const lang = language(original);
-  const backdrops = images.backdrops.filter(validPath).filter(wide).sort((a, b) =>
+  const lang = imageLanguage(original);
+  const backdrops = images.backdrops.filter(validPath).filter(isLandscape).sort((a, b) =>
+    preference(a, [null, 'en', lang]) - preference(b, [null, 'en', lang]) ||
     Number(cinematic(b)) - Number(cinematic(a)) ||
-    preference(a, [null, lang, 'en']) - preference(b, [null, lang, 'en']) ||
     area(b) - area(a) || votes(a, b) || byPath(a, b));
   const paths = [...new Set(backdrops.map(a => url('w1280', a)!))];
   const posters = images.posters.filter(validPath).filter(portrait).sort((a, b) =>
@@ -52,14 +52,16 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '')
     preference(a, [lang, 'ta', 'en']) - preference(b, [lang, 'ta', 'en']) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
   const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? tmdbImageUrl(primaryPoster, 'w500') : null);
+  const fallback = distinctBackdrop(primaryBackdrop, primaryPoster, posterUrl);
+  if (!paths.length && fallback) paths.push(tmdbImageUrl(fallback, 'w1280'));
   const aspect = logo && ratio(logo);
   const neutral = backdrops.filter(asset => asset.iso_639_1 === null);
   const unverifiedTextlessBackdrop = backdrops[0]?.iso_639_1 === null && backdrops[0].vote_count === 0 &&
     neutral.every(asset => asset.file_path === backdrops[0].file_path && !asset.vote_count);
-  const titled = backdrops.find(asset => {
-    const tag = language(asset.iso_639_1?.split('-')[0]);
+  const titled = backdrops.filter(asset => {
+    const tag = imageLanguage(asset.iso_639_1);
     return tag && tag !== 'xx';
-  });
+  }).sort((a, b) => preference(a, [lang, 'en']) - preference(b, [lang, 'en']))[0];
   return {unverifiedTextlessBackdrop, watchBackdropUrl: url('w780', titled), heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
     detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
     logoUrl: url('w500', logo), logoAspectRatio: Number.isFinite(aspect) && aspect > 0 ? aspect : null, posterUrl};
@@ -74,9 +76,9 @@ export function artworkTarget(meta: DiscoveryMeta | undefined, series: boolean, 
   const name = meta?.title || title;
   if (!meta?.tmdbId && !name) return '';
   const poster = tmdbImagePath(meta?.poster || '') || '';
-  return JSON.stringify([kind, meta?.tmdbId || 0, name.trim(), meta?.year || year, language(meta?.originalLanguage), poster]);
+  return JSON.stringify([kind, meta?.tmdbId || 0, name.trim(), meta?.year || year, imageLanguage(meta?.originalLanguage), poster, metadataBackdrop(meta || {}) || '']);
 }
-type Target = [Kind, number, string, string, string, string];
+type Target = [Kind, number, string, string, string, string, string?];
 function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
@@ -90,19 +92,31 @@ function validSavedArtwork(row: any): row is SavedArtwork {
 }
 
 function landscapeUrl(art: TitleArtwork | null) {
-  return art?.detailBackdrops.length ? art.heroBackdropUrl || undefined : undefined;
+  return art && (distinctBackdrop(art.heroBackdropUrl, art.posterUrl) ||
+    art.detailBackdrops.find(uri => distinctBackdrop(uri, art.posterUrl))) || undefined;
 }
 
 export class TitleArtworkCache {
   private saved = new Map<string, SavedArtwork>();
   private heroBackdrops = new Map<string, string>();
   getHeroBackdrops = (): ReadonlyMap<string, string> => this.heroBackdrops;
-  private pending = new Map<string, Promise<TitleArtwork | null>>();
+  private pending = new Map<string, {request: Promise<TitleArtwork | null>; refreshAt?: number}>();
+  private lastRefresh = new Map<string, number>();
   private retry = new Map<string, number>();
   private listeners = new Set<() => void>();
   private boot?: Promise<void>;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  snapshot(target: string) { return target ? this.saved.get(storageId(JSON.parse(target)))?.art : undefined; }
+  snapshot(target: string) {
+    if (!target) return undefined;
+    const fields: Target = JSON.parse(target);
+    const row = this.saved.get(storageId(fields));
+    return (!fields[1] && row?.resolvedId ? this.saved.get(fields[0] + '/' + row.resolvedId) || row : row)?.art;
+  }
+  needsBackdropRefresh(target: string, meta: DiscoveryMeta) {
+    const art = this.snapshot(target);
+    if (art !== undefined) return !distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
+    return !metadataBackdrop(meta);
+  }
   resolvedId(kind: Kind, title: string, year: string) {
     return this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
   }
@@ -145,22 +159,33 @@ export class TitleArtworkCache {
     })().catch(() => {});
   }
 
-  async load(target: string, apiKey: string, forWatchNext = false): Promise<TitleArtwork | null> {
+  async load(target: string, apiKey: string, forWatchNext = false, refreshAt?: number): Promise<TitleArtwork | null> {
     if (!target || !apiKey) return null;
     await this.hydrate();
     const fields: Target = JSON.parse(target), key = storageId(fields);
     const old = this.saved.get(key);
+    if (!fields[1] && old?.resolvedId && (this.saved.has(fields[0] + '/' + old.resolvedId) || refreshAt !== undefined)) {
+      fields[1] = old.resolvedId;
+      return this.load(JSON.stringify(fields), apiKey, forWatchNext, refreshAt);
+    }
     const needsWatchBackdrop = forWatchNext && old?.art && old.art.watchBackdropUrl === undefined;
-    if ((old && !needsWatchBackdrop && Date.now() - old.at < ttl) || Date.now() < (this.retry.get(key) || 0)) return old?.art || null;
+    if (refreshAt === undefined && ((old && !needsWatchBackdrop && Date.now() - old.at < ttl) ||
+      Date.now() < (this.retry.get(key) || 0))) return old?.art || null;
     const inflight = this.pending.get(key);
     if (inflight) {
-      const art = await inflight;
+      const art = await inflight.request;
+      if (refreshAt !== undefined && (inflight.refreshAt === undefined || inflight.refreshAt < refreshAt)) return this.load(target, apiKey, forWatchNext, refreshAt);
       // Home may already be fetching the filtered images when the tray opens.
       return forWatchNext && art && art.watchBackdropUrl === undefined ? this.load(target, apiKey, true) : art;
     }
-    const request = this.fetch(fields, apiKey, forWatchNext).then(async result => {
+    if (refreshAt !== undefined) {
+      if ((this.lastRefresh.get(key) ?? -Infinity) >= refreshAt) return old?.art || null;
+      this.lastRefresh.set(key, refreshAt);
+    }
+    const request = this.fetch(fields, apiKey, forWatchNext, refreshAt).then(async result => {
       const row = {at: Date.now(), ...result};
       this.saved.set(key, row);
+      this.retry.delete(key);
       const backdrop = landscapeUrl(row.art);
       if (fields[1] && this.heroBackdrops.get(key) !== backdrop) {
         this.heroBackdrops = new Map(this.heroBackdrops);
@@ -174,41 +199,52 @@ export class TitleArtworkCache {
       this.retry.set(key, Date.now() + 15 * 60000);
       return old?.art || null;
     }).finally(() => this.pending.delete(key));
-    this.pending.set(key, request);
+    this.pending.set(key, {request, refreshAt});
     return request;
   }
 
-  private async fetch([kind, id, title, year, original, poster]: Target, apiKey: string, forWatchNext: boolean): Promise<Omit<SavedArtwork, 'at'>> {
-    const auth = 'api_key=' + encodeURIComponent(apiKey);
+  private async fetch([kind, id, title, year, original, poster, backdrop]: Target, apiKey: string, forWatchNext: boolean, refreshAt?: number): Promise<Omit<SavedArtwork, 'at'>> {
+    const auth = 'api_key=' + encodeURIComponent(apiKey) + (refreshAt === undefined ? '' : '&onyx_refresh=' + refreshAt);
     if (!id) {
       const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
       if (!hit?.id) return {art: null};
-      const canonical: Target = [kind, hit.id, title, year, language(hit.original_language), hit.poster_path || ''];
-      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext);
+      const canonical: Target = [kind, hit.id, title, year, imageLanguage(hit.original_language) || original, hit.poster_path || poster, hit.backdrop_path || backdrop];
+      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext, refreshAt);
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return {art, resolvedId: hit.id};
     }
     const titleUrl = TMDB_API + '/' + kind + '/' + id;
-    const langs = [...new Set([...imageLanguages, original].filter(Boolean))];
+    const langs = artworkLanguages(original);
     const filter = '&include_image_language=' + langs.join(',');
     // Older metadata can lack the original language. An appended response supplies it in the same trip.
-    const raw = await catalogJson(original ? titleUrl + '/images?' + auth + filter : titleUrl + '?' + auth + '&append_to_response=images' + filter);
+    const imagesOnly = !!original && refreshAt === undefined;
+    const raw = await catalogJson(imagesOnly ? titleUrl + '/images?' + auth + filter : titleUrl + '?' + auth + '&append_to_response=images' + filter);
     if (raw?.id !== id) throw new Error('TMDB image identity mismatch');
-    const filtered = original ? raw : raw.images;
+    const filtered = imagesOnly ? raw : raw.images ?? {backdrops: [], posters: [], logos: []};
     if (!validImages(filtered)) throw new Error('Incomplete TMDB image set');
-    const lang = original || language(raw.original_language);
-    const preferred = poster || raw.poster_path || '';
+    const lang = imageLanguage(raw.original_language) || original;
+    const preferred = raw.poster_path || poster;
+    const finish = async (images: Images, art: TitleArtwork) => {
+      if (kind === 'tv' && refreshAt !== undefined) {
+        await episodeMetadata.rememberBackdrop(id, selectSeriesBackdrops(images.backdrops, lang));
+      }
+      return {art, resolvedId: id};
+    };
     const selected = selectArtwork(filtered, lang, preferred);
     if (selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
         && (!lang || langs.includes(lang)) && (!forWatchNext || selected.watchBackdropUrl)) {
       // A filtered set can prove a titled landscape exists, but only the worldwide set can rule it out.
-      return {art: {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined}, resolvedId: id};
+      return finish(filtered, {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined});
     }
     // A filtered zero/one-backdrop result cannot prove a poster is the only art in every language.
-    const all = await catalogJson(titleUrl + '/images?' + auth);
-    if (all?.id !== id || !validImages(all)) throw new Error('Incomplete worldwide image set');
-    return {resolvedId: id, art: selectArtwork({backdrops: [...filtered.backdrops, ...all.backdrops], logos: [...filtered.logos, ...all.logos],
-      posters: [...filtered.posters, ...all.posters]}, lang, preferred)};
+    const all = await catalogJson(titleUrl + '/images?' + auth).catch(() => null);
+    if (all?.id !== id || !validImages(all)) {
+      if (!selected.detailBackdrops.length) throw new Error('Incomplete worldwide image set');
+      return finish(filtered, {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined});
+    }
+    const worldwide = {backdrops: [...filtered.backdrops, ...all.backdrops], logos: [...filtered.logos, ...all.logos],
+      posters: [...filtered.posters, ...all.posters]};
+    return finish(worldwide, selectArtwork(worldwide, lang, preferred, raw.backdrop_path || backdrop));
   }
 }
 

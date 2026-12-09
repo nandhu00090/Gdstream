@@ -20,6 +20,7 @@ import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMeta
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {distinctBackdrop, metadataBackdrop} from './src/components/tmdbBackdrops';
 import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
 import {SeriesDetail, type SeriesEpisodeRow, type SeriesAction, type SeriesSeason} from './src/components/SeriesDetail';
 import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
@@ -1356,7 +1357,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const hasRestoredResumeRef = useRef(false);
   const fetchedKeysRef = useRef<Set<string>>(new Set());
   const retryMetadataAfter = useRef(new Map<string, number>());
-  const [refreshAttempts, setRefreshAttempts] = useState<Set<string> | null>(null);
+  const [refreshAttempts, setRefreshAttempts] = useState<{checked: Set<string>; home: boolean; at: number} | null>(null);
 
   const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false}), [playbackIdentity]);
   const activeTrackSession = useRef(trackSession);
@@ -2357,7 +2358,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const priorityOrder = new Map(Array.from(first, (name, i) => [name, i]));
     const visibleBatch = catalogBatch<MediaMetadata>(publishMetadata, 100);
     const backgroundBatch = catalogBatch<MediaMetadata>(publishMetadata);
-    type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]};
+    type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]; reuseMetadata: boolean; repairAt?: number};
     const visible: Job[] = [], background: Job[] = [];
     const restored: Record<string, MediaMetadata> = {};
     const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
@@ -2381,15 +2382,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         restored[itemKey] = known;
         for (const v of versions || []) if (!isQualityOnlyTitle(parseMediaFilename(v.name).cleanTitle)) restored[v.name] = known;
       }
-      const explicit = !!refreshAttempts && !refreshAttempts.has(cacheKey);
+      const explicit = !!refreshAttempts && !refreshAttempts.checked.has(cacheKey);
       if (!explicit && Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
-      if (isUsableCachedMetadata(known, info) && (!vaultRef.current.tmdbKey || (known.poster &&
-        (explicit ? !incompleteTitle(known) : !needsTitleDetails(known))))) {
+      const reuseMetadata = isUsableCachedMetadata(known, info) && (!vaultRef.current.tmdbKey || Boolean(known.poster &&
+        (explicit ? !incompleteTitle(known) : !needsTitleDetails(known))));
+      let repairAt: number | undefined;
+      if (explicit && refreshAttempts.home && !isInsideFolder && vaultRef.current.tmdbKey) {
+        const target = artworkTarget(known, isFolder || !!info.seasonNum, info.searchTitle, info.year);
+        const series = known.mediaType === 'tv' && episodeMetadata.backdrop(known.tmdbId);
+        const missingSeriesImage = series && !series.english && !series.neutral && !series.regional && !metadataBackdrop(known);
+        if (titleArtwork.needsBackdropRefresh(target, known) || missingSeriesImage) {
+          repairAt = refreshAttempts.at;
+        }
+      }
+      if (reuseMetadata && repairAt === undefined) {
         fetchedKeysRef.current.add(itemKey);
         continue;
       }
       const priority = first.has(itemKey) || first.has(item._folderName) || versions?.some(version => first.has(version.name));
-      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions});
+      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions, reuseMetadata, repairAt});
     }
     visible.sort((a, b) => (priorityOrder.get(a.itemKey) ?? first.size) - (priorityOrder.get(b.itemKey) ?? first.size));
     if (Object.keys(restored).length) publishMetadata(restored);
@@ -2397,18 +2408,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
     const load = async (job: Job, priority: boolean) => {
       const {cacheKey, itemKey, info, known, versions} = job;
-      const explicit = !!refreshAttempts && !refreshAttempts.has(cacheKey);
-      const flightKey = cacheKey + (explicit ? '/repair' : '');
+      const explicit = !!refreshAttempts && !refreshAttempts.checked.has(cacheKey);
+      const flightKey = explicit ? cacheKey + '/repair/' + refreshAttempts.at : cacheKey;
       let request = catalogFlights.current.get(flightKey);
       if (!request) {
-        request = fetchSingleMetadata(info, false, explicit, known, meta => {
+        request = (job.reuseMetadata ? Promise.resolve(known) : fetchSingleMetadata(info, false, explicit, known, meta => {
           if (!cancelled && priority) visibleBatch.add({[itemKey]: meta});
+        })).then(async meta => {
+          if (!meta || job.repairAt === undefined) return meta;
+          const target = artworkTarget(meta, !!(info.isFolder || info.seasonNum), info.searchTitle, info.year);
+          const art = await titleArtwork.load(target, vaultRef.current.tmdbKey, false, job.repairAt);
+          const backdrop = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
+          if (!art || !backdrop) return meta;
+          const updated = {...meta, backdrop, detailBackdrops: art.detailBackdrops};
+          titleCache.save(cacheKey, updated);
+          return updated;
         }).finally(() => catalogFlights.current.delete(flightKey));
         catalogFlights.current.set(flightKey, request);
       }
       const meta = await request;
       if (cancelled) return;
-      refreshAttempts?.add(cacheKey);
+      refreshAttempts?.checked.add(cacheKey);
       if (!meta || needsTitleDetails(meta) || !meta.poster) retryMetadataAfter.current.set(itemKey, Date.now() + 15 * 60000);
       if (!meta) return;
       fetchedKeysRef.current.add(itemKey);
@@ -3294,7 +3314,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       setRefreshing(true);
       setSyncingCatalog(true);
       if (isRoot) seriesRefresh.current = Date.now();
-      setRefreshAttempts(new Set());
+      setRefreshAttempts(previous => ({checked: new Set(), home: isRoot, at: Math.max(Date.now(), (previous?.at || 0) + 1)}));
       retryMetadataAfter.current.clear();
       for (const k of Array.from(checkedFolderPaths.current)) {
         if (k.startsWith(path)) checkedFolderPaths.current.delete(k);
@@ -5383,7 +5403,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const show = episodeMetadata.series(identity);
     const title = show?.name || parentMeta.title || identity.title;
     const seriesId = show?.id || identity.tmdbId;
+    const landscape = episodeMetadata.backdrop(seriesId);
     const backdrop = show?.backdrop_path || parentMeta.backdrop || show?.poster_path || parentMeta.poster;
+    const headerBackdrop = landscape?.regional || metadataBackdrop(parentMeta) || backdrop;
     const episodes: SeriesEpisodeRow[] = [];
     const otherFiles: any[] = [];
     const options = new Map<string, SeriesSeason>();
@@ -5462,16 +5484,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
         (partial && remaining > 0 ? ' • ' + remaining + 'm left' : '')};
     }
-    return {title, seriesId, landscape: episodeMetadata.backdrop(seriesId), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
+    return {title, seriesId, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
       year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
   }, [inSeries, seriesPath, seriesFolderName, seriesParentTitle, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
     playMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
 
   const seriesId = seriesPage?.seriesId;
+  const seriesLanguage = seriesPage?.originalLanguage;
   useEffect(() => {
-    if (catalogActive && !updateModalOpen && seriesId && artworkKey) void episodeMetadata.loadBackdrop(seriesId, artworkKey);
-  }, [catalogActive, updateModalOpen, seriesId, artworkKey]);
+    if (catalogActive && !updateModalOpen && seriesId && artworkKey) void episodeMetadata.loadBackdrop(seriesId, artworkKey, seriesLanguage);
+  }, [catalogActive, updateModalOpen, seriesId, artworkKey, seriesLanguage]);
 
   const previousCollectionCards = useRef(new Map<string, NonNullable<CatalogCardItemProps['collection']>>());
   const collectionCards = useMemo(() => {

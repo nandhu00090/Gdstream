@@ -1,5 +1,6 @@
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {EpisodeMetadataCache} from '../src/components/episodeMetadata';
 import {catalogJson} from '../catalogRequests';
 import {artworkTarget, selectArtwork, TitleArtworkCache} from '../src/components/tmdbArtwork';
 
@@ -38,7 +39,10 @@ test('language, landscape geometry, resolution, votes and unique paths select re
     'frame.jpg', 'scene5.jpg', 'scene4.jpg', 'scene3.jpg', 'scene2.jpg', 'scene1.jpg']);
   expect(pick([en, ta]).heroBackdropIsTextless).toBe(false);
   expect(pick([asset('haiku.jpg', 'ta-IN')]).heroBackdropIsTextless).toBe(false);
-  expect(pick([en, ta]).heroBackdropUrl).toBe(cdn + 'w1280/tamil.jpg');
+  expect(pick([en, ta]).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
+  const regional = pick([asset('french.jpg', 'fr'), asset('square.jpg', null, 1400, 1000), ta]);
+  expect(regional).toMatchObject({heroBackdropUrl: cdn + 'w1280/tamil.jpg', detailBackdrops: [cdn + 'w1280/french.jpg']});
+  expect(pick([ta]).detailBackdrops).toEqual([cdn + 'w1280/tamil.jpg']);
   expect(pick([en, asset('other.jpg', 'fr')]).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
   expect(pick([frame, frame]).detailBackdrops).toEqual([cdn + 'w1280/frame.jpg']);
   expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
@@ -195,4 +199,35 @@ test('a fresh legacy artwork cache serves proxied Hero, logo, poster and stills 
   expect(await cache.load(artworkTarget({tmdbId: 45}, false), 'test', true)).toEqual(art);
   expect(cache.getHeroBackdrops().get('movie/45')).toBe(art.heroBackdropUrl);
   expect(request).not.toHaveBeenCalled();
+});
+
+test('manual TV repair replaces a fresh poster-only alias and the separate empty Series landscape cache', async () => {
+  const id = 728014, alias = artworkTarget({title: 'Regional Series', year: '2026'}, true);
+  const target = artworkTarget({tmdbId: id, title: 'Regional Series', mediaType: 'tv', originalLanguage: 'ml'}, true);
+  const oldArt = selectArtwork({...artwork, backdrops: []});
+  const old = JSON.stringify({at: Date.now(), resolvedId: id, art: oldArt});
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.tv/' + id, old);
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.' + JSON.stringify(['tv', 'regional series', '2026']), old);
+  await AsyncStorage.setItem('onyx.tmdb.episodes.v1.landscape.' + id, JSON.stringify({at: Date.now(), english: null, neutral: null}));
+  const cache = new TitleArtworkCache();
+  await cache.hydrate();
+  expect(cache.needsBackdropRefresh(target, {})).toBe(true);
+  const ml = asset('regional-series.jpg', 'ml');
+  request.mockImplementation(async uri => uri.includes('append_to_response=images') ?
+    {id, original_language: 'ml', images: {...artwork, backdrops: []}} : {id, ...artwork, backdrops: [ta, ml]});
+  await Promise.all([cache.load(alias, 'test', false, 123), cache.load(target, 'test', false, 123)]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.every(([url]) => url.includes('onyx_refresh=123'))).toBe(true);
+  const reboot = new TitleArtworkCache();
+  const series = new EpisodeMetadataCache();
+  await Promise.all([reboot.hydrate(), series.hydrate()]);
+  expect(reboot.snapshot(alias)?.heroBackdropUrl).toBe(cdn + 'w1280/regional-series.jpg');
+  expect(reboot.needsBackdropRefresh(target, {})).toBe(false);
+  expect(series.backdrop(id)).toMatchObject({english: null, neutral: null, regional: '/regional-series.jpg'});
+});
+
+test('uses the title backdrop path before a poster only after the worldwide image search is empty', () => {
+  const none = {...artwork, backdrops: []};
+  expect(selectArtwork(none, 'ta', '/poster.jpg', '/fallback.jpg').detailBackdrops).toEqual([cdn + 'w1280/fallback.jpg']);
+  expect(selectArtwork(none, 'ta', '/poster.jpg', cdn + 'w1280/poster.jpg').detailBackdrops).toEqual([]);
 });

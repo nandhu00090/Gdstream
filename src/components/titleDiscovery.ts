@@ -3,7 +3,7 @@ import {TMDB_API} from '../../tmdbEndpoints';
 import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
-import {artworkTarget, selectArtwork, titleArtwork} from './tmdbArtwork';
+import {artworkLanguages, artworkTarget, selectArtwork, titleArtwork} from './tmdbArtwork';
 import {episodeMetadata} from './episodeMetadata';
 import {searchTmdbTitle} from './tmdbSearch';
 import {currentTitle, type StudioEntry} from './studioCatalog';
@@ -76,7 +76,7 @@ const memory = new Map<string, Saved>();
 type DetailMode = 'background' | 'explicit' | 'reload';
 const pending = new Map<string, Promise<TitleDetails | undefined>>();
 const downloads = new Map<string, Promise<TitleDetails | undefined>>();
-export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background', cache?: CatalogTitleCache) {
+export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background', cache?: CatalogTitleCache, original?: string) {
   const key = 'onyx_title_detail_v1_' + type + '_' + id;
   const readKey = key + '/' + mode;
   const existing = pending.get(readKey);
@@ -98,7 +98,7 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
     const active = downloads.get(key);
     if (active) return active;
     const releases = type === 'movie' ? 'release_dates' : 'content_ratings';
-    const url = `${TMDB_API}/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=null,en,ta,hi,te,ml,kn&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
+    const url = `${TMDB_API}/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=${artworkLanguages(original || cached?.summary?.originalLanguage).join(',')}&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
     const network = catalogJson(url).then(async raw => {
       if (raw?.id !== id) return cached;
       const data = normalizeDetails(raw, type);
@@ -148,7 +148,7 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
   let searchMeta = hit ? titleSummary(hit, kind) : undefined;
   if (searchMeta?.poster && !cached?.poster) onMatch?.(mergeTitleMetadata(cached, searchMeta));
   const detailMode = mode === 'explicit' && incompleteTitle(cached) ? 'reload' : mode === 'explicit' ? 'explicit' : 'background';
-  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey, detailMode, cache);
+  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey, detailMode, cache, hit?.original_language || cached?.originalLanguage);
   const summary = details?.summary;
   // Older movie searches could select an unrelated result on year and language alone.
   // Only replace a saved ID when a new search positively identifies the title.
@@ -158,7 +158,7 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
     if (verified && verified.id !== id) {
       hit = verified;
       searchMeta = titleSummary(verified, kind);
-      details = await loadTitleDetails(kind, verified.id, apiKey, detailMode, cache);
+      details = await loadTitleDetails(kind, verified.id, apiKey, detailMode, cache, verified.original_language);
     }
   }
   const sameTitle = !hit || !cached?.tmdbId || cached.tmdbId === hit.id ? cached : undefined;

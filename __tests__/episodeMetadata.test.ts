@@ -89,3 +89,19 @@ test('Series Detail caches its highest-voted English landscape and neutral fallb
     expect(selectSeriesBackdrops([])).toEqual({english: null, neutral: null});
   } finally { json.mockReset(); }
 });
+
+test('a regional series uses its original language, then any worldwide landscape, and retains the result on restart', async () => {
+  await AsyncStorage.clear();
+  const rows = (iso_639_1: string) => ({iso_639_1, file_path: '/' + iso_639_1 + '.jpg', aspect_ratio: 1.78});
+  expect(selectSeriesBackdrops([rows('fr'), rows('te')], 'te').regional).toBe('/te.jpg');
+  json.mockReset().mockImplementation(async url => ({id: 458,
+    backdrops: url.includes('include_image_language') ? [] : [rows('fr')]}));
+  const cache = new EpisodeMetadataCache();
+  await cache.loadBackdrop(458, 'test', 'te');
+  expect(json.mock.calls.map(([url]) => url)).toEqual([
+    TMDB_API + '/tv/458/images?include_image_language=en,null,te&api_key=test', TMDB_API + '/tv/458/images?api_key=test']);
+  const restarted = new EpisodeMetadataCache();
+  await restarted.loadBackdrop(458, 'test', 'te');
+  expect(restarted.backdrop(458)).toMatchObject({english: null, neutral: null, regional: '/fr.jpg'});
+  expect(json).toHaveBeenCalledTimes(2);
+});

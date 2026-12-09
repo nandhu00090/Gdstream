@@ -2221,6 +2221,59 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
+test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details after a Tamil backdrop is uploaded', async () => {
+  const {artworkTarget, titleArtwork, TitleArtworkCache} = require('../src/components/tmdbArtwork');
+  const id = 1945401, title = 'Singgaramm', name = 'Singgaramm.2026.Tamil.2160p.WEB-DL.mkv';
+  const poster = '/singgaramm-poster.jpg', landscape = '/singgaramm-tamil-wide.jpg';
+  const meta = {tmdbId: id, title, year: '2026', mediaType: 'movie', originalLanguage: 'ta',
+    poster, backdrop: TMDB_IMAGES + '/w780' + poster, rating: '7.1', overview: 'A family reunion.',
+    director: 'Director', cast: [{name: 'Actor', profileUrl: '/actor.jpg'}],
+    detailsFetchedAt: Date.now(), detailsRefreshAfter: Date.now() + 86400000};
+  const target = artworkTarget(meta, false), cacheKey = metadataCacheKey(parseMediaFilename(name));
+  await AsyncStorage.setItem(cacheKey, JSON.stringify(meta));
+  const listing = JSON.stringify({data: {files: [{id: 'singgaramm', name, mimeType: 'video/x-matroska'}]}});
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  let uploaded = false;
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (!url.includes('/movie/' + id)) return {};
+    // The proxy continues to serve the poster-only response at the ordinary URL.
+    const fresh = uploaded && url.includes('onyx_refresh=');
+    const images = {backdrops: fresh ? [{file_path: landscape, iso_639_1: 'ta', aspect_ratio: 1.78}] : [],
+      posters: [{file_path: poster, iso_639_1: 'ta', aspect_ratio: 0.67}], logos: []};
+    return url.includes('/images?') ? {id, ...images} : {id, title, original_language: 'ta', poster_path: poster,
+      release_date: '2026-10-02', images};
+  });
+  try {
+    await titleArtwork.load(target, 'test');
+    await mount();
+    const hero = () => renderer.root.findAllByProps({accessibilityLabel: 'Details • ' + title})[0];
+    const paths = (n: Renderer.ReactTestInstance) => n.findAll(image => image.props.source?.uri)
+      .map(image => String(image.props.source.uri).split('/').pop());
+    expect(paths(hero())).toContain(poster.slice(1));
+    uploaded = true;
+    api.mockClear();
+    await pressControl('hdr_refresh');
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
+    const requests = api.mock.calls.map(([url]) => String(url));
+    expect(requests.some(url => url.includes('onyx_refresh=') && url.includes('append_to_response=images') &&
+      url.includes('include_image_language=null,en,ta'))).toBe(true);
+    expect(paths(hero())).toContain(landscape.slice(1));
+    expect(JSON.parse((await AsyncStorage.getItem(cacheKey))!).detailBackdrops).toEqual([TMDB_IMAGES + '/w1280' + landscape]);
+    const boot = new TitleArtworkCache();
+    await boot.hydrate();
+    expect(boot.snapshot(target).heroBackdropUrl).toBe(TMDB_IMAGES + '/w1280' + landscape);
+    api.mockClear();
+    await pressControl('hdr_refresh');
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
+    expect(api.mock.calls.some(([url]) => String(url).includes('onyx_refresh='))).toBe(false);
+    await Renderer.act(async () => hero().props.onPress());
+    expect(paths(renderer.root.findByType(DetailBackdrops))).toContain(landscape.slice(1));
+  } finally { api.mockRestore(); foreground.mockRestore(); }
+}, 20000);
+
 test.each(['mkv', 'zip'])('the series Hero opens Series Detail for a %s library', async format => {
   const vault = NativeModules.SecurityVault;
   const savedListing = vault.securePostDirectory.getMockImplementation();

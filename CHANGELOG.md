@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.54]
+
+- Home Refresh picks up newly added regional TMDB backdrops for Hero and Details, including series previously showing a poster.
+
 ## [1.9.53]
 
 - Series artwork keeps its full frame. A white Start or Continue button plays the episode, and tapping an episode row opens its details.
