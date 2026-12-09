@@ -2249,7 +2249,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     const images = {backdrops: fresh ? [{file_path: landscape, iso_639_1: 'ta-IN', width: 1920, height: 1080}] : [],
       posters: [{file_path: poster, iso_639_1: 'ta', aspect_ratio: 0.67}], logos: []};
     return url.includes('/images?') ? {id, ...images} : {id, title, original_language: 'ta', poster_path: poster,
-      release_date: '2026-10-02', images};
+      release_date: '2026-10-02', backdrop_path: uploaded ? '/details-backdrop.jpg' : null, images};
   });
   try {
     await titleArtwork.load(target, 'test');
@@ -2264,7 +2264,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
     expect(api).toHaveBeenCalledWith(expect.stringContaining('/movie/' + id + '/images?api_key=test'), 'reload');
     expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR',
-      'title=Singgaramm reason=poster-only original_language=ta backdrops=1 chosen=singgaramm-tamil-wide.jpg source=worldwide');
+      'title=Singgaramm reason=poster-only original_language=ta backdrops=1 chosen=singgaramm-tamil-wide.jpg source=worldwide detailsBackdrop=/details-backdrop.jpg');
     expect(paths(hero())).toContain(landscape.slice(1));
     expect(JSON.parse((await AsyncStorage.getItem(cacheKey))!).detailBackdrops).toEqual([TMDB_IMAGES + '/w1280' + landscape]);
     const boot = new TitleArtworkCache();

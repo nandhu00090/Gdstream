@@ -89,7 +89,7 @@ function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
 export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
-type RepairReport = {language: string; backdrops?: number; source?: string};
+type RepairReport = {language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
 type SavedArtwork = {at: number; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
@@ -208,7 +208,7 @@ export class TitleArtworkCache {
         'title=' + fields[2].replace(/[\r\n]/g, ' ').slice(0, 100) + ' reason=' + repair.reason +
         ' original_language=' + (report.language || 'unknown') + ' backdrops=' + (report.backdrops ?? 'unavailable') +
         ' chosen=' + (imageFilename(landscapeUrl(art)) || 'none') + ' source=' + (report.source || 'unavailable') +
-        (failed ? ' result=request-failed' : ''));
+        ' detailsBackdrop=' + (report.detailsBackdrop || 'none') + (failed ? ' result=request-failed' : ''));
     };
     const request = this.fetch(fields, apiKey, forWatchNext, repair, report).then(result => {
       const row: SavedArtwork = {at: Date.now(), ...result};
@@ -260,6 +260,7 @@ export class TitleArtworkCache {
     // Older metadata can lack the original language. An appended response supplies it in the same trip.
     const imagesOnly = !!original && !repair;
     const detailsUrl = titleUrl + '?' + auth + '&append_to_response=images' + filter;
+    // Keep language and include_image_language off the worldwide request for regional-only artwork.
     const worldUrl = titleUrl + '/images?' + auth;
     // The unfiltered list remains usable if the language lookup fails on a legacy record.
     const [raw, refreshedWorld] = repair ? await Promise.all([
@@ -268,6 +269,9 @@ export class TitleArtworkCache {
     const freshImages = refreshedWorld?.id === id ? repairImageSet(refreshedWorld) : undefined;
     if (raw?.id !== id && !freshImages) throw new Error('TMDB image identity mismatch');
     const detail = raw?.id === id ? raw : undefined;
+    const filename = imageFilename(tmdbImagePath(detail?.backdrop_path || ''));
+    const detailsBackdrop = filename ? '/' + filename : undefined;
+    report.detailsBackdrop = detailsBackdrop;
     const partial = repair ? repairImageSet(detail?.images) : imagesOnly ? detail : detail?.images;
     if (partial && !validImages(partial)) throw new Error('Incomplete TMDB image set');
     const filtered: Images = validImages(partial) ? partial : {backdrops: [], posters: [], logos: []};
@@ -288,7 +292,7 @@ export class TitleArtworkCache {
       posters: [...filtered.posters, ...worldwide.posters], logos: [...filtered.logos, ...worldwide.logos]} : filtered;
     report.source = worldwide ? 'worldwide' : 'details';
     report.backdrops = worldwide?.backdrops.length ?? partial?.backdrops.length;
-    const fallback = detail?.backdrop_path || (worldwide && !repair ? backdrop : undefined);
+    const fallback = distinctBackdrop(detailsBackdrop, detail?.poster_path, poster) || (worldwide && !repair ? backdrop : undefined);
     const art = selectArtwork(images, lang, preferred, fallback);
     if (!worldwide) {
       if (!landscapeUrl(art)) throw new Error('Worldwide images unavailable');

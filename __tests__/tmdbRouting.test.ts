@@ -1,9 +1,11 @@
 import {catalogJson} from '../catalogRequests';
+import {TMDB_IMAGES} from '../tmdbEndpoints';
+import {artworkTarget, TitleArtworkCache} from '../src/components/tmdbArtwork';
 import {CollectionMetadataCache} from '../src/components/collectionMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
-  getItem: async () => null, setMany: async () => {},
+  getItem: async () => null, getAllKeys: async () => [], setItem: async () => {}, setMany: async () => {},
 }));
 
 const proxy = 'https://onyx-tmdb-proxy.ambalartssb01.workers.dev/3';
@@ -54,12 +56,42 @@ test('a manual artwork refresh bypasses an in-flight cached read on the proxy an
   const forced = catalogJson(proxy + path, 'reload');
   expect(catalogJson(proxy + path, 'reload')).toBe(forced);
   await expect(forced).resolves.toEqual({fresh: true});
-  expect(urls()).toEqual([proxy + path, proxy + path, direct + path]);
+  expect(urls()).toEqual([proxy + path, expect.stringMatching(/\/movie\/17\/images\?api_key=test&_t=\d+$/), direct + path]);
   for (const [, options] of fetchMock.mock.calls.slice(1)) {
     expect(options).toMatchObject({cache: 'reload', headers: {'Cache-Control': 'no-cache'}});
   }
   finish(response(200, {fresh: false}));
   await expect(ordinary).resolves.toEqual({fresh: false});
+});
+
+test.each(['movie', 'tv'] as const)('forced %s artwork repair fetches Tamil landscapes through the worldwide proxy URL', async kind => {
+  const now = Date.now(), id = 716;
+  jest.useFakeTimers().setSystemTime(now);
+  const path = '/3/' + kind + '/' + id;
+  fetchMock.mockImplementation(async (uri: string) => {
+    const url = new URL(uri);
+    if (url.pathname === path) return response(200, {id, original_language: 'ta', poster_path: '/poster.jpg', backdrop_path: '/other.jpg'});
+    const regional = url.searchParams.get('_t') === String(now) &&
+      !url.searchParams.has('language') && !url.searchParams.has('include_image_language');
+    return response(200, {id, backdrops: regional ? [{file_path: '/tamil.jpg', iso_639_1: 'ta', width: 1920, height: 1080}] : []});
+  });
+  const target = artworkTarget({tmdbId: id, mediaType: kind, originalLanguage: 'ta-IN', poster: '/poster.jpg'}, kind === 'tv');
+  const art = await new TitleArtworkCache().load(target, 'test', false, {at: now, reason: 'poster-only'});
+  expect(art?.heroBackdropUrl).toBe(TMDB_IMAGES + '/w1280/tamil.jpg');
+  expect(art?.detailBackdrops).toEqual([art?.heroBackdropUrl]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  for (const [uri, options] of fetchMock.mock.calls) {
+    const url = new URL(uri);
+    expect(url.origin).toBe(new URL(proxy).origin);
+    expect(url.searchParams.getAll('_t')).toEqual([String(now)]);
+    expect(url.searchParams.has('language')).toBe(false);
+    expect(options.headers['Cache-Control']).toBe('no-cache');
+    if (url.pathname === path) expect(url.searchParams.get('include_image_language')?.split(',')).toContain('ta');
+    else {
+      expect(url.pathname).toBe(path + '/images');
+      expect(url.searchParams.has('include_image_language')).toBe(false);
+    }
+  }
 });
 
 test('a timed-out proxy request aborts before the direct attempt gets a fresh signal', async () => {

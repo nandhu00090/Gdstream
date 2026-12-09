@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.56]
+
+- Home Refresh bypasses the TMDB proxy cache for worldwide artwork. When no landscape image is listed, it uses a distinct backdrop from title details and records that path in Debug Logs.
+
 ## [1.9.55]
 
 - Home Refresh recognizes resized copies of the same poster and rechecks TMDB for regional backdrops. Hero and Details share the repaired artwork across launches, and Debug Logs show which image was selected.

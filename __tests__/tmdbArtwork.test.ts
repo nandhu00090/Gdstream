@@ -252,6 +252,22 @@ test('manual TV repair replaces a fresh poster-only alias and the separate empty
   expect(series.backdrop(id)).toMatchObject({english: null, neutral: null, regional: '/regional-series.jpg'});
 });
 
+test.each([
+  {path: '/wide.jpg', returned: [], expected: '/wide.jpg'},
+  {path: '/wide.jpg', returned: [poster], expected: '/wide.jpg'},
+  {path: '/w780/poster.jpg', returned: [], expected: null},
+  {path: null, returned: [], expected: null},
+])('repairs an empty landscape selection with a distinct fresh details path ($path, $expected)', async ({path, returned, expected}) => {
+  const id = 715, cache = new TitleArtworkCache();
+  const target = artworkTarget({tmdbId: id, poster: '/w500/poster.jpg', backdrop: '/original/poster.jpg'}, false);
+  request.mockImplementation(async uri => uri.includes('/images?') ? {id, backdrops: returned}
+    : {id, poster_path: '/poster.jpg', backdrop_path: path});
+  const art = await cache.load(target, 'test', false, {at: Date.now(), reason: 'poster-only'});
+  expect(art?.heroBackdropUrl).toBe(expected ? cdn + 'w1280' + expected : cdn + 'w500/poster.jpg');
+  expect(art?.detailBackdrops).toEqual(expected ? [cdn + 'w1280' + expected] : []);
+  expect(cache.repairedBackdrop('movie', id)?.backdrop).toBe(expected ? cdn + 'w1280' + expected : undefined);
+});
+
 test('uses the title backdrop path before a poster only after the worldwide image search is empty', () => {
   const none = {...artwork, backdrops: []};
   expect(selectArtwork(none, 'ta', '/poster.jpg', '/fallback.jpg').detailBackdrops).toEqual([cdn + 'w1280/fallback.jpg']);

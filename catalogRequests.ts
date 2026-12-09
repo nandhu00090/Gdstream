@@ -61,7 +61,7 @@ class MetadataHttpError extends Error {
 }
 
 async function fetchJson(url: string, signal: AbortSignal, reload = false) {
-  // RN's fetch polyfill appends a timestamp query for 'no-store'. 'reload' keeps the proxy URL stable.
+  // 'reload' avoids RN's implicit '_' parameter. The proxy uses its own '_t' parameter.
   const options: RequestInit & {cache?: 'reload'} = reload
     ? {signal, cache: 'reload', headers: {'Cache-Control': 'no-cache'}} : {signal};
   const response = await fetch(url, options);
@@ -76,7 +76,8 @@ export function catalogJson(url: string, mode?: 'reload') {
   const reload = mode === 'reload';
   return singleFlight(reload ? 'reload:' + proxy : proxy, async () => {
     try {
-      return await attempt(signal => fetchJson(proxy, signal, reload), inTmdbSlot);
+      const url = reload ? proxy + (proxy.includes('?') ? '&' : '?') + '_t=' + Date.now() : proxy;
+      return await attempt(signal => fetchJson(url, signal, reload), inTmdbSlot);
     } catch (error) {
       if (error instanceof SyntaxError || (error instanceof MetadataHttpError &&
         error.status !== 429 && !(error.status >= 500 && error.status < 600))) throw error;
