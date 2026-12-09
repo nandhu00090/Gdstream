@@ -45,6 +45,23 @@ test.each([429, 500, 502, 504, 'network'])('concurrent readers share exactly one
   expect(urls()).toEqual([proxy + season, direct + season]);
 });
 
+test('a manual artwork refresh bypasses an in-flight cached read on the proxy and its direct retry', async () => {
+  let finish!: (value: unknown) => void;
+  fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(response(503)).mockResolvedValueOnce(response(200, {fresh: true}));
+  const path = '/movie/17/images?api_key=test';
+  const ordinary = catalogJson(proxy + path);
+  const forced = catalogJson(proxy + path, 'reload');
+  expect(catalogJson(proxy + path, 'reload')).toBe(forced);
+  await expect(forced).resolves.toEqual({fresh: true});
+  expect(urls()).toEqual([proxy + path, proxy + path, direct + path]);
+  for (const [, options] of fetchMock.mock.calls.slice(1)) {
+    expect(options).toMatchObject({cache: 'reload', headers: {'Cache-Control': 'no-cache'}});
+  }
+  finish(response(200, {fresh: false}));
+  await expect(ordinary).resolves.toEqual({fresh: false});
+});
+
 test('a timed-out proxy request aborts before the direct attempt gets a fresh signal', async () => {
   jest.useFakeTimers();
   fetchMock.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce(response(200, {episodes: []}));

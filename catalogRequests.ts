@@ -60,24 +60,28 @@ class MetadataHttpError extends Error {
   }
 }
 
-async function fetchJson(url: string, signal: AbortSignal) {
-  const response = await fetch(url, {signal});
+async function fetchJson(url: string, signal: AbortSignal, reload = false) {
+  // RN's fetch polyfill appends a timestamp query for 'no-store'. 'reload' keeps the proxy URL stable.
+  const options: RequestInit & {cache?: 'reload'} = reload
+    ? {signal, cache: 'reload', headers: {'Cache-Control': 'no-cache'}} : {signal};
+  const response = await fetch(url, options);
   if (!response.ok) throw new MetadataHttpError(response.status);
   return response.json();
 }
 
-export function catalogJson(url: string) {
+export function catalogJson(url: string, mode?: 'reload') {
   const proxy = url.startsWith(TMDB_DIRECT_API + '/') ? TMDB_API + url.slice(TMDB_DIRECT_API.length) : url;
   if (!proxy.startsWith(TMDB_API + '/')) return catalogRequest(url, signal => fetchJson(url, signal));
 
-  return singleFlight(proxy, async () => {
+  const reload = mode === 'reload';
+  return singleFlight(reload ? 'reload:' + proxy : proxy, async () => {
     try {
-      return await attempt(signal => fetchJson(proxy, signal), inTmdbSlot);
+      return await attempt(signal => fetchJson(proxy, signal, reload), inTmdbSlot);
     } catch (error) {
       if (error instanceof SyntaxError || (error instanceof MetadataHttpError &&
         error.status !== 429 && !(error.status >= 500 && error.status < 600))) throw error;
       const direct = TMDB_DIRECT_API + proxy.slice(TMDB_API.length);
-      return attempt(signal => fetchJson(direct, signal), inTmdbSlot);
+      return attempt(signal => fetchJson(direct, signal, reload), inTmdbSlot);
     }
   });
 }

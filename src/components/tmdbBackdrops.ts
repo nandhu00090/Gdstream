@@ -15,11 +15,21 @@ export function isLandscape(image: BackdropAsset) {
     (image.aspect_ratio || (image.width || 0) / (image.height || Infinity)) >= 1.5;
 }
 
+export function imageFilename(uri?: string | null) {
+  return uri?.trim().split(/[?#]/, 1)[0].match(/(?:^|\/)([\w.-]+\.(?:jpe?g|png|webp))$/i)?.[1];
+}
+
+function imageIdentity(uri: string) {
+  const filename = imageFilename(uri);
+  // Our IMDb fallback stores two UX-sized derivatives of the same portrait.
+  return filename?.replace(/\._V1_.*\.jpg$/i, '._V1_.jpg') || uri;
+}
+
 // Legacy records may hold the same poster at different CDN sizes or on different hosts.
 export function distinctBackdrop(uri?: string | null, ...posters: (string | null | undefined)[]) {
   if (!uri) return undefined;
-  const path = tmdbImagePath(uri) || uri;
-  return posters.some(p => p && (tmdbImagePath(p) || p) === path) ? undefined : uri;
+  const path = imageIdentity(uri);
+  return posters.some(p => p && imageIdentity(p) === path) ? undefined : uri;
 }
 
 export function metadataBackdrop(meta: {backdrop?: string; poster?: string; detailBackdrops?: string[]}) {

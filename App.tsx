@@ -20,8 +20,9 @@ import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMeta
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
+import {tmdbImagePath} from './tmdbEndpoints';
 import {distinctBackdrop, metadataBackdrop} from './src/components/tmdbBackdrops';
-import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork} from './src/components/tmdbArtwork';
+import {ArtworkApiKey, artworkTarget, titleArtwork, useTitleArtwork, type BackdropRepair} from './src/components/tmdbArtwork';
 import {SeriesDetail, type SeriesEpisodeRow, type SeriesAction, type SeriesSeason} from './src/components/SeriesDetail';
 import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
 import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
@@ -50,7 +51,7 @@ import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
-import {detailsTarget, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
+import {detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -2358,7 +2359,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const priorityOrder = new Map(Array.from(first, (name, i) => [name, i]));
     const visibleBatch = catalogBatch<MediaMetadata>(publishMetadata, 100);
     const backgroundBatch = catalogBatch<MediaMetadata>(publishMetadata);
-    type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]; reuseMetadata: boolean; repairAt?: number};
+    type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]; reuseMetadata: boolean; repair?: BackdropRepair};
     const visible: Job[] = [], background: Job[] = [];
     const restored: Record<string, MediaMetadata> = {};
     const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
@@ -2386,21 +2387,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       if (!explicit && Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
       const reuseMetadata = isUsableCachedMetadata(known, info) && (!vaultRef.current.tmdbKey || Boolean(known.poster &&
         (explicit ? !incompleteTitle(known) : !needsTitleDetails(known))));
-      let repairAt: number | undefined;
+      let repair: BackdropRepair | undefined;
       if (explicit && refreshAttempts.home && !isInsideFolder && vaultRef.current.tmdbKey) {
         const target = artworkTarget(known, isFolder || !!info.seasonNum, info.searchTitle, info.year);
         const series = known.mediaType === 'tv' && episodeMetadata.backdrop(known.tmdbId);
         const missingSeriesImage = series && !series.english && !series.neutral && !series.regional && !metadataBackdrop(known);
-        if (titleArtwork.needsBackdropRefresh(target, known) || missingSeriesImage) {
-          repairAt = refreshAttempts.at;
-        }
+        const reason = titleArtwork.backdropRepairReason(target, known) || (missingSeriesImage ? 'missing' : undefined);
+        if (reason) repair = {at: refreshAttempts.at, reason};
       }
-      if (reuseMetadata && repairAt === undefined) {
+      if (reuseMetadata && !repair) {
         fetchedKeysRef.current.add(itemKey);
         continue;
       }
       const priority = first.has(itemKey) || first.has(item._folderName) || versions?.some(version => first.has(version.name));
-      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions, reuseMetadata, repairAt});
+      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions, reuseMetadata, repair});
     }
     visible.sort((a, b) => (priorityOrder.get(a.itemKey) ?? first.size) - (priorityOrder.get(b.itemKey) ?? first.size));
     if (Object.keys(restored).length) publishMetadata(restored);
@@ -2415,19 +2415,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         request = (job.reuseMetadata ? Promise.resolve(known) : fetchSingleMetadata(info, false, explicit, known, meta => {
           if (!cancelled && priority) visibleBatch.add({[itemKey]: meta});
         })).then(async meta => {
-          if (!meta || job.repairAt === undefined) return meta;
+          if (!job.repair) return meta;
+          meta ??= known;
           const target = artworkTarget(meta, !!(info.isFolder || info.seasonNum), info.searchTitle, info.year);
-          const art = await titleArtwork.load(target, vaultRef.current.tmdbKey, false, job.repairAt);
+          const art = await titleArtwork.load(target, vaultRef.current.tmdbKey, false, job.repair);
           const backdrop = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
           if (!art || !backdrop) return meta;
-          const updated = {...meta, backdrop, detailBackdrops: art.detailBackdrops};
+          const kind = meta.mediaType || (info.isFolder || info.seasonNum ? 'tv' : 'movie');
+          const id = meta.tmdbId || titleArtwork.resolvedId(kind, meta.title || info.searchTitle, meta.year || info.year);
+          const updated = {...meta, mediaType: kind, tmdbId: id, backdrop, detailBackdrops: art.detailBackdrops, backdropCheckedAt: job.repair.at};
+          titleCache.repairBackdropAliases(updated);
           titleCache.save(cacheKey, updated);
+          const path = tmdbImagePath(backdrop);
+          if (id && path) heroReleases.rememberBackdrop(kind + '/' + id, path);
+          await repairDetailsBackdrop(updated, titleCache);
           return updated;
         }).finally(() => catalogFlights.current.delete(flightKey));
         catalogFlights.current.set(flightKey, request);
       }
       const meta = await request;
-      if (cancelled) return;
+      // A completed manual repair still belongs to this title if Details opened during the request.
+      if (cancelled && !(job.repair && meta?.backdropCheckedAt === job.repair.at)) return;
       refreshAttempts?.checked.add(cacheKey);
       if (!meta || needsTitleDetails(meta) || !meta.poster) retryMetadataAfter.current.set(itemKey, Date.now() + 15 * 60000);
       if (!meta) return;
@@ -2435,9 +2443,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const entries = {[itemKey]: meta};
       for (const [name, key] of editionCacheKeys(versions || [])) {
         entries[name] = meta;
-        if (key !== cacheKey && meta.detailsFetchedAt) titleCache.save(key, meta);
+        if (key !== cacheKey && (meta.detailsFetchedAt || meta.backdropCheckedAt)) titleCache.save(key, meta);
       }
-      (priority ? visibleBatch : backgroundBatch).add(entries);
+      if (cancelled) publishMetadata(entries);
+      else (priority ? visibleBatch : backgroundBatch).add(entries);
     };
     void hydrateInWaves(visible, background, load, () => {
       visibleBatch.flush();

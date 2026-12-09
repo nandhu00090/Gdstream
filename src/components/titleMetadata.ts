@@ -4,7 +4,7 @@ import {isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} from '../../me
 export interface Person {id: number; name: string; character: string; profileUrl?: string; photo?: string}
 type CastEntry = string | Partial<Person>;
 export interface DiscoveryMeta {
-  detailsRefreshAfter?: number; detailsFetchedAt?: number; sparseDetails?: boolean; detailBackdrops?: string[];
+  backdropCheckedAt?: number; detailsRefreshAfter?: number; detailsFetchedAt?: number; sparseDetails?: boolean; detailBackdrops?: string[];
   effectiveReleaseDate?: string; ottReleaseDate?: string | null; popularity?: number;
   tmdbId?: number; mediaType?: 'tv' | 'movie'; originalLanguage?: string; genreIds?: number[];
   title?: string; overview?: string; rating?: string; voteAverage?: number; year?: string; poster?: string; backdrop?: string;
@@ -63,10 +63,14 @@ export function mergeTitleMetadata(previous: DiscoveryMeta | undefined, incoming
         {...person, profileUrl: old.find(p => (person.id > 0 && p.id === person.id) || p.name === person.name)?.profileUrl}) : base.cast;
     }
   }
-  return {...base, ...best, backdrop: metadataBackdrop(best) || metadataBackdrop(base) || best.backdrop || base.backdrop, cast, director: best.director || base.director,
+  // Credits and worldwide artwork refresh independently. An older Details summary may arrive last.
+  const art = (base.backdropCheckedAt || 0) > (best.backdropCheckedAt || 0) ? base : best;
+  const otherArt = art === base ? best : base;
+  return {...base, ...best, backdropCheckedAt: art.backdropCheckedAt,
+    backdrop: metadataBackdrop(art) || metadataBackdrop(otherArt) || art.backdrop || otherArt.backdrop, cast, director: best.director || base.director,
     runtimeMinutes: best.runtimeMinutes || base.runtimeMinutes, genres: best.genres?.length ? best.genres : base.genres,
     overview: realOverview(best.overview) || realOverview(base.overview), rating: score ? score.toFixed(1) : undefined, voteAverage: score || undefined,
-    detailBackdrops: best.detailBackdrops?.length ? best.detailBackdrops : base.detailBackdrops};
+    detailBackdrops: art.detailBackdrops?.length ? art.detailBackdrops : otherArt.detailBackdrops};
 }
 
 export function titleMeta(file: any, map: Record<string, DiscoveryMeta>): DiscoveryMeta {

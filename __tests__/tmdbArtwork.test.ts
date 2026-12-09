@@ -201,6 +201,28 @@ test('a fresh legacy artwork cache serves proxied Hero, logo, poster and stills 
   expect(request).not.toHaveBeenCalled();
 });
 
+test('manual repair recognizes a legacy portrait across cache sizes, query strings and proxy hosts', async () => {
+  const id = 5455, target = artworkTarget({tmdbId: id, title: 'Singgaramm'}, false);
+  const meta = {poster: '/w500/same.jpg', backdrop: '/w780/same.jpg'};
+  const cache = new TitleArtworkCache();
+  expect(cache.backdropRepairReason(target, meta)).toBe('poster-only');
+  expect(cache.backdropRepairReason(target, {})).toBe('missing');
+  const art = {...selectArtwork(artwork), heroBackdropUrl: 'https://old.example/images/original/same.jpg?size=large#top',
+    posterUrl: meta.poster, detailBackdrops: [meta.backdrop]};
+  const key = 'onyx.tmdb.artwork.v1.movie/' + id;
+  await AsyncStorage.setItem(key, JSON.stringify({at: Date.now(), art}));
+  await cache.hydrate();
+  expect(cache.backdropRepairReason(target, {})).toBe('poster-only');
+  // Neither the filename cache nor the title details response knows the original language.
+  request.mockImplementation(async uri => uri.includes('/images?') ?
+    {id, backdrops: [asset('regional.jpg', 'ta-IN')]} :
+    {id, images: {backdrops: [], posters: [], logos: []}});
+  const repaired = await cache.load(target, 'test', false, {at: 10, reason: 'poster-only'});
+  expect(repaired?.heroBackdropUrl).toBe(cdn + 'w1280/regional.jpg');
+  expect(repaired?.detailBackdrops).toEqual([repaired?.heroBackdropUrl]);
+  expect(cache.backdropRepairReason(target, {poster: meta.poster, backdrop: repaired!.heroBackdropUrl!})).toBeUndefined();
+});
+
 test('manual TV repair replaces a fresh poster-only alias and the separate empty Series landscape cache', async () => {
   const id = 728014, alias = artworkTarget({title: 'Regional Series', year: '2026'}, true);
   const target = artworkTarget({tmdbId: id, title: 'Regional Series', mediaType: 'tv', originalLanguage: 'ml'}, true);
@@ -211,18 +233,22 @@ test('manual TV repair replaces a fresh poster-only alias and the separate empty
   await AsyncStorage.setItem('onyx.tmdb.episodes.v1.landscape.' + id, JSON.stringify({at: Date.now(), english: null, neutral: null}));
   const cache = new TitleArtworkCache();
   await cache.hydrate();
-  expect(cache.needsBackdropRefresh(target, {})).toBe(true);
+  expect(cache.backdropRepairReason(target, {})).toBe('poster-only');
   const ml = asset('regional-series.jpg', 'ml');
   request.mockImplementation(async uri => uri.includes('append_to_response=images') ?
     {id, original_language: 'ml', images: {...artwork, backdrops: []}} : {id, ...artwork, backdrops: [ta, ml]});
-  await Promise.all([cache.load(alias, 'test', false, 123), cache.load(target, 'test', false, 123)]);
+  const repair = {at: 123, reason: 'poster-only'} as const;
+  await Promise.all([cache.load(alias, 'test', false, repair), cache.load(target, 'test', false, repair)]);
   expect(request).toHaveBeenCalledTimes(2);
-  expect(request.mock.calls.every(([url]) => url.includes('onyx_refresh=123'))).toBe(true);
+  expect(request.mock.calls.every(([, mode]) => mode === 'reload')).toBe(true);
   const reboot = new TitleArtworkCache();
   const series = new EpisodeMetadataCache();
   await Promise.all([reboot.hydrate(), series.hydrate()]);
+  const aliasKey = 'onyx.tmdb.artwork.v1.' + JSON.stringify(['tv', 'regional series', '2026']);
+  const stored = await AsyncStorage.getMany([aliasKey]);
+  expect(JSON.parse(stored[aliasKey]!).art.heroBackdropUrl).toBe(cdn + 'w1280/regional-series.jpg');
   expect(reboot.snapshot(alias)?.heroBackdropUrl).toBe(cdn + 'w1280/regional-series.jpg');
-  expect(reboot.needsBackdropRefresh(target, {})).toBe(false);
+  expect(reboot.backdropRepairReason(target, {})).toBeUndefined();
   expect(series.backdrop(id)).toMatchObject({english: null, neutral: null, regional: '/regional-series.jpg'});
 });
 

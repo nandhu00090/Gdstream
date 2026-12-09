@@ -76,6 +76,21 @@ const memory = new Map<string, Saved>();
 type DetailMode = 'background' | 'explicit' | 'reload';
 const pending = new Map<string, Promise<TitleDetails | undefined>>();
 const downloads = new Map<string, Promise<TitleDetails | undefined>>();
+export async function repairDetailsBackdrop(meta: DiscoveryMeta, cache: CatalogTitleCache) {
+  if (!meta.tmdbId || !meta.mediaType) return;
+  const key = 'onyx_title_detail_v1_' + meta.mediaType + '_' + meta.tmdbId;
+  let saved = memory.get(key);
+  if (!saved && cache.mayHave(key)) {
+    try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null'); } catch {}
+    saved = memory.get(key) || saved;
+  }
+  if (!saved?.data || (saved.data.summary?.backdropCheckedAt ?? 0) > (meta.backdropCheckedAt ?? 0)) return;
+  const summary = {...saved.data.summary, backdrop: meta.backdrop, detailBackdrops: meta.detailBackdrops, backdropCheckedAt: meta.backdropCheckedAt};
+  const updated = {...saved, data: {...saved.data, summary}};
+  memory.set(key, updated);
+  cache.stage(key, updated);
+}
+
 export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background', cache?: CatalogTitleCache, original?: string) {
   const key = 'onyx_title_detail_v1_' + type + '_' + id;
   const readKey = key + '/' + mode;
@@ -86,6 +101,7 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
     if (!saved && (!cache || cache.mayHave(key))) {
       try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null') || undefined; } catch {}
     }
+    saved = memory.get(key) || saved;
     if (!apiKey) return saved?.data;
     const cached = saved?.data;
     if (cached && mode !== 'reload' && !needsTitleDetails(cached.summary, mode === 'explicit')) {
@@ -102,7 +118,9 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
     const network = catalogJson(url).then(async raw => {
       if (raw?.id !== id) return cached;
       const data = normalizeDetails(raw, type);
-      data.summary = mergeTitleMetadata(cached?.summary, data.summary);
+      const backdrop = titleArtwork.repairedBackdrop(type, id);
+      if (backdrop) data.summary = {...data.summary, ...backdrop};
+      data.summary = mergeTitleMetadata(memory.get(key)?.data.summary || cached?.summary, data.summary);
       const fresh = {at: Date.now(), data};
       memory.set(key, fresh);
       if (cache) cache.stage(key, fresh);

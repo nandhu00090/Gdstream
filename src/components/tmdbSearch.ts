@@ -2,7 +2,7 @@ import {TMDB_API} from '../../tmdbEndpoints';
 import {catalogJson} from '../../catalogRequests';
 import {buildTvSearchQueries, selectBestTmdbMovieMatch, selectBestTmdbTvMatch, sequelSearchQueries} from '../../mediaClassification';
 
-export async function searchTmdbTitle(kind: 'tv' | 'movie', apiKey: string, title: string, year = '', language = '') {
+export async function searchTmdbTitle(kind: 'tv' | 'movie', apiKey: string, title: string, year = '', language = '', mode?: 'reload') {
   const variants = new Set([...sequelSearchQueries(title), ...(kind === 'tv' ? buildTvSearchQueries(title) : [])]);
   const candidates: any[] = [];
   for (const query of variants) {
@@ -10,7 +10,7 @@ export async function searchTmdbTitle(kind: 'tv' | 'movie', apiKey: string, titl
     const base = TMDB_API + '/search/' + kind + '?api_key=' + encodeURIComponent(apiKey) + '&query=' + encodeURIComponent(query);
     const yearFilter = kind === 'tv' ? '&first_air_date_year=' : '&year=';
     for (const suffix of year && query === title ? [yearFilter + encodeURIComponent(year), ''] : ['']) {
-      const result = await catalogJson(base + suffix);
+      const result = mode ? await catalogJson(base + suffix, mode) : await catalogJson(base + suffix);
       if (!Array.isArray(result?.results)) throw new Error('Incomplete TMDB search');
       candidates.push(...result.results);
       const hit = kind === 'movie' ? selectBestTmdbMovieMatch(candidates, title, year, language)

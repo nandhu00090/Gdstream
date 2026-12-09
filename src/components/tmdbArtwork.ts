@@ -2,8 +2,9 @@ import {flushTmdbRecords, stageTmdbRecord} from './tmdbDiskWrites';
 import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {NativeModules} from 'react-native';
 import {catalogJson} from '../../catalogRequests';
-import {distinctBackdrop, imageLanguage, isLandscape, metadataBackdrop, selectSeriesBackdrops} from './tmdbBackdrops';
+import {distinctBackdrop, imageFilename, imageLanguage, isLandscape, metadataBackdrop, selectSeriesBackdrops} from './tmdbBackdrops';
 import {episodeMetadata} from './episodeMetadata';
 import {searchTmdbTitle} from './tmdbSearch';
 import type {DiscoveryMeta} from './titleDiscovery';
@@ -71,6 +72,11 @@ function validImages(raw: any): raw is Images {
   return Array.isArray(raw?.backdrops) && Array.isArray(raw.posters) && Array.isArray(raw.logos);
 }
 
+function repairImageSet(raw: any): Images | undefined {
+  if (!Array.isArray(raw?.backdrops)) return;
+  return {backdrops: raw.backdrops, posters: Array.isArray(raw.posters) ? raw.posters : [], logos: Array.isArray(raw.logos) ? raw.logos : []};
+}
+
 export function artworkTarget(meta: DiscoveryMeta | undefined, series: boolean, title = '', year = '') {
   const kind: Kind = meta?.mediaType || (series ? 'tv' : 'movie');
   const name = meta?.title || title;
@@ -82,7 +88,9 @@ type Target = [Kind, number, string, string, string, string, string?];
 function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
-type SavedArtwork = {at: number; resolvedId?: number; art: TitleArtwork | null};
+export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
+type RepairReport = {language: string; backdrops?: number; source?: string};
+type SavedArtwork = {at: number; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
   if (!Number.isFinite(row?.at)) return false;
@@ -112,10 +120,20 @@ export class TitleArtworkCache {
     const row = this.saved.get(storageId(fields));
     return (!fields[1] && row?.resolvedId ? this.saved.get(fields[0] + '/' + row.resolvedId) || row : row)?.art;
   }
-  needsBackdropRefresh(target: string, meta: DiscoveryMeta) {
+  backdropRepairReason(target: string, meta: DiscoveryMeta): BackdropRepair['reason'] | undefined {
     const art = this.snapshot(target);
-    if (art !== undefined) return !distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
-    return !metadataBackdrop(meta);
+    const posters = [meta.poster, art?.posterUrl];
+    const isPoster = (uri?: string | null) => !!uri && !distinctBackdrop(uri, ...posters);
+    if (isPoster(art?.heroBackdropUrl) || isPoster(meta.backdrop)) return 'poster-only';
+    if ((art !== undefined && !art?.heroBackdropUrl) || (!art?.heroBackdropUrl && !metadataBackdrop(meta))) return 'missing';
+    // A filename cache can still be poster-only even after another surface has repaired its artwork.
+    if (meta.poster && !metadataBackdrop(meta)) return 'missing';
+  }
+  repairedBackdrop(kind: Kind, id: number) {
+    const row = this.saved.get(kind + '/' + id);
+    if (!row?.backdropCheckedAt || !row.art) return;
+    const backdrop = landscapeUrl(row.art);
+    if (backdrop) return {backdrop, detailBackdrops: row.art.detailBackdrops, backdropCheckedAt: row.backdropCheckedAt};
   }
   resolvedId(kind: Kind, title: string, year: string) {
     return this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
@@ -159,14 +177,15 @@ export class TitleArtworkCache {
     })().catch(() => {});
   }
 
-  async load(target: string, apiKey: string, forWatchNext = false, refreshAt?: number): Promise<TitleArtwork | null> {
+  async load(target: string, apiKey: string, forWatchNext = false, repair?: BackdropRepair): Promise<TitleArtwork | null> {
     if (!target || !apiKey) return null;
     await this.hydrate();
     const fields: Target = JSON.parse(target), key = storageId(fields);
+    const refreshAt = repair?.at;
     const old = this.saved.get(key);
     if (!fields[1] && old?.resolvedId && (this.saved.has(fields[0] + '/' + old.resolvedId) || refreshAt !== undefined)) {
       fields[1] = old.resolvedId;
-      return this.load(JSON.stringify(fields), apiKey, forWatchNext, refreshAt);
+      return this.load(JSON.stringify(fields), apiKey, forWatchNext, repair);
     }
     const needsWatchBackdrop = forWatchNext && old?.art && old.art.watchBackdropUrl === undefined;
     if (refreshAt === undefined && ((old && !needsWatchBackdrop && Date.now() - old.at < ttl) ||
@@ -174,7 +193,7 @@ export class TitleArtworkCache {
     const inflight = this.pending.get(key);
     if (inflight) {
       const art = await inflight.request;
-      if (refreshAt !== undefined && (inflight.refreshAt === undefined || inflight.refreshAt < refreshAt)) return this.load(target, apiKey, forWatchNext, refreshAt);
+      if (refreshAt !== undefined && (inflight.refreshAt === undefined || inflight.refreshAt < refreshAt)) return this.load(target, apiKey, forWatchNext, repair);
       // Home may already be fetching the filtered images when the tray opens.
       return forWatchNext && art && art.watchBackdropUrl === undefined ? this.load(target, apiKey, true) : art;
     }
@@ -182,11 +201,32 @@ export class TitleArtworkCache {
       if ((this.lastRefresh.get(key) ?? -Infinity) >= refreshAt) return old?.art || null;
       this.lastRefresh.set(key, refreshAt);
     }
-    const request = this.fetch(fields, apiKey, forWatchNext, refreshAt).then(async result => {
-      const row = {at: Date.now(), ...result};
-      this.saved.set(key, row);
-      this.retry.delete(key);
+    const report: RepairReport = {language: fields[4]};
+    const log = (art: TitleArtwork | null, failed = false) => {
+      if (!repair) return;
+      NativeModules.SecurityVault?.writeDebugLog?.('TMDB_BACKDROP_REPAIR',
+        'title=' + fields[2].replace(/[\r\n]/g, ' ').slice(0, 100) + ' reason=' + repair.reason +
+        ' original_language=' + (report.language || 'unknown') + ' backdrops=' + (report.backdrops ?? 'unavailable') +
+        ' chosen=' + (imageFilename(landscapeUrl(art)) || 'none') + ' source=' + (report.source || 'unavailable') +
+        (failed ? ' result=request-failed' : ''));
+    };
+    const request = this.fetch(fields, apiKey, forWatchNext, repair, report).then(result => {
+      const row: SavedArtwork = {at: Date.now(), ...result};
       const backdrop = landscapeUrl(row.art);
+      if (backdrop && fields[1] && (repair || old?.backdropCheckedAt)) row.backdropCheckedAt = repair?.at ?? row.at;
+      this.saved.set(key, row);
+      if (repair && fields[1]) {
+        const nameKey = storageId([fields[0], 0, fields[2], fields[3], '', '']);
+        for (const [alias, saved] of this.saved) {
+          if (!alias.startsWith('["' + fields[0] + '",')) continue;
+          if (saved.resolvedId === fields[1] || (!saved.resolvedId && alias === nameKey)) {
+            this.saved.set(alias, row);
+            stageTmdbRecord(prefix + alias, row);
+          }
+        }
+      }
+      if (fields[1] || !result.resolvedId) log(row.art);
+      this.retry.delete(key);
       if (fields[1] && this.heroBackdrops.get(key) !== backdrop) {
         this.heroBackdrops = new Map(this.heroBackdrops);
         if (backdrop) this.heroBackdrops.set(key, backdrop);
@@ -196,6 +236,7 @@ export class TitleArtworkCache {
       stageTmdbRecord(prefix + key, row);
       return row.art;
     }).catch(() => {
+      log(old?.art ?? null, true);
       this.retry.set(key, Date.now() + 15 * 60000);
       return old?.art || null;
     }).finally(() => this.pending.delete(key));
@@ -203,13 +244,13 @@ export class TitleArtworkCache {
     return request;
   }
 
-  private async fetch([kind, id, title, year, original, poster, backdrop]: Target, apiKey: string, forWatchNext: boolean, refreshAt?: number): Promise<Omit<SavedArtwork, 'at'>> {
-    const auth = 'api_key=' + encodeURIComponent(apiKey) + (refreshAt === undefined ? '' : '&onyx_refresh=' + refreshAt);
+  private async fetch([kind, id, title, year, original, poster, backdrop]: Target, apiKey: string, forWatchNext: boolean, repair: BackdropRepair | undefined, report: RepairReport): Promise<Omit<SavedArtwork, 'at'>> {
+    const auth = 'api_key=' + encodeURIComponent(apiKey);
     if (!id) {
-      const hit = await searchTmdbTitle(kind, apiKey, title, year, original);
+      const hit = await searchTmdbTitle(kind, apiKey, title, year, original, repair ? 'reload' : undefined);
       if (!hit?.id) return {art: null};
       const canonical: Target = [kind, hit.id, title, year, imageLanguage(hit.original_language) || original, hit.poster_path || poster, hit.backdrop_path || backdrop];
-      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext, refreshAt);
+      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext, repair);
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return {art, resolvedId: hit.id};
     }
@@ -217,34 +258,47 @@ export class TitleArtworkCache {
     const langs = artworkLanguages(original);
     const filter = '&include_image_language=' + langs.join(',');
     // Older metadata can lack the original language. An appended response supplies it in the same trip.
-    const imagesOnly = !!original && refreshAt === undefined;
-    const raw = await catalogJson(imagesOnly ? titleUrl + '/images?' + auth + filter : titleUrl + '?' + auth + '&append_to_response=images' + filter);
-    if (raw?.id !== id) throw new Error('TMDB image identity mismatch');
-    const filtered = imagesOnly ? raw : raw.images ?? {backdrops: [], posters: [], logos: []};
-    if (!validImages(filtered)) throw new Error('Incomplete TMDB image set');
-    const lang = imageLanguage(raw.original_language) || original;
-    const preferred = raw.poster_path || poster;
-    const finish = async (images: Images, art: TitleArtwork) => {
-      if (kind === 'tv' && refreshAt !== undefined) {
-        await episodeMetadata.rememberBackdrop(id, selectSeriesBackdrops(images.backdrops, lang));
-      }
-      return {art, resolvedId: id};
-    };
+    const imagesOnly = !!original && !repair;
+    const detailsUrl = titleUrl + '?' + auth + '&append_to_response=images' + filter;
+    const worldUrl = titleUrl + '/images?' + auth;
+    // The unfiltered list remains usable if the language lookup fails on a legacy record.
+    const [raw, refreshedWorld] = repair ? await Promise.all([
+      catalogJson(detailsUrl, 'reload').catch(() => null), catalogJson(worldUrl, 'reload').catch(() => null),
+    ]) : [await catalogJson(imagesOnly ? worldUrl + filter : detailsUrl), undefined];
+    const freshImages = refreshedWorld?.id === id ? repairImageSet(refreshedWorld) : undefined;
+    if (raw?.id !== id && !freshImages) throw new Error('TMDB image identity mismatch');
+    const detail = raw?.id === id ? raw : undefined;
+    const partial = repair ? repairImageSet(detail?.images) : imagesOnly ? detail : detail?.images;
+    if (partial && !validImages(partial)) throw new Error('Incomplete TMDB image set');
+    const filtered: Images = validImages(partial) ? partial : {backdrops: [], posters: [], logos: []};
+    const lang = imageLanguage(detail?.original_language) || original;
+    report.language = lang;
+    const preferred = detail?.poster_path || poster;
     const selected = selectArtwork(filtered, lang, preferred);
-    if (selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
+    if (!repair && selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
         && (!lang || langs.includes(lang)) && (!forWatchNext || selected.watchBackdropUrl)) {
-      // A filtered set can prove a titled landscape exists, but only the worldwide set can rule it out.
-      return finish(filtered, {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined});
+      return {art: {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined}, resolvedId: id};
     }
-    // A filtered zero/one-backdrop result cannot prove a poster is the only art in every language.
-    const all = await catalogJson(titleUrl + '/images?' + auth).catch(() => null);
-    if (all?.id !== id || !validImages(all)) {
-      if (!selected.detailBackdrops.length) throw new Error('Incomplete worldwide image set');
-      return finish(filtered, {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined});
+    let worldwide = freshImages;
+    if (!repair) {
+      const all = await catalogJson(worldUrl).catch(() => null);
+      if (all?.id === id && validImages(all)) worldwide = all;
     }
-    const worldwide = {backdrops: [...filtered.backdrops, ...all.backdrops], logos: [...filtered.logos, ...all.logos],
-      posters: [...filtered.posters, ...all.posters]};
-    return finish(worldwide, selectArtwork(worldwide, lang, preferred, raw.backdrop_path || backdrop));
+    const images: Images = worldwide ? {backdrops: [...filtered.backdrops, ...worldwide.backdrops],
+      posters: [...filtered.posters, ...worldwide.posters], logos: [...filtered.logos, ...worldwide.logos]} : filtered;
+    report.source = worldwide ? 'worldwide' : 'details';
+    report.backdrops = worldwide?.backdrops.length ?? partial?.backdrops.length;
+    const fallback = detail?.backdrop_path || (worldwide && !repair ? backdrop : undefined);
+    const art = selectArtwork(images, lang, preferred, fallback);
+    if (!worldwide) {
+      if (!landscapeUrl(art)) throw new Error('Worldwide images unavailable');
+      // A filtered response cannot rule out a titled alternate in other languages.
+      art.watchBackdropUrl ||= undefined;
+    }
+    if (repair && kind === 'tv') {
+      await episodeMetadata.rememberBackdrop(id, selectSeriesBackdrops(images.backdrops, lang), tmdbImagePath(landscapeUrl(art) || ''));
+    }
+    return {art, resolvedId: id};
   }
 }
 

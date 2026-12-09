@@ -68,6 +68,16 @@ export class CatalogTitleCache {
     this.stage(key, merged);
   }
 
+  repairBackdropAliases(meta: DiscoveryMeta) {
+    if (!meta.tmdbId || !meta.mediaType) return;
+    for (const [key, saved] of this.titles) {
+      const kind = saved.mediaType || (key.startsWith('meta_tv_') ? 'tv' : 'movie');
+      if (saved.tmdbId === meta.tmdbId && kind === meta.mediaType) {
+        this.save(key, {...saved, backdrop: meta.backdrop, detailBackdrops: meta.detailBackdrops, backdropCheckedAt: meta.backdropCheckedAt});
+      }
+    }
+  }
+
   flush = flushTmdbRecords;
 }
 

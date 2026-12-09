@@ -50,7 +50,7 @@ export function episodeIdentity(file: any, seriesTitle = '', folderSeason = 1, p
   return {...presentation, show};
 }
 
-type SeriesBackdrop = {at: number} & ReturnType<typeof selectSeriesBackdrops>;
+type SeriesBackdrop = {at: number; repairedPath?: string} & ReturnType<typeof selectSeriesBackdrops>;
 
 export class EpisodeMetadataCache {
   private shows = new Map<string, Show>();
@@ -136,12 +136,21 @@ export class EpisodeMetadataCache {
 
   backdrop(id?: number) { return id ? this.backdrops.get(id) : undefined; }
 
-  async rememberBackdrop(id: number, selection: ReturnType<typeof selectSeriesBackdrops>) {
+  async rememberBackdrop(id: number, selection: ReturnType<typeof selectSeriesBackdrops>, repairedPath?: string) {
     await this.hydrate();
-    const record = {at: Date.now(), ...selection};
+    const record: SeriesBackdrop = {at: Date.now(), ...selection, repairedPath};
     this.backdrops.set(id, record);
+    const writes: Record<string, string> = {[PREFIX + 'landscape.' + id]: JSON.stringify(record)};
+    if (repairedPath) {
+      for (const [key, row] of this.shows) {
+        if (row.hit.id !== id || row.hit.backdrop_path === repairedPath) continue;
+        const updated = {...row, hit: {...row.hit, backdrop_path: repairedPath}};
+        this.rememberShow(key, updated);
+        writes[PREFIX + key] = JSON.stringify(updated);
+      }
+    }
     this.changed();
-    await AsyncStorage.setItem(PREFIX + 'landscape.' + id, JSON.stringify(record)).catch(() => {});
+    await Promise.all(Object.entries(writes).map(([key, value]) => AsyncStorage.setItem(key, value))).catch(() => {});
   }
 
   async loadBackdrop(id: number, token: string, original = '') {
@@ -191,7 +200,7 @@ export class EpisodeMetadataCache {
       const record: Show = {at: Date.now(), hit: {id: hit.id, name: hit.name || old?.name,
         original_name: hit.original_name || old?.original_name, original_language: hit.original_language || old?.original_language,
         first_air_date: hit.first_air_date || old?.first_air_date, poster_path: hit.poster_path || old?.poster_path,
-        backdrop_path: hit.backdrop_path || old?.backdrop_path, overview: hit.overview || old?.overview,
+        backdrop_path: this.backdrop(hit.id)?.repairedPath || hit.backdrop_path || old?.backdrop_path, overview: hit.overview || old?.overview,
         vote_average: hit.vote_average || old?.vote_average, genre_ids: hit.genre_ids || old?.genre_ids}};
       this.rememberShow(key, record);
       this.changed();

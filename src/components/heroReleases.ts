@@ -1,6 +1,7 @@
-import {TMDB_API, tmdbImageUrl} from '../../tmdbEndpoints';
+import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
+import {titleArtwork} from './tmdbArtwork';
 import {uploadTime, type StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
 import {titleMeta, titleRating, type DiscoveryMeta} from './titleMetadata';
@@ -208,6 +209,21 @@ export class HeroReleaseCache {
     }).catch(() => {});
   }
 
+  private publishStaged() {
+    this.records = {...this.records, ...Object.fromEntries(this.staged)};
+    this.staged.clear();
+    this.listeners.forEach(notify => notify());
+    this.writes = this.writes.then(() => AsyncStorage.setItem(CACHE_KEY, JSON.stringify(this.records))).catch(() => {});
+  }
+
+  rememberBackdrop(key: string, path: string) {
+    const row = this.staged.get(key) || this.records[key];
+    if (row && row.backdropPath !== path) {
+      this.staged.set(key, {...row, backdropPath: path});
+      this.publishStaged();
+    }
+  }
+
   private due(key: string, now: number, featured: boolean) {
     const row = this.staged.get(key) ?? this.records[key];
     const backfill = featured && (row?.certification === undefined || !Array.isArray(row.genres));
@@ -223,7 +239,10 @@ export class HeroReleaseCache {
     const url = TMDB_API + '/' + key + '?api_key=' + encodeURIComponent(apiKey) + '&append_to_response=' + append;
     const request = catalogJson(url).then(detail => {
       if (detail?.id !== Number(id)) throw new Error('Title detail mismatch');
-      this.staged.set(key, {...extractHeroRelease(kind as Kind, detail), at: Date.now()});
+      const release = extractHeroRelease(kind as Kind, detail);
+      const verified = tmdbImagePath(titleArtwork.getHeroBackdrops().get(key) || '');
+      release.backdropPath = verified || release.backdropPath || this.records[key]?.backdropPath;
+      this.staged.set(key, {...release, at: Date.now()});
       this.retryAfter.delete(key);
     }).catch(() => { this.retryAfter.set(key, Date.now() + 15 * 60000); })
       .finally(() => this.pending.delete(key));
@@ -240,10 +259,7 @@ export class HeroReleaseCache {
     for (let i = 0; i < queue.length && !cancelled(); i += 2) {
       await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, apiKey, featured.has(key))));
       if (this.staged.size && ((i + 2) % 6 === 0 || i + 2 >= queue.length || cancelled())) {
-        this.records = {...this.records, ...Object.fromEntries(this.staged)};
-        this.staged.clear();
-        this.listeners.forEach(notify => notify());
-        this.writes = this.writes.then(() => AsyncStorage.setItem(CACHE_KEY, JSON.stringify(this.records))).catch(() => {});
+        this.publishStaged();
       }
     }
     await this.writes;

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.55]
+
+- Home Refresh recognizes resized copies of the same poster and rechecks TMDB for regional backdrops. Hero and Details share the repaired artwork across launches, and Debug Logs show which image was selected.
+
 ## [1.9.54]
 
 - Home Refresh picks up newly added regional TMDB backdrops for Hero and Details, including series previously showing a poster.

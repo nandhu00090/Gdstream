@@ -8,6 +8,8 @@ const relativeImage = /^\/[\w.-]+\.(?:jpe?g|png|webp)(?:[?#][^\s]*)?$/i;
 const absoluteImage = /^https?:\/\/([^/]+)\/t\/p\/(original|[wh]\d+)(\/[^\s]+)$/i;
 
 function imageParts(uri: string) {
+  const sized = /^\/(?:t\/p\/)?(original|[wh]\d+)(\/[^/]+)$/i.exec(uri);
+  if (sized && relativeImage.test(sized[2])) return {size: sized[1], path: sized[2]};
   const match = absoluteImage.exec(uri);
   if (!match) return;
   const host = match[1].toLowerCase();

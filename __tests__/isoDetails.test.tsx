@@ -2224,13 +2224,18 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
 test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details after a Tamil backdrop is uploaded', async () => {
   const {artworkTarget, titleArtwork, TitleArtworkCache} = require('../src/components/tmdbArtwork');
   const id = 1945401, title = 'Singgaramm', name = 'Singgaramm.2026.Tamil.2160p.WEB-DL.mkv';
-  const poster = '/singgaramm-poster.jpg', landscape = '/singgaramm-tamil-wide.jpg';
-  const meta = {tmdbId: id, title, year: '2026', mediaType: 'movie', originalLanguage: 'ta',
-    poster, backdrop: TMDB_IMAGES + '/w780' + poster, rating: '7.1', overview: 'A family reunion.',
+  const poster = '/same.jpg', landscape = '/singgaramm-tamil-wide.jpg';
+  const meta = {tmdbId: id, title, year: '2026', mediaType: 'movie', originalLanguage: undefined,
+    poster: '/w500' + poster, backdrop: '/w780' + poster, detailBackdrops: ['/original' + poster], rating: '7.1', overview: 'A family reunion.',
     director: 'Director', cast: [{name: 'Actor', profileUrl: '/actor.jpg'}],
     detailsFetchedAt: Date.now(), detailsRefreshAfter: Date.now() + 86400000};
   const target = artworkTarget(meta, false), cacheKey = metadataCacheKey(parseMediaFilename(name));
   await AsyncStorage.setItem(cacheKey, JSON.stringify(meta));
+  const detailKey = 'onyx_title_detail_v1_movie_' + id;
+  const aliasKey = 'meta_v8_singgaramm_alternate_2026_ta';
+  await AsyncStorage.setItem(aliasKey, JSON.stringify(meta));
+  await AsyncStorage.setItem(detailKey, JSON.stringify({at: Date.now(), data: {summary: meta, cast: meta.cast,
+    directors: ['Director'], creators: [], genres: [], videos: [], recommendations: []}}));
   const listing = JSON.stringify({data: {files: [{id: 'singgaramm', name, mimeType: 'video/x-matroska'}]}});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
   NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
@@ -2239,9 +2244,9 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
     const url = String(args[0]);
     if (!url.includes('/movie/' + id)) return {};
-    // The proxy continues to serve the poster-only response at the ordinary URL.
-    const fresh = uploaded && url.includes('onyx_refresh=');
-    const images = {backdrops: fresh ? [{file_path: landscape, iso_639_1: 'ta', aspect_ratio: 1.78}] : [],
+    // Ordinary HTTP cache and language-filtered images still contain the old poster.
+    const fresh = uploaded && args[1] === 'reload' && url.includes('/images?') && !url.includes('include_image_language');
+    const images = {backdrops: fresh ? [{file_path: landscape, iso_639_1: 'ta-IN', width: 1920, height: 1080}] : [],
       posters: [{file_path: poster, iso_639_1: 'ta', aspect_ratio: 0.67}], logos: []};
     return url.includes('/images?') ? {id, ...images} : {id, title, original_language: 'ta', poster_path: poster,
       release_date: '2026-10-02', images};
@@ -2257,9 +2262,9 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     api.mockClear();
     await pressControl('hdr_refresh');
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
-    const requests = api.mock.calls.map(([url]) => String(url));
-    expect(requests.some(url => url.includes('onyx_refresh=') && url.includes('append_to_response=images') &&
-      url.includes('include_image_language=null,en,ta'))).toBe(true);
+    expect(api).toHaveBeenCalledWith(expect.stringContaining('/movie/' + id + '/images?api_key=test'), 'reload');
+    expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR',
+      'title=Singgaramm reason=poster-only original_language=ta backdrops=1 chosen=singgaramm-tamil-wide.jpg source=worldwide');
     expect(paths(hero())).toContain(landscape.slice(1));
     expect(JSON.parse((await AsyncStorage.getItem(cacheKey))!).detailBackdrops).toEqual([TMDB_IMAGES + '/w1280' + landscape]);
     const boot = new TitleArtworkCache();
@@ -2268,9 +2273,17 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     api.mockClear();
     await pressControl('hdr_refresh');
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
-    expect(api.mock.calls.some(([url]) => String(url).includes('onyx_refresh='))).toBe(false);
+    expect(api.mock.calls.some(([, mode]) => mode === 'reload')).toBe(false);
     await Renderer.act(async () => hero().props.onPress());
     expect(paths(renderer.root.findByType(DetailBackdrops))).toContain(landscape.slice(1));
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(200); });
+    const releases = JSON.parse((await AsyncStorage.getItem('onyx_hero_releases_v1'))!);
+    expect(releases['movie/' + id].backdropPath).toBe(landscape);
+    for (const key of [cacheKey, aliasKey, detailKey]) {
+      const entry = JSON.parse((await AsyncStorage.getItem(key))!);
+      expect(entry.data?.summary || entry).toMatchObject({backdrop: TMDB_IMAGES + '/w1280' + landscape,
+        detailBackdrops: [TMDB_IMAGES + '/w1280' + landscape]});
+    }
   } finally { api.mockRestore(); foreground.mockRestore(); }
 }, 20000);
 
