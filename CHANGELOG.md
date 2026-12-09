@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.57]
+
+- A new Onyx sign-in card lets masked password dots tumble, bounce and respond to touch after a failed attempt. A verified sign-in gathers the dots into a checkmark before the welcome reveal.
+
 ## [1.9.56]
 
 - Home Refresh bypasses the TMDB proxy cache for worldwide artwork. When no landscape image is listed, it uses a distinct backdrop from title details and records that path in Debug Logs.

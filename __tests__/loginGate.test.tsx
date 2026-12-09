@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import { Animated, AppState, NativeModules, Text } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, NativeModules, StyleSheet, Text } from 'react-native';
+import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill';
 import {LaunchLockup} from '../src/components/OnyxLogo';
 import {displayName, WelcomeOverlay} from '../src/components/AuthScreens';
 import * as startupSound from '../src/startupSound';
@@ -8,6 +9,7 @@ import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({getItem: jest.fn().mockResolvedValue(null)}));
+jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('../src/auth/firebaseAuth', () => ({
   signInWithUsernamePassword: jest.fn(), signOut: jest.fn(), verifyAndRefreshSession: jest.fn(),
 }));
@@ -35,6 +37,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
   stages.clear();
+  jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
   const timing = Animated.timing;
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
@@ -81,7 +84,20 @@ test('the library never mounts while verifying, after rejection, or while signed
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
-  await act(async () => tree.root.findByProps({accessibilityLabel: 'Username'}).props.onChangeText('user'));
+  const label = (value: string) => tree.root.findByProps({accessibilityLabel: value});
+  const node = (id: string) => tree.root.findByProps({testID: id});
+  const layout = (id: string, x: number, y: number, width: number, height: number) =>
+    node(id).props.onLayout({nativeEvent: {layout: {x, y, width, height}}});
+  await act(async () => {
+    layout('login-card', 20, 18, 336, 366);
+    layout('password-well', 24, 186, 288, 48);
+    layout('login-submit', 24, 260, 288, 48);
+  });
+  const labels = tree.root.findAllByType(Text).map(t => t.props.children);
+  expect(labels).toEqual(expect.arrayContaining(['ONYX', 'PRIVATE 4K CINEMA', 'USERNAME', 'PASSWORD', '4K HDR  •  DOLBY VISION  •  ATMOS']));
+  expect(labels.join(' ')).not.toMatch(/Tallyfold|Passkey|Email link/i);
+  expect(StyleSheet.flatten(node('login-submit').props.style).backgroundColor).toBe('#FFFFFF');
+  await act(async () => label('Username').props.onChangeText('user'));
   await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onChangeText('pw'));
   await act(async () => tree.root.findByProps({accessibilityLabel: 'Show password'}).props.onPress());
   expect(tree.root.findByProps({accessibilityLabel: 'Password'}).props.secureTextEntry).toBe(false);
@@ -91,13 +107,77 @@ test('the library never mounts while verifying, after rejection, or while signed
   const submit = () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onSubmitEditing();
   await act(submit);
   expect(entered).not.toHaveBeenCalled();
-  login.mockResolvedValueOnce(fresh());
-  await act(submit);
+  expect(label('Password').props.value).toBe('');
+  expect(tree.root.findByProps({accessibilityLiveRegion: 'polite'}).props.children).toBe('Incorrect username or password.');
+  const fallen = () => tree.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'fallen-password-dot');
+  expect(fallen()).toHaveLength(2);
+  await act(async () => label('Password').props.onChangeText('a'));
+  await act(async () => { jest.advanceTimersByTime(220); });
+  expect(fallen()).toHaveLength(1);
+  expect(tree.root.findAllByType(Text).some(t => t.props.children === 'a')).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(300); });
+  expect(tree.root.findAllByType(Text).some(t => t.props.children === 'a')).toBe(false);
+  let approve!: (s: ReturnType<typeof fresh>) => void;
+  login.mockImplementationOnce(() => new Promise(resolve => { approve = resolve; }));
+  await act(async () => { void node('login-submit').props.onPress(); });
+  expect(node('login-submit').props.accessibilityLabel).toBe('Signing in');
+  expect(login).toHaveBeenLastCalledWith('user', 'a', 'tv', expect.anything());
+  await act(async () => approve(fresh()));
+  expect(node('login-submit').props.accessibilityLabel).toBe('Welcome back');
+  expect(node('login-checkmark')).toBeDefined();
+  expect(entered).not.toHaveBeenCalled();
+  await act(async () => { jest.advanceTimersByTime(760); });
   expect(entered).toHaveBeenCalledTimes(1);
   await act(async () => logout());
   expect(signOut).toHaveBeenCalledTimes(1);
   expect(tree.root.findAllByType(Home)).toHaveLength(0);
 }, 15000);
+
+test('the dot simulation sleeps without frame-by-frame React commits and cancels a new spill on unmount', async () => {
+  const bounds = {current: {width: 340, height: 345, field: {x: 24, y: 180, width: 292, height: 48},
+    button: {x: 24, y: 269, width: 292, height: 48}}};
+  const control = React.createRef<SpillControl>();
+  const render = jest.fn();
+  await act(async () => { tree = Renderer.create(<React.Profiler id="spill" onRender={render}>
+    <PasswordSpill ref={control} bounds={bounds} reduced={false} /></React.Profiler>); });
+  let next: ((time: number) => void) | undefined;
+  jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => { next = callback; return 7; });
+  const cancel = jest.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => { next = undefined; });
+  await act(async () => control.current!.release(9));
+  const initial = render.mock.calls.length;
+  expect(next).toBeDefined();
+  await act(async () => {
+    for (let i = 0; next && i < 900; i++) {
+      const frame = next;
+      next = undefined;
+      frame(i * 1000 / 60);
+    }
+  });
+  expect(next).toBeUndefined();
+  expect(render).toHaveBeenCalledTimes(initial);
+  await act(async () => control.current!.release(1));
+  expect(next).toBeDefined();
+  await act(async () => tree.unmount());
+  expect(cancel).toHaveBeenCalledWith(7);
+});
+
+test('reduced motion masks pasted input immediately and completes verified feedback', async () => {
+  jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(true);
+  verify.mockResolvedValueOnce(null);
+  await mount();
+  await finishStage(1050);
+  await finishStage(200);
+  const password = () => tree.root.findByProps({accessibilityLabel: 'Password'});
+  await act(async () => password().props.onChangeText('a long pasted phrase!'));
+  expect(password().props.value).toBe('a long pasted phrase!');
+  expect(tree.root.findAllByType(Text).some(t => t.props.children === '!')).toBe(false);
+  login.mockResolvedValueOnce(fresh());
+  await act(async () => password().props.onSubmitEditing());
+  expect(login.mock.lastCall?.[1]).toBe('a long pasted phrase!');
+  expect(tree.root.findByProps({testID: 'login-checkmark'})).toBeDefined();
+  await act(async () => { jest.advanceTimersByTime(180); });
+  expect(entered).toHaveBeenCalledTimes(1);
+});
 
 test('refresh keeps playback mounted, background suspends the timer, overdue resume checks the device', async () => {
   verify.mockImplementation(async () => fresh());
@@ -148,6 +228,7 @@ test.each([true, false])('cold intro runs once and welcome exits into a mounted 
   if (!returning) {
     login.mockResolvedValueOnce(fresh());
     await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onSubmitEditing());
+    await act(async () => { jest.advanceTimersByTime(760); });
   }
   expect(tree.root.findAllByType(LaunchLockup)).toHaveLength(0);
   expect(stages.has(1050)).toBe(false);

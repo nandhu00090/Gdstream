@@ -18,6 +18,8 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   const [welcome, setWelcome] = useState<'reopen' | 'signIn' | null>(null);
   const finishWelcome = useCallback(() => setWelcome(null), []);
   const [busy, setBusy] = useState(false);
+  const [showSignInFeedback, setShowSignInFeedback] = useState(false);
+  const finishSignInFeedback = useCallback(() => setShowSignInFeedback(false), []);
   const operation = useRef(0);
   const working = useRef(false);
   const session = useRef<Session | null>(null);
@@ -113,8 +115,11 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 
-  if (gate.status === 'login' && !coldIntro) return <LoginScreen username={name} setUsername={setName} password={password}
-    setPassword={setPassword} busy={busy} attempt={operation.current} error={gate.error} onSignIn={login} onRetry={gate.retry ? verify : undefined} />;
+  const signedIn = gate.status === 'authenticated' && welcome === 'signIn' && showSignInFeedback;
+  if (!coldIntro && (gate.status === 'login' || signedIn)) return <LoginScreen username={name} setUsername={setName} password={password}
+    setPassword={setPassword} busy={busy} attempt={operation.current} success={signedIn} onSuccessShown={finishSignInFeedback}
+    error={gate.status === 'login' ? gate.error : undefined} onSignIn={() => { setShowSignInFeedback(true); return login(); }}
+    onRetry={gate.status === 'login' && gate.retry ? verify : undefined} />;
   return <View style={{flex: 1, backgroundColor: '#090A0E'}}>
     {gate.status === 'authenticated' && children(gate.session, logout, setReadyUid, !coldIntro && welcome === null)}
     {(coldIntro || gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
