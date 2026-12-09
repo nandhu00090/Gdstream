@@ -2,6 +2,9 @@ package com.gdstream
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -65,6 +68,23 @@ class IntroSoundModule(private val context: ReactApplicationContext) :
     @ReactMethod
     fun stopIntroSound() {
         UiThreadUtil.runOnUiThread { release() }
+    }
+
+    @ReactMethod
+    fun exitAppCompletely() {
+        UiThreadUtil.runOnUiThread {
+            release()
+            // A sticky foreground service would otherwise restart the process on exit.
+            DownloadForegroundService.stopService(context)
+            val activity = context.currentActivity
+            try {
+                activity?.finishAndRemoveTask()
+            } catch (_: RuntimeException) {
+                runCatching { activity?.finishAffinity() }
+            } finally {
+                Handler(Looper.getMainLooper()).post { Process.killProcess(Process.myPid()) }
+            }
+        }
     }
 
     override fun onHostPause() = stopIntroSound()

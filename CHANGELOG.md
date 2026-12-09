@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.53]
+
+- Series artwork keeps its full frame. A white Start or Continue button plays the episode, and tapping an episode row opens its details.
+- Confirming Exit removes Onyx from Recents. Reopening starts the logo reveal and honors your startup sound preference.
+
 ## [1.9.52]
 
 - Series headers fill the screen and prefer English title artwork. Season menus show just the season number, and episode thumbnails and titles fade in over a ruby shimmer. Hold an episode for details.

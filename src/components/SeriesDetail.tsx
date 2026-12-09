@@ -33,8 +33,8 @@ function EpisodeSkeleton({phase, index}: {phase: Animated.Value; index: number})
   </View>;
 }
 
-const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, play, details, recordFocus, phase, enter, visible}: {
-  row: SeriesEpisodeRow; index: number; Button: ButtonType; play: (file: any) => void;
+const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, recordFocus, phase, enter, visible}: {
+  row: SeriesEpisodeRow; index: number; Button: ButtonType;
   details: (file: any) => void; recordFocus: (folder: boolean, id: string) => void;
   phase: Animated.Value; enter: boolean; visible: boolean;
 }) {
@@ -66,8 +66,8 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, play, det
   return <View style={s.episode}>
     <Button catalog touchScaleOnly focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
-      accessibilityLabel={'Play S' + row.season + ' E' + row.episode + ', ' + row.title}
-      accessibilityHint="Hold for episode details" onLongPress={() => details(row.file)} onPress={() => play(row.file)}>
+      accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title}
+      onPress={() => details(row.file)}>
       <View testID="series-episode-card">
         <Animated.View style={[s.episodeContent, {opacity: reveal, transform: [{translateY: reveal.interpolate({
           inputRange: [0, 1], outputRange: [8, 0],
@@ -93,16 +93,17 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, play, det
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  start: (action: SeriesAction) => void; play: (file: any) => void; details: (file: any) => void;
+  start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, start, play, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
+  const [longSynopsis, setLongSynopsis] = useState(false);
   const [flatSeason, setFlatSeason] = useState('');
   const active = seasons.find(option => option.key === (activeKey || flatSeason)) ?? seasons[0];
   const rows = useMemo(() => episodes.filter(ep => ep.season === active?.number), [episodes, active?.number]);
@@ -112,8 +113,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const [insets, setInsets] = useState(initialWindowMetrics?.insets ?? {
     top: Platform.isTV ? 0 : StatusBar.currentHeight || 0, bottom: 0, left: 0, right: 0,
   });
-  const hero = Math.max(160, Math.min(360, height * .34));
-  const collapse = Math.max(60, hero - 50);
+  const collapse = Math.max(60, width * 9 / 16 - 50);
   const sticky = scroll.interpolate({inputRange: [0, collapse * .55, collapse], outputRange: [0, 0, 1], extrapolate: 'clamp'});
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
   const large = largeArtworkScreen(width, height, Platform.isTV);
@@ -138,8 +138,8 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     return () => wave.stop();
   }, [pending, visible, shimmer]);
   const renderRow = useCallback(({item, index}: {item: SeriesEpisodeRow; index: number}) =>
-    <EpisodeRow row={item} index={index} Button={Button} details={details} play={play} recordFocus={recordFocus}
-      phase={shimmer} enter={enter} visible={visible}/>, [Button, play, details, recordFocus, shimmer, enter, visible]);
+    <EpisodeRow row={item} index={index} Button={Button} details={details} recordFocus={recordFocus}
+      phase={shimmer} enter={enter} visible={visible}/>, [Button, details, recordFocus, shimmer, enter, visible]);
   useEffect(() => {
     const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 180,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
@@ -151,7 +151,10 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     setExpanded(open);
   }
   const format = [rows[0]?.quality, ...(active?.specs || [])];
-  const badges = [...new Set(format.filter(Boolean))].slice(0, 3);
+  const score = Number(rating);
+  const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
+    seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
+    .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
@@ -161,28 +164,41 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
       onRefresh={Platform.isTV ? undefined : refresh} refreshing={refreshing}
       contentContainerStyle={{paddingBottom: insets.bottom + 24}}
       ListHeaderComponent={<>
-        <View testID="series-hero" style={[s.hero, {minHeight: hero}]}>
+        <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
+          {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
+        </View>
+        <View testID="series-hero" style={s.hero}>
           {!!image && <Image key={image} testID="series-hero-image" accessible={titled} accessibilityLabel={titled ? title : undefined}
-            source={{uri: image}} style={s.cover} resizeMode="cover" fadeDuration={150}
+            source={{uri: image}} style={s.cover} resizeMode="contain" fadeDuration={150}
             onError={() => setFailed(previous => previous.includes(image) ? previous : [...previous, image])}/>}
           <View style={s.gradient} pointerEvents="none"/>
-          <View style={[s.heroCopy, gutters, {paddingTop: insets.top + 50}]}>
-            {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={s.heading} numberOfLines={2}>{title}</Text>}
-            <Text style={s.heroMeta}>{[Number(rating) > 0 && '★ ' + Number(rating).toFixed(1), year,
-              seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...badges].filter(Boolean).join(' • ')}</Text>
-            {!!overview && <View style={s.synopsis}>
-              <Text style={s.body} numberOfLines={expandedText ? undefined : 2}>{overview}</Text>
-              <Button catalog touchScaleOnly focusId="series_overview" focusedStyle={s.focus} style={s.more}
-                accessibilityRole="button" accessibilityState={{expanded: expandedText}} onPress={() => setExpandedText(v => !v)}>
-                <Text style={s.moreText}>{expandedText ? 'Less' : 'More'}</Text>
-              </Button>
-            </View>}
-          </View>
+          {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
         </View>
         <View style={[s.controls, gutters]}>
-          {!!action && <Button catalog touchScaleOnly focusId="series_start" focusedStyle={s.focus} style={s.play}
-            accessibilityRole="button" onPress={() => start(action)}><Icon name="play-arrow" size={22} color="white"/>
+          {chips.length > 0 && <View testID="series-metadata" style={s.chips}>{chips.map(label => {
+            const gold = label.startsWith('★') || label === '4K';
+            return <View key={label} style={[s.chip, gold && s.goldChip]}>
+              <Text style={[s.chipText, gold && s.goldText]}>{label}</Text>
+            </View>;
+          })}</View>}
+          {!!action && <Button catalog touchScaleOnly focusId="series_start" focusedStyle={s.playFocus} style={s.play}
+            accessibilityRole="button" onPress={() => start(action)}><Icon name="play-arrow" size={22} color="#08080B"/>
             <Text style={s.playText}>{action.label}</Text></Button>}
+          {!!overview && <View>
+            <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.measure}>
+              <Text style={s.synopsis} onTextLayout={event => setLongSynopsis(event.nativeEvent.lines.length > 2)}>{overview}</Text>
+            </View>
+            <Text style={s.synopsis} numberOfLines={expandedText ? undefined : 2}>{overview}</Text>
+            {longSynopsis && <Button catalog touchScaleOnly focusId="series_overview" focusedStyle={s.focus} style={s.more}
+              accessibilityRole="button" accessibilityState={{expanded: expandedText}} onPress={() => {
+                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                setExpandedText(value => !value);
+              }}>
+              <Text style={s.moreText}>{expandedText ? 'Show less' : 'Read more'}</Text>
+              <Icon name={expandedText ? 'expand-less' : 'expand-more'} size={16} color="#D4D4DC"/>
+            </Button>}
+          </View>}
           <View style={s.selector}>
             {seasons.length > 1 ? <Button catalog touchScaleOnly focusId="f_season" style={s.pick} focusedStyle={s.focus}
               accessibilityRole="button" accessibilityState={{expanded}} onPress={() => toggle(!expanded)}>
@@ -231,14 +247,26 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
 
 const bold = 'PlusJakartaSans-Bold', medium = 'PlusJakartaSans-Medium', hair = StyleSheet.hairlineWidth;
 const s = StyleSheet.create({
-  page: {...StyleSheet.absoluteFill, backgroundColor: '#08080B'}, hero: {width: '100%', justifyContent: 'flex-end'}, heroCopy: {paddingBottom: 12},
+  page: {...StyleSheet.absoluteFill, backgroundColor: '#08080B'},
+  ambient: {width: '100%', overflow: 'hidden', backgroundColor: '#08080B'},
+  reflection: {width: '100%', aspectRatio: 16 / 9, position: 'absolute', bottom: 0, opacity: 0.30, transform: [{scaleY: -1}]},
+  hero: {width: '100%', aspectRatio: 16 / 9, backgroundColor: '#08080B', justifyContent: 'flex-end'},
   cover: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
-  gradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, rgba(8,8,11,0.25) 0%, rgba(8,8,11,0.1) 30%, rgba(8,8,11,0.82) 76%, #08080B 100%)'},
-  heading: {fontFamily: bold, fontSize: 29, color: '#FFF'}, heroMeta: {fontFamily: medium, fontSize: 12, color: '#E3DBD9', marginTop: 4},
-  synopsis: {flexDirection: 'row', alignItems: 'flex-end', gap: 6, marginTop: 8}, body: {flex: 1, color: '#CDC8CD', fontFamily: medium, fontSize: 13, lineHeight: 19},
-  more: {padding: 6, borderRadius: 6}, moreText: {fontFamily: bold, color: '#F0BAC6', fontSize: 12},
-  controls: {paddingVertical: 8, gap: 10}, play: {width: '100%', borderRadius: 26, backgroundColor: '#AF2143', flexDirection: 'row', gap: 6, minHeight: 46, alignItems: 'center', justifyContent: 'center'},
-  playText: {fontFamily: bold, color: 'white', fontSize: 15}, selector: {minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},
+  gradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, transparent 65%, rgba(8,8,11,0.2) 85%, #08080B 100%)'},
+  heading: {fontFamily: bold, fontSize: 29, color: '#FFF', paddingBottom: 8},
+  chips: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6},
+  chip: {paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.06)'},
+  chipText: {fontFamily: bold, fontVariant: ['tabular-nums'], fontSize: 11, color: '#E6E5EA'},
+  goldChip: {backgroundColor: 'rgba(216,177,106,0.10)', borderColor: 'rgba(216,177,106,0.28)'}, goldText: {color: '#F1D299'},
+  measure: {position: 'absolute', left: 0, right: 0, opacity: 0},
+  synopsis: {color: '#D4D4DC', fontFamily: medium, fontSize: 14, lineHeight: 21},
+  body: {flex: 1, color: '#CDC8CD', fontFamily: medium, fontSize: 13, lineHeight: 19},
+  more: {alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
+  moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
+  controls: {paddingVertical: 8, gap: 12},
+  play: {width: '100%', borderRadius: 26, backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 6, minHeight: 46, alignItems: 'center', justifyContent: 'center'},
+  playFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
+  playText: {fontFamily: bold, color: '#08080B', fontSize: 15}, selector: {minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},
   pick: {minHeight: 44, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 8},
   menu: {backgroundColor: '#141217', borderRadius: 10, padding: 4},
   option: {flexDirection: 'row', alignItems: 'center', minHeight: 46, paddingHorizontal: 10, justifyContent: 'space-between', gap: 8, borderRadius: 8},

@@ -12,13 +12,13 @@ export function useChoiceModal() {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
 }
 
-function ChoiceDialog({control, sheet = false, cardStyle, children}: ModalProps) {
+function ChoiceDialog({control, sheet = false, cardStyle, backdropColor, initialScale = 0.94, children}: ModalProps) {
   const {closing, close, onClosed} = control;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -29,12 +29,12 @@ function ChoiceDialog({control, sheet = false, cardStyle, children}: ModalProps)
   }, [closing, onClosed, phase]);
   return <Modal visible transparent animationType="none" onRequestClose={close}>
     <View style={[styles.layer, sheet && styles.bottom]}>
-      <Animated.View pointerEvents="none" style={[styles.dim, {opacity: phase}]} />
+      <Animated.View pointerEvents="none" style={[styles.dim, backdropColor && {backgroundColor: backdropColor}, {opacity: phase}]} />
       <Pressable testID="choice-backdrop" accessible={false} focusable={false} onPress={close} style={StyleSheet.absoluteFill} />
       <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[sheet ? styles.sheet : styles.card, cardStyle,
         {opacity: phase}, sheet
           ? {transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [64, 0]})}]}
-          : {transform: [{scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
+          : {transform: [{scale: phase.interpolate({inputRange: [0, 1], outputRange: [initialScale, 1]})}]}]}>
         {children}
       </Animated.View>
     </View>

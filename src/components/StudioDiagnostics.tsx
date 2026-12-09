@@ -12,20 +12,21 @@ const emerald = '#83DDB1';
 
 type ActionProps = {
   focusId: string; label: string; onPress: () => void; icon?: string; text?: string;
-  tone?: 'destructive' | 'destructivePrimary' | 'primary' | 'success'; preferred?: boolean;
+  tone?: 'destructive' | 'destructivePrimary' | 'primary' | 'success'; preferred?: boolean; pill?: boolean;
 };
 
-function Action({focusId, label, onPress, icon, text, tone, preferred}: ActionProps) {
+function Action({focusId, label, onPress, icon, text, tone, preferred, pill}: ActionProps) {
   const [focused, setFocused] = useState(false);
-  const color = tone === 'success' ? emerald : tone === 'destructive' ? '#FFACB5' : tone === 'primary' ? '#101218' : '#F0F1F5';
+  const color = tone === 'success' ? emerald : tone === 'destructive' ? '#FFACB5' : tone === 'primary' ? (pill ? '#08080B' : '#101218') : '#F0F1F5';
   return <Pressable nativeID={focusId} accessibilityRole="button" accessibilityLabel={label}
     focusable hasTVPreferredFocus={Platform.isTV && preferred}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPress={onPress}
     style={({pressed}) => [styles.action, tone === 'destructive' && styles.destructive, tone === 'destructivePrimary' && styles.destructivePrimary,
       tone === 'primary' && styles.primary,
-      focused && styles.focus, pressed && styles.dimmed]}>
+      pill && styles.exitButton, pill && tone === 'primary' && styles.exitPrimary,
+      focused && (pill ? styles.pillFocus : styles.focus), pressed && styles.dimmed]}>
     {icon && <Icon name={icon} size={19} color={color} />}
-    {text && <Text accessibilityLiveRegion={tone === 'success' ? 'polite' : 'none'} style={[styles.actionText, {color}]}>{text}</Text>}
+    {text && <Text accessibilityLiveRegion={tone === 'success' ? 'polite' : 'none'} style={[styles.actionText, pill && styles.exitButtonText, {color}]}>{text}</Text>}
   </Pressable>;
 }
 
@@ -195,15 +196,15 @@ function Specs({caps, version, check, logout, close}: {
 }
 
 function StudioConfirmation({title, body, secondary, primary, destructive, onCancel, onConfirm}: {
-  title: string; body: string; secondary: string; primary: string; destructive?: boolean;
+  title: string; body?: string; secondary: string; primary: string; destructive?: boolean;
   onCancel: () => void; onConfirm: () => void;
 }) {
   return <ScrollView style={styles.scroll} contentContainerStyle={styles.confirmBody}>
-    <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
-    <Text style={styles.bodyText}>{body}</Text>
-    <View style={styles.confirmActions}>
-      <Action focusId="studio_cancel" label={secondary} text={secondary} preferred onPress={onCancel} />
-      <Action focusId="studio_confirm" label={primary} text={primary} tone={destructive ? 'destructivePrimary' : 'primary'} onPress={onConfirm} />
+    <Text accessibilityRole="header" style={[styles.heading, !body && styles.exitTitle]}>{title}</Text>
+    {!!body && <Text style={styles.bodyText}>{body}</Text>}
+    <View style={body ? styles.confirmActions : styles.exitActions}>
+      <Action focusId="studio_cancel" pill={!body} label={secondary} text={secondary} preferred onPress={onCancel} />
+      <Action focusId="studio_confirm" pill={!body} label={primary} text={primary} tone={destructive ? 'destructivePrimary' : 'primary'} onPress={onConfirm} />
     </View>
   </ScrollView>;
 }
@@ -224,14 +225,16 @@ export function StudioDiagnostics({page, show, control, caps, version, check, co
     return () => motion.stop();
   }, [page, reveal]);
   const confirmation = page === 'exit' || page === 'logout';
-  return <ChoiceModal control={control} cardStyle={[styles.surface, confirmation && styles.confirmSize]}>
+  return <ChoiceModal control={control} backdropColor={page === 'exit' ? 'rgba(0,0,0,0.74)' : undefined}
+    initialScale={page === 'exit' ? 0.93 : undefined}
+    cardStyle={[styles.surface, confirmation && styles.confirmSize, page === 'exit' && styles.exitCard]}>
     <Animated.View style={[styles.scroll, {opacity: reveal, transform: [{scale: reveal.interpolate({
       inputRange: [0, 1], outputRange: [0.98, 1],
     })}]}]}>
       {page === 'logs' ? <Logs openSpecs={() => show('specs')} close={control.close} /> :
         page === 'specs' ? <Specs caps={caps} version={version} check={check} logout={() => show('logout')} close={control.close} /> :
         <StudioConfirmation title={page === 'exit' ? 'Exit Onyx?' : 'Log out of Onyx?'}
-          body={page === 'exit' ? 'Close the app and return to your home screen.' : 'You can sign in again on this device.'}
+          body={page === 'exit' ? undefined : 'You can sign in again on this device.'}
           secondary={page === 'exit' ? 'Stay' : 'Cancel'} primary={page === 'exit' ? 'Exit' : 'Log Out'}
           destructive={page === 'logout'} onCancel={control.close} onConfirm={confirm} />}
     </Animated.View>
@@ -241,6 +244,12 @@ export function StudioDiagnostics({page, show, control, caps, version, check, co
 const styles = StyleSheet.create({
   surface: {maxWidth: 560, maxHeight: '90%', padding: 16, backgroundColor: '#0B0D12', borderColor: border},
   confirmSize: {maxWidth: 380, padding: 22},
+  exitCard: {backgroundColor: '#111116', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', borderRadius: 22, padding: 24},
+  exitTitle: {textAlign: 'center', fontSize: 22},
+  exitActions: {flexDirection: 'row', gap: 12, paddingTop: 12, paddingBottom: 4},
+  exitButton: {flex: 1, minHeight: 46, borderRadius: 24, backgroundColor: '#1C1C24'},
+  exitPrimary: {backgroundColor: '#FFFFFF'}, exitButtonText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 14},
+  pillFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
   header: {flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14},
   tools: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10},
   heading: {flexShrink: 1, flexGrow: 1, color: '#FFFFFF', fontFamily: 'PlusJakartaSans-Bold', fontSize: 20},

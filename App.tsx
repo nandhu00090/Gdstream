@@ -297,6 +297,14 @@ const copyTextSafely = (value: string) => {
   return false;
 };
 
+function exitOnyx() {
+  if (Platform.OS === 'android' && typeof NativeModules.IntroSoundModule?.exitAppCompletely === 'function') {
+    NativeModules.IntroSoundModule.exitAppCompletely();
+  } else {
+    BackHandler.exitApp();
+  }
+}
+
 const parseSeasonFolderSpecs = (folderName: string): string[] => {
   const raw = String(folderName || '');
   const specs: string[] = [];
@@ -309,19 +317,20 @@ const parseSeasonFolderSpecs = (folderName: string): string[] => {
   else if (/WEB[ ._-]?DL/i.test(raw)) specs.push('WEB-DL');
   else if (/WEB[ ._-]?Rip/i.test(raw)) specs.push('WEBRip');
 
-  if (/\b(DoVi|DV|Dolby\.?Vision)\b/i.test(raw)) specs.push('DV');
-  else if (/HDR10\+/i.test(raw)) specs.push('HDR10+');
+  if (/\b(DoVi|DV|Dolby[ ._-]?Vision)\b/i.test(raw)) specs.push('DV');
+  if (/HDR10\+/i.test(raw)) specs.push('HDR10+');
   else if (/HDR10/i.test(raw)) specs.push('HDR10');
   else if (/HDR/i.test(raw)) specs.push('HDR');
 
-  if (/Atmos/i.test(raw)) specs.push('Atmos');
-  else if (/TrueHD/i.test(raw)) specs.push('TrueHD');
-  else if (/DDP|DD\+|EAC3/i.test(raw)) {
-    const channels = /(?:DDP|DD\+|EAC3)[ ._-]*(\d\.\d)/i.exec(raw)?.[1];
+  if (/TrueHD/i.test(raw)) specs.push('TrueHD');
+  else if (/DDP|DD\+|E-?AC-?3|Dolby Digital Plus/i.test(raw)) {
+    const channels = /(?:DDP|DD\+|E-?AC-?3|Dolby Digital Plus)[ ._-]*(\d\.\d)/i.exec(raw)?.[1];
     specs.push(channels ? 'DDP ' + channels : 'DDP');
   }
   else if (/DTS-?HD/i.test(raw)) specs.push('DTS-HD');
   else if (/\bDTS\b/i.test(raw)) specs.push('DTS');
+
+  if (/Atmos/i.test(raw)) specs.push('Atmos');
 
   if (/Dual|Multi|\b(HIN|TAM|TEL|ENG)[.\-_+](HIN|TAM|TEL|ENG)\b/i.test(raw)) {
     specs.push('Multi Audio');
@@ -5389,7 +5398,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const historyRow = byMediaKey.get(key);
       const probe = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
       const pending = !season && !selectedFile && !playMode && (!vaultReady || (!!vaultRef.current.tmdbKey && finishedPlan !== planKey));
-      const fileSpecs = parseSeasonFolderSpecs([file.name, activeSeason?.folderName, file.outerName].filter(Boolean).join(' '));
+      const audio = probe?.audioTracks?.[0];
+      const hdr = probe?.hasHDR10Plus ? 'HDR10+' : probe?.hasHDR10 ? 'HDR10' : probe?.hasHDR ? 'HDR' : '';
+      const fileSpecs = parseSeasonFolderSpecs([file.name, activeSeason?.folderName, file.outerName,
+        probe?.hasDV && 'DV', hdr, audio?.codec, audio?.channels, probe?.hasAtmos && 'Atmos'].filter(Boolean).join(' '));
       const res = fileTrayQuality(file, mediaInfoMap);
       const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|DV|HDR(?:10\+?)?)$/.test(tag)) ||
         (probe?.hasDV ? 'DV' : probe?.hasHDR ? 'HDR' : undefined);
@@ -5924,7 +5936,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton} chooseSeason={handleSelectSeason}
           recordFocus={onRecordCatalogFocus} active={!isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
-          refreshing={refreshing} back={closeCollection} details={onCatalogCardPress} play={onPlayCatalogCard}
+          refreshing={refreshing} back={closeCollection} details={onCatalogCardPress}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
       </FocusLayerContext.Provider>}
       {inCollection && <FocusLayerContext.Provider value="collection">
@@ -5949,7 +5961,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       {diagnostics && <StudioDiagnostics page={diagnostics} show={setStudioPage}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
         check={updates.supported ? () => closeStudioThen(updates.check) : undefined}
-        confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : () => BackHandler.exitApp())} />}
+        confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : exitOnyx)} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
           visible={true}
