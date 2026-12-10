@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.59]
+
+- Home sorting, Dolby Vision and movie collections now live in the filter orb beside the floating dock.
+- Navigation, reactions and download transitions play short crystal tones in normal ringer mode. A custom caret keeps the masked password field clear on Android.
+
 ## [1.9.58]
 
 - A floating glass dock switches Home filters. Hold the My List heart on a movie or series to choose a reaction and save it.

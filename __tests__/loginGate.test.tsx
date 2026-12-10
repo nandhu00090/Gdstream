@@ -99,7 +99,14 @@ test('the library never mounts while verifying, after rejection, or while signed
   expect(StyleSheet.flatten(node('login-submit').props.style).backgroundColor).toBe('#FFFFFF');
   await act(async () => label('Username').props.onChangeText('user'));
   await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onChangeText('pw'));
+  await act(async () => label('Password').props.onFocus());
+  expect(label('Password').props).toMatchObject({caretHidden: true, cursorColor: 'transparent', selectionColor: 'transparent', selectionHandleColor: 'transparent'});
+  expect(StyleSheet.flatten(node('password-caret').props.style).left).toBe(30);
+  await act(async () => label('Password').props.onSelectionChange({nativeEvent: {selection: {start: 1, end: 1}}}));
+  expect(StyleSheet.flatten(node('password-caret').props.style).left).toBe(15);
   await act(async () => tree.root.findByProps({accessibilityLabel: 'Show password'}).props.onPress());
+  expect(label('Password').props).toMatchObject({caretHidden: false, cursorColor: '#FFFFFF', selectionColor: 'rgba(255,255,255,0.35)'});
+  expect(tree.root.findAllByProps({testID: 'password-caret'})).toHaveLength(0);
   expect(tree.root.findByProps({accessibilityLabel: 'Password'}).props.secureTextEntry).toBe(false);
   await act(async () => tree.root.findByProps({accessibilityLabel: 'Hide password'}).props.onPress());
   expect(tree.root.findByProps({accessibilityLabel: 'Password'}).props.secureTextEntry).toBe(true);

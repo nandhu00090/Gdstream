@@ -559,6 +559,8 @@ export interface ProcessCatalogOptions {
   metadataMap?: Record<string, {tmdbId?: number; mediaType?: string}>;
   watchlist?: Record<string, boolean>;
   collectionTitles?: ReadonlyMap<string, string>;
+  collectionFilter?: ReadonlySet<string>;
+  dolbyVisionOnly?: boolean;
 }
 
 // A catalog snapshot can outlive a repaired title. The live identity drives edition grouping as well as the Hero.
@@ -699,8 +701,8 @@ export function prepareCatalogItems({
 }
 
 export function selectCatalogItems(catalog: ReturnType<typeof prepareCatalogItems>, {
-  isEpFolder, searchQuery, activeCategory, sortBy, mediaInfoMap = {}, watchlist = {}, collectionTitles,
-}: Pick<ProcessCatalogOptions, 'isEpFolder' | 'searchQuery' | 'activeCategory' | 'sortBy' | 'mediaInfoMap' | 'watchlist' | 'collectionTitles'>) {
+  isEpFolder, searchQuery, activeCategory, sortBy, mediaInfoMap = {}, watchlist = {}, collectionTitles, collectionFilter, dolbyVisionOnly,
+}: Pick<ProcessCatalogOptions, 'isEpFolder' | 'searchQuery' | 'activeCategory' | 'sortBy' | 'mediaInfoMap' | 'watchlist' | 'collectionTitles' | 'collectionFilter' | 'dolbyVisionOnly'>) {
   const q = searchQuery.trim().toLowerCase();
   const queryWords = q.split(/\s+/).filter(Boolean);
   const indexed = catalog.filter((entry) => {
@@ -724,17 +726,22 @@ export function selectCatalogItems(catalog: ReturnType<typeof prepareCatalogItem
       if (!matchesSearch) return false;
     }
 
+    if (collectionFilter && !collectionFilter.has(rawName)) return false;
+    if (dolbyVisionOnly || activeCategory === 'dv') {
+      const hasDV = (file: any) => (file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)])?.hasDV ?? parseMediaFilename(file.name).hasDV;
+      const hasEdition = (file: any) => hasDV(file) || file._versions?.some(hasDV);
+      const contents = entry.classified?.kind === 'collection' ? entry.classified.catalogItems : entry.classified?.episodes;
+      if (!(realMi?.hasDV ?? info.hasDV) && !versions?.some(hasDV) && !contents?.some(hasEdition)) return false;
+    }
+
     switch (activeCategory) {
       case 'movies':
-        return !isSeriesItem && !isCollectionFolder && !isPendingAmbiguous && !info.seasonEpisode;
+        return !isSeriesItem && (!!collectionFilter || (!isCollectionFolder && !isPendingAmbiguous)) && !info.seasonEpisode;
       case 'series':
         return isSeriesItem || !!info.seasonEpisode;
       case '4k':
         return (realMi?.resolution || info.resolution) === '4K' ||
           Boolean(versions?.some((v: any) => (mediaInfoMap[mediaInfoKey(v)]?.resolution || parseMediaFilename(String(v.name || ''), false).resolution) === '4K'));
-      case 'dv':
-        return (realMi ? realMi.hasDV : info.hasDV) ||
-          Boolean(versions?.some((v: any) => (mediaInfoMap[mediaInfoKey(v)] ? mediaInfoMap[mediaInfoKey(v)].hasDV : parseMediaFilename(String(v.name || ''), false).hasDV)));
       case 'watchlist':
         return Boolean(
           watchlist[item.name] ||

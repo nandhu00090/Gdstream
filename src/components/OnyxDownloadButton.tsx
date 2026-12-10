@@ -2,6 +2,7 @@ import React, {useEffect, useRef} from 'react';
 import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {CrystalSparkles, glass, GlassFinish, GlassPressable, nativeMotion, useGlassFeedback, useReducedMotion, type CatalogButton} from './OnyxGlass';
+import {onyxFoley} from '../utils/onyxFoley';
 
 type DownloadTask = {status: 'downloading' | 'paused' | 'completed' | 'error'; progress: number};
 const diameter = 34, radius = diameter / 2;
@@ -61,13 +62,18 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
   const reduced = useReducedMotion();
   const feedback = useGlassFeedback(reduced);
   const saved = task?.status === 'completed';
-  const previous = useRef(saved);
-  const enteredSaved = saved && !previous.current;
+  const status = task?.status;
+  const previous = useRef(status);
+  const enteredSaved = saved && previous.current !== 'completed';
   const celebrate = feedback.celebrate;
   useEffect(() => {
-    if (saved && !previous.current) celebrate();
-    previous.current = saved;
-  }, [saved, celebrate]);
+    if (status === 'downloading' && previous.current !== status) onyxFoley.playPop(460);
+    if (status === 'completed' && previous.current !== status) {
+      celebrate();
+      if (previous.current) onyxFoley.playChime(659.25);
+    }
+    previous.current = status;
+  }, [status, celebrate]);
   const active = task?.status === 'downloading';
   const percent = task && Number.isFinite(task.progress) ? Math.max(0, Math.min(99, Math.floor(task.progress))) : 0;
   const label = saved ? 'Saved' : active ? 'Downloading' : task?.status === 'paused' ? 'Paused' : task?.status === 'error' ? 'Failed' : 'Download';

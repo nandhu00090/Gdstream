@@ -12,7 +12,7 @@ export function useChoiceModal() {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
@@ -45,7 +45,7 @@ function ChoiceDialog({control, sheet = false, cardStyle, backdropColor, initial
 // below the pan handlers too, before the native Modal claims it in the bubble phase.
 const claimStaticTouch = () => true;
 
-function DraggableSheet({control, dragHeader, staticContent, scrollProps, children}: ModalProps) {
+function DraggableSheet({control, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
   const [extent, setExtent] = useState(0);
   const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed);
   const ready = extent > 0;
@@ -56,12 +56,12 @@ function DraggableSheet({control, dragHeader, staticContent, scrollProps, childr
   const opacity = useMemo(() => translateY.interpolate({
     inputRange: [0, extent || 420], outputRange: [1, 0], extrapolate: 'clamp',
   }), [translateY, extent]);
-  return <Modal visible transparent animationType="none" onRequestClose={control.close}>
+  return <Modal visible transparent statusBarTranslucent={floating} navigationBarTranslucent={floating} animationType="none" onRequestClose={control.close}>
     <View style={[styles.layer, styles.bottom]}>
       <Animated.View testID="sheet-scrim" pointerEvents="none" style={[styles.dim, {opacity}]} />
       <Pressable testID="choice-backdrop" accessible={false} focusable={false} onPress={control.close} style={StyleSheet.absoluteFill} />
-      <Animated.View testID="swipe-sheet" pointerEvents={control.closing ? 'none' : 'auto'} style={[styles.sheet, styles.dragSheet,
-        {opacity: ready ? 1 : 0, transform: [{translateY}]}]} onLayout={event => {
+      <Animated.View testID="swipe-sheet" pointerEvents={control.closing ? 'none' : 'auto'} style={[styles.sheet, styles.dragSheet, cardStyle,
+        {opacity: ready ? (floating ? opacity : 1) : 0, transform: [{translateY}]}]} onLayout={event => {
           const measured = event.nativeEvent.layout.height || 420;
           height.current = measured;
           setExtent(measured);

@@ -2,6 +2,7 @@ interface CatalogRows {
   folder: boolean;
   searchOpen?: boolean;
   bannerReturn?: string;
+  returnCard?: string;
   hasSeasons: boolean;
   hasFeatured: boolean;
   category: string;
@@ -16,14 +17,15 @@ export function catalogFocusTarget(source: string, keyCode: number, rows: Catalo
   const {folder, hasSeasons, hasFeatured, category, columns, cardCount} = rows;
   const recentCount = folder ? 0 : rows.recentCount;
   const prefix = folder ? 'f' : '';
-  const chip = 'chip_' + category;
+  const header = rows.searchOpen ? 'search_close' : 'hdr_search';
+  const dock = !folder && !rows.searchOpen ? 'dock_' + category : undefined;
   const hero = 'featured_details';
-  const aboveRail = folder ? 'f_back' : hasFeatured ? hero : chip;
+  const aboveRail = folder ? 'f_back' : hasFeatured ? hero : header;
   const grid = cardCount ? prefix + 'card_0' : undefined;
   const belowHero = recentCount ? prefix + 'cw_remove_0' : grid;
   const remove = prefix + 'cw_remove_';
   const play = prefix + 'cw_play_';
-  const filter = !folder && (source.startsWith('chip_') || source === 'hdr_sort');
+  const first = hasFeatured ? hero : belowHero;
   const folderHeader = folder && (source === 'f_back' || source === 'f_season');
 
   if (keyCode === 19) {
@@ -37,17 +39,20 @@ export function catalogFocusTarget(source: string, keyCode: number, rows: Catalo
     if (source.startsWith(play)) return remove + source.slice(play.length);
     if (source.startsWith(remove)) return aboveRail;
     if (folderHeader) return source;
-    if (source === hero) return chip;
-    if (filter) return rows.searchOpen ? 'search_close' : 'hdr_search';
+    if (source === hero) return header;
+    if (dock && source.startsWith('dock_')) return rows.returnCard || grid || first || header;
     if (!folder && source.startsWith('search_')) return 'hdr_search';
     if (!folder && source.startsWith('hdr_')) return rows.bannerReturn ? 'update_banner_open' : source;
   } else {
     if (!folder && source.startsWith('update_banner_')) return rows.bannerReturn;
-    if (filter) return hasFeatured ? hero : belowHero;
-    if (source === hero || folderHeader) return belowHero;
+    if (dock && source.startsWith('card_')) {
+      const index = parseInt(source.slice(5), 10);
+      if (index < cardCount && index + columns >= cardCount) return dock;
+    }
+    if (source === hero || folderHeader) return belowHero || dock;
     if (source.startsWith(remove)) return play + source.slice(remove.length);
-    if (source.startsWith(play)) return grid;
-    if (!folder && source.startsWith('search_')) return chip;
-    if (!folder && source.startsWith('hdr_')) return rows.searchOpen ? 'search_close' : chip;
+    if (source.startsWith(play)) return grid || dock;
+    if (!folder && source.startsWith('search_')) return first;
+    if (!folder && source.startsWith('hdr_')) return rows.searchOpen ? 'search_close' : first || dock;
   }
 }

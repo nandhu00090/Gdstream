@@ -3,6 +3,7 @@ import Renderer from 'react-test-renderer';
 import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, Platform, StyleSheet, Text, View} from 'react-native';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
+import {onyxFoley} from '../src/utils/onyxFoley';
 import {GlassPressable} from '../src/components/OnyxGlass';
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
@@ -22,6 +23,9 @@ const tap = (fn: () => void) => Renderer.act(async () => { fn(); });
 
 test.each([false, true])('the heart toggles once, offers four reactions, and preserves a saved item (reduce motion %s)', async reduced => {
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(reduced);
+  const pop = jest.spyOn(onyxFoley, 'playPop');
+  const click = jest.spyOn(onyxFoley, 'playClick');
+  const chime = jest.spyOn(onyxFoley, 'playChime');
   const toggle = jest.fn();
   function Details() {
     const [saved, setSaved] = React.useState(false);
@@ -38,6 +42,9 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
   expect(heart().props.accessibilityState.selected).toBe(false);
   async function open() { await tap(heart().props.onLongPress); return tree.root.findByType(Modal); }
   const fan = await open();
+  expect(pop).toHaveBeenCalledWith(540);
+  await tap(fan.findByProps({accessibilityLabel: 'Fire'}).props.onFocus);
+  expect(click).toHaveBeenCalledWith(1360);
   expect(fan.findAllByType(Text).map(p => p.props.children))
     .toEqual(['Loved', 'Fire', 'Masterpiece', 'Saved']);
   await tap(fan.findByProps({testID: 'reaction-backdrop'}).props.onPress);
@@ -49,13 +56,15 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
     expect(tree.root.findAllByType(Modal)).toHaveLength(0);
     expect(heart().props.accessibilityState.selected).toBe(true);
     expect(toggle).toHaveBeenCalledTimes(3);
+    expect(chime.mock.calls).toEqual([[698.46], [698.46]]);
   }
 }, 20000);
 
 test('a reduced-motion dock places its lens at the measured tab without a spring', async () => {
   const spring = jest.spyOn(Animated, 'spring');
+  const pop = jest.spyOn(onyxFoley, 'playPop');
   const select = jest.fn();
-  const dock = (category: string) => <LiquidBottomBar Button={Button} inset={22} category={category} select={select}/>;
+  const dock = (category: string) => <LiquidBottomBar Button={Button} inset={22} filtered={false} openFilters={jest.fn()} category={category} select={select}/>;
   await Renderer.act(async () => { tree = Renderer.create(dock('all')); });
   const slots = tree.root.findAllByType(View).filter(n => n.props.onLayout);
   expect(slots).toHaveLength(4);
@@ -68,7 +77,10 @@ test('a reduced-motion dock places its lens at the measured tab without a spring
   expect(series.props.accessibilityState.selected).toBe(true);
   expect(spring).not.toHaveBeenCalled();
   await tap(series.props.onPress);
-  expect(select).toHaveBeenCalledWith('series');
+  expect(select).not.toHaveBeenCalled();
+  await tap(tree.root.findByProps({focusId: 'dock_movies'}).props.onPress);
+  expect(select).toHaveBeenCalledWith('movies');
+  expect(pop.mock.calls).toEqual([[570]]);
 });
 
 test('holding Fire TV Select while the heart has focus opens reactions without toggling membership', async () => {

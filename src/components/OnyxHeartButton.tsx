@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Easing, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {CrystalSparkles, glass, GlassFinish, GlassPressable, nativeMotion, useGlassFeedback, useReducedMotion, type CatalogButton} from './OnyxGlass';
+import {onyxFoley} from '../utils/onyxFoley';
 
 const reactions = [
   {label: 'Loved', icon: 'favorite', color: '#FB7185'},
@@ -56,8 +57,8 @@ function ReactionFan({anchor, reduced, close, save}: {anchor: Point; reduced: bo
           transform: [{translateX: Animated.add(enter(anchor.x - x), returnX)}, {translateY: Animated.add(enter(anchor.y - y), lift)},
             {scale: selected ? absorb.interpolate({inputRange: [0, .34, 1], outputRange: [1, 1.12, .35]}) :
               visible.interpolate({inputRange: [0, 1], outputRange: [.5, 1]})}]}]}>
-          <Pressable accessibilityRole="button" accessibilityLabel={label} hasTVPreferredFocus={i === 0} focusable
-            onFocus={() => setFocused(i)} onBlur={() => setFocused(null)} onPress={() => choose(i)} style={s.orbTarget}>
+          <Pressable android_disableSound accessibilityRole="button" accessibilityLabel={label} hasTVPreferredFocus={i === 0} focusable
+            onFocus={() => { setFocused(i); onyxFoley.playClick(1200 + i * 160); }} onBlur={() => setFocused(null)} onPress={() => choose(i)} style={s.orbTarget}>
             <View style={[s.orb, focused === i && glass.focus]}><Icon name={icon} size={19} color={color}/></View>
             <Text numberOfLines={1} adjustsFontSizeToFit style={s.caption}>{label}</Text>
           </Pressable>
@@ -78,7 +79,10 @@ export function OnyxHeartButton({saved, onToggle, Button, buttonId}: {
   const held = useRef(false);
   const open = useCallback(() => {
     tile.current?.measureInWindow((x, y, w, h) => {
-      if (w > 0 && h > 0) setAnchor({x: x + w / 2, y: y + h / 2});
+      if (w > 0 && h > 0) {
+        onyxFoley.playPop(540);
+        setAnchor({x: x + w / 2, y: y + h / 2});
+      }
     });
   }, []);
   // A TV remote reports Select down/up separately from the native button click.
@@ -98,7 +102,7 @@ export function OnyxHeartButton({saved, onToggle, Button, buttonId}: {
     return () => { clearTimeout(timer); sub.remove(); };
   }, [tvFocus, anchor, open]);
   function save() {
-    if (!saved) onToggle();
+    if (!saved) { onToggle(); onyxFoley.playChime(698.46); }
     feedback.celebrate();
   }
   return <View style={glass.slot} collapsable={false} ref={tile}>

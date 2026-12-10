@@ -9,7 +9,7 @@ export type CatalogButton = React.ComponentType<any>;
 export function GlassPressable({innerRef, style, children, onPress, onLongPress, onFocus, onBlur,
   onPressIn, onPressOut, nativeID, disabled, accessible, focusable, accessibilityLabel, accessibilityHint,
   accessibilityRole, accessibilityState, accessibilityActions, onAccessibilityAction, testID}: PressableProps & {innerRef?: React.Ref<React.ComponentRef<typeof View>>}) {
-  return <Pressable ref={innerRef} {...{style, children, onPress, onLongPress, onFocus, onBlur, onPressIn, onPressOut,
+  return <Pressable android_disableSound ref={innerRef} {...{style, children, onPress, onLongPress, onFocus, onBlur, onPressIn, onPressOut,
     nativeID, disabled, accessible, focusable, accessibilityLabel, accessibilityHint, accessibilityRole, accessibilityState, accessibilityActions, onAccessibilityAction, testID}}/>;
 }
 

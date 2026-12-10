@@ -1,3 +1,4 @@
+import {onyxFoley} from '../src/utils/onyxFoley';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
@@ -429,37 +430,75 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }
 });
 
-test('the glass dock and top chips share the catalog filter and My List membership', async () => {
-  const name = 'Solstice.2026.1080p.mkv';
+test('the Home dock combines tabs, sort and filters, and resets without losing My List membership', async () => {
+  const name = 'Solstice.2026.DV.1080p.mkv';
   const episode = 'Nightfall.S01E01.2160p.mkv';
-  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
-    {id: 'movie', name, mimeType: 'video/x-matroska'},
-    {id: 'episode', name: episode, mimeType: 'video/x-matroska'},
-  ]}}));
-  await mount();
-  const control = (focusId: string) => renderer.root.findByProps({focusId});
-  const names = () => renderer.root.findAllByType(FlatList)[0].props.data.map((item: any) => item.name);
-  expect(['all', 'movies', 'series', 'watchlist'].map(id => control('dock_' + id).props.accessibilityLabel))
-    .toEqual(['Home', 'Movies', 'Series', 'My List']);
-  await pressControl('dock_series');
-  expect(names()).toEqual([episode]);
-  expect(control('chip_series').props.accessibilityState.selected).toBe(true);
-  await pressControl('chip_movies');
-  expect(names()).toEqual([name]);
-  expect(control('dock_movies').props.accessibilityState.selected).toBe(true);
-  await pressControl('card_0');
-  expect(renderer.root.findAllByProps({testID: 'liquid-bottom-bar'})).toHaveLength(0);
-  await pressControl('detail_fav_btn');
-  await pressControl('detail_back_btn');
-  await pressControl('dock_watchlist');
-  expect(names()).toEqual([name]);
-  await pressControl('chip_4k');
-  expect(control('dock_watchlist').props.accessibilityState.selected).toBe(false);
-  await pressControl('dock_all');
-  expect(names().sort()).toEqual([episode, name]);
-});
+  const folder = {id: 'collection', name: 'Pirates of the Caribbean', mimeType: 'folder', modifiedTime: '2026-11-01'};
+  const click = jest.spyOn(onyxFoley, 'playClick');
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  listing.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ? [
+    {id: 'movie', name, mimeType: 'video/x-matroska', modifiedTime: '2026-12-10'},
+    {id: 'episode', name: episode, mimeType: 'video/x-matroska', modifiedTime: '2026-10-10'}, folder,
+  ] : ['Black.Pearl.2003.DV.mkv', 'Dead.Mans.Chest.2006.mkv'].map((n, i) => ({id: 'part' + i, name: n, mimeType: 'video/x-matroska'}))}}));
+  try {
+    await mount();
+    const control = (focusId: string) => renderer.root.findByProps({focusId});
+    const names = () => renderer.root.findAllByType(FlatList)[0].props.data.map((item: any) => item.name);
+    const indicator = () => renderer.root.findAllByProps({testID: 'filter-active-dot'}).length > 0;
+    expect(renderer.root.findAll(n => /^chip_|^hdr_sort$/.test(n.props.focusId || ''))).toHaveLength(0);
+    expect(renderer.root.findAllByType(Text).some(n => n.props.children === '4K UHD')).toBe(false);
+    expect(indicator()).toBe(false);
+    await pressControl('dock_filter');
+    expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
+    await pressControl('filter_az');
+    expect(indicator()).toBe(true);
+    expect(names()).toEqual([episode, folder.name, name]);
+    await pressControl('filter_dv');
+    expect(names()).toEqual([folder.name, name]);
+    await pressControl('filter_collections');
+    expect(names()).toEqual([folder.name]);
+    await pressControl('filter_dv');
+    expect(names()).toEqual([folder.name]);
+    await pressControl('filter_reset');
+    expect(indicator()).toBe(false);
+    expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
+    expect(names()[0]).toBe(name);
+    expect(click.mock.calls).toEqual(Array.from({length: 6}, () => [1450]));
+    await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
+    await Renderer.act(async () => jest.advanceTimersByTime(400));
+    expect(renderer.root.findAllByProps({focusId: 'filter_newest'})).toHaveLength(0);
+    await pressControl('dock_filter');
+    const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
+    await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 280}}}));
+    await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
+    const handle = sheet.findByProps({testID: 'sheet-drag-header'}).props;
+    const touch = sheetTouch(), start = touch();
+    handle.onStartShouldSetResponderCapture(start);
+    expect(handle.onStartShouldSetResponder(start)).toBe(true);
+    handle.onResponderGrant(start);
+    const pull = touch(90, 400);
+    handle.onResponderMove(pull);
+    await Renderer.act(async () => handle.onResponderRelease(pull));
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    expect(renderer.root.findAllByProps({focusId: 'filter_newest'})).toHaveLength(0);
+    await pressControl('dock_series');
+    expect(names()).toEqual([episode]);
+    await pressControl('dock_movies');
+    expect(names()).toEqual([name]);
+    await pressControl('card_0');
+    await pressControl('detail_fav_btn');
+    await pressControl('detail_back_btn');
+    await pressControl('dock_watchlist');
+    expect(names()).toEqual([name]);
+    await pressControl('dock_all');
+    expect(names()).toHaveLength(3);
+  } finally { listing.mockImplementation(original); click.mockRestore(); }
+}, 20000);
 
 test('episode Details follows real download events and preserves active and completed task actions', async () => {
+  const pop = jest.spyOn(onyxFoley, 'playPop');
+  const chime = jest.spyOn(onyxFoley, 'playChime');
   const engine = NativeModules.DownloadEngine;
   const fileName = 'Nightfall.S01E01.1080p.mkv';
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
@@ -480,6 +519,7 @@ test('episode Details follows real download events and preserves active and comp
     expect(renderedText(tile().findByProps({testID: 'download-orbit'}))).toContain('24%');
     await update({progress: 83.5, downloadedBytes: 835});
     expect(renderedText(tile())).toContain('83%');
+    expect(pop.mock.calls).toEqual([[460]]);
     await update({progress: 100, downloadedBytes: 1000});
     expect(renderedText(tile())).toContain('99%');
     await update({status: 'paused', progress: 83, downloadedBytes: 830});
@@ -492,10 +532,11 @@ test('episode Details follows real download events and preserves active and comp
     await pressControl('card_0');
     await update({status: 'completed', progress: 100, downloadedBytes: 1000, filePath: '/downloads/episode.mkv'});
     expect(renderedText(tile())).toContain('Saved');
+    expect(chime.mock.calls).toEqual([[659.25]]);
     expect(tile().findAllByProps({testID: 'download-orbit'})).toHaveLength(0);
     await pressControl('detail_dl_btn');
     expect(engine.openDownloadFolder).toHaveBeenCalledTimes(1);
-  } finally { delete engine.startDownload; }
+  } finally { pop.mockRestore(); chime.mockRestore(); delete engine.startDownload; }
 });
 
 test('downloads render a clean episode caption and route glass controls to the native task', async () => {
@@ -729,9 +770,9 @@ test('Continue Watching appears only on Home and returns after leaving a series 
     await pressControl('hdr_search');
     expect(rail()).toBe(0);
     await pressControl('search_close');
-    await pressControl('chip_series');
+    await pressControl('dock_series');
     expect(rail()).toBe(0);
-    await pressControl('chip_all');
+    await pressControl('dock_all');
     const headerCard = renderer.root.findByProps({focusId: 'cw_play_0'});
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({nativeID: 'cw_play_0'})).toHaveLength(0);
@@ -1376,12 +1417,15 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     expect(list.props.getItemLayout(list.props.data, row)).toEqual(frame);
     expect(scroll).not.toHaveBeenCalled();
 
-    await pressControl('chip_movies');
+    await pressControl('dock_movies');
     expect(list.props.data).toHaveLength(223);
     expect(scroll.mock.calls).toEqual([[{offset: 0, animated: false}]]);
-    await pressControl('chip_movies');
+    await pressControl('dock_movies');
     expect(scroll).toHaveBeenCalledTimes(1);
-    await pressControl('hdr_sort');
+    await pressControl('dock_filter');
+    await pressControl('filter_az');
+    await pressControl('filter_close');
+    await Renderer.act(async () => jest.advanceTimersByTime(400));
     expect(scroll).toHaveBeenCalledTimes(2);
     await pressControl('hdr_search');
     await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Movie17'));
@@ -1625,7 +1669,7 @@ test('Home cycles poster densities and restores the saved list with its TMDB tit
   expect(renderedText(renderer.toJSON())).toContain('★ 7.8');
   await cycle();
   expect(columns()).toBe(2);
-  await Renderer.act(async () => byId('chip_watchlist').props.onPress());
+  await Renderer.act(async () => byId('dock_watchlist').props.onPress());
   expect(renderer.root.findAllByProps({focusId: 'featured_details'})).toHaveLength(0);
 });
 

@@ -42,6 +42,19 @@ function Peek({letter}: {letter: string}) {
   </>;
 }
 
+function PasswordCaret({left, reduced}: {left: number; reduced: boolean}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    phase.setValue(0);
+    if (reduced) return;
+    const blink = Animated.loop(Animated.timing(phase, {...motion, toValue: 1, duration: 1050, easing: Easing.linear}));
+    blink.start();
+    return () => blink.stop();
+  }, [phase, reduced]);
+  return <Animated.View testID="password-caret" style={[s.caret, {left, opacity: reduced ? 1 :
+    phase.interpolate({inputRange: [0, .43, .53, .9, 1], outputRange: [1, 1, 0, 0, 1]})}]}/>;
+}
+
 function SubmitCaption({busy, success, reduced}: {busy: boolean; success: boolean; reduced: boolean}) {
   const index = success ? 2 : busy ? 1 : 0;
   const progress = useRef(new Animated.Value(index)).current;
@@ -71,6 +84,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
   const bounds = useRef<SpillBounds>({width: 0, height: 0, field: emptyBox, button: emptyBox});
   const submitted = useRef<number | null>(null);
   const [shown, setShown] = useState(false);
+  const [selectionEnd, setSelectionEnd] = useState<number | null>(null);
   const [focus, setFocus] = useState('');
   const [width, setWidth] = useState(0);
   const [dismissedError, setDismissedError] = useState(-1);
@@ -88,6 +102,10 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
   const letters = Array.from(password);
   const count = success ? submitted.current ?? 0 : letters.length;
   const visible = Math.min(count, maskSlots(width));
+  const masked = !shown || success;
+  // Android reports UTF-16 offsets; the mask draws one slot per Unicode code point.
+  const caretIndex = Array.from(password.slice(0, selectionEnd ?? password.length)).length;
+  const firstSlot = Math.max(0, Math.min(count - visible, caretIndex - visible));
   const focusProps = (id: string) => ({onFocus: () => setFocus(id), onBlur: () => setFocus(prev => prev === id ? '' : prev)});
 
   useEffect(() => {
@@ -142,6 +160,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
     let left = 0, oldEnd = letters.length, newEnd = next.length;
     while (left < oldEnd && left < newEnd && letters[left] === next[left]) left++;
     while (oldEnd > left && newEnd > left && letters[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
+    setSelectionEnd(next.slice(0, newEnd).join('').length);
     if (newEnd > left) spill.current?.retire(newEnd - left);
     setPeek(!shown && !reduced && newEnd > left ? {index: newEnd - 1, letter: next[newEnd - 1], serial: ++serial.current} : undefined);
     if (error) setDismissedError(attempt);
@@ -191,15 +210,19 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
           <View testID="password-well" onLayout={e => measure('field', e)} style={[s.well, s.password,
             focus === 'password' && s.focused, !!shownError && !onRetry && s.wrong, success && s.right]}>
             <TextInput accessibilityLabel="Password" ref={input} value={password} onChangeText={change} editable={!locked}
-              autoComplete="current-password" autoCorrect={false} autoCapitalize="none" secureTextEntry={!shown || success}
-              placeholder={success ? '' : 'Password'} placeholderTextColor="#71717F" underlineColorAndroid="transparent" returnKeyType="go"
+              autoComplete="current-password" autoCorrect={false} autoCapitalize="none" secureTextEntry={masked}
+              caretHidden={masked} selectionColor={masked ? 'transparent' : 'rgba(255,255,255,0.35)'}
+              cursorColor={masked ? 'transparent' : '#FFFFFF'} selectionHandleColor={masked ? 'transparent' : undefined}
+              onSelectionChange={e => setSelectionEnd(e.nativeEvent.selection.end)}
+              placeholder={success || (masked && focus === 'password') ? '' : 'Password'} placeholderTextColor="#71717F" underlineColorAndroid="transparent" returnKeyType="go"
               onSubmitEditing={submit} {...focusProps('password')} style={[s.input, s.flex, (!shown || success) && s.masked]} />
             {(!shown || success) && <View pointerEvents="none" importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden style={s.mask}>
               {Array.from({length: visible}, (_, i) => <Animated.View key={i} style={[s.slot, {left: i * PITCH,
                 opacity: merge.interpolate({inputRange: [0, 0.85, 1], outputRange: [1, 1, 0]}),
                 transform: [{translateX: merge.interpolate({inputRange: [0, 1], outputRange: [0, width / 2 - INSET - RADIUS - i * PITCH]})}],
-              }]}>{!reduced && peek?.index === count - visible + i ? <Peek key={peek.serial} letter={peek.letter} /> : <View style={s.dot} />}</Animated.View>)}
+              }]}>{!reduced && peek?.index === firstSlot + i ? <Peek key={peek.serial} letter={peek.letter} /> : <View style={s.dot} />}</Animated.View>)}
+              {focus === 'password' && !locked && <PasswordCaret left={(caretIndex - firstSlot) * PITCH} reduced={reduced}/>}
             </View>}
             <Pressable accessible focusable disabled={locked} accessibilityRole="button" accessibilityLabel={shown ? 'Hide password' : 'Show password'}
               onPress={() => { setPeek(undefined); setShown(v => !v); }} {...focusProps('eye')} style={[s.eye, focus === 'eye' && s.tvFocus]}>
@@ -246,6 +269,7 @@ const s = StyleSheet.create({
   focused: {borderColor: Platform.isTV ? '#FFFFFF' : 'rgba(255,255,255,0.30)', boxShadow: '0 0 0 2px rgba(255,255,255,0.05)'},
   password: {flexDirection: 'row', alignItems: 'stretch'}, masked: {color: 'transparent'},
   mask: {position: 'absolute', left: INSET, right: 46, top: 0, bottom: 0, overflow: 'hidden'},
+  caret: {position: 'absolute', top: '50%', marginTop: -9, width: 1.5, height: 18, backgroundColor: '#F4F4F8'},
   slot: {position: 'absolute', top: 0, bottom: 0, width: 2 * RADIUS, alignItems: 'center', justifyContent: 'center'},
   dot: {width: 2 * RADIUS, height: 2 * RADIUS, borderRadius: RADIUS, backgroundColor: '#F4F4F8'},
   peek: {position: 'absolute', width: 24, ...brandType.medium, color: '#F4F4F8', fontSize: 16, textAlign: 'center'},

@@ -11,6 +11,7 @@ import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type Watc
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
+import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
 import {LiquidBottomBar, dockHeight, dockGap} from './src/components/LiquidBottomBar';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
@@ -179,14 +180,10 @@ interface SeasonFolderItem {
   path: string;
 }
 
-const FILTER_CATEGORIES = [
-  { id: 'all', label: 'All' },
-  { id: 'movies', label: 'Movies' },
-  { id: 'series', label: 'Series' },
-  { id: '4k', label: '4K UHD' },
-  { id: 'dv', label: 'Dolby Vision' },
-  { id: 'watchlist', label: 'My List' },
-];
+function isCollectionCard(file: any, info: FolderClassification | undefined, official: boolean, knownTV: (name: string, item: any) => boolean) {
+  return file.mimeType?.includes('folder') && (info?.kind === 'collection' || (!info && official)) &&
+    !hasExplicitSeriesFolderMarker(file.name) && !knownTV(file.name, file);
+}
 
 const formatBytes = (bytes: number) => {
   if (!bytes || bytes <= 0) return '0 MB';
@@ -892,7 +889,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [activeCategory, setActiveCategory] = useState('all');
   const [dockInset, setDockInset] = useState(initialWindowMetrics?.insets.bottom || 0);
   const looseSeriesListKey = useRef('');
-  const [sortBy, setSortBy] = useState<'newest' | 'az'>('newest');
+  const [homeFilters, setHomeFilters] = useState(defaultFilters);
+  const sortBy = homeFilters.sort;
+  const filterSheet = useChoiceModal();
   const [viewMode, setViewMode] = useState(initialViewMode);
   const {width, height, fontScale} = useWindowDimensions();
   // Native layout is authoritative in multi-window, during rotation and on return from PiP.
@@ -1064,6 +1063,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     resetCatalog();
     setActiveCategory(category);
   }, [activeCategory, resetCatalog]);
+  const changeHomeFilters = (next: HomeFilters) => {
+    homeViewport.reset();
+    setHomeFilters(next);
+  };
   const applySearch = useCallback((query: string) => {
     if (query === searchQuery) return;
     lastHomeCardIdRef.current = 'card_0';
@@ -1936,6 +1939,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         fromContinueWatching.current = false;
         return true;
       }
+      if (filterSheet.visible) { filterSheet.close(); return true; }
       if (qualityPicker.visible) { qualityPicker.close(); return true; }
       if (specsPicker.visible) { specsPicker.close(); return true; }
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
@@ -1962,12 +1966,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   // Native modals receive Back via onRequestClose. Register the exit handler only
   // while the authenticated root catalog is visible; nested screens own their Back.
   const canExitHome = Platform.OS === 'android' && updateHome && appInForeground && homeVisible !== false &&
-    !securityCompromised && !updateModalOpen && !qualityPicker.visible && !specsPicker.visible && !showHdrChoiceModal;
+    !securityCompromised && !updateModalOpen && !filterSheet.visible && !qualityPicker.visible && !specsPicker.visible && !showHdrChoiceModal;
   useEffect(() => {
     if (!canExitHome) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -2263,24 +2267,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const gridIsCurrent = home.files === homeFiles && home.folderClassifications === folderClassifications && home.metadataMap === identities;
   const library = useMemo(() => studioLibrary(gridIsCurrent ? allHome : allRootItems(homeFiles, folderClassifications, identities),
     folderClassifications, identities), [gridIsCurrent, allHome, homeFiles, folderClassifications, identities]);
-  const qualityFilter = activeCategory === '4k' || activeCategory === 'dv';
-  const homeQuality = qualityFilter ? home.mediaInfoMap : undefined;
+  const filteredCollections = useMemo(() => {
+    if (!homeFilters.collections) return undefined;
+    return new Set<string>(rootCatalog.filter(({item, classified}) => isCollectionCard(item, classified,
+      collectionTitles.has(item.name), knownTvRef.current)).map(entry => entry.rawName));
+  }, [homeFilters.collections, rootCatalog, collectionTitles]);
+  const homeQuality = homeFilters.dv ? home.mediaInfoMap : undefined;
   const homeFavorites = activeCategory === 'watchlist' ? home.watchlist : undefined;
   const homeDisplayedFiles = useMemo(() => {
-    if (activeCategory === 'all' && sortBy === 'newest' && !searchQuery) return allHome;
-    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles, mediaInfoMap: homeQuality, watchlist: homeFavorites});
-  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy, collectionTitles]);
+    if (activeCategory === 'all' && !hasFilters(homeFilters) && !searchQuery) return allHome;
+    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles,
+      mediaInfoMap: homeQuality, watchlist: homeFavorites, collectionFilter: filteredCollections, dolbyVisionOnly: homeFilters.dv});
+  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy, collectionTitles, homeFilters, filteredCollections]);
   const isEpisodeFolder = useMemo(() => seasonFolders.length > 0 ||
     (folder.files.length > 1 && folder.files.every(f => parseMediaFilename(f.name).episodeNum > 0)), [folder.files, seasonFolders.length]);
   const folderCatalog = useMemo(() => isInsideFolder ? prepareCatalogItems({rawList: folder.files, isEpFolder: isEpisodeFolder,
     metadataMap: folder.metadataMap, folderClassifications: folder.folderClassifications,
     getFolderPath: item => currentPath + encodeLibraryName(item.name) + '/'}) : [],
     [isInsideFolder, isEpisodeFolder, folder.files, folder.folderClassifications, folder.metadataMap, currentPath]);
-  const folderQuality = qualityFilter ? folder.mediaInfoMap : undefined;
   const folderFavorites = activeCategory === 'watchlist' ? folder.watchlist : undefined;
   const folderDisplayedFiles = useMemo(() => selectCatalogItems(folderCatalog, {isEpFolder: isEpisodeFolder,
-    searchQuery: inSeries ? '' : searchQuery, activeCategory: inSeries ? 'all' : activeCategory, sortBy, mediaInfoMap: folderQuality, watchlist: folderFavorites}),
-    [folderCatalog, isEpisodeFolder, folderQuality, folderFavorites, searchQuery, activeCategory, sortBy, inSeries]);
+    searchQuery: inSeries ? '' : searchQuery, activeCategory: inSeries ? 'all' : activeCategory, sortBy, watchlist: folderFavorites}),
+    [folderCatalog, isEpisodeFolder, folderFavorites, searchQuery, activeCategory, sortBy, inSeries]);
   const indexedCollections = useMemo(() => {
     const result = new Map<string, any[]>();
     for (const folderInfo of Object.values(folderClassifications)) {
@@ -2474,8 +2482,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const searchResultsCount = useRef(0);
   React.useLayoutEffect(() => { searchResultsCount.current = homeDisplayedFiles.length; }, [homeDisplayedFiles]);
 
-  const hasFeatured = !searchQuery && activeCategory === 'all' && library.length > 0;
-  const rootHistoryVisible = !searchOpen && !searchQuery && activeCategory === 'all';
+  const homeRails = activeCategory === 'all' && !homeFilters.dv && !homeFilters.collections;
+  const hasFeatured = !searchQuery && homeRails && library.length > 0;
+  const rootHistoryVisible = !searchOpen && !searchQuery && homeRails;
   const historyRailHeight = useRef(0);
 
   const byMediaKey = useMemo(() => new Map(historyRows.map(row => [row.mediaKey, row])), [historyRows]);
@@ -2950,7 +2959,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     ? 'detail'
     : activeTab === 'downloads'
     ? 'downloads'
-    : inSeries ? 'series' : inCollection ? 'collection'
+    : filterSheet.visible ? 'catalogFilters' : inSeries ? 'series' : inCollection ? 'collection'
     : isInsideFolder
     ? 'folder'
     : 'home';
@@ -2959,7 +2968,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   useEffect(() => {
     if (!IS_TV) return;
 
+    if (currentActiveLayer === 'catalogFilters') {
+      if (lastFocusedScreenKeyRef.current === 'catalogFilters') return;
+      lastFocusedScreenKeyRef.current = 'catalogFilters';
+      requestInitialScreenFocus('filter_' + sortBy);
+      return;
+    }
     if (currentActiveLayer === 'home') {
+      if (lastFocusedScreenKeyRef.current === 'catalogFilters') {
+        lastFocusedScreenKeyRef.current = 'home';
+        setHeaderFocusUnlocked(true);
+        requestInitialScreenFocus('dock_filter');
+        return;
+      }
       if (searchOpen) {
         if (searchReturnCard.current && /^(collection|series):/.test(lastFocusedScreenKeyRef.current)) {
           const i = homeDisplayedFiles.findIndex(item => catalogItemKey(item) === searchReturnCard.current);
@@ -3084,7 +3105,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
   }, [
-    currentActiveLayer, seriesPath,
+    currentActiveLayer, seriesPath, sortBy,
     detailFocusId,
     selectedVersionIndex,
     searchOpen,
@@ -3137,7 +3158,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
-    if (!IS_TV || currentActiveLayer === 'updateModal' || currentActiveLayer === 'diagnostics' || currentActiveLayer === 'playerLock') return;
+    if (!IS_TV || currentActiveLayer === 'catalogFilters' || currentActiveLayer === 'updateModal' || currentActiveLayer === 'diagnostics' || currentActiveLayer === 'playerLock') return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode !== 19 && keyCode !== 20 && keyCode !== 21 && keyCode !== 22) return;
@@ -3154,6 +3175,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         const target = catalogFocusTarget(sourceId, keyCode, {
           bannerReturn: updateBannerVisible ? bannerReturnFocus.current : undefined,
           folder, searchOpen, hasFeatured, category: activeCategory, columns: numColumns,
+          returnCard: tvFocusRegistry[lastHomeCardIdRef.current] ? lastHomeCardIdRef.current : undefined,
           hasSeasons: folder && seasonFolders.length > 0 && !!activeSeason,
           recentCount: rootHistoryVisible && home.hasHistory ? continueWatchingItems.length : 0,
           cardCount: folder ? folderDisplayedFiles.length : homeDisplayedFiles.length,
@@ -5506,8 +5528,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         const path = (file._parentPath || parent) + encodeLibraryName(file.name) + '/';
         const info = folderClassifications[path];
         const art = collectionArt[file.name];
-        if (!(info?.kind === 'collection' || (!info && art)) ||
-            hasExplicitSeriesFolderMarker(file.name) || knownTvRef.current(file.name, file)) continue;
+        if (!isCollectionCard(file, info, !!art, knownTvRef.current)) continue;
         const files = indexedCollections.get(path);
         const previous = previousCollectionCards.current.get(path);
         const tiles = collectionPosters(files || [], metadataMap);
@@ -5846,33 +5867,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusableButton>
         </View>}
 
-        <View style={{ marginBottom: 10 }}>
-          <ScrollView focusable={false} horizontal scrollEventThrottle={16} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}>
-            <FocusableButton
-              focusId="hdr_sort" catalog isHeaderControl={true}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={[styles.sortToggleBtn, { paddingVertical: 7, paddingHorizontal: 11 }]}
-              onPress={() => { resetCatalog(); setSortBy(prev => prev === 'newest' ? 'az' : 'newest'); }}>
-              <Icon name="sort" size={15} color="#E50914" />
-              <Text style={styles.sortToggleText}>{sortBy === 'newest' ? 'Newest' : 'A - Z'}</Text>
-            </FocusableButton>
-            {FILTER_CATEGORIES.map(cat => {
-              const isSelected = activeCategory === cat.id;
-              return (
-                <FocusableButton
-                  key={cat.id}
-                  focusId={`chip_${cat.id}`} isHeaderControl={true}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                  style={[styles.filterChip, isSelected && styles.filterChipActive]}
-                  catalog glowBorderRadius={18} accessibilityRole="button" accessibilityState={{selected: isSelected}}
-                  onPress={() => selectCategory(cat.id)}>
-                  <Text style={[styles.filterChipText, isSelected && styles.filterChipTextActive]}>{cat.label}</Text>
-                </FocusableButton>
-              );
-            })}
-          </ScrollView>
-        </View>
-
         <View style={{ flex: 1, position: 'relative' }}>
           {/* Home Catalog FlatList stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
@@ -5898,6 +5892,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
                 ListHeaderComponent={homeHeader}
+                ListEmptyComponent={(homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
+                  ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined}
                 onLayout={measureList}
                 getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}
                 refreshControl={homeRefresh}
@@ -5911,7 +5907,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusLayerContext.Provider>
 
           {rootDock && !isCatalogCovered && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
-            select={selectCategory} inset={dockInset}/>}
+            select={selectCategory} inset={dockInset} filtered={hasFilters(homeFilters)} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
           {isInsideFolder && !inCollection && !inSeries && (
@@ -5981,6 +5977,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       </ActiveLayerContext.Provider>
       </CatalogSurface>
 
+      {filterSheet.visible && <FocusLayerContext.Provider value="catalogFilters">
+        <HomeFilterSheet control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInset} Button={FocusableButton}/>
+      </FocusLayerContext.Provider>}
       {renderDownloadsOverlay()}
       {renderDetailOverlay()}
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
@@ -6030,17 +6029,11 @@ const styles = StyleSheet.create({
   topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: 16, marginBottom: 12 },
   homeHeaderActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', maxWidth: '100%', gap: 8 },
   headerTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', letterSpacing: 0.4 },
-  sortToggleBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: '#1A1D24', borderWidth: 1, borderColor: '#2E3646' },
-  sortToggleText: { color: '#F2F5F8', fontSize: 12, fontWeight: '800' },
   headerIconBtn: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.055)' },
   dlBadgeDot: { position: 'absolute', top: -4, right: -4, backgroundColor: '#E50914', minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   dlBadgeDotText: { color: 'white', fontSize: 9, fontWeight: '900' },
   searchRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#161920', marginHorizontal: 14, marginBottom: 10, borderRadius: 10, borderWidth: 1, borderColor: '#262B36' },
   searchBarInput: { flex: 1, color: 'white', paddingVertical: 11, paddingHorizontal: 10, fontSize: 15 },
-  filterChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.055)', borderWidth: 1, borderColor: '#262C3A' },
-  filterChipActive: { backgroundColor: '#FAF8FB', borderColor: '#FAF8FB' },
-  filterChipText: { color: '#B0BAC9', fontSize: 12, fontWeight: '700' },
-  filterChipTextActive: { color: '#16141A', fontWeight: '800' },
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },
   backFolderText: { color: '#DDD', fontSize: 13, fontWeight: '600', flex: 1 },
@@ -6065,6 +6058,7 @@ const styles = StyleSheet.create({
   cwTitle: {color: 'white', fontSize: 14, fontWeight: '700'}, cwTimeText: {color: '#D8D3DB', fontSize: 10, fontWeight: '500'},
   resumeBarBg: {position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.21)'},
   resumeBarFill: {height: '100%', backgroundColor: '#F73860', boxShadow: '0 0 5px rgba(254,52,96,0.75)'},
+  emptyFilter: {padding: 24, textAlign: 'center', color: '#B7B8C7', fontFamily: 'PlusJakartaSans-Medium'},
   catalogContent: {paddingHorizontal: 10, paddingBottom: 30},
   posterGridSlot: {marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
   posterCard: {borderRadius: 10}, posterImageContainer: {width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191820', borderRadius: 10, overflow: 'hidden'},

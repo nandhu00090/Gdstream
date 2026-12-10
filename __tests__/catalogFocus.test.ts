@@ -4,7 +4,7 @@ const home = {folder: false, hasSeasons: false, hasFeatured: true, category: 'al
   columns: 3, recentCount: 2, cardCount: 10};
 
 test('D-pad traverses Hero, Continue Watching and the poster grid in both directions', () => {
-  const order = ['chip_all', 'featured_details', 'cw_remove_0', 'cw_play_0', 'card_0'];
+  const order = ['hdr_search', 'featured_details', 'cw_remove_0', 'cw_play_0', 'card_0'];
   for (let i = 1; i < order.length; i++) {
     expect(catalogFocusTarget(order[i - 1], 20, home)).toBe(order[i]);
     expect(catalogFocusTarget(order[i], 19, home)).toBe(order[i - 1]);
@@ -17,20 +17,22 @@ test('D-pad traverses Hero, Continue Watching and the poster grid in both direct
 test('empty rails, filtered lists and season folders only route to visible controls', () => {
   expect(catalogFocusTarget('featured_details', 20, {...home, recentCount: 0})).toBe('card_0');
   const list = {...home, columns: 1, recentCount: 0, hasFeatured: false, category: 'watchlist'};
-  expect(catalogFocusTarget('chip_watchlist', 20, list)).toBe('card_0');
-  expect(catalogFocusTarget('card_0_action', 19, list)).toBe('chip_watchlist');
+  expect(catalogFocusTarget('hdr_search', 20, list)).toBe('card_0');
+  expect(catalogFocusTarget('card_0_action', 19, list)).toBe('hdr_search');
   expect(catalogFocusTarget('card_1_action', 19, list)).toBeUndefined();
-  expect(catalogFocusTarget('chip_watchlist', 20, {...list, cardCount: 0})).toBeUndefined();
+  expect(catalogFocusTarget('hdr_dl', 20, {...list, cardCount: 0})).toBe('dock_watchlist');
+  expect(catalogFocusTarget('dock_filter', 19, {...list, cardCount: 0})).toBe('hdr_search');
+  expect(catalogFocusTarget('card_8', 20, home)).toBe('dock_all');
+  expect(catalogFocusTarget('dock_filter', 19, {...home, returnCard: 'card_8'})).toBe('card_8');
   expect(catalogFocusTarget('fcard_2', 19, {...home, folder: true, recentCount: 0, hasSeasons: true})).toBe('f_season');
 });
 
 test('the D-pad crosses only the visible Home search controls', () => {
-  expect(catalogFocusTarget('chip_all', 19, home)).toBe('hdr_search');
-  expect(catalogFocusTarget('hdr_dl', 20, home)).toBe('chip_all');
+  expect(catalogFocusTarget('hdr_dl', 20, home)).toBe('featured_details');
   const expanded = {...home, searchOpen: true, category: 'watchlist'};
   expect(catalogFocusTarget('hdr_search', 20, expanded)).toBe('search_close');
-  expect(catalogFocusTarget('search_close', 20, expanded)).toBe('chip_watchlist');
-  expect(catalogFocusTarget('chip_watchlist', 19, expanded)).toBe('search_close');
+  expect(catalogFocusTarget('search_close', 20, expanded)).toBe('featured_details');
+  expect(catalogFocusTarget('featured_details', 19, expanded)).toBe('search_close');
   expect(catalogFocusTarget('search_close', 19, expanded)).toBe('hdr_search');
 });
 
