@@ -6,6 +6,7 @@ import type { Profile } from '../profileModel';
 import { profileAvatar } from '../../utils/profileAvatars';
 import { onyxHaptics } from '../../utils/onyxHaptics';
 import { AvatarCarousel } from './AvatarCarousel';
+import { ProfilePinPad } from './ProfilePinPad';
 import { Action, Toggle, s, theme } from './ProfileControls';
 
 export type ProfileInput = { name: string; avatarId: string; lock: boolean; pin: string };
@@ -13,13 +14,11 @@ function Field({
   label,
   value,
   change,
-  secret = false,
   invalid = false,
 }: {
   label: string;
   value: string;
   change: (v: string) => void;
-  secret?: boolean;
   invalid?: boolean;
 }) {
   const [focus, setFocus] = useState(false);
@@ -29,10 +28,8 @@ function Field({
       <TextInput
         value={value}
         accessibilityLabel={label}
-        onChangeText={v => change(secret ? v.replace(/[^0-9]/g, '') : v)}
-        maxLength={secret ? 4 : 20}
-        secureTextEntry={secret}
-        keyboardType={secret ? 'number-pad' : 'default'}
+        onChangeText={change}
+        maxLength={20}
         autoComplete="off"
         autoCorrect={false}
         selectionColor="#DBA9BB"
@@ -66,14 +63,12 @@ export function ProfileEditor({
   const [avatar, setAvatar] = useState(profileAvatar(profile?.avatarId).id);
   const [lock, setLock] = useState(!!profile?.pinHash);
   const [pin, setPin] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [changing, setChanging] = useState(false);
+  const [setup, setSetup] = useState(false);
   const [legacy, setLegacy] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
   const mounted = useRef(true);
-  const needsPin = lock && (!profile?.pinHash || changing);
   useEffect(() => {
     mounted.current = true;
     let live = true;
@@ -96,15 +91,11 @@ export function ProfileEditor({
       setError('Enter a name between 1 and 20 characters.');
       return;
     }
-    if (needsPin && (!/^\d{4}$/.test(pin) || pin !== confirm)) {
-      setError(pin.length !== 4 ? 'Enter a 4-digit PIN.' : 'The PINs don’t match.');
-      return;
-    }
     working.current = true;
     setBusy(true);
     setError('');
     try {
-      await save({ name: clean, avatarId: avatar, lock, pin: needsPin ? pin : '' });
+      await save({ name: clean, avatarId: avatar, lock, pin: lock ? pin : '' });
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : 'Could not save profile. Try again.');
     } finally {
@@ -124,25 +115,18 @@ export function ProfileEditor({
           <View style={style.lockCard}>
             <Toggle
               label="Lock with 4-digit PIN"
-              checked={lock}
+              checked={lock || setup}
               toggle={() => {
                 onyxHaptics.tick();
-                setLock(!lock);
-                setChanging(false);
-                setPin('');
-                setConfirm('');
                 setError('');
+                if (lock) {
+                  setLock(false);
+                  setPin('');
+                } else if (profile?.pinHash) setLock(true);
+                else setSetup(true);
               }}
             />
-            {lock && profile?.pinHash && !changing && (
-              <Action compact label="Change PIN" press={() => setChanging(true)} />
-            )}
-            {needsPin && (
-              <View style={style.inputs}>
-                <Field secret label="4-digit PIN" value={pin} change={setPin} />
-                <Field secret label="Confirm PIN" value={confirm} change={setConfirm} />
-              </View>
-            )}
+            {lock && <Action compact label="Change PIN" press={() => setSetup(true)} />}
           </View>
           {legacy && first && (
             <View style={style.legacy}>
@@ -162,6 +146,17 @@ export function ProfileEditor({
           {profile && removable && <Action destructive label="Delete profile" disabled={busy} press={remove} />}
         </View>
       </ScrollView>
+      {setup && (
+        <ProfilePinPad
+          reduced={reduced}
+          cancel={() => setSetup(false)}
+          onCreated={next => {
+            setPin(next);
+            setLock(true);
+            setSetup(false);
+          }}
+        />
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -186,7 +181,6 @@ const style = StyleSheet.create({
     borderRadius: 13,
     paddingHorizontal: 14,
   },
-  inputs: { flexDirection: 'row', padding: 8, gap: 10 },
   lockCard: {
     borderRadius: 16,
     borderWidth: 1,

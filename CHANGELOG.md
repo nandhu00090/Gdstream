@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.65]
+
+- Profile PINs use four masked boxes and the phone keyboard. Fire TV keeps its remote keypad. Existing PINs upgrade after successful verification for faster future unlocks.
+- Enlarged the selected avatar in the profile editor and aligned the ruby emblem with the NYX wordmark.
+
 ## [1.9.64]
 
 - Choose from 20 bundled character avatars, create or edit profiles, and unlock PIN-protected profiles with a keypad.

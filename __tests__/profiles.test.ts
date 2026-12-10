@@ -1,3 +1,4 @@
+const { performance } = require('node:perf_hooks');
 const { pbkdf2Sync, webcrypto } = require('crypto');
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules } from 'react-native';
@@ -259,15 +260,72 @@ test('PIN lifecycle, routing and remembered selection survive restart without st
   expect(PROFILE_AVATARS).toHaveLength(20);
   await expect(hashProfilePin('123')).rejects.toThrow('four-digit');
 });
-test('Hermes fallback matches PBKDF2 reference for a four-digit PIN including leading zeroes', async () => {
+const pinSalt = '0123456789abcdef0123456789abcdef';
+const legacyHash = (pin: string) =>
+  'pbkdf2-sha256$100000$' + pinSalt + '$' + pbkdf2Sync(pin, pinSalt, 100000, 32, 'sha256').toString('hex');
+
+test('fast v2 profiles agree across crypto engines and verify in milliseconds without WebCrypto', async () => {
   Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
-  const salt = '0123456789abcdef0123456789abcdef';
-  const encoded = await hashProfilePin('0192', salt);
-  expect(encoded.split('$')[3]).toBe(pbkdf2Sync('0192', salt, 100000, 32, 'sha256').toString('hex'));
-  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
-  expect(await verifyProfilePin('0192', encoded)).toBe(true);
+  const expected = 'v2:' + pinSalt + ':' + pbkdf2Sync('0192', pinSalt, 128, 32, 'sha256').toString('hex');
+  expect(await hashProfilePin('0192', pinSalt)).toBe(expected);
+  const elapsed: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    expect(await hashProfilePin('0192', pinSalt)).toBe(expected);
+    expect(await verifyProfilePin('0192', expected)).toBe(true);
+    expect(await verifyProfilePin('9192', expected)).toBe(false);
+    elapsed.push(performance.now() - start);
+  }
+  expect(elapsed.sort((a,b) => a-b)[2]).toBeLessThan(50);
+  Object.defineProperty(globalThis, 'crypto', {value:webcrypto, configurable:true});
+  expect(await verifyProfilePin('0192', expected)).toBe(true);
   expect(await hashProfilePin('0192')).not.toBe(await hashProfilePin('0192'));
-}, 15000);
+  expect(await verifyProfilePin('0192', 'v2:malformed')).toBe(false);
+});
+
+test('a legacy PIN verifies on the JS fallback and upgrades only after successful authentication', async () => {
+  const old = legacyHash('0192');
+  Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+  expect(await verifyProfilePin('0192', old)).toBe(true);
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  const s = store();
+  const id = await s.createProfile('Legacy');
+  await s.flush();
+  const path = 'profiles/'+id;
+  put(path, {...json(path), pinHash:old});
+  await s.hydrateProfilesFromCloud();
+  await expect(s.switchActiveProfile(id,'0000')).rejects.toThrow('Incorrect');
+  expect(s.getSnapshot().profiles[0].pinHash).toBe(old);
+  await s.switchActiveProfile(id, '0192');
+  const next = s.getSnapshot().activeProfile?.pinHash;
+  expect(next).toBe(await hashProfilePin('0192',pinSalt));
+  await s.flush();
+  expect(json(path).pinHash).toBe(next);
+  const restored = store();
+  await restored.hydrateLocal();
+  expect(restored.getSnapshot().activeProfile).toBeNull();
+  await restored.switchActiveProfile(id,'0192');
+  expect(restored.getSnapshot().activeProfile?.id).toBe(id);
+}, 30000);
+
+test('create, edit and activate a locked profile while its Firestore write is still pending',async()=>{
+  const fetchCloud = globalThis.fetch;
+  let resume!:()=>void;
+  const suspended = new Promise<void>(r=>{resume=r;});
+  globalThis.fetch = async (...args) => {await suspended; return fetchCloud(...args);};
+  const s=store();
+  try {
+    const id=await s.createProfile('First', PROFILE_AVATARS[0].id,'0314');
+    await s.updateProfile(id,{name:'Nisha'});
+    await s.switchActiveProfile(id,'0314');
+    expect(s.getSnapshot().activeProfile?.name).toBe('Nisha');
+    expect(await AsyncStorage.getItem('gdstream.profiles.v1.viewer')).toContain('Nisha');
+    expect(commits).toHaveLength(0);
+    resume();
+    await s.flush();
+    expect(json('profiles/'+id)).toMatchObject({name:'Nisha',pinHash:expect.stringMatching(/^v2:/)});
+  } finally {resume();}
+});
 
 test('concurrent first creates share a single migration and simultaneous fifth-slot claims respect capacity', async () => {
   put('userData/myList', [list('heirloom', 3)]);

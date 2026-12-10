@@ -1,76 +1,99 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { nativeMotion } from '../../components/OnyxGlass';
 import { onyxHaptics } from '../../utils/onyxHaptics';
 import type { Profile } from '../profileModel';
 import { Portrait, s, theme } from './ProfileControls';
 
-function Dot({ filled, reduced }: { filled: boolean; reduced: boolean }) {
-  const scale = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!filled || reduced) {
-      scale.setValue(1);
-      return;
-    }
-    scale.setValue(0.72);
-    const pop = Animated.spring(scale, { ...nativeMotion, toValue: 1, damping: 10, stiffness: 360 });
-    pop.start();
-    return () => pop.stop();
-  }, [scale, filled, reduced]);
-  return <Animated.View style={[styles.dot, filled && styles.filled, { transform: [{ scale }] }]} />;
-}
-export function ProfilePinPad({
-  profile,
-  check,
-  cancel,
-  reduced,
-}: {
-  profile: Profile;
-  check: (pin: string) => Promise<boolean>;
-  cancel: () => void;
-  reduced: boolean;
-}) {
+type PinPrompt = { reduced: boolean; cancel: () => void } & (
+  | { profile: Profile; check: (pin: string) => Promise<boolean>; onCreated?: never }
+  | { profile?: never; check?: never; onCreated: (pin: string) => void }
+);
+const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Cancel', '0', 'Backspace'];
+export function ProfilePinPad(props: PinPrompt) {
+  const { reduced, cancel, profile } = props;
   const [digits, setDigits] = useState('');
-  const value = useRef('');
+  const [firstPin, setFirstPin] = useState('');
   const [error, setError] = useState('');
+  const [invalid, setInvalid] = useState(false);
   const [focus, setFocus] = useState('');
-  const [busy, setBusy] = useState(false);
+  const keyboard = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const value = useRef('');
+  const checking = useRef(false);
   const live = useRef(true);
   const shake = useRef(new Animated.Value(0)).current;
+  const entrance = useRef(new Animated.Value(reduced ? 1 : 0)).current;
   const flash = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [invalid, setInvalid] = useState(false);
+  const tv = Platform.isTV;
+  const title = profile ? 'Enter PIN' : firstPin ? 'Confirm PIN' : 'Create PIN';
+  const subtitle = profile
+    ? 'Enter 4-digit PIN for ' + profile.name
+    : firstPin
+    ? 'Enter your new PIN again'
+    : 'Use this 4-digit PIN to lock this profile';
+
   useEffect(() => {
     live.current = true;
+    if (reduced) entrance.setValue(1);
+    else Animated.timing(entrance, { ...nativeMotion, toValue: 1, duration: 180 }).start();
     return () => {
       live.current = false;
       clearTimeout(flash.current);
       shake.stopAnimation();
+      entrance.stopAnimation();
     };
-  }, [shake]);
-  async function input(key: string) {
-    if (value.current.length === 4) return;
-    if (key === 'Cancel') {
-      cancel();
-      return;
-    }
+  }, [reduced, shake, entrance]);
+
+  function close() {
+    if (checking.current) return;
+    if (!tv) Keyboard.dismiss();
+    cancel();
+  }
+  function replace(next: string) {
+    value.current = next;
+    setDigits(next);
+  }
+  async function enter(text: string) {
+    const next = text.replace(/[^0-9]/g, '').slice(0, 4);
+    if (checking.current || next === value.current) return;
     onyxHaptics.tick();
-    value.current = key === 'Backspace' ? value.current.slice(0, -1) : value.current + key;
-    setDigits(value.current);
+    replace(next);
     setError('');
     setInvalid(false);
-    if (value.current.length !== 4) return;
-    setBusy(true);
+    if (next.length !== 4) return;
+    if (!profile && !firstPin) {
+      setFirstPin(next);
+      replace('');
+      return;
+    }
+    checking.current = true;
     try {
-      if (await check(value.current)) return;
-      if (live.current) setError('Incorrect PIN');
+      if (profile ? await props.check(next) : firstPin === next) {
+        if (!tv) Keyboard.dismiss();
+        props.onCreated?.(next);
+        return;
+      }
+      if (live.current) setError(profile ? 'Incorrect PIN' : 'The PINs don’t match.');
     } catch (e) {
       if (live.current) setError(e instanceof Error ? e.message : 'Could not verify PIN. Try again.');
+    } finally {
+      checking.current = false;
     }
     if (!live.current) return;
-    value.current = '';
-    setDigits('');
-    setBusy(false);
+    replace('');
     setInvalid(true);
     onyxHaptics.impact();
     clearTimeout(flash.current);
@@ -79,93 +102,197 @@ export function ProfilePinPad({
       shake.setValue(8);
       Animated.spring(shake, { ...nativeMotion, toValue: 0, stiffness: 720, damping: 8 }).start();
     }
+    if (!tv) keyboard.current?.focus();
   }
+
   return (
     <Modal
       visible
       transparent
       animationType="none"
-      onRequestClose={() => {
-        if (!busy) cancel();
+      onRequestClose={close}
+      onShow={() => {
+        if (!tv) keyboard.current?.focus();
       }}
     >
-      <ScrollView style={styles.scrim} contentContainerStyle={styles.center} keyboardShouldPersistTaps="handled">
-        <Animated.View
-          accessibilityViewIsModal
-          style={[styles.panel, invalid && { borderColor: '#DE627F' }, { transform: [{ translateX: shake }] }]}
+      <KeyboardAvoidingView style={styles.scrim} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={[styles.bottom, tv && styles.tvCenter]}
         >
-          <Portrait id={profile.avatarId} size={56} />
-          <Text style={styles.title}>{profile.name}</Text>
-          <Text style={s.label}>Enter your PIN</Text>
-          <View style={styles.dots} accessible accessibilityLabel={digits.length + ' of 4 digits entered'}>
-            {[0, 1, 2, 3].map(i => (
-              <Dot key={i} filled={i < digits.length} reduced={reduced} />
-            ))}
-          </View>
-          {!!error && (
-            <Text accessibilityLiveRegion="polite" style={s.error}>
-              {error}
-            </Text>
-          )}
-          <View style={styles.keys}>
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Cancel', '0', 'Backspace'].map(key => (
+          <Animated.View
+            accessibilityViewIsModal
+            testID="profile-pin-sheet"
+            style={[
+              styles.sheet,
+              tv && styles.tvSheet,
+              {
+                opacity: entrance,
+                transform: [{ translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [32, 0] }) }],
+              },
+            ]}
+          >
+            <View style={styles.header}>
+              {profile ? (
+                <Portrait id={profile.avatarId} size={48} />
+              ) : (
+                <View style={styles.shield}>
+                  <Icon name="lock-outline" size={24} color="#F7CAD6" />
+                </View>
+              )}
               <Pressable
-                key={key}
-                disabled={busy}
                 accessibilityRole="button"
-                accessibilityLabel={key}
-                focusable={!busy}
-                hasTVPreferredFocus={key === '1' && Platform.isTV}
-                onFocus={() => setFocus(key)}
+                accessibilityLabel="Close PIN"
+                onPress={close}
+                focusable
+                onFocus={() => setFocus('close')}
                 onBlur={() => setFocus('')}
-                onPress={() => void input(key)}
-                style={({ pressed }) => [styles.key, focus === key && s.focus, pressed && { opacity: 0.65 }]}
+                style={[styles.close, focus === 'close' && s.focus]}
               >
-                {key === 'Backspace' ? (
-                  <Icon name="backspace" size={20} color="#FFF" />
-                ) : (
-                  <Text style={[styles.number, key === 'Cancel' && { fontSize: 13 }]}>{key}</Text>
-                )}
+                <Icon name="close" size={22} color={theme.silver} />
               </Pressable>
-            ))}
-          </View>
-        </Animated.View>
-      </ScrollView>
+            </View>
+            <Text accessibilityRole="header" style={styles.title}>
+              {title}
+            </Text>
+            <Text style={s.label}>{subtitle}</Text>
+            <Animated.View style={[styles.boxes, { transform: [{ translateX: shake }] }]}>
+              <View
+                pointerEvents="none"
+                accessible={tv}
+                accessibilityLabel={digits.length + ' of 4 digits entered'}
+                style={styles.row}
+              >
+                {[0, 1, 2, 3].map(i => (
+                  <View
+                    testID={'pin-box-' + i}
+                    key={i}
+                    style={[styles.box, i === digits.length && styles.current, invalid && styles.invalid]}
+                  >
+                    {i < digits.length && <View style={styles.dot} />}
+                  </View>
+                ))}
+              </View>
+              {!tv && (
+                <TextInput
+                  ref={keyboard}
+                  autoFocus
+                  accessibilityLabel={title}
+                  accessibilityValue={{ text: digits.length + ' of 4 digits entered' }}
+                  secureTextEntry
+                  caretHidden
+                  cursorColor="transparent"
+                  selectionColor="transparent"
+                  underlineColorAndroid="transparent"
+                  keyboardType="number-pad"
+                  maxLength={4}
+                  autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  value={digits}
+                  onChangeText={enter}
+                  style={styles.capture}
+                />
+              )}
+            </Animated.View>
+            {!!error && (
+              <Text accessibilityLiveRegion="polite" style={s.error}>
+                {error}
+              </Text>
+            )}
+            {tv && (
+              <View testID="profile-tv-keypad" style={styles.keys}>
+                {keys.map(key => (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    accessibilityLabel={key}
+                    focusable
+                    hasTVPreferredFocus={key === '1'}
+                    onFocus={() => setFocus(key)}
+                    onBlur={() => setFocus('')}
+                    onPress={() =>
+                      key === 'Cancel'
+                        ? close()
+                        : enter(key === 'Backspace' ? value.current.slice(0, -1) : value.current + key)
+                    }
+                    style={({ pressed }) => [styles.key, focus === key && s.focus, pressed && { opacity: 0.65 }]}
+                  >
+                    {key === 'Backspace' ? (
+                      <Icon name="backspace" size={19} color="#FFF" />
+                    ) : (
+                      <Text style={[styles.number, key === 'Cancel' && { fontSize: 13 }]}>{key}</Text>
+                    )}
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          </Animated.View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 const styles = StyleSheet.create({
-  scrim: { flex: 1, backgroundColor: 'rgba(3,3,7,.8)' },
-  center: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 16 },
-  panel: {
+  scrim: { flex: 1, backgroundColor: 'rgba(3,3,7,.7)' },
+  bottom: { flexGrow: 1, justifyContent: 'flex-end' },
+  tvCenter: { alignItems: 'center', justifyContent: 'center', padding: 12 },
+  sheet: {
     width: '100%',
-    maxWidth: 310,
-    padding: 18,
+    alignSelf: 'center',
+    maxWidth: 552,
+    padding: 22,
+    gap: 8,
+    borderTopWidth: 1,
+    borderColor: theme.line,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: 'rgba(14,15,22,.96)',
+  },
+  tvSheet: { maxWidth: 360, borderWidth: 1, borderRadius: 24, padding: 16 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 },
+  shield: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#351725',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  close: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: theme.line,
-    borderRadius: 24,
-    backgroundColor: '#15151D',
-    alignItems: 'center',
-    gap: 7,
   },
-  title: { color: '#FFF', fontSize: 19, fontFamily: theme.bold },
-  dots: { flexDirection: 'row', gap: 12, paddingVertical: 9 },
-  dot: {
-    width: 11,
-    height: 11,
-    borderRadius: 6,
+  title: { color: theme.silver, fontSize: 24, fontFamily: theme.bold },
+  boxes: { alignSelf: 'center', width: '100%', maxWidth: 282, marginVertical: 10 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 14 },
+  box: {
+    flex: 1,
+    maxWidth: 60,
+    aspectRatio: 1,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#8C818E',
-    backgroundColor: '#292831',
+    borderColor: '#FFFFFF29',
+    backgroundColor: '#1C1C26',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  filled: { backgroundColor: '#F6D6DE', borderColor: '#F29BAE' },
-  keys: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
+  current: { borderColor: '#FFF' },
+  invalid: { borderColor: '#E57791' },
+  dot: { width: 12, height: 12, borderRadius: 6, backgroundColor: theme.silver },
+  capture: { ...StyleSheet.absoluteFill, padding: 0, color: 'transparent', backgroundColor: 'transparent' },
+  keys: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
   key: {
     width: '30%',
-    minHeight: 42,
-    justifyContent: 'center',
+    minHeight: 40,
     alignItems: 'center',
-    borderRadius: 14,
+    justifyContent: 'center',
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: theme.line,
     backgroundColor: '#22212C',

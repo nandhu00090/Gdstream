@@ -135,7 +135,7 @@ export function ProfileExperience({
       await store.switchActiveProfile(p.id, pin);
       if (!live.current) return false;
       if (pin) onyxHaptics.confirm();
-      onyxHaptics.impact();
+      else onyxHaptics.impact();
       goHome(p);
       return true;
     } catch (e) {
@@ -334,13 +334,14 @@ export function ProfileExperience({
               cancel={() => setChallenge(null)}
               check={async pin => {
                 if (challenge === 'switch') return activate(item, pin);
-                if (!(await store.verifyProfilePin(item.id, pin))) return false;
+                const hash = await store.verifiedPinHash(item.id, pin);
                 if (
+                  !hash ||
                   !live.current ||
-                  store.getSnapshot().profiles.find(p => p.id === item.id)?.pinHash !== item.pinHash
+                  store.getSnapshot().profiles.find(p => p.id === item.id)?.pinHash !== hash
                 )
                   return false;
-                verified.current = { id: item.id, pin, hash: item.pinHash! };
+                verified.current = { id: item.id, pin, hash };
                 onyxHaptics.confirm();
                 previous.current = 'manage';
                 setChallenge(null);

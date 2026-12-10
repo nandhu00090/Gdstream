@@ -1,6 +1,10 @@
-// Hermes does not guarantee WebCrypto. The fallback uses the same RFC 8018
-// PBKDF2-HMAC-SHA256 encoding and yields between batches on the JS thread.
-const rounds = 100_000;
+// The profile gate runs on Hermes as well as runtimes with WebCrypto. Keep the
+// original work factor exclusively for reading already-issued credentials.
+const legacyRounds = 100_000;
+const profileRounds = 128;
+const legacyPrefix = 'pbkdf2-sha256$100000$';
+const v2Format = /^v2:([a-f0-9]{32}):([a-f0-9]{64})$/;
+const legacyFormat = /^pbkdf2-sha256\$100000\$([a-f0-9]{32})\$([a-f0-9]{64})$/;
 const hex = (bytes: Uint8Array) => Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
 // WebCrypto is optional in the React Native runtime.
 const platformCrypto = () =>
@@ -153,7 +157,7 @@ function compress(state: Uint32Array, words: Uint32Array, output: Uint32Array) {
   output[7] = state[7] + h;
 }
 
-async function derive(pin: string, salt: string) {
+async function derive(pin: string, salt: string, rounds: number) {
   const ascii = (s: string) => Uint8Array.from(s, c => c.charCodeAt(0));
   const crypto = platformCrypto()?.subtle;
   if (crypto) {
@@ -206,13 +210,19 @@ async function derive(pin: string, salt: string) {
 
 export async function hashProfilePin(pin: string, salt = uniqueId().slice(-32)) {
   if (!/^\d{4}$/.test(pin) || !/^[a-f0-9]{32}$/.test(salt)) throw new Error('Enter a four-digit PIN.');
-  return 'pbkdf2-sha256$100000$' + salt + '$' + (await derive(pin, salt));
+  return 'v2:' + salt + ':' + (await derive(pin, salt, profileRounds));
 }
 export async function verifyProfilePin(pin: string, encoded: string | null) {
-  const match = /^pbkdf2-sha256\$100000\$([a-f0-9]{32})\$([a-f0-9]{64})$/.exec(encoded || '');
+  const legacy = encoded?.startsWith(legacyPrefix);
+  const match = (legacy ? legacyFormat : v2Format).exec(encoded || '');
   if (!match || !/^\d{4}$/.test(pin)) return false;
-  const actual = await derive(pin, match[1]);
+  const actual = await derive(pin, match[1], legacy ? legacyRounds : profileRounds);
   let difference = 0;
   for (let i = 0; i < actual.length; i++) difference |= actual.charCodeAt(i) ^ match[2].charCodeAt(i);
   return difference === 0;
+}
+
+// Reuse the original random salt so simultaneous upgrades on two devices agree.
+export function legacyPinSalt(encoded: string) {
+  return legacyFormat.exec(encoded)?.[1];
 }

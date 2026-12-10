@@ -5,7 +5,11 @@ import { PROFILE_AVATARS, profileAvatar } from '../../utils/profileAvatars';
 import { onyxHaptics } from '../../utils/onyxHaptics';
 import { Portrait } from './ProfileControls';
 
-const step = 90;
+const step = 108;
+const portraitSize = 96;
+const selectedScale = 1.25;
+const sideScale = 0.68;
+const viewportHeight = 148;
 export function AvatarCarousel({
   id,
   choose,
@@ -77,14 +81,18 @@ export function AvatarCarousel({
             const selected = avatar.id === id;
             const scale = reduced
               ? selected
-                ? 1.28
-                : 0.78
-              : x.interpolate({ inputRange: range, outputRange: [0.75, 1.28, 0.75], extrapolate: 'clamp' });
+                ? selectedScale
+                : sideScale
+              : x.interpolate({
+                  inputRange: range,
+                  outputRange: [sideScale, selectedScale, sideScale],
+                  extrapolate: 'clamp',
+                });
             const opacity = reduced
               ? selected
                 ? 1
-                : 0.55
-              : x.interpolate({ inputRange: range, outputRange: [0.55, 1, 0.55], extrapolate: 'clamp' });
+                : 0.5
+              : x.interpolate({ inputRange: range, outputRange: [0.5, 1, 0.5], extrapolate: 'clamp' });
             return (
               <Pressable
                 key={avatar.id}
@@ -112,7 +120,7 @@ export function AvatarCarousel({
                     },
                   ]}
                 >
-                  <Portrait id={avatar.id} size={60} />
+                  <Portrait id={avatar.id} size={portraitSize} />
                 </Animated.View>
               </Pressable>
             );
@@ -123,7 +131,7 @@ export function AvatarCarousel({
   );
 }
 const styles = StyleSheet.create({
-  viewport: { height: 112, width: '100%' },
-  slot: { width: step, height: 112, alignItems: 'center', justifyContent: 'center' },
-  rim: { padding: 3, borderRadius: 40, borderWidth: 1.5 },
+  viewport: { height: viewportHeight, width: '100%' },
+  slot: { width: step, height: viewportHeight, alignItems: 'center', justifyContent: 'center' },
+  rim: { padding: 1, borderRadius: 58, borderWidth: 2.25 },
 });

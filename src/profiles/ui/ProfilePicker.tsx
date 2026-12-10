@@ -185,9 +185,9 @@ export function ProfilePicker({
         <Action compact label={manage ? 'Done' : 'Manage'} icon={manage ? 'check' : 'edit'} press={toggle} />
       </View>
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.brand}>
-          <Gemstone size={26} />
-          <Text style={styles.word}>ONYX</Text>
+        <View style={styles.brand} accessible accessibilityRole="image" accessibilityLabel="ONYX">
+          <Gemstone size={16} />
+          <Text style={styles.word}>NYX</Text>
         </View>
         <Text accessibilityRole="header" style={s.heading}>
           {manage ? 'Manage profiles' : "Who's Watching?"}
@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     paddingTop: 16,
   },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 12 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 3, marginBottom: 12 },
   word: { fontFamily: theme.bold, fontSize: 16, color: '#DAD8E1', letterSpacing: 3 },
   tiles: {
     marginTop: 30,

@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { type MyListEntry, type WatchEntry, mergeChanges, mergeWatchFields } from '../auth/cloudSync';
 import { ProfileCloudSync } from './profileCloudSync';
 import { readLegacyProfileData } from './legacyProfileData';
-import { hashProfilePin, verifyProfilePin, uniqueId } from './profilePin';
+import { hashProfilePin, legacyPinSalt, verifyProfilePin, uniqueId } from './profilePin';
 import {
   applyMutation,
   emptyAccount,
@@ -297,10 +297,11 @@ export class ProfileStore {
     const profile = this.account.profiles.find(p => p.id === id);
     if (!profile) throw new Error('Choose an existing profile.');
     if (profile.pinHash) {
-      if (!(await verifyProfilePin(pin || '', profile.pinHash))) throw new Error('Incorrect profile PIN.');
-      if (this.account.profiles.find(p => p.id === id)?.pinHash !== profile.pinHash)
+      const verified = await this.verifiedPinHash(id, pin || '');
+      if (!verified) throw new Error('Incorrect profile PIN.');
+      if (this.account.profiles.find(p => p.id === id)?.pinHash !== verified)
         throw new Error('Profile PIN changed.');
-      this.verified.set(id, profile.pinHash);
+      this.verified.set(id, verified);
     }
     this.sessionSelection = true;
     this.cache.activeProfileId = id;
@@ -316,8 +317,26 @@ export class ProfileStore {
   };
   getLaunchProfileRoute = () =>
     getLaunchProfileRoute(this.account.profiles, this.cache.activeProfileId, this.cache.rememberLastProfile);
-  verifyProfilePin = (id: string, pin: string) =>
-    verifyProfilePin(pin, this.account.profiles.find(p => p.id === id)?.pinHash || null);
+  // Return the exact credential verified. Manage mode uses this proof to detect
+  // remote PIN changes without invalidating an editor on our own format upgrade.
+  verifiedPinHash = async (id: string, pin: string): Promise<string | null> => {
+    const hash = this.account.profiles.find(p => p.id === id)?.pinHash;
+    if (!hash || !(await verifyProfilePin(pin, hash))) return null;
+    const salt = legacyPinSalt(hash);
+    const next = salt ? await hashProfilePin(pin, salt) : hash;
+    const current = this.account.profiles.find(p => p.id === id)?.pinHash;
+    if (current === next) return next;
+    if (current !== hash) return null;
+    if (this.verified.get(id) === hash) this.verified.set(id, next);
+    // mutate publishes immediately, then journals to disk and flushes the cloud
+    // in the background. priorPin protects a concurrent PIN change on another device.
+    void this.mutate({ kind: 'edit', id, at: Date.now(), priorPin: hash, patch: { pinHash: next } }).catch(error => {
+      this.lastError = String(error);
+      this.publish();
+    });
+    return next;
+  };
+  verifyProfilePin = async (id: string, pin: string) => !!(await this.verifiedPinHash(id, pin));
   private async changePin(id: string, oldPin: string | null, newPin: string | null) {
     await this.hydrateLocal();
     const profile = this.account.profiles.find(p => p.id === id);

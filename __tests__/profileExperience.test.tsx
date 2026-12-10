@@ -1,12 +1,25 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Image, NativeModules, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  Image,
+  Keyboard,
+  NativeModules,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ProfileProvider, useProfiles } from '../src/profiles/ProfileContext';
 import { ProfileStore } from '../src/profiles/profileStorage';
 import { PROFILE_AVATARS, profileAvatar } from '../src/utils/profileAvatars';
 import { ProfileExperience, type ProfileNavigation } from '../src/profiles/ui/ProfileExperience';
 import { ActiveProfileCard } from '../src/profiles/ui/ActiveProfileCard';
+import { ProfilePinPad } from '../src/profiles/ui/ProfilePinPad';
+import type { Profile } from '../src/profiles/profileModel';
+import { Gemstone } from '../src/components/OnyxLogo';
 import { getDeviceUsage } from '../src/auth/firebaseAuth';
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
@@ -81,13 +94,13 @@ const press = (label: string) =>
   });
 const input = (label: string, value: string) =>
   act(async () => {
-    tree.root
+    await tree.root
       .findAllByType(TextInput)
       .find(n => n.props.accessibilityLabel === label)!
       .props.onChangeText(value);
   });
 const digits = async (pin: string) => {
-  for (const d of pin) await press(d);
+  await input('Enter PIN', pin);
 };
 const mount = () =>
   act(async () => {
@@ -138,15 +151,29 @@ test('first login presents the snapping carousel, preserves legacy saves, valida
       .props.onLayout({ nativeEvent: { layout: { width: 330 } } }),
   );
   expect(PROFILE_AVATARS.map(a => button(a.label)?.props.accessibilityRole)).toEqual(Array(20).fill('radio'));
+  const carousel = tree.root.findByProps({ testID: 'avatar-carousel' });
+  const avatarWidth = (label: string) => {
+    const image = button(label).findByType(Image);
+    let parent = image.parent;
+    while (parent && !StyleSheet.flatten(parent.props.style)?.transform) parent = parent.parent;
+    const style = StyleSheet.flatten(parent!.props.style);
+    return {
+      size: StyleSheet.flatten(image.props.style).width * style.transform[0].scale,
+      opacity: style.opacity,
+      rim: style.borderWidth * style.transform[0].scale,
+    };
+  };
+  expect(avatarWidth('Ruby Visor')).toEqual({ size: 120, opacity: 1, rim: 2.8125 });
+  expect(avatarWidth('Night Panda').size).toBeCloseTo(65.28);
+  expect(StyleSheet.flatten(carousel.props.style).height).toBeGreaterThan(128);
   await press('Night Panda');
   expect(button('Night Panda').props.accessibilityState.selected).toBe(true);
   await press('Continue');
   expect(labels()).toContain('Enter a name between 1 and 20 characters.');
   await input('Your Name', ' Mina ');
   await press('Lock with 4-digit PIN');
-  await input('4-digit PIN', '0314');
+  await input('Create PIN', '0314');
   await input('Confirm PIN', '0000');
-  await press('Continue');
   expect(labels()).toContain('The PINs don’t match.');
   await input('Confirm PIN', '0314');
   await press('Continue');
@@ -180,13 +207,30 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   const ids = await seed(5, true);
   await mount();
   expect(labels()).toContain("Who's Watching?");
+  const mark = tree.root.findByProps({ accessibilityLabel: 'ONYX' });
+  expect(mark.findByType(Gemstone)).toBeTruthy();
+  expect(mark.findByType(Text).props.children).toBe('NYX');
   expect(button('Add Profile')).toBeUndefined();
   expect(tree.root.findByProps({ testID: 'lock-' + ids[1] })).toBeTruthy();
   await press('Viewer 2');
+  const sheet = tree.root.findByProps({ testID: 'profile-pin-sheet' });
+  const field = sheet.findByType(TextInput);
+  expect(field.props).toMatchObject({
+    keyboardType: 'number-pad',
+    maxLength: 4,
+    caretHidden: true,
+    autoFocus: true,
+    secureTextEntry: true,
+  });
+  for (let i = 0; i < 4; i++) expect(sheet.findByProps({ testID: 'pin-box-' + i })).toBeTruthy();
+  expect(button('1')).toBeUndefined();
+  await digits('111');
+  expect(labels()).not.toContain('Incorrect PIN');
   await digits('1111');
   await waitFor(() => labels().includes('Incorrect PIN'));
   expect(mounts).toBe(0);
-  expect(tree.root.findByProps({ accessibilityLabel: '0 of 4 digits entered' })).toBeTruthy();
+  expect(field.props.value).toBe('');
+  expect(NativeModules.OnyxHaptics.impact).toHaveBeenCalled();
   await digits('0246');
   await waitFor(() => mounts === 1);
   expect(labels()).toContain('Devices: 1 / 2');
@@ -207,7 +251,7 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await waitFor(() => labels().includes('Edit profile'));
   await input('Your Name', 'Taylor');
   await press('Change PIN');
-  await input('4-digit PIN', '4321');
+  await input('Create PIN', '4321');
   await input('Confirm PIN', '4321');
   await press('Save');
   expect(await store.verifyProfilePin(ids[1], '4321')).toBe(true);
@@ -229,7 +273,7 @@ test('adding, cancelling a deletion, and deleting a locked profile require the a
   await press('Add Profile');
   await input('Your Name', 'Guest');
   await press('Lock with 4-digit PIN');
-  await input('4-digit PIN', '1234');
+  await input('Create PIN', '1234');
   await input('Confirm PIN', '1234');
   await press('Continue');
   await press('Manage Profiles');
@@ -248,4 +292,73 @@ test('adding, cancelling a deletion, and deleting a locked profile require the a
   expect(store.getSnapshot().profiles.map(p => p.name)).toEqual(['Viewer 1']);
   await press('Edit Viewer 1');
   expect(button('Delete profile')).toBeUndefined();
+});
+
+test('TV PIN setup and unlock keep focusable numeric keys and never open a numeric TextInput', async () => {
+  const old = Object.getOwnPropertyDescriptor(Platform, 'isTV');
+  Object.defineProperty(Platform, 'isTV', { configurable: true, value: true });
+  try {
+    await seed(2, true);
+    await mount();
+    await press('Viewer 2');
+    const pad = () => tree.root.findByProps({ testID: 'profile-pin-sheet' });
+    expect(pad().findAllByType(TextInput)).toHaveLength(0);
+    expect(button('1').props).toMatchObject({ focusable: true, hasTVPreferredFocus: true });
+    for (const k of ['0', '2', '5', 'Backspace', '4', '6']) await press(k);
+    await waitFor(() => mounts === 1);
+    await press('Manage Profiles');
+    await press('Add Profile');
+    await press('Lock with 4-digit PIN');
+    expect(pad().findAllByType(TextInput)).toHaveLength(0);
+    for (const d of '0213') await press(d);
+    expect(labels()).toContain('Confirm PIN');
+    await press('Close PIN');
+    expect(labels()).toContain('Create profile');
+    expect(button('Lock with 4-digit PIN').props.accessibilityState.checked).toBe(false);
+  } finally {
+    if (old) Object.defineProperty(Platform, 'isTV', old);
+    else Reflect.deleteProperty(Platform, 'isTV');
+  }
+});
+
+test('a rejected phone PIN shakes the boxes, keeps the input open and accepts an immediate retry', async () => {
+  const profile: Profile = {
+    id: 'id',
+    name: 'Nisha',
+    avatarId: 'avatar_01',
+    pinHash: 'locked',
+    createdAt: 1,
+    updatedAt: 1,
+    preferences: {},
+    myList: [],
+    continueWatching: [],
+    resume: {},
+  };
+  const check = jest.fn(async (pin: string) => pin === '0123');
+  const shake = jest.spyOn(Animated, 'spring');
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  try {
+    await act(async () => {
+      tree = Renderer.create(
+        <ProfilePinPad profile={profile} check={check} cancel={jest.fn()} reduced={false} />,
+      );
+    });
+    await input('Enter PIN', '123');
+    expect(check).not.toHaveBeenCalled();
+    await input('Enter PIN', '1234');
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(labels()).toContain('Incorrect PIN');
+    expect(shake).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: 0, useNativeDriver: true }),
+    );
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(tree.root.findByType(TextInput).props.value).toBe('');
+    await input('Enter PIN', '0123');
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  } finally {
+    shake.mockRestore();
+    dismiss.mockRestore();
+  }
 });
