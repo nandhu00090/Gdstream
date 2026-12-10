@@ -3,8 +3,8 @@ import {StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
 import {glass, type CatalogButton} from './OnyxGlass';
-import {dockGap, dockHeight} from './LiquidBottomBar';
-import {onyxFoley} from '../utils/onyxFoley';
+import {dockHeight} from './LiquidBottomBar';
+import {onyxHaptics} from '../utils/onyxHaptics';
 
 export type HomeFilters = {sort: 'newest' | 'az'; dv: boolean; collections: boolean};
 export const defaultFilters: HomeFilters = {sort: 'newest', dv: false, collections: false};
@@ -15,10 +15,10 @@ export function HomeFilterSheet({value, change, inset, Button, control}: {
   control: ReturnType<typeof useChoiceModal>;
 }) {
   const {height} = useWindowDimensions();
-  const bottom = inset + dockGap + dockHeight + 8;
+  const bottom = inset + dockHeight + 8;
   function apply(next: HomeFilters) {
     if (next.sort === value.sort && next.dv === value.dv && next.collections === value.collections) return;
-    onyxFoley.playClick(1450);
+    onyxHaptics.tick();
     change(next);
   }
   function pill(id: string, label: string, selected: boolean, next: HomeFilters) {

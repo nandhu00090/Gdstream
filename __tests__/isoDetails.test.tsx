@@ -1,4 +1,4 @@
-import {onyxFoley} from '../src/utils/onyxFoley';
+import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
@@ -434,7 +434,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
   const name = 'Solstice.2026.DV.1080p.mkv';
   const episode = 'Nightfall.S01E01.2160p.mkv';
   const folder = {id: 'collection', name: 'Pirates of the Caribbean', mimeType: 'folder', modifiedTime: '2026-11-01'};
-  const click = jest.spyOn(onyxFoley, 'playClick');
+  const tick = jest.spyOn(onyxHaptics, 'tick');
   const listing = NativeModules.SecurityVault.securePostDirectory;
   const original = listing.getMockImplementation();
   listing.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ? [
@@ -464,7 +464,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(indicator()).toBe(false);
     expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
     expect(names()[0]).toBe(name);
-    expect(click.mock.calls).toEqual(Array.from({length: 6}, () => [1450]));
+    expect(tick).toHaveBeenCalledTimes(6);
     await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(400));
     expect(renderer.root.findAllByProps({focusId: 'filter_newest'})).toHaveLength(0);
@@ -493,12 +493,12 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(names()).toEqual([name]);
     await pressControl('dock_all');
     expect(names()).toHaveLength(3);
-  } finally { listing.mockImplementation(original); click.mockRestore(); }
+  } finally { listing.mockImplementation(original); tick.mockRestore(); }
 }, 20000);
 
 test('episode Details follows real download events and preserves active and completed task actions', async () => {
-  const pop = jest.spyOn(onyxFoley, 'playPop');
-  const chime = jest.spyOn(onyxFoley, 'playChime');
+  const impact = jest.spyOn(onyxHaptics, 'impact');
+  const confirm = jest.spyOn(onyxHaptics, 'confirm');
   const engine = NativeModules.DownloadEngine;
   const fileName = 'Nightfall.S01E01.1080p.mkv';
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
@@ -519,7 +519,7 @@ test('episode Details follows real download events and preserves active and comp
     expect(renderedText(tile().findByProps({testID: 'download-orbit'}))).toContain('24%');
     await update({progress: 83.5, downloadedBytes: 835});
     expect(renderedText(tile())).toContain('83%');
-    expect(pop.mock.calls).toEqual([[460]]);
+    expect(impact).toHaveBeenCalledTimes(1);
     await update({progress: 100, downloadedBytes: 1000});
     expect(renderedText(tile())).toContain('99%');
     await update({status: 'paused', progress: 83, downloadedBytes: 830});
@@ -532,11 +532,11 @@ test('episode Details follows real download events and preserves active and comp
     await pressControl('card_0');
     await update({status: 'completed', progress: 100, downloadedBytes: 1000, filePath: '/downloads/episode.mkv'});
     expect(renderedText(tile())).toContain('Saved');
-    expect(chime.mock.calls).toEqual([[659.25]]);
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(tile().findAllByProps({testID: 'download-orbit'})).toHaveLength(0);
     await pressControl('detail_dl_btn');
     expect(engine.openDownloadFolder).toHaveBeenCalledTimes(1);
-  } finally { pop.mockRestore(); chime.mockRestore(); delete engine.startDownload; }
+  } finally { impact.mockRestore(); confirm.mockRestore(); delete engine.startDownload; }
 });
 
 test('downloads render a clean episode caption and route glass controls to the native task', async () => {

@@ -22,6 +22,10 @@ test('empty rails, filtered lists and season folders only route to visible contr
   expect(catalogFocusTarget('card_1_action', 19, list)).toBeUndefined();
   expect(catalogFocusTarget('hdr_dl', 20, {...list, cardCount: 0})).toBe('dock_watchlist');
   expect(catalogFocusTarget('dock_filter', 19, {...list, cardCount: 0})).toBe('hdr_search');
+  expect(catalogFocusTarget('dock_watchlist', 19, list)).toBe('dock_filter');
+  expect(catalogFocusTarget('dock_filter', 20, list)).toBe('dock_watchlist');
+  expect(catalogFocusTarget('dock_watchlist', 19, {...list, searchOpen: true})).toBeUndefined();
+  expect(catalogFocusTarget('dock_filter', 20, {...home, folder: true})).toBeUndefined();
   expect(catalogFocusTarget('card_8', 20, home)).toBe('dock_all');
   expect(catalogFocusTarget('dock_filter', 19, {...home, returnCard: 'card_8'})).toBe('card_8');
   expect(catalogFocusTarget('fcard_2', 19, {...home, folder: true, recentCount: 0, hasSeasons: true})).toBe('f_season');

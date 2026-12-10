@@ -2,7 +2,7 @@ import React, {useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {glass, GlassPressable, nativeMotion, useReducedMotion, type CatalogButton} from './OnyxGlass';
-import {onyxFoley} from '../utils/onyxFoley';
+import {onyxHaptics} from '../utils/onyxHaptics';
 
 const tabs = [
   {id: 'all', label: 'Home', icon: 'home'},
@@ -10,86 +10,95 @@ const tabs = [
   {id: 'series', label: 'Series', icon: 'live-tv'},
   {id: 'watchlist', label: 'My List', icon: 'favorite-border'},
 ];
-export const dockHeight = 58;
-export const dockGap = 12;
-type Slot = {x: number; width: number};
+export const dockHeight = 60;
+const orbSize = 48;
+const orbGap = 12;
+export const dockClearance = dockHeight + orbGap + orbSize + 12;
 
-export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, select, inset, Button, filtered, openFilters}: {
-  category: string; select: (category: string) => void; inset: number; Button: CatalogButton; filtered: boolean; openFilters: () => void;
+type Insets = {left: number; right: number; bottom: number};
+
+export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, select, insets, Button, filtered, openFilters}: {
+  category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton; filtered: boolean; openFilters: () => void;
 }) {
   const reduced = useReducedMotion();
-  const [slots, setSlots] = useState<Record<string, Slot>>({});
-  const slot = slots[category];
+  const [width, setWidth] = useState(0);
+  const index = tabs.findIndex(tab => tab.id === category);
+  const slot = width / tabs.length;
+  const glowWidth = Math.min(slot, 110);
+  const target = slot * (index + 0.5) - glowWidth / 2;
   const lead = useRef(new Animated.Value(0)).current;
   const trail = useRef(new Animated.Value(0)).current;
-  const placed = useRef(false);
-  // Two springs follow the same destination. Their separation stretches the lens during travel.
-  const velocity = useMemo(() => Animated.subtract(lead, trail), [lead, trail]);
+  const previousWidth = useRef(0);
+  const stretch = useMemo(() => Animated.subtract(lead, trail).interpolate({
+    inputRange: [-42, 0, 42], outputRange: [1.12, 1, 1.12], extrapolate: 'clamp',
+  }), [lead, trail]);
+
   useLayoutEffect(() => {
-    if (!slot) { placed.current = false; return; }
-    const toValue = slot.x + 2;
-    if (!placed.current || reduced) {
-      lead.setValue(toValue); trail.setValue(toValue); placed.current = true; return;
+    if (width <= 0 || index < 0) return;
+    if (reduced || previousWidth.current !== width) {
+      previousWidth.current = width;
+      lead.setValue(target);
+      trail.setValue(target);
+      return;
     }
-    const slide = Animated.parallel([Animated.spring(lead, {...nativeMotion, toValue, stiffness: 240, damping: 21, mass: 1}),
-      Animated.spring(trail, {...nativeMotion, toValue, stiffness: 165, damping: 21, mass: 1})]);
-    slide.start();
-    return () => slide.stop();
-  }, [slot, lead, trail, reduced]);
-  return <>
-    <View testID="dock-scrim" pointerEvents="none" style={[s.scrim, {height: inset + dockGap + dockHeight + 32}]}/>
-    <View pointerEvents="box-none" style={[s.anchor, {bottom: inset + dockGap}]}>
-      <View style={s.group} pointerEvents="box-none">
-        <View style={s.dock} testID="liquid-bottom-bar">
-          <View style={glass.glint} pointerEvents="none"/>
-          <View style={s.track}>
-            {slot && <Animated.View testID="dock-lens" pointerEvents="none" style={[s.lens, {width: Math.max(0, slot.width - 4), transform: [
-              {translateX: lead}, {scaleX: velocity.interpolate({inputRange: [-42, 0, 42], outputRange: [1.12, 1, 1.12], extrapolate: 'clamp'})},
-              {scaleY: velocity.interpolate({inputRange: [-42, 0, 42], outputRange: [.91, 1, .91], extrapolate: 'clamp'})}]}]}>
-              <View style={s.caustic}/>
-            </Animated.View>}
-            {tabs.map(({id, label, icon}, index) => {
-              const selected = id === category;
-              const color = selected ? '#FFFFFF' : '#8A94A8';
-              return <View key={id} style={s.slot} onLayout={({nativeEvent: {layout: {x, width}}}) => {
-                setSlots(old => old[id]?.x === x && old[id]?.width === width ? old : {...old, [id]: {x, width}});
+    const glide = Animated.parallel([
+      Animated.spring(lead, {...nativeMotion, toValue: target, stiffness: 240, damping: 22, mass: 1}),
+      Animated.spring(trail, {...nativeMotion, toValue: target, stiffness: 165, damping: 22, mass: 1}),
+    ]);
+    glide.start();
+    return () => glide.stop();
+  }, [width, index, target, reduced, lead, trail]);
+
+  return <View testID="home-navigation" pointerEvents="box-none" style={s.anchor}>
+    <View testID="dock-scrim" pointerEvents="none" style={s.scrim}/>
+    <View testID="dock-orb-row" pointerEvents="box-none" style={[s.orbRow, {paddingRight: insets.right + 16}]}>
+      <Button catalog Component={GlassPressable} focusId="dock_filter" accessibilityRole="button" accessibilityLabel="Filter and sort"
+        accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
+        focusedStyle={glass.focus} style={s.orb} onPress={() => { onyxHaptics.tick(); openFilters(); }}>
+        <Icon name="tune" color="#F5F5FB" size={22}/>
+        {filtered && <View pointerEvents="none" testID="filter-active-dot" style={s.indicator}/>}
+      </Button>
+    </View>
+    <View testID="liquid-bottom-bar" style={[s.bar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
+      <View testID="dock-tabs" style={s.track} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+        {width > 0 && index >= 0 && <Animated.View testID="dock-spotlight" pointerEvents="none"
+          style={[s.spotlight, {width: glowWidth, transform: [{translateX: lead}, {scaleX: stretch}]}]}>
+          <View style={s.rimLight}/>
+        </Animated.View>}
+        {tabs.map(({id, label, icon}) => {
+          const selected = id === category;
+          return <View key={id} style={s.slot}>
+            <Button catalog Component={GlassPressable} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
+              accessibilityState={{selected}} focusedStyle={glass.focus} style={s.button} onPress={() => {
+                if (!selected) { onyxHaptics.impact(); select(id); }
               }}>
-                <Button catalog Component={GlassPressable} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
-                  accessibilityState={{selected}} focusedStyle={glass.focus} style={s.button} onPress={() => {
-                    if (!selected) { onyxFoley.playPop(480 + index * 90); select(id); }
-                  }}>
-                  <Icon name={icon} size={19} color={color}/><Text numberOfLines={1} style={[s.label, {color}]}>{label}</Text>
-                </Button>
-              </View>;
-            })}
-          </View>
-        </View>
-        <Button catalog Component={GlassPressable} focusId="dock_filter" accessibilityRole="button" accessibilityLabel="Filter and sort"
-          accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
-          focusedStyle={glass.focus} style={s.orb} onPress={() => { onyxFoley.playClick(1450); openFilters(); }}>
-          <Icon name="tune" color="#F5F5FB" size={22}/>
-          {filtered && <View pointerEvents="none" testID="filter-active-dot" style={s.indicator}/>}
-        </Button>
+              <Icon name={icon} size={22} color={selected ? '#FFFFFF' : '#8A94A8'}/>
+              {selected && <Text numberOfLines={1} style={s.label}>{label}</Text>}
+            </Button>
+          </View>;
+        })}
       </View>
     </View>
-  </>;
+  </View>;
 });
 
-const surface = 'linear-gradient(165deg, rgba(20,22,30,0.96), rgba(12,13,19,0.96))';
 const s = StyleSheet.create({
-  scrim: {position: 'absolute', left: 0, right: 0, bottom: 0, backgroundImage: 'linear-gradient(180deg, transparent, rgba(0,0,0,0.68))'},
-  group: {width: '100%', maxWidth: 448, flexDirection: 'row', alignItems: 'center', gap: 8},
-  orb: {width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: '#FFFFFF24', borderTopColor: '#FFFFFF42',
-    backgroundImage: surface, alignItems: 'center', justifyContent: 'center'},
+  anchor: {position: 'absolute', left: 0, right: 0, bottom: 0},
+  scrim: {position: 'absolute', left: 0, right: 0, bottom: 0, top: -12,
+    backgroundImage: 'linear-gradient(180deg, rgba(8,8,11,0), rgba(8,8,11,0.45) 42px, #08080B 72px, #08080B)'},
+  orbRow: {alignItems: 'flex-end', marginBottom: orbGap},
+  orb: {height: orbSize, width: orbSize, borderRadius: orbSize / 2, alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: '#FFFFFF24', borderTopColor: '#FFFFFF48', backgroundColor: '#101117',
+    backgroundImage: 'linear-gradient(155deg, #22242D, #101117 80%)'},
   indicator: {position: 'absolute', right: 3, top: 3, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E11D48'},
-  anchor: {position: 'absolute', left: 12, right: 12, alignItems: 'center'},
-  dock: {flex: 1, height: dockHeight, justifyContent: 'center', paddingHorizontal: 5,
-    borderRadius: 32, borderWidth: 1, borderTopColor: '#FFFFFF38', borderColor: '#FFFFFF15',
-    backgroundImage: surface, boxShadow: '0 5px 12px rgba(0,0,0,0.44)'},
-  track: {height: 48, flexDirection: 'row'}, slot: {flex: 1}, button: {flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 24, gap: 1},
-  label: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 11},
-  lens: {position: 'absolute', left: 0, top: 1, bottom: 1, borderRadius: 24, borderWidth: 1, borderColor: '#FFFFFF30',
-    backgroundImage: 'linear-gradient(165deg, #464753, #2C2B34 52%, #35303B)'},
-  caustic: {position: 'absolute', bottom: 0, height: 2, left: '22%', right: '22%', borderRadius: 2,
-    backgroundImage: 'linear-gradient(90deg, transparent, #B66580, #E4D7DE, transparent)'},
+  bar: {borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden',
+    backgroundColor: 'rgba(10,11,16,0.97)', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)'},
+  track: {height: dockHeight - 1, flexDirection: 'row', alignItems: 'center'},
+  spotlight: {position: 'absolute', top: 0, bottom: 0, left: 0,
+    backgroundImage: 'radial-gradient(ellipse at 50% 0%, rgba(232,220,230,0.30), rgba(140,49,78,0.24) 42%, rgba(78,29,50,0) 80%)'},
+  rimLight: {alignSelf: 'center', width: '74%', height: 2, borderRadius: 1,
+    backgroundImage: 'linear-gradient(90deg, transparent, #A85F77 25%, #F3E3EB 51%, #A85F77 75%, transparent)'},
+  slot: {flex: 1, paddingHorizontal: 3, paddingVertical: 3, alignSelf: 'stretch'},
+  button: {flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 16, gap: 2},
+  label: {color: '#FFFFFF', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 11},
 });

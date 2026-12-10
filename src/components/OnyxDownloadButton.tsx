@@ -2,7 +2,7 @@ import React, {useEffect, useRef} from 'react';
 import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {CrystalSparkles, glass, GlassFinish, GlassPressable, nativeMotion, useGlassFeedback, useReducedMotion, type CatalogButton} from './OnyxGlass';
-import {onyxFoley} from '../utils/onyxFoley';
+import {onyxHaptics} from '../utils/onyxHaptics';
 
 type DownloadTask = {status: 'downloading' | 'paused' | 'completed' | 'error'; progress: number};
 const diameter = 34, radius = diameter / 2;
@@ -67,10 +67,10 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
   const enteredSaved = saved && previous.current !== 'completed';
   const celebrate = feedback.celebrate;
   useEffect(() => {
-    if (status === 'downloading' && previous.current !== status) onyxFoley.playPop(460);
+    if (status === 'downloading' && previous.current !== status) onyxHaptics.impact();
     if (status === 'completed' && previous.current !== status) {
       celebrate();
-      if (previous.current) onyxFoley.playChime(659.25);
+      if (previous.current) onyxHaptics.confirm();
     }
     previous.current = status;
   }, [status, celebrate]);

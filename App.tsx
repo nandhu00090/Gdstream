@@ -12,7 +12,7 @@ import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './c
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
-import {LiquidBottomBar, dockHeight, dockGap} from './src/components/LiquidBottomBar';
+import {LiquidBottomBar, dockClearance} from './src/components/LiquidBottomBar';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
@@ -887,7 +887,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [searchOpen, setSearchOpen] = useState(false);
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
-  const [dockInset, setDockInset] = useState(initialWindowMetrics?.insets.bottom || 0);
+  const [dockInsets, setDockInsets] = useState(initialWindowMetrics?.insets ?? {left: 0, right: 0, bottom: 0, top: 0});
   const looseSeriesListKey = useRef('');
   const [homeFilters, setHomeFilters] = useState(defaultFilters);
   const sortBy = homeFilters.sort;
@@ -5805,7 +5805,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <CatalogSurface covered={!catalogActive}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
-      <SafeAreaListener onChange={({insets}) => setDockInset(insets.bottom)}
+      <SafeAreaListener onChange={({insets}) => setDockInsets(prev =>
+        prev.bottom === insets.bottom && prev.left === insets.left && prev.right === insets.right ? prev : insets)}
         style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
@@ -5897,7 +5898,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 onLayout={measureList}
                 getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}
                 refreshControl={homeRefresh}
-                contentContainerStyle={[styles.catalogContent, !searchOpen && {paddingBottom: dockInset + dockHeight + 2 * dockGap}]}
+                contentContainerStyle={[styles.catalogContent, !searchOpen && {paddingBottom: dockInsets.bottom + dockClearance}]}
                 keyExtractor={catalogItemKey}
                 renderItem={renderHomeItem}
               />
@@ -5907,7 +5908,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </FocusLayerContext.Provider>
 
           {rootDock && !isCatalogCovered && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
-            select={selectCategory} inset={dockInset} filtered={hasFilters(homeFilters)} openFilters={filterSheet.show}/>}
+            select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
           {isInsideFolder && !inCollection && !inSeries && (
@@ -5978,7 +5979,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       </CatalogSurface>
 
       {filterSheet.visible && <FocusLayerContext.Provider value="catalogFilters">
-        <HomeFilterSheet control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInset} Button={FocusableButton}/>
+        <HomeFilterSheet control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInsets.bottom} Button={FocusableButton}/>
       </FocusLayerContext.Provider>}
       {renderDownloadsOverlay()}
       {renderDetailOverlay()}

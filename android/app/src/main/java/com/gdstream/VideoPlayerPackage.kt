@@ -11,7 +11,7 @@ class VideoPlayerPackage : ReactPackage {
             AppUpdaterModule(reactContext),
             DebugClipboardModule(reactContext),
             IntroSoundModule(reactContext),
-            OnyxFoleyModule(reactContext),
+            OnyxHapticsModule(reactContext),
             VideoPlayerModule(reactContext),
             SubtitleFileModule(reactContext),
             DownloadEngineModule(reactContext),

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.60]
+
+- Home navigation now meets the bottom edge, with a gliding spotlight under the selected tab and a floating Filter Orb above My List.
+- Tab switches, filters, saves and download transitions use Android touch feedback in place of interface sounds and follow the system haptics setting.
+
 ## [1.9.59]
 
 - Home sorting, Dolby Vision and movie collections now live in the filter orb beside the floating dock.

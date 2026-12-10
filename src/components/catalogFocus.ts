@@ -40,11 +40,13 @@ export function catalogFocusTarget(source: string, keyCode: number, rows: Catalo
     if (source.startsWith(remove)) return aboveRail;
     if (folderHeader) return source;
     if (source === hero) return header;
+    if (dock && source === 'dock_watchlist') return 'dock_filter';
     if (dock && source.startsWith('dock_')) return rows.returnCard || grid || first || header;
     if (!folder && source.startsWith('search_')) return 'hdr_search';
     if (!folder && source.startsWith('hdr_')) return rows.bannerReturn ? 'update_banner_open' : source;
   } else {
     if (!folder && source.startsWith('update_banner_')) return rows.bannerReturn;
+    if (dock && source === 'dock_filter') return 'dock_watchlist';
     if (dock && source.startsWith('card_')) {
       const index = parseInt(source.slice(5), 10);
       if (index < cardCount && index + columns >= cardCount) return dock;
