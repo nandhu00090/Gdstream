@@ -2,9 +2,10 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, AppState, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
+import {SafeAreaListener} from 'react-native-safe-area-context';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {HeroCarousel} from '../src/components/StudioRails';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
@@ -471,6 +472,92 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
     expect(manager.setPreferredHdrMode).not.toHaveBeenCalled();
   }
 });
+
+test('Recents preserves the Home dock, Filter Orb and spotlight throughout silent foreground refresh', async () => {
+  const listeners = new Set<(state: 'active' | 'background') => void>();
+  const subscribe = jest.mocked(AppState.addEventListener);
+  const originalSubscribe = subscribe.getMockImplementation()!;
+  subscribe.mockImplementation((type, fn) => {
+    if (type === 'change') listeners.add(fn);
+    return {remove: () => { listeners.delete(fn); }};
+  });
+  const transition = (state: 'active' | 'background') => Renderer.act(async () => listeners.forEach(fn => fn(state)));
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const saved = {mediaKey: 'Example.2009.iso', updatedAt: 123};
+  const otherFetch = globalThis.fetch;
+  let resumed = false;
+  const cloudRead = jest.fn(async (url: string) => {
+    if (resumed) await pending;
+    const rows = resumed && url.endsWith('/myList') ? [saved] : [];
+    return new Response(JSON.stringify({fields: {payloadJson: {stringValue: JSON.stringify(rows)}}}), {status: 200});
+  });
+  globalThis.fetch = (url, options) => String(url).includes('/userData/') ? cloudRead(String(url)) : otherFetch(url, options);
+  try {
+    await Renderer.act(async () => {
+      renderer = Renderer.create(<AuthenticatedApp uid="test-user" idToken="test-token" onLogout={jest.fn()}/>);
+    });
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    await pressControl('dock_movies');
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const area = (bottom: number, width = 360, height = 800, right = 0) => Renderer.act(async () =>
+      renderer.root.findByType(SafeAreaListener).props.onChange({
+        insets: {bottom, top: 24, left: 0, right}, frame: {x: 0, y: 0, width, height},
+      }));
+    const track = (width: number) => Renderer.act(async () =>
+      get('dock-tabs').props.onLayout({nativeEvent: {layout: {width}}}));
+    await area(24);
+    await track(360);
+    const bar = get('liquid-bottom-bar');
+    const orb = renderer.root.findByProps({focusId: 'dock_filter'});
+    const spotlight = get('dock-spotlight');
+    const assertDock = (bottom: number) => {
+      expect(get('liquid-bottom-bar')).toBe(bar);
+      expect(renderer.root.findByProps({focusId: 'dock_filter'})).toBe(orb);
+      expect(get('dock-spotlight')).toBe(spotlight);
+      expect(StyleSheet.flatten(bar.props.style).paddingBottom).toBe(bottom);
+      expect(renderer.root.findByProps({focusId: 'dock_movies'}).props.accessibilityState.selected).toBe(true);
+      for (let node: Renderer.ReactTestInstance | null = orb; node; node = node.parent) {
+        const style = StyleSheet.flatten(node.props.style);
+        expect(style?.display).not.toBe('none');
+        expect(style?.opacity).not.toBe(0);
+      }
+    };
+    assertDock(24);
+    cloudRead.mockClear();
+    await transition('background');
+    assertDock(24);
+    await track(0);
+    await area(0);
+    assertDock(24);
+    resumed = true;
+    await transition('active');
+    expect(cloudRead.mock.calls.map(([url]) => url.split('/').pop()).sort()).toEqual(['myList', 'watchHistory']);
+    assertDock(24);
+    await area(24);
+    await track(360);
+    await Renderer.act(async () => { finish(); jest.advanceTimersByTime(300); });
+    expect(await AsyncStorage.getItem('gdstream.userData.test-user.myList')).toBe(JSON.stringify([saved]));
+    assertDock(24);
+
+    // A detached frame carries no usable insets. A valid new landscape frame does.
+    await area(0, 0, 0);
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    assertDock(24);
+    await area(0, 800, 360, 28);
+    await track(772);
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    assertDock(0);
+    expect(StyleSheet.flatten(get('dock-orb-row').props.style).paddingRight).toBe(44);
+    await pressControl('dock_filter');
+    expect(renderer.root.findByProps({focusId: 'filter_newest'})).toBeDefined();
+  } finally {
+    await transition('active');
+    finish();
+    globalThis.fetch = otherFetch;
+    subscribe.mockImplementation(originalSubscribe);
+  }
+}, 20000);
 
 test('the Home dock combines tabs, sort and filters, and resets without losing My List membership', async () => {
   const name = 'Solstice.2026.DV.1080p.mkv';

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.62]
+
+- Home keeps its bottom bar, selected-tab spotlight, and Filter Orb in place when returning from Android Recents.
+
 ## [1.9.61]
 
 - Series playback and MediaInfo now resolve ZIP/RAR episodes against the active archive index, including after returning from the player. MediaInfo retries a missing local registration once.

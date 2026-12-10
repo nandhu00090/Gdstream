@@ -106,11 +106,19 @@ test('the anchored bar names all four tabs but labels only the active one, and c
 });
 
 test('the spotlight glides to a new tab on the native driver and realigns immediately after rotation', async () => {
-  jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(false);
+  let setMotion!: (reduced: boolean) => void;
+  jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockImplementationOnce(() => new Promise(resolve => { setMotion = resolve; }));
   const spring = jest.spyOn(Animated, 'spring');
   const props = {Button, insets: {bottom: 0, left: 0, right: 0}, filtered: false, select: jest.fn(), openFilters: jest.fn()};
   await Renderer.act(async () => { tree = Renderer.create(<LiquidBottomBar {...props} category="all"/>); });
   const layout = (width: number) => tap(() => tree.root.findByProps({testID: 'dock-tabs'}).props.onLayout({nativeEvent: {layout: {width}}}));
+  await layout(320);
+  expect(spring).not.toHaveBeenCalled();
+  await tap(() => setMotion(false));
+  expect(spring).not.toHaveBeenCalled();
+  const measured = tree.root.findByProps({testID: 'dock-spotlight'});
+  await layout(0);
+  expect(tree.root.findByProps({testID: 'dock-spotlight'})).toBe(measured);
   await layout(320);
   expect(spring).not.toHaveBeenCalled();
   await tap(() => tree.update(<LiquidBottomBar {...props} category="series"/>));

@@ -1,5 +1,6 @@
-import React, {useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, StyleSheet, Text, View} from 'react-native';
+import React, {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Animated, Platform, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
+import {initialWindowMetrics, type SafeAreaListenerProps} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {glass, GlassPressable, nativeMotion, useReducedMotion, type CatalogButton} from './OnyxGlass';
 import {onyxHaptics} from '../utils/onyxHaptics';
@@ -17,6 +18,26 @@ export const dockClearance = dockHeight + orbGap + orbSize + 12;
 
 type Insets = {left: number; right: number; bottom: number};
 
+export function useHomeDockInsets(active: boolean) {
+  const [measured, setMeasured] = useState<Insets>(() => initialWindowMetrics?.insets ?? {left: 0, right: 0, bottom: 0});
+  const [insets, setInsets] = useState(measured);
+  const onChange = useCallback<SafeAreaListenerProps['onChange']>(({frame, insets: next}) => {
+    if (frame.width <= 0 || frame.height <= 0) return;
+    setMeasured(prev => prev.left === next.left && prev.right === next.right && prev.bottom === next.bottom ? prev : next);
+  }, []);
+  useLayoutEffect(() => {
+    if (!active || insets === measured) return;
+    // Android can briefly withdraw a cutout or navigation inset as the window reattaches.
+    if (Platform.OS === 'android' && ((insets.bottom > 0 && measured.bottom === 0) ||
+      (insets.left > 0 && measured.left === 0) || (insets.right > 0 && measured.right === 0))) {
+      const timer = setTimeout(() => setInsets(measured), 150);
+      return () => clearTimeout(timer);
+    }
+    setInsets(measured);
+  }, [active, insets, measured]);
+  return [insets, onChange] as const;
+}
+
 export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, select, insets, Button, filtered, openFilters}: {
   category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton; filtered: boolean; openFilters: () => void;
 }) {
@@ -28,15 +49,20 @@ export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, se
   const target = slot * (index + 0.5) - glowWidth / 2;
   const lead = useRef(new Animated.Value(0)).current;
   const trail = useRef(new Animated.Value(0)).current;
-  const previousWidth = useRef(0);
+  const previous = useRef({width, index});
+  const measureTrack = useCallback((event: LayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    if (next > 0) setWidth(next);
+  }, []);
   const stretch = useMemo(() => Animated.subtract(lead, trail).interpolate({
     inputRange: [-42, 0, 42], outputRange: [1.12, 1, 1.12], extrapolate: 'clamp',
   }), [lead, trail]);
 
   useLayoutEffect(() => {
     if (width <= 0 || index < 0) return;
-    if (reduced || previousWidth.current !== width) {
-      previousWidth.current = width;
+    const changedTab = previous.current.width === width && previous.current.index !== index;
+    previous.current = {width, index};
+    if (reduced || !changedTab) {
       lead.setValue(target);
       trail.setValue(target);
       return;
@@ -60,7 +86,7 @@ export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, se
       </Button>
     </View>
     <View testID="liquid-bottom-bar" style={[s.bar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
-      <View testID="dock-tabs" style={s.track} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+      <View testID="dock-tabs" style={s.track} onLayout={measureTrack}>
         {width > 0 && index >= 0 && <Animated.View testID="dock-spotlight" pointerEvents="none"
           style={[s.spotlight, {width: glowWidth, transform: [{translateX: lead}, {scaleX: stretch}]}]}>
           <View style={s.rimLight}/>

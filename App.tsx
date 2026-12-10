@@ -12,7 +12,7 @@ import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './c
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
-import {LiquidBottomBar, dockClearance} from './src/components/LiquidBottomBar';
+import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
@@ -887,7 +887,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [searchOpen, setSearchOpen] = useState(false);
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
-  const [dockInsets, setDockInsets] = useState(initialWindowMetrics?.insets ?? {left: 0, right: 0, bottom: 0, top: 0});
   const looseSeriesListKey = useRef('');
   const [homeFilters, setHomeFilters] = useState(defaultFilters);
   const sortBy = homeFilters.sort;
@@ -997,6 +996,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [selectedFile, setSelectedFile] = useState<any>(null);
   const [playMode, setPlayMode] = useState<string | null>(null);
   const appInForeground = useIsAppActive();
+  const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground);
   const downloadView: string | true | null = !appInForeground || playMode ? null : selectedFile ? selectedFile.innerName || selectedFile.name :
     activeTab === 'downloads' ? true : null;
   const downloadViewRef = useRef(downloadView);
@@ -1004,7 +1004,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     downloadViewRef.current = downloadView;
     if (downloadView) setDownloads(latestDownloads.current);
   }, [downloadView]);
-  const catalogActive = !selectedFile && !playMode && activeTab === 'catalog' && !diagnostics && appInForeground && homeVisible !== false;
+  const catalogVisible = !selectedFile && !playMode && activeTab === 'catalog' && !diagnostics && homeVisible !== false;
+  const catalogActive = catalogVisible && appInForeground;
 
   
   const [folderClassifications, setFolderClassifications] = React.useState<Record<string, FolderClassification>>({});
@@ -5792,7 +5793,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen;
-  const rootDock = !isInsideFolder && !searchOpen;
+  const showHomeDock = catalogVisible && !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
   return (
@@ -5806,8 +5807,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       <CatalogSurface covered={!catalogActive}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
-      <SafeAreaListener onChange={({insets}) => setDockInsets(prev =>
-        prev.bottom === insets.bottom && prev.left === insets.left && prev.right === insets.right ? prev : insets)}
+      <SafeAreaListener onChange={measureDockInsets}
         style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
@@ -5908,7 +5908,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
 
-          {rootDock && !isCatalogCovered && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
+          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
