@@ -256,7 +256,7 @@ test('PIN lifecycle, routing and remembered selection survive restart without st
   await expect(again.createProfile('   ')).rejects.toThrow('name');
   await expect(again.createProfile('x'.repeat(21))).rejects.toThrow('name');
   await expect(again.createProfile('Name', 'bad')).rejects.toThrow('avatar');
-  expect(PROFILE_AVATARS).toHaveLength(8);
+  expect(PROFILE_AVATARS).toHaveLength(20);
   await expect(hashProfilePin('123')).rejects.toThrow('four-digit');
 });
 test('Hermes fallback matches PBKDF2 reference for a four-digit PIN including leading zeroes', async () => {

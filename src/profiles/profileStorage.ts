@@ -121,7 +121,7 @@ export class ProfileStore {
   }
   async readyForLibrary(signedIn: boolean) {
     await this.hydrateLocal();
-    if (signedIn && !this.hasCache) {
+    if (signedIn && (!this.hasCache || !this.account.profiles.length)) {
       // On reinstall, resolve the cloud namespace before mounting legacy writers.
       await (this.syncing || this.hydrateProfilesFromCloud());
     }
@@ -255,14 +255,14 @@ export class ProfileStore {
       return false;
     }
   };
-  createProfile = async (name: string, avatarId = PROFILE_AVATARS[0].id) => {
+  createProfile = async (name: string, avatarId = PROFILE_AVATARS[0].id, pin?: string) => {
     await this.hydrateLocal();
     const now = Date.now();
     const profile: Profile = {
       id: uniqueId(),
       name: validateName(name),
       avatarId: validateAvatar(avatarId),
-      pinHash: null,
+      pinHash: pin === undefined ? null : await hashProfilePin(pin),
       createdAt: now,
       updatedAt: now,
       preferences: {},

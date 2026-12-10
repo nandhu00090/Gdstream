@@ -1,0 +1,383 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  BackHandler,
+  Easing,
+  Keyboard,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import { nativeMotion, useReducedMotion } from '../../components/OnyxGlass';
+import { onyxHaptics } from '../../utils/onyxHaptics';
+import { useProfiles } from '../ProfileContext';
+import type { Profile } from '../profileModel';
+import { ProfilePicker } from './ProfilePicker';
+import { ProfileEditor, type ProfileInput } from './ProfileEditor';
+import { ProfilePinPad } from './ProfilePinPad';
+import { Action, Portrait, s } from './ProfileControls';
+
+type Page = 'home' | 'first' | 'picker' | 'manage' | 'add' | 'edit';
+export type ProfileNavigation = {
+  covered: boolean;
+  revealingHome: boolean;
+  openProfiles: (manage: boolean) => void;
+};
+export function ProfileExperience({
+  children,
+  visible,
+  onReady,
+}: {
+  children: (nav: ProfileNavigation) => React.ReactNode;
+  visible: boolean;
+  onReady?: () => void;
+}) {
+  const { store, profiles, activeProfile, syncError } = useProfiles();
+  const reduced = useReducedMotion();
+  const { width, height } = useWindowDimensions();
+  const [page, setPage] = useState<Page>(() => {
+    const target = store.getLaunchProfileRoute();
+    return target === 'create-first' ? 'first' : target;
+  });
+  const [started, setStarted] = useState(page === 'home');
+  const [target, setTarget] = useState('');
+  const [challenge, setChallenge] = useState<'edit' | 'switch' | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [handoff, setHandoff] = useState<Profile | null>(null);
+  const [error, setError] = useState('');
+  const [retrying, setRetrying] = useState(false);
+  const previous = useRef<'manage' | 'picker'>('picker');
+  const canReturn = useRef(false);
+  const verified = useRef<{ id: string; hash: string; pin: string } | null>(null);
+  const busy = useRef(false);
+  const live = useRef(true);
+  const fade = useRef(new Animated.Value(0)).current;
+  const item = profiles.find(p => p.id === target);
+  const screen: Page = page === 'home' && !activeProfile ? (profiles.length ? 'picker' : 'first') : page;
+  const covered = screen !== 'home';
+  useEffect(() => {
+    if (covered) onReady?.();
+  }, [covered, onReady]);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      verified.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (busy.current || handoff) return;
+    if (page === 'first' && profiles.length)
+      setPage(store.getLaunchProfileRoute() === 'home' ? 'home' : 'picker');
+    if (page === 'home' && profiles.length && !activeProfile) {
+      canReturn.current = false;
+      setPage('picker');
+    }
+    if (!profiles.length && page !== 'first') setPage('first');
+    if ((page === 'edit' || challenge) && !item) {
+      setPage('manage');
+      setChallenge(null);
+      setDeleting(false);
+      verified.current = null;
+    }
+    if (page === 'edit' && item?.pinHash && verified.current?.hash !== item.pinHash) {
+      setDeleting(false);
+      setChallenge('edit');
+      setPage('manage');
+    }
+  }, [profiles, page, challenge, item, handoff, store, activeProfile]);
+  useEffect(() => {
+    if (screen === 'home') setStarted(true);
+  }, [screen]);
+  useEffect(() => {
+    if (!handoff) return;
+    const finish = () => {
+      busy.current = false;
+      setHandoff(null);
+      setPage('home');
+    };
+    if (reduced) {
+      finish();
+      return;
+    }
+    const run = Animated.timing(fade, {
+      ...nativeMotion,
+      toValue: 1,
+      duration: 260,
+      easing: Easing.out(Easing.cubic),
+    });
+    run.start(({ finished }) => {
+      if (finished && live.current) finish();
+    });
+    return () => run.stop();
+  }, [handoff, reduced, fade]);
+
+  function clearEditor() {
+    verified.current = null;
+    setError('');
+    setChallenge(null);
+    setDeleting(false);
+  }
+  function goHome(profile: Profile) {
+    clearEditor();
+    fade.setValue(0);
+    setStarted(true);
+    setHandoff(profile);
+  }
+  async function activate(p: Profile, pin?: string) {
+    if (busy.current) return false;
+    busy.current = true;
+    try {
+      await store.switchActiveProfile(p.id, pin);
+      if (!live.current) return false;
+      if (pin) onyxHaptics.confirm();
+      onyxHaptics.impact();
+      goHome(p);
+      return true;
+    } catch (e) {
+      busy.current = false;
+      if (e instanceof Error && e.message === 'Incorrect profile PIN.') return false;
+      throw e;
+    }
+  }
+  function openProfiles(manage: boolean) {
+    clearEditor();
+    canReturn.current = !!store.getSnapshot().activeProfile;
+    setPage(manage ? 'manage' : 'picker');
+  }
+  function back() {
+    if (busy.current) return;
+    if (challenge) {
+      setChallenge(null);
+      return;
+    }
+    if (deleting) {
+      setDeleting(false);
+      return;
+    }
+    clearEditor();
+    if (screen === 'edit' || screen === 'add') setPage(previous.current);
+    else if (screen === 'manage') setPage('picker');
+    else if (canReturn.current && activeProfile) setPage('home');
+    else BackHandler.exitApp();
+  }
+  function choose(p: Profile) {
+    if (busy.current) return;
+    clearEditor();
+    setTarget(p.id);
+    if (p.pinHash) {
+      setChallenge(screen === 'manage' ? 'edit' : 'switch');
+      return;
+    }
+    if (screen === 'manage') {
+      previous.current = 'manage';
+      setPage('edit');
+    } else void activate(p).catch(e => setError(String(e.message || e)));
+  }
+  async function save(input: ProfileInput) {
+    if (busy.current) return;
+    busy.current = true;
+    Keyboard.dismiss();
+    try {
+      let id: string;
+      let unlockPin = input.pin;
+      if (screen === 'edit') {
+        if (!item) throw new Error('This profile no longer exists.');
+        const current = store.getSnapshot().profiles.find(p => p.id === item.id);
+        if (
+          !current ||
+          (current.pinHash && (verified.current?.id !== current.id || verified.current.hash !== current.pinHash))
+        )
+          throw new Error('Verify the current PIN first.');
+        const old = verified.current?.pin ?? '';
+        if (current.pinHash && !input.lock) await store.removeProfilePin(item.id, old);
+        else if (current.pinHash && input.pin) await store.changeProfilePin(item.id, old, input.pin);
+        else if (!current.pinHash && input.lock) await store.setProfilePin(item.id, input.pin);
+        else if (current.pinHash) unlockPin = old;
+        await store.updateProfile(item.id, { name: input.name, avatarId: input.avatarId });
+        id = item.id;
+      } else id = await store.createProfile(input.name, input.avatarId, input.lock ? input.pin : undefined);
+      await store.switchActiveProfile(id, input.lock ? unlockPin : undefined);
+      if (!live.current) return;
+      const selected = store.getSnapshot().activeProfile;
+      if (!selected) throw new Error('Select the profile to continue.');
+      onyxHaptics.confirm();
+      goHome(selected);
+    } catch (e) {
+      busy.current = false;
+      throw e;
+    }
+  }
+  async function remove() {
+    if (!item || busy.current) return;
+    const current = store.getSnapshot().profiles.find(p => p.id === item.id);
+    if (
+      !current ||
+      (current.pinHash && (verified.current?.id !== current.id || current.pinHash !== verified.current.hash))
+    ) {
+      back();
+      return;
+    }
+    busy.current = true;
+    try {
+      await store.deleteProfile(item.id);
+      clearEditor();
+      setPage('manage');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete profile.');
+      setDeleting(false);
+    } finally {
+      busy.current = false;
+    }
+  }
+  const homeMounted = started || screen === 'home';
+  return (
+    <>
+      {homeMounted && children({ covered, revealingHome: !!handoff, openProfiles })}
+      {visible && covered && (
+        <Modal
+          visible
+          transparent
+          animationType="none"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={back}
+        >
+          <SafeAreaProvider
+            style={{ flex: 1 }}
+            initialMetrics={
+              initialWindowMetrics ?? {
+                frame: { x: 0, y: 0, width, height },
+                insets: { top: 0, bottom: 0, left: 0, right: 0 },
+              }
+            }
+          >
+            <Animated.View
+              style={[
+                s.page,
+                { opacity: handoff ? fade.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) : 1 },
+              ]}
+            >
+              <SafeAreaView style={{ flex: 1 }}>
+                <View pointerEvents="none" style={s.aura} />
+                {handoff ? (
+                  <Animated.View
+                    style={[
+                      styles.spotlight,
+                      {
+                        transform: [{ scale: fade.interpolate({ inputRange: [0, 1], outputRange: [1, 1.23] }) }],
+                      },
+                    ]}
+                  >
+                    <Portrait id={handoff.avatarId} size={105} />
+                    <Text style={s.heading}>{handoff.name}</Text>
+                  </Animated.View>
+                ) : screen === 'first' && syncError && !profiles.length ? (
+                  <View style={styles.spotlight}>
+                    <Text style={s.heading}>Profiles unavailable</Text>
+                    <Text style={s.label}>Check your connection to load your profiles.</Text>
+                    <Action
+                      label="Retry"
+                      preferred
+                      disabled={retrying}
+                      press={() => {
+                        setRetrying(true);
+                        void store.hydrateProfilesFromCloud().finally(() => setRetrying(false));
+                      }}
+                    />
+                  </View>
+                ) : screen === 'edit' || screen === 'add' || screen === 'first' ? (
+                  <ProfileEditor
+                    key={screen + target}
+                    profile={screen === 'edit' ? item : undefined}
+                    first={screen === 'first'}
+                    reduced={reduced}
+                    removable={profiles.length > 1}
+                    save={save}
+                    cancel={screen === 'first' ? undefined : back}
+                    remove={() => setDeleting(true)}
+                  />
+                ) : (
+                  <ProfilePicker
+                    profiles={profiles}
+                    reduced={reduced}
+                    manage={screen === 'manage'}
+                    choose={choose}
+                    toggle={() => {
+                      onyxHaptics.impact();
+                      setPage(screen === 'manage' ? 'picker' : 'manage');
+                    }}
+                    add={() => {
+                      previous.current = screen === 'manage' ? 'manage' : 'picker';
+                      setPage('add');
+                    }}
+                    cancel={canReturn.current && activeProfile ? back : undefined}
+                  />
+                )}
+                {!!error && (
+                  <Text accessibilityLiveRegion="polite" style={s.error}>
+                    {error}
+                  </Text>
+                )}
+              </SafeAreaView>
+            </Animated.View>
+          </SafeAreaProvider>
+          {item && challenge && (
+            <ProfilePinPad
+              key={item.id}
+              profile={item}
+              reduced={reduced}
+              cancel={() => setChallenge(null)}
+              check={async pin => {
+                if (challenge === 'switch') return activate(item, pin);
+                if (!(await store.verifyProfilePin(item.id, pin))) return false;
+                if (
+                  !live.current ||
+                  store.getSnapshot().profiles.find(p => p.id === item.id)?.pinHash !== item.pinHash
+                )
+                  return false;
+                verified.current = { id: item.id, pin, hash: item.pinHash! };
+                onyxHaptics.confirm();
+                previous.current = 'manage';
+                setChallenge(null);
+                setPage('edit');
+                return true;
+              }}
+            />
+          )}
+          {deleting && item && (
+            <Modal visible transparent onRequestClose={back} animationType="none">
+              <ScrollView style={styles.scrim} contentContainerStyle={styles.confirmCenter}>
+                <View style={styles.confirm}>
+                  <Text style={s.heading}>Delete {item.name}?</Text>
+                  <Text style={s.label}>This removes this profile’s My List and Continue Watching.</Text>
+                  <Action preferred label="Cancel" press={back} />
+                  <Action destructive label="Delete" press={remove} />
+                </View>
+              </ScrollView>
+            </Modal>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+const styles = StyleSheet.create({
+  spotlight: { flex: 1, padding: 24, justifyContent: 'center', alignItems: 'center', gap: 16 },
+  scrim: { flex: 1, backgroundColor: 'rgba(2,2,5,.78)' },
+  confirmCenter: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  confirm: {
+    width: '100%',
+    maxWidth: 360,
+    padding: 22,
+    gap: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#FFFFFF36',
+    borderRadius: 22,
+    backgroundColor: '#141419',
+  },
+});

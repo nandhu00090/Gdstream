@@ -101,7 +101,7 @@ function StartupSound() {
   </View>;
 }
 
-function Logs({openSpecs, close}: {openSpecs: () => void; close: () => void}) {
+function Logs({openSpecs, close, profileCard}: {openSpecs: () => void; close: () => void; profileCard?: React.ReactNode}) {
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState('Loading…');
   const [feedback, setFeedback] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -138,15 +138,18 @@ function Logs({openSpecs, close}: {openSpecs: () => void; close: () => void}) {
       <Text accessibilityRole="header" style={styles.heading}>Debug Logs</Text>
       <Action focusId="diagnostics_close" label="Close" icon="close" preferred onPress={close} />
     </View>
-    <View style={styles.tools}>
-      <Action focusId="logs_copy" label={feedback === 'copied' ? 'Copied' : 'Copy All'} onPress={copy}
-        icon={feedback === 'copied' ? 'check' : 'content-copy'}
-        text={feedback === 'copied' ? 'Copied' : 'Copy All'} tone={feedback === 'copied' ? 'success' : undefined} />
-      <Action focusId="logs_device" label="Device and display specs" icon="devices" text="Device specs" onPress={openSpecs} />
-    </View>
-    <StartupSound />
-    {feedback === 'error' && <Text accessibilityLiveRegion="polite" style={styles.note}>Could not copy the debug log.</Text>}
     <FlatList focusable={Platform.isTV} style={[styles.inset, styles.scroll]} contentContainerStyle={styles.console}
+      ListHeaderComponent={<View style={{gap: 10, paddingBottom: 10}}>
+        {profileCard}
+        <View style={styles.tools}>
+          <Action focusId="logs_copy" label={feedback === 'copied' ? 'Copied' : 'Copy All'} onPress={copy}
+            icon={feedback === 'copied' ? 'check' : 'content-copy'}
+            text={feedback === 'copied' ? 'Copied' : 'Copy All'} tone={feedback === 'copied' ? 'success' : undefined} />
+          <Action focusId="logs_device" label="Device and display specs" icon="devices" text="Device specs" onPress={openSpecs} />
+        </View>
+        <StartupSound />
+        {feedback === 'error' && <Text accessibilityLiveRegion="polite" style={styles.note}>Could not copy the debug log.</Text>}
+      </View>}
       data={lines} initialNumToRender={16} maxToRenderPerBatch={12} windowSize={5}
       keyExtractor={(_, index) => String(index)} renderItem={({item}) => <LogLine line={item} />}
       ListEmptyComponent={<Text style={styles.note}>{status}</Text>} />
@@ -210,10 +213,11 @@ function StudioConfirmation({title, body, secondary, primary, destructive, onCan
 }
 
 type Props = {
+  profileCard?: React.ReactNode;
   page: StudioPage; show: (page: StudioPage) => void; control: ReturnType<typeof useChoiceModal>;
   caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; confirm: () => void;
 };
-export function StudioDiagnostics({page, show, control, caps, version, check, confirm}: Props) {
+export function StudioDiagnostics({page, show, control, caps, version, check, confirm, profileCard}: Props) {
   const previousPage = useRef(page);
   const reveal = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
@@ -231,7 +235,7 @@ export function StudioDiagnostics({page, show, control, caps, version, check, co
     <Animated.View style={[styles.scroll, {opacity: reveal, transform: [{scale: reveal.interpolate({
       inputRange: [0, 1], outputRange: [0.98, 1],
     })}]}]}>
-      {page === 'logs' ? <Logs openSpecs={() => show('specs')} close={control.close} /> :
+      {page === 'logs' ? <Logs profileCard={profileCard} openSpecs={() => show('specs')} close={control.close} /> :
         page === 'specs' ? <Specs caps={caps} version={version} check={check} logout={() => show('logout')} close={control.close} /> :
         <StudioConfirmation title={page === 'exit' ? 'Exit Onyx?' : 'Log out of Onyx?'}
           body={page === 'exit' ? undefined : 'You can sign in again on this device.'}

@@ -52,6 +52,11 @@ jest.mock('react-native', () => {
   };
   return rn;
 });
+// These catalog/player regressions exercise both legacy and profile namespaces independently
+// of the authenticated launch flow. The profile UI integration tests mount the real gate.
+jest.mock('../src/profiles/ui/ProfileExperience', () => ({
+  ProfileExperience: ({children}: {children: Function}) => children({covered:false, openProfiles:jest.fn()}),
+}));
 jest.mock('react-native-orientation-locker', () => ({ lockToLandscape: jest.fn(), lockToPortrait: jest.fn() }));
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('react-native-video', () => 'Video');
@@ -3005,4 +3010,32 @@ test('switching profiles swaps the visible Home history and My List without reop
     expect(grid()).toContain('Example.2009.iso');
     expect(listing.mock.calls.length).toBe(before);
   } finally { hook.mockRestore(); }
+});
+
+test('Onyx menu switches profiles through the live picker without remounting the bottom bar or reloading Drive', async () => {
+  const moduleName = '../src/profiles/ui/ProfileExperience';
+  const real = jest.requireActual<typeof import('../src/profiles/ui/ProfileExperience')>(moduleName);
+  const gate = jest.spyOn(require('../src/profiles/ui/ProfileExperience'), 'ProfileExperience').mockImplementation(real.ProfileExperience as any);
+  const {ProfileStore} = require('../src/profiles/profileStorage') as typeof import('../src/profiles/profileStorage');
+  const initial = new ProfileStore('test-user', () => undefined);
+  try {
+    await initial.createProfile('Jules');
+    await initial.createProfile('Kai');
+    await initial.setRememberLastProfile(true);
+    await initial.flush();
+    initial.close();
+    await mount();
+    const dock = renderer.root.findByProps({testID:'liquid-bottom-bar'});
+    const driveReads = NativeModules.SecurityVault.securePostDirectory.mock.calls.length;
+    await pressControl('hdr_brand');
+    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Jules');
+    await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Switch Profile'}).props.onPress());
+    await Renderer.act(async()=>jest.advanceTimersByTime(1500));
+    await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Kai'}).props.onPress());
+    await Renderer.act(async()=>jest.advanceTimersByTime(1000));
+    expect(renderer.root.findByProps({testID:'liquid-bottom-bar'})).toBe(dock);
+    await pressControl('hdr_brand');
+    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Kai');
+    expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(driveReads);
+  } finally {initial.close();gate.mockRestore();}
 });

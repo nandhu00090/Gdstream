@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.64]
+
+- Choose from 20 bundled character avatars, create or edit profiles, and unlock PIN-protected profiles with a keypad.
+- Switch profiles from the Onyx menu, see registered device usage, and choose whether to remember the last profile on launch.
+
 ## [1.9.63]
 
 - Accounts support two registered devices by default. Signing out frees a device slot.

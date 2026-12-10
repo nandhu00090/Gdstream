@@ -124,7 +124,7 @@ function registration(fields: any) {
     : fields.deviceId?.stringValue ? [device(fields.deviceId.stringValue, fields.deviceModel?.stringValue || '')] : [];
   return {devices, maxDevices};
 }
-export async function getDeviceUsage(session: Session) {
+export async function getDeviceUsage(session: Pick<Session, 'uid' | 'idToken'>) {
   const doc = await request(`${USERS}/${encodeURIComponent(session.uid)}`, {
     headers: {Authorization: `Bearer ${session.idToken}`},
   });

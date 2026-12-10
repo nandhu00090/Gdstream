@@ -7,22 +7,7 @@ import {
 } from '../auth/cloudSync';
 
 export const MAX_PROFILES = 5;
-export const PROFILE_AVATARS = [
-  ['ruby-obsidian', 'Ruby Obsidian', '#DC345F', '#24101B', '#FF7894'],
-  ['liquid-silver', 'Liquid Silver', '#B8C2D2', '#1B202A', '#F2F6FF'],
-  ['amber-noir', 'Amber Noir', '#E9A745', '#261D14', '#FFDA91'],
-  ['emerald-pulse', 'Emerald Pulse', '#44BB91', '#112321', '#92F3C9'],
-  ['cobalt-night', 'Cobalt Night', '#5388E5', '#131C33', '#96C8FF'],
-  ['violet-dusk', 'Violet Dusk', '#AE88DC', '#241C31', '#DAC3FF'],
-  ['crimson-gold', 'Crimson Gold', '#C44A61', '#291820', '#F8CE83'],
-  ['slate-mono', 'Slate Mono', '#909AA7', '#191B21', '#CFD4DC'],
-].map(([id, label, accentColor, secondaryColor, glowColor]) => ({
-  id,
-  label,
-  accentColor,
-  secondaryColor,
-  glowColor,
-}));
+export {PROFILE_AVATARS} from '../utils/profileAvatars';
 
 export interface ProfileData {
   myList: MyListEntry[]; // Membership and its optional reaction share a timestamp/tombstone.

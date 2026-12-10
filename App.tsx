@@ -13,6 +13,8 @@ import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
+import {ProfileExperience, type ProfileNavigation} from './src/profiles/ui/ProfileExperience';
+import {ActiveProfileCard} from './src/profiles/ui/ActiveProfileCard';
 import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/ProfileContext';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
@@ -832,14 +834,18 @@ const AccountBootstrap = (props: AccountProps) => {
       });
     return () => { live = false; };
   }, [props.uid, accountTracks, titleCache, store]);
-  return settings?.uid === props.uid
-    ? <AccountLibrary key={props.uid} {...props} accountTracks={accountTracks} titleCache={titleCache} accountLegacy={settings.legacy} initialViewMode={settings.initialViewMode} />
-    : null;
+  const ready = useCallback(() => props.onHomeReady?.(props.uid), [props.uid, props.onHomeReady]);
+  return settings?.uid === props.uid ? <ProfileExperience visible={props.homeVisible !== false} onReady={ready}>
+    {navigation => <AccountLibrary key={props.uid} {...props} homeVisible={props.homeVisible !== false && (!navigation.covered || navigation.revealingHome)}
+      profileNavigation={navigation} accountTracks={accountTracks} titleCache={titleCache} accountLegacy={settings.legacy}
+      initialViewMode={settings.initialViewMode}/>}
+  </ProfileExperience> : null;
 };
 
 const NO_HISTORY: WatchEntry[] = [];
 const NO_LIST: MyListEntry[] = [];
-const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accountLegacy, initialViewMode, accountTracks, titleCache}: AccountProps & {
+const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accountLegacy, initialViewMode, accountTracks, titleCache, profileNavigation}: AccountProps & {
+  profileNavigation: ProfileNavigation;
   accountTracks: TrackPreferences; titleCache: CatalogTitleCache; accountLegacy: boolean; initialViewMode: CatalogViewMode;
 }) => {
   const {store, profiles, activeProfile} = useProfiles();
@@ -1044,7 +1050,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     downloadViewRef.current = downloadView;
     if (downloadView) setDownloads(latestDownloads.current);
   }, [downloadView]);
-  const catalogVisible = !selectedFile && !playMode && activeTab === 'catalog' && !diagnostics && homeVisible !== false;
+  const onCatalogRoute = !selectedFile && !playMode && activeTab === 'catalog';
+  const catalogVisible = onCatalogRoute && !diagnostics && homeVisible !== false;
   const catalogActive = catalogVisible && appInForeground;
 
   
@@ -1269,7 +1276,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [versionGroup, setVersionGroup] = useState<any[]>([]);
   const resumePosition = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
-  const updateHome = navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
+  const updateHome = !profileNavigation.covered && navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
     activeTab === 'catalog' && !isInsideFolder;
   const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
   const updateModalOpen = updates.model.modal;
@@ -2995,7 +3002,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     });
   }, [selectedFile, selectedVersionIndex, versionGroup, mediaInfoMap]);
 
-  const currentActiveLayer = qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
+  const currentActiveLayer = profileNavigation.covered ? 'profiles' : qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
 
     : playMode === 'internal' || playMode === 'resuming'
@@ -3013,6 +3020,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   useEffect(() => {
     if (!IS_TV) return;
 
+    if (currentActiveLayer === 'profiles') {
+      pendingInitialFocusId = '';
+      lastFocusedScreenKeyRef.current = 'profiles';
+      return;
+    }
     if (currentActiveLayer === 'catalogFilters') {
       if (lastFocusedScreenKeyRef.current === 'catalogFilters') return;
       lastFocusedScreenKeyRef.current = 'catalogFilters';
@@ -3203,7 +3215,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
-    if (!IS_TV || currentActiveLayer === 'catalogFilters' || currentActiveLayer === 'updateModal' || currentActiveLayer === 'diagnostics' || currentActiveLayer === 'playerLock') return;
+    if (!IS_TV || currentActiveLayer === 'profiles' || currentActiveLayer === 'catalogFilters' || currentActiveLayer === 'updateModal' || currentActiveLayer === 'diagnostics' || currentActiveLayer === 'playerLock') return;
     const sub = DeviceEventEmitter.addListener('onTVRemoteKey', event => {
       const keyCode = event?.keyCode;
       if (keyCode !== 19 && keyCode !== 20 && keyCode !== 21 && keyCode !== 22) return;
@@ -5837,7 +5849,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen;
-  const showHomeDock = catalogVisible && !updateModalOpen && !isInsideFolder && !searchOpen;
+  const showHomeDock = onCatalogRoute && (homeVisible !== false || profileNavigation.covered) &&
+    !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
   return (
@@ -6036,6 +6049,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {renderPlayerOverlay()}
       {renderHdrChoiceModal()}
       {diagnostics && <StudioDiagnostics page={diagnostics} show={setStudioPage}
+        profileCard={<ActiveProfileCard uid={uid} idToken={idToken} open={manage => closeStudioThen(() => profileNavigation.openProfiles(manage))}/>}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
         check={updates.supported ? () => closeStudioThen(updates.check) : undefined}
         confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : exitOnyx)} />}
