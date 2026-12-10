@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { type MyListEntry, type WatchEntry, mergeChanges, mergeWatchFields } from '../auth/cloudSync';
-import { ProfileCloudSync } from './profileCloudSync';
+import { ProfileCloudSync, logProfileSyncError } from './profileCloudSync';
 import { readLegacyProfileData } from './legacyProfileData';
 import { hashProfilePin, legacyPinSalt, verifyProfilePin, uniqueId } from './profilePin';
 import {
@@ -36,7 +36,6 @@ export class ProfileStore {
   private verified = new Map<string, string>(); // Memory only. A changed PIN invalidates the old selection.
   private listeners = new Set<() => void>();
   private ready?: Promise<void>;
-  private hasCache = false;
   private sessionSelection = false;
   private syncing?: Promise<void>;
   private refreshNeeded = false;
@@ -48,7 +47,7 @@ export class ProfileStore {
   private lastError: string | null = null;
   private snapshot = this.view();
 
-  constructor(readonly uid: string, token: () => string | undefined) {
+  constructor(readonly uid: string, private token: () => string | undefined) {
     this.diskKey = 'gdstream.profiles.v1.' + encodeURIComponent(uid);
     this.cloud = new ProfileCloudSync(uid, token);
   }
@@ -112,19 +111,12 @@ export class ProfileStore {
       if (raw) {
         this.cache = JSON.parse(raw);
         this.rebuild();
-        this.hasCache = true;
       }
     })().catch(error => {
+      logProfileSyncError(error);
       this.lastError = String(error);
       this.publish();
     }));
-  }
-  async readyForLibrary(signedIn: boolean) {
-    await this.hydrateLocal();
-    if (signedIn && (!this.hasCache || !this.account.profiles.length)) {
-      // On reinstall, resolve the cloud namespace before mounting legacy writers.
-      await (this.syncing || this.hydrateProfilesFromCloud());
-    }
   }
   hydrateProfilesFromCloud = async (uid = this.uid) => {
     if (uid !== this.uid) throw new Error('Profile account mismatch.');
@@ -160,12 +152,13 @@ export class ProfileStore {
         this.flushAgain = false;
         const ops = [...this.cache.pending],
           refresh = this.refreshNeeded;
-        if (!this.active || (!ops.length && !refresh)) return;
+        if (!this.active || !this.token() || (!ops.length && !refresh)) return;
         this.refreshNeeded = false;
         this.inflight = new Set(ops);
+        const requestToken = this.token();
         try {
           await writes.get(this.diskKey);
-          const { account, rejection } = await this.cloud.sync(this.cache.base, ops, refresh);
+          const { account, rejection, repairError } = await this.cloud.sync(this.cache.base, ops, refresh);
           if (!this.active) return;
           let importLegacy: Mutation | undefined;
           const firstId = account.firstProfileId;
@@ -185,22 +178,30 @@ export class ProfileStore {
           if (!this.active) return;
           const previousIds = this.cache.base.profiles.map(p => p.id);
           this.cache.base = account;
-          this.hasCache = true;
           this.cache.pending = this.cache.pending.filter(op => !this.inflight.has(op));
           if (importLegacy) {
             this.cache.pending.push(importLegacy);
             this.flushAgain = true;
           }
-          this.lastError = rejection;
+          this.lastError = repairError?.message ?? rejection;
+          if (rejection) logProfileSyncError(rejection);
           this.rebuild();
           await this.persist();
           for (const id of previousIds.filter(old => !account.profiles.some(p => p.id === old))) {
             this.verified.delete(id);
             await AsyncStorage.removeItem('gdstream.profileTracks.' + encodeURIComponent(this.uid) + '.' + id);
           }
+          if (repairError) {
+            logProfileSyncError(repairError);
+            this.refreshNeeded = true;
+            this.schedule(60000);
+            return;
+          }
         } catch (error) {
-          this.lastError = (error as Error).message;
+          this.lastError = error instanceof Error ? error.message : String(error);
+          logProfileSyncError(error);
           this.refreshNeeded ||= refresh;
+          if (this.flushAgain && this.token() && this.token() !== requestToken) continue;
           this.publish();
           this.schedule(60000);
           return;
@@ -249,9 +250,11 @@ export class ProfileStore {
       data.continueWatching.some(r => !r.deleted) ||
       !!Object.keys(data.resume).length;
     if (hasData(await readLegacyProfileData(this.uid))) return true;
+    if (!this.token()) return false;
     try {
       return hasData(await this.cloud.legacy());
-    } catch {
+    } catch (error) {
+      logProfileSyncError(error);
       return false;
     }
   };
@@ -331,6 +334,7 @@ export class ProfileStore {
     // mutate publishes immediately, then journals to disk and flushes the cloud
     // in the background. priorPin protects a concurrent PIN change on another device.
     void this.mutate({ kind: 'edit', id, at: Date.now(), priorPin: hash, patch: { pinHash: next } }).catch(error => {
+      logProfileSyncError(error);
       this.lastError = String(error);
       this.publish();
     });
@@ -356,6 +360,7 @@ export class ProfileStore {
   updateRows(id: string, rows: { myList?: MyListEntry[]; continueWatching?: WatchEntry[] }, immediate = false) {
     if (id !== this.snapshot.activeProfile?.id || !(rows.myList?.length || rows.continueWatching?.length)) return;
     void this.mutate({ kind: 'rows', id, ...rows }, immediate).catch(error => {
+      logProfileSyncError(error);
       this.lastError = String(error);
       this.publish();
     });

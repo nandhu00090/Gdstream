@@ -828,7 +828,7 @@ const AccountBootstrap = (props: AccountProps) => {
   useEffect(() => {
     let live = true;
     void Promise.all([titleCache.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(), titleArtwork.hydrate()]);
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), accountTracks.hydrate(), store.readyForLibrary(!!props.idToken)])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), accountTracks.hydrate(), store.hydrateLocal()])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });

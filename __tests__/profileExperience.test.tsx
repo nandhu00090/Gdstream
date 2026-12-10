@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { profileFirestore } from '../testUtils/profileFirestore';
 import { ProfileProvider, useProfiles } from '../src/profiles/ProfileContext';
 import { ProfileStore } from '../src/profiles/profileStorage';
 import { PROFILE_AVATARS, profileAvatar } from '../src/utils/profileAvatars';
@@ -52,6 +53,8 @@ jest.mock('../src/components/OnyxGlass', () => ({
   useReducedMotion: () => true,
 }));
 jest.setTimeout(30000);
+const originalFetch = globalThis.fetch;
+let cloud: ReturnType<typeof profileFirestore>;
 const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
 let tree: Renderer.ReactTestRenderer;
 let store: ProfileStore;
@@ -104,10 +107,10 @@ const input = (label: string, value: string) =>
 const digits = async (pin: string) => {
   await input('Enter PIN', pin);
 };
-const mount = () =>
+const mount = (token = 'test-token') =>
   act(async () => {
     tree = Renderer.create(
-      <ProfileProvider uid="viewer">
+      <ProfileProvider uid="viewer" token={token}>
         <Gate />
       </ProfileProvider>,
     );
@@ -118,6 +121,9 @@ const waitFor = async (test: () => boolean) => {
   expect(test()).toBe(true);
 };
 beforeEach(async () => {
+  NativeModules.SecurityVault = {writeDebugLog: jest.fn()};
+  cloud = profileFirestore();
+  globalThis.fetch = jest.fn(cloud.fetch);
   mounts = 0;
   onReady = jest.fn();
   jest.clearAllMocks();
@@ -127,6 +133,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   if (tree) await act(async () => tree.unmount());
+  globalThis.fetch = originalFetch;
   if (originalCrypto) Object.defineProperty(globalThis, 'crypto', originalCrypto);
   else Reflect.deleteProperty(globalThis, 'crypto');
 });
@@ -472,4 +479,95 @@ describe('Android phone PIN keyboard positioning', () => {
     await hide();
     expect(margin()).toBe(0);
   });
+});
+
+test.each([1, 3])(
+  'a fresh login discovers %i unindexed cloud profiles before mounting the launch route',
+  async count => {
+    const uid = 'fresh-viewer';
+    for (let n = 1; n <= count; n++) {
+      const id = 'device-one-' + n;
+      cloud.put('users/' + uid + '/profiles/' + id, {
+        id,
+        name: 'Viewer ' + n,
+        avatarId: 'avatar_03',
+        createdAt: n,
+        updatedAt: n,
+        pinHash: null,
+        preferences: { preferredAudioLang: 'ta' },
+        myList: [{ mediaKey: 'movie', updatedAt: n, reaction: 'Loved' }],
+        continueWatching: [],
+        resume: {},
+      });
+    }
+    let release!: () => void;
+    const delayed = new Promise<void>(r => {
+      release = r;
+    });
+    const calls: string[] = [];
+    globalThis.fetch = async (url, opts) => {
+      calls.push(String(url));
+      expect((opts?.headers as Record<string, string>).Authorization).toBe('Bearer fresh-token');
+      if (String(url).includes('/profiles?')) await delayed;
+      return cloud.fetch(url, opts);
+    };
+    const phases: boolean[] = [];
+    let editorRenders = 0;
+    const editorModule = require('../src/profiles/ui/ProfileEditor');
+    const OriginalEditor = editorModule.ProfileEditor;
+    const editor = jest.spyOn(editorModule, 'ProfileEditor').mockImplementation((props: any) => {
+      editorRenders++;
+      return <OriginalEditor {...props} />;
+    });
+    function Launch() {
+      const state = useProfiles();
+      phases.push(state.isHydratingProfiles);
+      store = state.store;
+      return <ProfileExperience visible>{navigation => <Home navigation={navigation} />}</ProfileExperience>;
+    }
+    const session = (token?: string) => (
+      <ProfileProvider uid={uid} token={token}>
+        <Launch />
+      </ProfileProvider>
+    );
+    try {
+      await act(async () => {
+        tree = Renderer.create(session());
+      });
+      expect(tree.root.findByProps({ testID: 'profile-hydration' })).toBeTruthy();
+      await act(async () => tree.update(session('fresh-token')));
+      expect(calls.some(url => url.includes('/users/' + uid + '/profiles?'))).toBe(true);
+      expect(phases.every(Boolean)).toBe(true);
+      expect(mounts).toBe(0);
+      await act(async () => release());
+      expect(phases[phases.length - 1]).toBe(false);
+      expect(editorRenders).toBe(0);
+      expect(store.getLaunchProfileRoute()).toBe(count === 1 ? 'home' : 'picker');
+      expect(store.getSnapshot().profiles).toHaveLength(count);
+      if (count === 1)
+        expect(tree.root.findByProps({ testID: 'home-profile' }).props.children).toBe('Viewer 1');
+      else expect(labels()).toContain("Who's Watching?");
+      expect(store.getSnapshot().profiles[0]).toMatchObject({
+        preferences: { preferredAudioLang: 'ta' },
+        myList: [expect.objectContaining({ reaction: 'Loved' })],
+      });
+      expect(
+        JSON.parse((await AsyncStorage.getItem('gdstream.profiles.v1.' + uid))!).base.profiles,
+      ).toHaveLength(count);
+    } finally {
+      release();
+      editor.mockRestore();
+    }
+  },
+);
+
+test('a failed initial profile read shows Retry and creates a first profile only after a confirmed empty read', async () => {
+  const fetchCloud = globalThis.fetch;
+  globalThis.fetch = jest.fn().mockRejectedValue(new Error('Network temporarily unavailable'));
+  await mount();
+  expect(labels()).toContain('Profiles unavailable');
+  expect(labels()).not.toContain('Create profile');
+  globalThis.fetch = fetchCloud;
+  await press('Retry');
+  expect(labels()).toContain('Create profile');
 });

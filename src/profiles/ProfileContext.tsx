@@ -1,17 +1,30 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  useState,
+} from 'react';
 import { AppState } from 'react-native';
 import { ProfileStore } from './profileStorage';
 
-const ProfileContext = createContext<ProfileStore | null>(null);
-export function ProfileProvider({
-  uid,
-  token,
-  children,
-}: {
+const ProfileContext = createContext<{
+  store: ProfileStore;
+  awaitingCloud: boolean;
+  authenticated: boolean;
+} | null>(null);
+type Props = {
   uid: string;
   token?: string;
   children: React.ReactNode;
-}) {
+};
+export function ProfileProvider(props: Props) {
+  return <AccountProvider key={props.uid} {...props} />;
+}
+function AccountProvider({ uid, token, children }: Props) {
+  const [awaitingCloud, setAwaitingCloud] = useState(true);
   const current = useRef(token);
   current.current = token;
   const store = useMemo(() => new ProfileStore(uid, () => current.current), [uid]);
@@ -27,17 +40,34 @@ export function ProfileProvider({
     };
   }, [store]);
   useEffect(() => {
-    if (token) void store.hydrateProfilesFromCloud();
-  }, [token, store]);
-  return <ProfileContext.Provider value={store}>{children}</ProfileContext.Provider>;
+    let live = true;
+    if (token) {
+      void store.hydrateProfilesFromCloud(uid).then(() => {
+        if (live) setAwaitingCloud(false);
+      });
+    } else {
+      void store.hydrateLocal();
+    }
+    return () => {
+      live = false;
+    };
+  }, [token, store, uid]);
+  const context = useMemo(
+    () => ({ store, awaitingCloud, authenticated: !!token }),
+    [store, awaitingCloud, token],
+  );
+  return <ProfileContext.Provider value={context}>{children}</ProfileContext.Provider>;
+}
+function useAccount() {
+  const account = useContext(ProfileContext);
+  if (!account) throw new Error('Profiles require an authenticated account.');
+  return account;
 }
 export function useProfileStore() {
-  const store = useContext(ProfileContext);
-  if (!store) throw new Error('Profiles require an authenticated account.');
-  return store;
+  return useAccount().store;
 }
 export function useProfiles() {
-  const store = useProfileStore();
+  const { store, awaitingCloud, authenticated } = useAccount();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { store, ...state };
+  return { store, ...state, isHydratingProfiles: awaitingCloud && (authenticated || !state.profiles.length) };
 }

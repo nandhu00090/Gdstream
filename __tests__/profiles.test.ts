@@ -3,6 +3,7 @@ const { pbkdf2Sync, webcrypto } = require('crypto');
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules } from 'react-native';
 import { ProfileStore, PROFILE_AVATARS, hashProfilePin, verifyProfilePin } from '../src/profiles/profileStorage';
+import { profileFirestore } from '../testUtils/profileFirestore';
 import type { WatchEntry } from '../src/auth/cloudSync';
 
 jest.mock('@react-native-async-storage/async-storage', () => {
@@ -19,14 +20,11 @@ jest.mock('@react-native-async-storage/async-storage', () => {
   };
 });
 
-type Doc = { updateTime: string; fields: { payloadJson: { stringValue: string } } };
-const docs = new Map<string, Doc>();
-const commits: any[][] = [];
-const tx = new Map<string, Map<string, string | undefined>>();
+const cloud = profileFirestore();
+const {docs, commits} = cloud;
 const originalFetch = globalThis.fetch;
 const oldCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-let offline = false,
-  serial = 0;
+let offline = false;
 const stores: ProfileStore[] = [];
 const store = (uid = 'viewer') => {
   const s = new ProfileStore(uid, () => 'token');
@@ -36,10 +34,7 @@ const store = (uid = 'viewer') => {
 const key = (path: string) => 'users/viewer/' + path;
 const json = (path: string) => JSON.parse(docs.get(key(path))?.fields.payloadJson.stringValue || 'null');
 function put(path: string, data: unknown) {
-  docs.set(key(path), {
-    updateTime: String(++serial),
-    fields: { payloadJson: { stringValue: JSON.stringify(data) } },
-  });
+  cloud.put(key(path), data);
 }
 const list = (mediaKey: string, updatedAt: number, reaction?: string) => ({
   mediaKey,
@@ -76,43 +71,12 @@ beforeEach(async () => {
   docs.clear();
   commits.length = 0;
   offline = false;
-  tx.clear();
+  NativeModules.SecurityVault = { writeDebugLog: jest.fn() };
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
   NativeModules.VideoPlayerManager = { getAllWatchProgress: async () => ({ times: { 'old.mkv': 12 } }) };
   globalThis.fetch = jest.fn(async (input, opts) => {
     if (offline) throw new Error('offline');
-    const url = new URL(String(input));
-    const reply = (status: number, data: unknown) =>
-      ({ ok: status < 300, status, json: async () => data } as Response);
-    const { pathname } = url;
-    const body = JSON.parse(String(opts?.body || '{}'));
-    if (pathname.endsWith(':beginTransaction')) {
-      const transaction = 'tx' + ++serial;
-      tx.set(transaction, new Map());
-      return reply(200, { transaction });
-    }
-    if (pathname.endsWith(':commit')) {
-      const changes = body.writes;
-      const path = (w: any) => String(w.update?.name || w.delete).split('/documents/')[1];
-      for (const [k, version] of tx.get(body.transaction) || []) {
-        if (docs.get(k)?.updateTime !== version) return reply(409, {});
-      }
-      for (const w of changes) {
-        const old = docs.get(path(w)),
-          pre = w.currentDocument;
-        if (pre.exists === false ? !!old : old?.updateTime !== pre.updateTime) return reply(409, {});
-      }
-      for (const w of changes) {
-        if (w.delete) docs.delete(path(w));
-        else docs.set(path(w), { fields: w.update.fields, updateTime: String(++serial) });
-      }
-      commits.push(changes);
-      return reply(200, {});
-    }
-    const k = pathname.split('/documents/')[1],
-      doc = docs.get(k);
-    tx.get(url.searchParams.get('transaction') || '')?.set(k, doc?.updateTime);
-    return reply(doc ? 200 : 404, doc || {});
+    return cloud.fetch(input, opts);
   });
 });
 afterEach(() => {
@@ -141,7 +105,7 @@ test('first profile atomically merges cloud, disk, old filename progress and rea
   const id = await one.createProfile('  First  ');
   await one.flush();
   expect(commits.filter(w => w.length)).toHaveLength(1);
-  expect(commits[0].map(w => w.update.name.split('/').pop()).sort()).toEqual([id, 'profileMeta'].sort());
+  expect(commits[0].filter(w => w.update).map(w => w.update!.name.split('/').pop()).sort()).toEqual([id, 'profileMeta'].sort());
   const first = json('profiles/' + id);
   expect(first.name).toBe('First');
   expect(
@@ -382,4 +346,163 @@ test('concurrent writes from two devices keep newer progress and independent My 
   await Promise.all([a.flush(), b.flush()]);
   expect(json('profiles/' + id).continueWatching).toEqual([history('film', 55000, 20)]);
   expect(json('profiles/' + id).myList.map((r: any) => r.reaction)).toEqual(['Loved', 'Fire']);
+});
+
+test('writes sanitized profile payloads to the authenticated account and acknowledges them before clearing the journal', async () => {
+  const s = store('other-account');
+  const id = await s.createProfile('New viewer');
+  await s.updateProfile(id, { preferences: { preferredAudioLang: 'ta', preferredSubtitleLang: undefined } });
+  s.updateRows(id, { myList: [list('film', 9, undefined)] }, true);
+  await s.flush();
+  const path = 'users/other-account/profiles/' + id;
+  const document = docs.get(path)!;
+  expect(document.name).toMatch(new RegExp('/documents/' + path + '$'));
+  const profile = JSON.parse(document.fields.payloadJson.stringValue);
+  expect(profile.pinHash).toBeNull();
+  expect(profile.preferences).toEqual({ preferredAudioLang: 'ta' });
+  expect(profile.myList[0]).not.toHaveProperty('reaction');
+  expect([...docs.keys()].every(k => k.startsWith('users/other-account/'))).toBe(true);
+  expect(
+    jest
+      .mocked(globalThis.fetch)
+      .mock.calls.every(
+        ([, init]) => (init?.headers as Record<string, string>).Authorization === 'Bearer token',
+      ),
+  ).toBe(true);
+  expect(JSON.parse((await AsyncStorage.getItem('gdstream.profiles.v1.other-account'))!).pending).toEqual([]);
+});
+
+test('startup repairs an empty profiles collection from the durable base even without pending mutations', async () => {
+  const first = store();
+  const id = await first.createProfile('Device one');
+  await first.updateProfile(id, { preferences: { preferredAudioLang: 'ta' } });
+  first.updateRows(
+    id,
+    { myList: [list('movie', 3, 'Loved')], continueWatching: [history('series', 32000, 8)] },
+    true,
+  );
+  await first.flush();
+  const second = await first.createProfile('Also local');
+  await first.flush();
+  const original = json('profiles/' + id);
+  first.close();
+  docs.clear();
+  put('userData/profileMeta', { ids: [id], legacyMigrationDone: true, firstProfileId: id });
+
+  const device = store();
+  await device.hydrateProfilesFromCloud();
+  expect(json('profiles/' + id)).toEqual(original);
+  expect(json('profiles/' + second).name).toBe('Also local');
+  expect(json('userData/profileMeta').ids).toEqual([id, second]);
+
+  // Merge newer profile metadata in either direction and keep independently updated rows.
+  put('profiles/' + id, {
+    ...original,
+    updatedAt: 1,
+    name: 'Older remote',
+    myList: [list('remote-film', 20, 'Fire')],
+    continueWatching: [],
+  });
+  put('profiles/' + second, {
+    ...json('profiles/' + second),
+    name: 'Newer remote',
+    updatedAt: Date.now() + 1000,
+  });
+  await device.hydrateProfilesFromCloud();
+  expect(json('profiles/' + id)).toMatchObject({
+    name: 'Device one',
+    continueWatching: original.continueWatching,
+  });
+  expect(json('profiles/' + id).myList.map((r: any) => r.reaction)).toEqual(['Fire', 'Loved']);
+  expect(device.getSnapshot().profiles.find(p => p.id === second)?.name).toBe('Newer remote');
+  const count = commits.length;
+  await device.hydrateProfilesFromCloud();
+  expect(commits).toHaveLength(count);
+});
+
+test('a stale device cannot resurrect a profile deleted on another device during startup backfill', async () => {
+  const a = store();
+  await a.createProfile('Owner');
+  const gone = await a.createProfile('Remove');
+  await a.flush();
+  const b = store();
+  await b.hydrateProfilesFromCloud();
+  await a.deleteProfile(gone);
+  await a.flush();
+  await b.hydrateProfilesFromCloud();
+  expect(json('profiles/' + gone)).toBeNull();
+  expect(b.getSnapshot().profiles.map(p => p.name)).toEqual(['Owner']);
+});
+
+test('logs the Firestore rejection, keeps the failed save on disk, and retries after restart', async () => {
+  const s = store();
+  const original = globalThis.fetch;
+  globalThis.fetch = (input, opts) =>
+    String(input).endsWith(':commit')
+      ? Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: { status: 'PERMISSION_DENIED', message: 'Profile write rejected by policy' },
+            }),
+            { status: 403 },
+          ),
+        )
+      : original(input, opts);
+  const id = await s.createProfile('Still local');
+  await s.flush();
+  expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith(
+    'PROFILE_SYNC',
+    expect.stringContaining('403 PERMISSION_DENIED: Profile write rejected by policy'),
+  );
+  expect(json('profiles/' + id)).toBeNull();
+  const cached = JSON.parse((await AsyncStorage.getItem('gdstream.profiles.v1.viewer'))!);
+  expect(cached.pending).toContainEqual(expect.objectContaining({ kind: 'create', id }));
+  s.close();
+  globalThis.fetch = original;
+  await store().hydrateProfilesFromCloud();
+  expect(json('profiles/' + id)?.name).toBe('Still local');
+});
+
+test('readable cloud profiles remain usable while a rejected index repair is waiting to retry', async () => {
+  const device = store();
+  const id = await device.createProfile('Synced viewer');
+  await device.flush();
+  device.close();
+  docs.delete(key('userData/profileMeta'));
+  await AsyncStorage.clear();
+  const original = globalThis.fetch;
+  globalThis.fetch = (url, opts) =>
+    String(url).endsWith(':commit')
+      ? Promise.resolve(
+          new Response(
+            JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: 'Index read-only' } }),
+            { status: 403 },
+          ),
+        )
+      : original(url, opts);
+  const fresh = store();
+  await fresh.hydrateProfilesFromCloud();
+  expect(fresh.getSnapshot().activeProfile?.id).toBe(id);
+  expect(fresh.getSnapshot().syncError).toContain('Index read-only');
+  globalThis.fetch = original;
+  await fresh.hydrateProfilesFromCloud();
+  expect(json('userData/profileMeta').ids).toEqual([id]);
+  expect(fresh.getSnapshot().syncError).toBeNull();
+});
+
+test('failed optimistic creation rereads a concurrently changed legacy document before marking migration complete', async () => {
+  const original = globalThis.fetch;
+  let first = true;
+  globalThis.fetch = (url, opts) => {
+    if (first && String(url).endsWith(':commit')) {
+      first = false;
+      put('userData/myList', [list('added-during-create', 14, 'Fire')]);
+    }
+    return original(url, opts);
+  };
+  const device = store();
+  const id = await device.createProfile('One');
+  await device.flush();
+  expect(json('profiles/' + id).myList).toEqual([list('added-during-create', 14, 'Fire')]);
+  expect(commits).toHaveLength(1);
 });

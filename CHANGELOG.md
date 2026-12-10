@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.67]
+
+- Sign-in checks cloud profiles before opening the profile picker or first-profile setup. Existing devices restore missing cloud profiles with their saved lists and watch progress.
+- Debug Logs now include Firestore profile sync errors and failed saves retry from local storage.
+
 ## [1.9.66]
 
 - The phone PIN sheet stays above the Android number pad during setup and unlock. Tap the PIN boxes to reopen a dismissed keyboard.

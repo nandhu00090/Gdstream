@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   BackHandler,
   Easing,
@@ -28,15 +29,24 @@ export type ProfileNavigation = {
   revealingHome: boolean;
   openProfiles: (manage: boolean) => void;
 };
-export function ProfileExperience({
-  children,
-  visible,
-  onReady,
-}: {
+type LaunchProps = {
   children: (nav: ProfileNavigation) => React.ReactNode;
   visible: boolean;
   onReady?: () => void;
-}) {
+};
+export function ProfileExperience(props: LaunchProps) {
+  const { isHydratingProfiles } = useProfiles();
+  useEffect(() => {
+    if (isHydratingProfiles) props.onReady?.();
+  }, [isHydratingProfiles, props.onReady]);
+  if (isHydratingProfiles) return (
+    <View style={[s.page, styles.spotlight]} testID="profile-hydration">
+      <ActivityIndicator accessibilityLabel="Loading profiles" color="#FFFFFF" />
+    </View>
+  );
+  return <ProfileRoutes {...props} />;
+}
+function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const { store, profiles, activeProfile, syncError } = useProfiles();
   const reduced = useReducedMotion();
   const { width, height } = useWindowDimensions();
