@@ -15,7 +15,7 @@ const orbStep = 54;
 const fanWidth = orbStep * reactions.length;
 const ruby = 'linear-gradient(150deg, #9F1239, #E11D48)';
 
-function ReactionFan({anchor, reduced, close, save}: {anchor: Point; reduced: boolean; close: () => void; save: () => void}) {
+function ReactionFan({anchor, reduced, close, save}: {anchor: Point; reduced: boolean; close: () => void; save: (reaction: string) => void}) {
   const {width, height} = useWindowDimensions();
   const center = Math.max(fanWidth / 2 + 6, Math.min(width - fanWidth / 2 - 6, anchor.x));
   const above = anchor.y > 120;
@@ -35,7 +35,7 @@ function ReactionFan({anchor, reduced, close, save}: {anchor: Point; reduced: bo
   function choose(i: number) {
     if (busy.current) return;
     busy.current = true;
-    save();
+    save(reactions[i].label);
     if (reduced) { close(); return; }
     setPicked(i);
     Animated.timing(absorb, {...nativeMotion, toValue: 1, duration: 320, easing: Easing.inOut(Easing.quad)})
@@ -68,8 +68,8 @@ function ReactionFan({anchor, reduced, close, save}: {anchor: Point; reduced: bo
   </Modal>;
 }
 
-export function OnyxHeartButton({saved, onToggle, Button, buttonId}: {
-  saved: boolean; onToggle: () => void; Button: CatalogButton; buttonId: string;
+export function OnyxHeartButton({saved, onToggle, onReaction, Button, buttonId}: {
+  saved: boolean; onToggle: () => void; onReaction?: (reaction: string) => void; Button: CatalogButton; buttonId: string;
 }) {
   const reduced = useReducedMotion();
   const feedback = useGlassFeedback(reduced);
@@ -101,8 +101,10 @@ export function OnyxHeartButton({saved, onToggle, Button, buttonId}: {
     });
     return () => { clearTimeout(timer); sub.remove(); };
   }, [tvFocus, anchor, open]);
-  function save() {
-    if (!saved) { onToggle(); onyxHaptics.confirm(); }
+  function save(reaction?: string) {
+    if (reaction && onReaction) onReaction(reaction);
+    else if (!saved) onToggle();
+    if (!saved) onyxHaptics.confirm();
     feedback.celebrate();
   }
   return <View style={glass.slot} collapsable={false} ref={tile}>

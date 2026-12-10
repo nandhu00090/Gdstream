@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.63]
+
+- Accounts support two registered devices by default. Signing out frees a device slot.
+- Added cloud-backed storage for up to five profiles, with optional PINs and first-profile migration of My List and Continue Watching.
+
 ## [1.9.62]
 
 - Home keeps its bottom bar, selected-tab spotlight, and Filter Orb in place when returning from Android Recents.

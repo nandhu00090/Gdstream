@@ -4,7 +4,6 @@ import {FIREBASE_API_KEY as API_KEY, FIREBASE_PROJECT_ID as PROJECT_ID} from './
 
 const USERS = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/users`;
 const SESSION_KEY = 'gdstream.firebase.session.v1';
-const DEVICE_LOCKED = 'This account is already locked to another device. Contact admin to reset.';
 
 export interface Session {
   uid: string;
@@ -12,11 +11,12 @@ export interface Session {
   idToken: string;
   refreshToken: string;
   expiresAt: number;
+  deviceId?: string;
 }
 
 class InvalidSession extends Error {}
 class FirebaseError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly reason?: string) { super(code); }
 }
 
 async function request(url: string, options: RequestInit = {}) {
@@ -25,7 +25,7 @@ async function request(url: string, options: RequestInit = {}) {
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     const data = await response.json();
-    if (!response.ok) throw new FirebaseError(response.status, String(data?.error?.message || ''));
+    if (!response.ok) throw new FirebaseError(response.status, String(data?.error?.message || ''), data?.error?.status);
     return data;
   } catch (error) {
     if (error instanceof FirebaseError) throw error;
@@ -68,7 +68,31 @@ async function clear(version: number, forget: boolean) {
     finally { if (forget) await AsyncStorage.removeItem(SESSION_KEY); }
   });
 }
-export function signOut() { return clear(++epoch, true); }
+export async function signOut() {
+  const version = ++epoch;
+  await writing;
+  const raw = await AsyncStorage.getItem(SESSION_KEY);
+  if (raw) {
+    const session = JSON.parse(raw) as Session;
+    const id = session.deviceId || await NativeModules.SecurityVault.getDeviceId();
+    try {
+      if (session.expiresAt <= Date.now() + 5000) {
+        const fresh = await renew(session.refreshToken);
+        if (fresh.user_id !== session.uid) throw new InvalidSession('Account changed.');
+        session.idToken = fresh.id_token;
+        session.refreshToken = fresh.refresh_token;
+        session.expiresAt = Date.now() + Number(fresh.expires_in)*1000;
+        await write(version, () => AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session)));
+      }
+      await deviceLock(session, id, 'release', '', version);
+    } catch (error) {
+      // If Firebase is offline, retain the session so explicit sign-out can be retried.
+      const reason = explain(error);
+      if (!(reason instanceof InvalidSession)) throw reason;
+    }
+  }
+  await clear(version, true);
+}
 
 async function save(version: number, session: Session) {
   return write(version, async () => {
@@ -86,29 +110,84 @@ function sessionFrom(uid: string, username: string, idToken: string, refreshToke
   return { uid, username, idToken, refreshToken, expiresAt: Date.now() + ttl * 1000 };
 }
 
-async function deviceLock(session: Session, deviceId: string, firstLogin: boolean, model: string, version: number) {
-  if (!deviceId.trim()) throw new InvalidSession('Device ID unavailable.');
+type FirestoreDevice = {mapValue: {fields: {
+  deviceId: {stringValue: string}; deviceName?: {stringValue: string}; lastActiveAt?: {timestampValue: string};
+}}};
+function device(id: string, model: string): FirestoreDevice {
+  return {mapValue: {fields: {deviceId: {stringValue: id}, deviceName: {stringValue: model},
+    lastActiveAt: {timestampValue: new Date().toISOString()}}}};
+}
+function registration(fields: any) {
+  const configured = Number(fields.maxDevices?.integerValue ?? fields.maxDevices?.doubleValue ?? 2);
+  const maxDevices = Number.isSafeInteger(configured) && configured >= 0 ? configured : 2;
+  const devices: FirestoreDevice[] = fields.devices ? (fields.devices.arrayValue?.values || [])
+    : fields.deviceId?.stringValue ? [device(fields.deviceId.stringValue, fields.deviceModel?.stringValue || '')] : [];
+  return {devices, maxDevices};
+}
+export async function getDeviceUsage(session: Session) {
+  const doc = await request(`${USERS}/${encodeURIComponent(session.uid)}`, {
+    headers: {Authorization: `Bearer ${session.idToken}`},
+  });
+  const {devices, maxDevices} = registration(doc.fields);
+  return {activeDeviceCount: devices.length, maxDevices};
+}
+
+// Every read/modify/write is conditional on the exact user document read. A losing
+// registration rechecks the admin limit and the winner's devices before trying again.
+async function deviceLock(session: Session, id: string, mode: 'login' | 'verify' | 'release', model: string, version: number) {
+  if (!id?.trim()) throw new InvalidSession('Device ID unavailable.');
   const uid = encodeURIComponent(session.uid);
-  const headers = { Authorization: `Bearer ${session.idToken}`, 'Content-Type': 'application/json' };
-  const read = () => request(`${USERS}/${uid}`, { headers });
-  let doc;
-  try { doc = await read(); }
-  catch (error) {
-    if (!(error instanceof FirebaseError) || error.status !== 404) throw error;
-    if (!firstLogin) throw new InvalidSession('Your device registration was reset. Sign in again.');
+  const headers = {Authorization: `Bearer ${session.idToken}`, 'Content-Type': 'application/json'};
+  for (let attempt = 0; attempt < 5; attempt++) {
     check(version);
-    const fields = {deviceId: {stringValue: deviceId}, deviceModel: {stringValue: model},
-      username: {stringValue: session.username}};
+    let doc;
+    try { doc = await request(`${USERS}/${uid}`, {headers}); }
+    catch (error) {
+      if (!(error instanceof FirebaseError) || error.status !== 404) throw error;
+      if (mode === 'release') return;
+      if (mode !== 'login') throw new InvalidSession('Your device registration was reset. Sign in again.');
+    }
+    check(version);
+    const {devices, maxDevices} = registration(doc?.fields || {});
+    const index = devices.findIndex(d => d.mapValue.fields.deviceId.stringValue === id);
+    const next = devices.slice();
+    if (mode === 'release') {
+      if (index < 0) return;
+      next.splice(index, 1);
+      if (next.length > maxDevices) throw new Error('The account device limit changed. Ask the administrator to review the registered devices.');
+    } else {
+      if (index < 0 && devices.length >= maxDevices)
+        throw new InvalidSession(`This account has reached its ${maxDevices}-device limit. Sign out on another device first.`);
+      if (index < 0) next.push(device(id, model));
+      else {
+        if (devices.length > maxDevices) return; // An admin reduced the limit after registration.
+        next[index] = device(id, model || devices[index].mapValue.fields.deviceName?.stringValue || '');
+      }
+    }
+    const fields = {devices: {arrayValue: {values: next}}};
     try {
-      await request(`${USERS}?documentId=${uid}`, {method: 'POST', headers, body: JSON.stringify({fields})});
+      if (doc) {
+        if (!doc.updateTime) throw new Error('Missing device registration version.');
+        await request(`${USERS}/${uid}?updateMask.fieldPaths=devices&currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`,
+          {method: 'PATCH', headers, body: JSON.stringify({fields})});
+      } else {
+        await request(`${USERS}?documentId=${uid}`, {method: 'POST', headers,
+          body: JSON.stringify({fields: {...fields, username: {stringValue: session.username}}})});
+      }
       return;
-    } catch (race) {
-      // Two first logins can observe 404. Only the winning create owns the account.
-      if (!(race instanceof FirebaseError) || ![409, 403].includes(race.status)) throw race;
-      doc = await read();
+    } catch (error) {
+      if (!(error instanceof FirebaseError) || !([409, 412].includes(error.status) ||
+        error.reason === 'FAILED_PRECONDITION' || (!doc && error.status === 403))) throw error;
     }
   }
-  if (doc?.fields?.deviceId?.stringValue !== deviceId) throw new InvalidSession(DEVICE_LOCKED);
+  throw new Error('Device registrations changed. Please try again.');
+}
+
+function renew(refreshToken: string) {
+  return request(`https://securetoken.googleapis.com/v1/token?key=${API_KEY}`, {
+    method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`,
+  });
 }
 
 export async function signInWithUsernamePassword(username: string, password: string, deviceId: string, deviceModel: string) {
@@ -123,7 +202,8 @@ export async function signInWithUsernamePassword(username: string, password: str
     });
     check(version);
     const session = sessionFrom(data.localId, name, data.idToken, data.refreshToken, data.expiresIn);
-    await deviceLock(session, deviceId, true, deviceModel, version);
+    session.deviceId = deviceId;
+    await deviceLock(session, deviceId, 'login', deviceModel, version);
     return await save(version, session);
   } catch (error) {
     if (version === epoch) await clear(version, true);
@@ -150,17 +230,15 @@ async function refresh(version: number, deviceId: string) {
     try { previous = JSON.parse(value); } catch { /* handled below */ }
     if (!previous?.uid || !previous?.username || typeof previous.refreshToken !== 'string' || !previous.refreshToken)
       throw new InvalidSession('Invalid saved session. Sign in again.');
-    const data = await request(`https://securetoken.googleapis.com/v1/token?key=${API_KEY}`, {
-      method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(previous.refreshToken)}`,
-    });
+    const data = await renew(previous.refreshToken);
     check(version);
     if (data.user_id !== previous.uid) throw new InvalidSession('Account changed. Sign in again.');
     const session = sessionFrom(data.user_id, previous.username, data.id_token, data.refresh_token, data.expires_in);
     // Keep a rotated refresh token even when the subsequent Firestore read is temporarily offline.
     if (session.refreshToken !== previous.refreshToken)
       await write(version, () => AsyncStorage.setItem(SESSION_KEY, JSON.stringify({...previous, refreshToken: session.refreshToken})));
-    await deviceLock(session, deviceId, false, '', version);
+    session.deviceId = deviceId;
+    await deviceLock(session, deviceId, 'verify', '', version);
     return await save(version, session);
   } catch (error) {
     const reason = explain(error);

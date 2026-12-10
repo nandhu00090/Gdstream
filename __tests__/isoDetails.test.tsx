@@ -489,6 +489,7 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
   let resumed = false;
   const cloudRead = jest.fn(async (url: string) => {
     if (resumed) await pending;
+    if (url.endsWith('/profileMeta')) return new Response('{}', {status:404});
     const rows = resumed && url.endsWith('/myList') ? [saved] : [];
     return new Response(JSON.stringify({fields: {payloadJson: {stringValue: JSON.stringify(rows)}}}), {status: 200});
   });
@@ -532,7 +533,7 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
     assertDock(24);
     resumed = true;
     await transition('active');
-    expect(cloudRead.mock.calls.map(([url]) => url.split('/').pop()).sort()).toEqual(['myList', 'watchHistory']);
+    expect(cloudRead.mock.calls.map(([url]) => url.split('/').pop()).sort()).toEqual(['myList', 'profileMeta', 'watchHistory']);
     assertDock(24);
     await area(24);
     await track(360);
@@ -2970,3 +2971,38 @@ test('Search moves its visible matches ahead of unstarted Home lookups', async (
     resolve.mockRestore();
   }
 }, 20000);
+
+test('switching profiles swaps the visible Home history and My List without reopening the Drive index', async () => {
+  const context = require('../src/profiles/ProfileContext') as typeof import('../src/profiles/ProfileContext');
+  const original = context.useProfiles;
+  let store!: ReturnType<typeof original>['store'];
+  const hook = jest.spyOn(context,'useProfiles').mockImplementation(()=>{
+    const value = original();
+    store = value.store;
+    return value;
+  });
+  try {
+    await mount();
+    const listing = NativeModules.SecurityVault.securePostDirectory;
+    const before = listing.mock.calls.length;
+    let first!: string, second!: string;
+    await Renderer.act(async () => { first=await store.createProfile('Profile A'); second=await store.createProfile('Profile B'); });
+    await Renderer.act(async () => {
+      store.updateRows(first,{myList:[{mediaKey:'Example.2009.iso',updatedAt:123,deleted:false,reaction:'Loved'}],
+        continueWatching:[{mediaKey:'movie',updatedAt:123,fileName:'Example.2009.iso',filePath:'/0:/Example.2009.iso',
+          mediaType:'bluray_iso',positionMs:30000,durationMs:100000,progressPct:30,title:'Movie',sourceSize:0,
+          streamUrl:'',archiveEntryName:'',archiveEntryPath:'',selectedTitleId:'',playlistId:'',vobGroup:'',
+          posterUrl:'',backdropUrl:'',isSeries:false,episodeLabel:''}]});
+    });
+    const historyCards=()=>renderer.root.findAllByProps({focusId:'cw_play_0'});
+    expect(historyCards().length).toBeGreaterThan(0);
+    await Renderer.act(async()=>store.switchActiveProfile(second));
+    expect(historyCards()).toHaveLength(0);
+    await pressControl('dock_watchlist');
+    const grid=()=>renderer.root.findAllByType(FlatList)[0].props.data.map((item:any)=>item.name);
+    expect(grid()).not.toContain('Example.2009.iso');
+    await Renderer.act(async()=>store.switchActiveProfile(first));
+    expect(grid()).toContain('Example.2009.iso');
+    expect(listing.mock.calls.length).toBe(before);
+  } finally { hook.mockRestore(); }
+});

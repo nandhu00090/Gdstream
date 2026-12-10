@@ -1,5 +1,5 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import {AppState, NativeModules, Platform, View} from 'react-native';
+import {Alert, AppState, NativeModules, Platform, View} from 'react-native';
 import {stopIntroSound} from '../startupSound';
 import {CinemaSplash, LoginScreen} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
@@ -106,12 +106,20 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     const version = ++operation.current;
     clearTimeout(timer.current);
     working.current = true;
-    session.current = null;
-    setReadyUid(null);
-    setWelcome(null);
-    setGate({status: 'checking'});
-    try { await signOut(); if (operation.current === version) setGate({status: 'login'}); }
-    catch (error) { if (operation.current === version) setGate({status: 'login', error: message(error)}); }
+    try {
+      await signOut();
+      if (operation.current === version) {
+        session.current = null;
+        setReadyUid(null);
+        setWelcome(null);
+        setGate({status:'login'});
+      }
+    } catch (error) {
+      if (operation.current === version) {
+        Alert.alert('Could not sign out', message(error));
+        if (active.current) timer.current = setTimeout(verify, Math.max(1000, due.current-Date.now()));
+      }
+    }
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 

@@ -41,7 +41,9 @@ export class TrackPreferences {
   private items = new Map<string, TrackPrefs & {fileId?: string}>();
   private readonly key: string;
   private ready?: Promise<void>;
-  constructor(uid: string) { this.key = 'gdstream.trackPrefs.v1.' + encodeURIComponent(uid); }
+  constructor(uid: string, profileId?: string) {
+    this.key = profileId ? 'gdstream.profileTracks.' + encodeURIComponent(uid) + '.' + profileId : 'gdstream.trackPrefs.v1.' + encodeURIComponent(uid);
+  }
 
   hydrate() {
     return this.ready ??= (async () => {

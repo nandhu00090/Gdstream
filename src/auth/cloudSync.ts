@@ -4,7 +4,7 @@ import type {StreamHdrFlags} from '../../hdrRouting';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export interface Change {mediaKey: string; updatedAt: number; deleted?: boolean}
-export interface MyListEntry extends Change {deleted: boolean}
+export interface MyListEntry extends Change {deleted: boolean; reaction?: string}
 export type MediaType = 'direct' | 'zip' | 'rar' | 'dvd_iso' | 'bluray_iso';
 export interface WatchEntry extends Change, HistoryTrackPrefs {
   trackFileId?: string; trackSeriesKey?: string;
@@ -43,7 +43,7 @@ export function sameWatchTitle(first: WatchEntry, second: WatchEntry) {
   return (['playlistId', 'selectedTitleId', 'vobGroup'] as const).every(k => String(first[k] ?? '') === String(second[k] ?? ''));
 }
 
-function mergeWatchFields<T extends Change>(winner: T, other: T): T {
+export function mergeWatchFields<T extends Change>(winner: T, other: T): T {
   const latest = winner as T & WatchEntry, old = other as T & WatchEntry;
   // The history rail has one slot per ISO. Different disc titles can expose
   // entirely different catalogs, even though their progress shares a slot.
@@ -54,12 +54,18 @@ function mergeWatchFields<T extends Change>(winner: T, other: T): T {
   return prefs;
 }
 
+export const HISTORY_LIMIT = 40;
 const api = 'https://firestore.googleapis.com/v1/';
-const documents = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+export const firestoreDocuments = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const localWrites = new Map<string, Promise<void>>();
 
 // The local journal is durable independently of the network. A Firestore version precondition
 // protects changes made after our last GET (including an older app instance finishing a write).
+export async function waitForLegacyWrites(uid: string) {
+  const prefix = 'gdstream.userData.' + encodeURIComponent(uid) + '.';
+  await Promise.all([localWrites.get(prefix+'myList'),localWrites.get(prefix+'watchHistory')]);
+}
+
 export class CloudDocument<T extends Change> {
   rows: T[] = [];
   private readonly key: string;
@@ -78,9 +84,9 @@ export class CloudDocument<T extends Change> {
   constructor(uid: string, kind: 'watchHistory' | 'myList', private token: () => string | undefined,
     private changed: (rows: T[]) => void, private enrich?: (row: T) => T) {
     this.key = 'gdstream.userData.' + encodeURIComponent(uid) + '.' + kind;
-    this.name = documents + '/users/' + uid + '/userData/' + kind;
-    this.url = api + documents + '/users/' + encodeURIComponent(uid) + '/userData/' + kind;
-    this.limit = kind === 'watchHistory' ? 40 : Infinity;
+    this.name = firestoreDocuments + '/users/' + uid + '/userData/' + kind;
+    this.url = api + firestoreDocuments + '/users/' + encodeURIComponent(uid) + '/userData/' + kind;
+    this.limit = kind === 'watchHistory' ? HISTORY_LIMIT : Infinity;
   }
 
   private decode(json: string): T[] {
@@ -192,7 +198,7 @@ export class CloudDocument<T extends Change> {
     if (!this.live || json === this.remoteJson) return;
     const currentDocument = this.version ? {updateTime: this.version} : {exists: false};
     const fields = {payloadJson: {stringValue: json}, updatedAt: {timestampValue: new Date().toISOString()}};
-    const result = await this.request(api + documents + ':commit', 'POST', JSON.stringify({
+    const result = await this.request(api + firestoreDocuments + ':commit', 'POST', JSON.stringify({
       writes: [{update: {name: this.name, fields}, currentDocument}],
     }));
     const version = result.writeResults?.[0]?.updateTime;

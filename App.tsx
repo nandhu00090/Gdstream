@@ -13,6 +13,7 @@ import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
+import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/ProfileContext';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
@@ -815,47 +816,78 @@ function legacyOwner(uid: string) {
 const catalogViewKey = (uid: string) => 'gdstream.account.' + encodeURIComponent(uid) + '.catalogViewMode';
 
 export const AuthenticatedApp = (props: AccountProps) => {
-  const trackStore = useMemo(() => new TrackPreferences(props.uid), [props.uid]);
+  return <ProfileProvider uid={props.uid} token={props.idToken}><AccountBootstrap {...props}/></ProfileProvider>;
+};
+const AccountBootstrap = (props: AccountProps) => {
+  const store = useProfileStore();
+  const accountTracks = useMemo(() => new TrackPreferences(props.uid), [props.uid]);
   const titleCache = useMemo(() => new CatalogTitleCache(), [props.uid]);
   const [settings, setSettings] = useState<{uid: string; legacy: boolean; initialViewMode: CatalogViewMode}>();
   useEffect(() => {
     let live = true;
     void Promise.all([titleCache.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(), titleArtwork.hydrate()]);
-    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), trackStore.hydrate()])
+    void Promise.all([legacyOwner(props.uid), AsyncStorage.getItem(catalogViewKey(props.uid)).catch(() => null), accountTracks.hydrate(), store.readyForLibrary(!!props.idToken)])
       .then(([owner, saved]) => {
         if (live) setSettings({uid: props.uid, legacy: owner === props.uid, initialViewMode: restoreCatalogView(saved)});
       });
     return () => { live = false; };
-  }, [props.uid, trackStore, titleCache]);
+  }, [props.uid, accountTracks, titleCache, store]);
   return settings?.uid === props.uid
-    ? <AccountLibrary key={props.uid} {...props} trackStore={trackStore} titleCache={titleCache} legacy={settings.legacy} initialViewMode={settings.initialViewMode} />
+    ? <AccountLibrary key={props.uid} {...props} accountTracks={accountTracks} titleCache={titleCache} accountLegacy={settings.legacy} initialViewMode={settings.initialViewMode} />
     : null;
 };
 
-const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legacy, initialViewMode, trackStore, titleCache}: AccountProps & {
-  trackStore: TrackPreferences; titleCache: CatalogTitleCache; legacy: boolean; initialViewMode: CatalogViewMode;
+const NO_HISTORY: WatchEntry[] = [];
+const NO_LIST: MyListEntry[] = [];
+const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accountLegacy, initialViewMode, accountTracks, titleCache}: AccountProps & {
+  accountTracks: TrackPreferences; titleCache: CatalogTitleCache; accountLegacy: boolean; initialViewMode: CatalogViewMode;
 }) => {
-  const scope = legacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
+  const {store, profiles, activeProfile} = useProfiles();
+  const profiled = profiles.length > 0;
+  const profileId = activeProfile?.id;
+  const legacy = accountLegacy && !profiled;
+  const catalogScope = accountLegacy ? '' : 'gdstream.account.' + encodeURIComponent(uid) + '.';
+  const scope = profiled ? 'gdstream.profile.' + encodeURIComponent(uid) + '.' + (profileId || 'locked') + '.' : catalogScope;
+  const trackStore = useMemo(() => profiled ? new TrackPreferences(uid, profileId || 'locked') : accountTracks,
+    [uid, profiled, profileId, accountTracks]);
   const snapshotKey = scope + CW_STORAGE_KEY;
   const token = useRef(idToken);
   token.current = idToken;
-  const [historyRows, setHistoryRows] = useState<WatchEntry[]>([]);
-  const [listRows, setListRows] = useState<MyListEntry[]>([]);
-  const history = useMemo(() => new CloudDocument<WatchEntry>(uid, 'watchHistory', () => token.current, rows => {
-    void trackStore.importHistory(rows);
-    setHistoryRows(rows);
-  }, row => trackStore.enrich(row)), [uid, trackStore]);
-  const myList = useMemo(() => new CloudDocument<MyListEntry>(uid, 'myList', () => token.current, setListRows), [uid]);
+  const [legacyHistory, setLegacyHistory] = useState<WatchEntry[]>([]);
+  const [legacyList, setLegacyList] = useState<MyListEntry[]>([]);
+  const legacyDocs = useMemo(() => ({
+    history:new CloudDocument<WatchEntry>(uid, 'watchHistory', () => token.current, rows => {
+      void accountTracks.importHistory(rows);
+      setLegacyHistory(rows);
+    }, row => accountTracks.enrich(row)),
+    myList:new CloudDocument<MyListEntry>(uid, 'myList', () => token.current, setLegacyList),
+  }), [uid, accountTracks]);
+  const history = useMemo(() => profiled ? {
+    get rows() { return store.getSnapshot().profiles.find(p=>p.id===profileId)?.continueWatching || NO_HISTORY; },
+    update(rows: WatchEntry[], immediate=false) { if (profileId) store.updateRows(profileId,{continueWatching:rows},immediate); },
+    flush:store.flush,
+  } : legacyDocs.history, [profiled,profileId,store,legacyDocs]);
+  const myList = useMemo(() => profiled ? {
+    get rows() { return store.getSnapshot().profiles.find(p=>p.id===profileId)?.myList || NO_LIST; },
+    update(rows: MyListEntry[], immediate=false) { if (profileId) store.updateRows(profileId,{myList:rows},immediate); },
+  } : legacyDocs.myList, [profiled,profileId,store,legacyDocs]);
+  const historyRows = profiled ? activeProfile?.continueWatching || NO_HISTORY : legacyHistory;
+  const listRows = profiled ? activeProfile?.myList || NO_LIST : legacyList;
   const watchlist = useMemo(() => Object.fromEntries(listRows.filter(row => !row.deleted).map(row => [row.mediaKey, true])), [listRows]);
   useEffect(() => {
+    if (profiled) return;
+    const {history,myList}=legacyDocs;
     history.open(); myList.open();
     if (legacy) void AsyncStorage.getItem('gdstream_watchlist_v1').then(raw => {
       if (raw) myList.update(Object.entries(JSON.parse(raw)).filter(([, on]) => on)
-        .map(([mediaKey]) => ({mediaKey, updatedAt: 1, deleted: false})));
+        .map(([mediaKey, value]) => ({mediaKey, updatedAt: 1, deleted: false, ...(typeof value==='string' && {reaction:value})})));
     }).catch(() => {});
     return () => { history.close(); myList.close(); };
-  }, [history, myList, legacy]);
-  useEffect(() => { void history.refresh(); void myList.refresh(); }, [idToken, history, myList]);
+  }, [legacyDocs, profiled, legacy]);
+  useEffect(() => {
+    if (!profiled) { void legacyDocs.history.refresh(); void legacyDocs.myList.refresh(); }
+  }, [idToken, profiled, legacyDocs]);
+  useEffect(() => { if (profiled) void trackStore.hydrate().then(()=>trackStore.importHistory(historyRows)); }, [profiled,trackStore,historyRows]);
   const vaultRef = useRef<{ baseUrl: string; username: string; password: string; tmdbKey: string }>({
     baseUrl: '', username: '', password: '', tmdbKey: '',
   });
@@ -933,10 +965,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [mediaProbes] = useState(() => new MediaInfoProbes<RealMediaInfo | null>());
   const mediaInspection = useRef<AbortController | null>(null);
   const [specProbe, setSpecProbe] = useState<{file: object; phase: 'scanning' | 'finished'} | null>(null);
-  const [savedTimesMap, setSavedTimesMap] = useState<Record<string, number>>({});
-  const [savedDurationsMap, setSavedDurationsMap] = useState<Record<string, number>>({});
-  const savedTimesRef = useRef<Record<string, number>>({});
-  const savedDurationsRef = useRef<Record<string, number>>({});
+  // Async reads retain their original namespace across profile switches, including
+  // old disk writes that finish after the new profile is already visible.
+  const progressMemory = useMemo(() => ({
+    times:{current:{} as Record<string,number>}, durations:{current:{} as Record<string,number>},
+    aliases:{current:{} as Record<string,string[]>}, removed:{current:new Set<string>()},
+  }), [scope]);
+  const {times:savedTimesRef, durations:savedDurationsRef, aliases:historyAliasesRef, removed:removedHistoryRef} = progressMemory;
+  const [progressRevision, invalidateProgress] = React.useReducer((n:number)=>n+1,0);
+  const savedTimesMap = useMemo(()=>({...Object.fromEntries(Object.entries(activeProfile?.resume || {}).map(([k,v])=>[k,v.seconds])),
+    ...savedTimesRef.current}),[activeProfile?.resume,savedTimesRef,progressRevision]);
+  const savedDurationsMap = useMemo(()=>({...Object.fromEntries(Object.entries(activeProfile?.resume || {}).map(([k,v])=>[k,v.duration])),
+    ...savedDurationsRef.current}), [activeProfile?.resume,savedDurationsRef,progressRevision]);
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const latestDownloads = useRef(downloads);
@@ -1464,8 +1504,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const lastTapTime = useRef(0);
   const lastTapDirection = useRef<boolean | null>(null);
 
-  const historyAliasesRef = useRef<Record<string, string[]>>({});
-  const removedHistoryRef = useRef(new Set<string>());
   const historyWriteRef = useRef(Promise.resolve());
   const queueHistoryWrite = useCallback((write: () => Promise<void>) => {
     const pending = historyWriteRef.current.then(write);
@@ -1474,10 +1512,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     });
     return pending;
   }, []);
-  const writeHistorySnapshot = useCallback(() => AsyncStorage.setItem(snapshotKey, JSON.stringify({
+  const writeHistorySnapshot = useCallback(() => profiled ? Promise.resolve() : AsyncStorage.setItem(snapshotKey, JSON.stringify({
     times: savedTimesRef.current, durations: savedDurationsRef.current,
     aliases: historyAliasesRef.current, removed: [...removedHistoryRef.current],
-  })), [snapshotKey]);
+  })), [snapshotKey,profiled]);
 
   const recordContext = useRef({parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode, seriesParentTitle});
   recordContext.current = {parent: currentPath, metadata: metadataMap, info: mediaInfoMap, mode: activeHdrMode, seriesParentTitle};
@@ -1493,8 +1531,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const subject = useMemo(() => trackSubject(selectedFile, currentPath, seriesParentTitle),
     [selectedFile, currentPath, seriesParentTitle]);
+  const playbackOwner = useRef(scope);
   const rememberTrack = (kind: TrackKind, track?: PlayerTrack, ordinal = 0) => {
-    if (!subject || !playbackIdentity || activeTrackSession.current !== trackSession) return;
+    if ((profiled && !profileId) || playbackOwner.current !== scope || !subject || !playbackIdentity || activeTrackSession.current !== trackSession) return;
     trackSession[kind] = true;
     const stamp = trackStore.nextStamp(subject, kind);
     const prefs = track ? trackFingerprint(kind, track, ordinal, stamp) :
@@ -1549,6 +1588,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   // Serialize native + JS writes so an older progress update cannot overtake removal.
   const persistPlaybackProgress = useCallback((fileName: string | undefined, sec: number, dur: number, immediate = false) => {
+    if (playbackOwner.current !== scope) return;
     if (!fileName || sec <= 0 || removedHistoryRef.current.has(fileName)) {
       if (immediate) void history.flush();
       return;
@@ -1558,10 +1598,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const row = recordFor(active, sec, dur);
       if (row) history.update([row], immediate);
     }
-    if (sec <= 3) return; // Legacy name-only records start at three seconds.
+    if (profiled || sec <= 3) return; // Legacy name-only records start at three seconds.
     if (progressPercent(sec, dur) >= 95) {
       delete savedTimesRef.current[fileName];
-      setSavedTimesMap({ ...savedTimesRef.current });
+      invalidateProgress();
       void queueHistoryWrite(async () => {
         if (legacy) await VideoPlayerManager?.removeWatchProgress?.(fileName);
         await AsyncStorage.removeItem(`${scope}time_${fileName}`);
@@ -1570,10 +1610,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       return;
     }
     savedTimesRef.current = { ...savedTimesRef.current, [fileName]: sec };
-    setSavedTimesMap(savedTimesRef.current);
+    invalidateProgress();
     if (dur > 0 && savedDurationsRef.current[fileName] !== dur) {
       savedDurationsRef.current = { ...savedDurationsRef.current, [fileName]: dur };
-      setSavedDurationsMap(savedDurationsRef.current);
+      invalidateProgress();
     }
     void queueHistoryWrite(async () => {
       if (removedHistoryRef.current.has(fileName)) return;
@@ -1600,10 +1640,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         delete savedTimesRef.current[key];
         delete savedDurationsRef.current[key];
       }
-      setSavedTimesMap({ ...savedTimesRef.current });
-      setSavedDurationsMap({ ...savedDurationsRef.current });
+      invalidateProgress();
     };
     purge(linkedWatchKeys(item, Object.keys(savedTimesRef.current), historyAliasesRef.current));
+    if (profiled) return;
     void queueHistoryWrite(async () => {
       const base = vaultRef.current.baseUrl;
       const source = row && /^\/\d+:\//.test(row.filePath) ? getPlayableUrl(base, '', '', row.filePath)
@@ -1630,6 +1670,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   // Load Watch Progress from Native Disk + AsyncStorage on startup
   const restoreAllSavedWatchHistory = useCallback(async () => {
+    if (profiled) return;
     try {
       await historyWriteRef.current;
       const mergedTimes: Record<string, number> = { ...savedTimesRef.current };
@@ -1657,14 +1698,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       for (const key of removedHistoryRef.current) { delete mergedTimes[key]; delete mergedDurs[key]; }
       savedTimesRef.current = mergedTimes;
       savedDurationsRef.current = mergedDurs;
-      setSavedTimesMap({ ...mergedTimes });
-      setSavedDurationsMap({ ...mergedDurs });
+      invalidateProgress();
     } catch {}
-  }, []);
+  }, [snapshotKey,legacy,progressMemory]);
+  useEffect(()=>{ void restoreAllSavedWatchHistory(); },[restoreAllSavedWatchHistory]);
+  const currentProgress = useRef({persistPlaybackProgress,profiled});
+  currentProgress.current = {persistPlaybackProgress,profiled};
 
   useEffect(() => {
     if (IS_TV) Orientation.lockToLandscape();
-    restoreAllSavedWatchHistory();
     if (VideoPlayerManager?.getSystemLevels) {
       VideoPlayerManager.getSystemLevels().then((res: any) => {
         if (typeof res?.brightness === 'number') { brightnessRef.current = res.brightness; }
@@ -1707,10 +1749,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         VideoPlayerManager?.setArchiveBridgeAppForeground?.(nextState === 'active');
       }
       if (nextState === 'background') void titleCache.flush();
-      if (nextState === 'active') { void history.refresh(); void myList.refresh(); }
+      if (nextState === 'active' && !currentProgress.current.profiled) { void legacyDocs.history.refresh(); void legacyDocs.myList.refresh(); }
       const activeFile = selectedFileRef.current;
       if ((nextState === 'background' || nextState === 'inactive') && playing.current && activeFile?.name && currentTimeRef.current > 0) {
-        persistPlaybackProgress(activeFile.name, currentTimeRef.current, durationRef.current, true);
+        currentProgress.current.persistPlaybackProgress(activeFile.name, currentTimeRef.current, durationRef.current, true);
       }
     });
 
@@ -1756,9 +1798,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleWatchlist = useCallback((fileName: string) => {
+  const toggleWatchlist = useCallback((fileName: string, reaction?: string) => {
     const previous = myList.rows.find(row => row.mediaKey === fileName);
-    myList.update([{mediaKey: fileName, deleted: !!previous && !previous.deleted,
+    myList.update([{mediaKey: fileName, deleted: !reaction && !!previous && !previous.deleted, ...(reaction && {reaction}),
       updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1)}], true);
   }, [myList]);
 
@@ -1786,8 +1828,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const durKeys = items.map(f => `${scope}dur_${f.name}`);
       const miKeys = items.filter(f => !standaloneProbeCandidate(f)).map(f => `mediainfo_v9_${mediaInfoKey(f)}`);
       const [timePairs, durPairs, miPairs] = await Promise.all([
-        readStoragePairs(timeKeys),
-        readStoragePairs(durKeys),
+        profiled ? [] : readStoragePairs(timeKeys),
+        profiled ? [] : readStoragePairs(durKeys),
         readStoragePairs(miKeys),
       ]);
       let changedTimes = false;
@@ -1801,7 +1843,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           }
         }
       });
-      if (changedTimes) setSavedTimesMap({ ...savedTimesRef.current });
+      if (changedTimes) invalidateProgress();
 
       let changedDurs = false;
       durPairs.forEach(([k, val]) => {
@@ -1814,7 +1856,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           }
         }
       });
-      if (changedDurs) setSavedDurationsMap({ ...savedDurationsRef.current });
+      if (changedDurs) invalidateProgress();
 
       const nextMiMap: Record<string, RealMediaInfo> = {};
       miPairs.forEach(([k, val]) => {
@@ -2151,7 +2193,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       const cachedBatch: Record<string, FolderClassification> = {};
 
       try {
-        const snapshots = await readStoragePairs(pendingFolders.map(f => scope + 'studio.catalog.' + folderPathForItem(f)));
+        const snapshots = await readStoragePairs(pendingFolders.map(f => catalogScope + 'studio.catalog.' + folderPathForItem(f)));
         if (cancelled) return;
         snapshots.forEach(([, raw]) => {
           if (!raw) return;
@@ -2227,7 +2269,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               if (!cachedBatch[subPath]?.episodes && !cachedBatch[subPath]?.catalogItems) classificationBatch.add({[subPath]: classified});
               const complete = await indexCatalogFolder(classified, subFiles, child => requestRawDirectory(child, refreshAt), () => cancelled);
               if (cancelled) return;
-              void AsyncStorage.setItem(scope + 'studio.catalog.' + subPath, JSON.stringify(complete)).catch(() => {});
+              void AsyncStorage.setItem(catalogScope + 'studio.catalog.' + subPath, JSON.stringify(complete)).catch(() => {});
               checkedFolderPaths.current.add(subPath);
               classificationBatch.add({[subPath]: complete});
               continue;
@@ -2725,7 +2767,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         if (mediaInfoMap[specKey] && (mediaInfoMap[specKey].durationSec > 0 || mediaInfoMap[specKey].width > 0 || (mediaInfoMap[specKey].audioTracks && mediaInfoMap[specKey].audioTracks.length > 0))) {
           if (mediaInfoMap[specKey].durationSec > 0) {
             savedDurationsRef.current[fName] = mediaInfoMap[specKey].durationSec;
-            setSavedDurationsMap({ ...savedDurationsRef.current });
+            invalidateProgress();
           }
           continue;
         }
@@ -2739,7 +2781,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               setMediaInfoMap(prev => ({ ...prev, [specKey]: parsed }));
               if (parsed.durationSec > 0) {
                 savedDurationsRef.current[fName] = parsed.durationSec;
-                setSavedDurationsMap({ ...savedDurationsRef.current });
+                invalidateProgress();
               }
             }
             continue;
@@ -2770,8 +2812,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
             setMediaInfoMap(prev => ({ ...prev, [specKey]: res }));
             if (res.durationSec > 0) {
               savedDurationsRef.current[fName] = res.durationSec;
-              setSavedDurationsMap({ ...savedDurationsRef.current });
-              AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
+              invalidateProgress();
+              if (!profiled) AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
             }
           }
         } catch (error) {
@@ -3428,7 +3470,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                 folderFromSearch.current = null;
                 clearSearchQuery();
               }
-              void AsyncStorage.setItem(scope + 'studio.catalog.' + path, JSON.stringify(index)).catch(() => {});
+              void AsyncStorage.setItem(catalogScope + 'studio.catalog.' + path, JSON.stringify(index)).catch(() => {});
             }).catch(() => {});
         }
         if (classified.kind !== 'series') checkedFolderPaths.current.add(path);
@@ -3611,8 +3653,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const savedPlaybackSeconds = async (file: any, record: WatchEntry | undefined, durationSec: number, explicit: number | null) => {
     let seconds = explicit ?? (record ? (record.deleted || record.progressPct >= 95 ? 0 : record.positionMs / 1000)
-      : savedTimesRef.current[file?.name] || 0);
-    if (explicit === null && !record && seconds <= 3 && file?.name) {
+      : savedTimesMap[file?.name] || 0);
+    if (!profiled && explicit === null && !record && seconds <= 3 && file?.name) {
       const legacy = await AsyncStorage.getItem(`${scope}time_${file.name}`).catch(() => null);
       if (legacy) seconds = Number(legacy);
     }
@@ -3630,6 +3672,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
 
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
     if (!file || file.isoPending || preparingFile.current?.file === file) return;
+    playbackOwner.current = scope;
     stopIntroSound();
     const request = {file};
     preparingFile.current = request;
@@ -4178,8 +4221,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       durationRef.current = loadedDur;
       if (selectedFile?.name) {
         savedDurationsRef.current[selectedFile.name] = loadedDur;
-        setSavedDurationsMap({ ...savedDurationsRef.current });
-        AsyncStorage.setItem(`${scope}dur_${selectedFile.name}`, loadedDur.toString()).catch(() => {});
+        invalidateProgress();
+        if (!profiled) AsyncStorage.setItem(`${scope}dur_${selectedFile.name}`, loadedDur.toString()).catch(() => {});
       }
     }
     if (Array.isArray(meta.audioTracks) && meta.audioTracks.length) setAudioTracks(meta.audioTracks);
@@ -5039,7 +5082,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
                   else { closeDetails(); setActiveTab('downloads'); }
                 }}/>
               <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
-                saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}/>
+                saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}
+                onReaction={reaction => toggleWatchlist(selectedFile.name, reaction)}/>
               <FocusableButton catalog focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
                 glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
@@ -5961,7 +6005,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       {seriesPage && <FocusLayerContext.Provider value="series">
         <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
-            saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
+            saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}
+            onReaction={reaction => toggleWatchlist(seriesListKey, reaction)}/>}
           chooseSeason={handleSelectSeason}
           recordFocus={onRecordCatalogFocus} active={!isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}

@@ -2,29 +2,32 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /users/{uid} {
-      function ownsAccount() {
-        return request.auth != null && request.auth.uid == uid;
+      function owner() { return request.auth != null && request.auth.uid == uid; }
+      function accountData() {
+        return owner() && exists(/databases/$(database)/documents/users/$(uid));
       }
-      allow get: if ownsAccount();
-      allow create: if ownsAccount()
-        && request.resource.data.keys().hasAll(['deviceId', 'deviceModel', 'username'])
-        && request.resource.data.keys().hasOnly(['deviceId', 'deviceModel', 'username'])
-        && request.resource.data.deviceId is string && request.resource.data.deviceId.size() > 0
-        && request.resource.data.deviceModel is string
-        && request.resource.data.username is string && request.resource.data.username.size() > 0;
-      allow update, delete: if false;
-
-      match /userData/{docId} {
-        function ownsData() {
-          return ownsAccount() && docId in ['watchHistory', 'myList']
-            && exists(/databases/$(database)/documents/users/$(uid));
-        }
-        allow get: if ownsData();
-        allow create, update: if ownsData()
-          && request.resource.data.keys().hasOnly(['payloadJson', 'updatedAt'])
+      function payload() {
+        return request.resource.data.keys().hasOnly(['payloadJson', 'updatedAt'])
           && request.resource.data.payloadJson is string
           && request.resource.data.payloadJson.size() <= 1000000
           && request.resource.data.updatedAt is timestamp;
+      }
+      allow get: if owner();
+      allow create: if owner()
+        && request.resource.data.keys().hasOnly(['username', 'devices'])
+        && request.resource.data.username is string && request.resource.data.username.size() > 0
+        && request.resource.data.devices is list && request.resource.data.devices.size() == 1;
+      allow update: if owner()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['devices'])
+        && request.resource.data.devices is list
+        && request.resource.data.devices.size() <= resource.data.get('maxDevices', 2);
+      match /userData/{docId} {
+        allow get: if accountData() && docId in ['watchHistory', 'myList', 'profileMeta'];
+        allow create, update: if accountData() && docId in ['watchHistory', 'myList', 'profileMeta'] && payload();
+      }
+      match /profiles/{profileId} {
+        allow get, delete: if accountData();
+        allow create, update: if accountData() && payload();
       }
     }
   }

@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules } from 'react-native';
-import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
+import { signInWithUsernamePassword, signOut, getDeviceUsage, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
 
 jest.mock('@react-native-async-storage/async-storage', () => {
   const values = new Map<string, string>();
@@ -12,20 +12,20 @@ const transport = jest.fn();
 const native = jest.fn(async (_value: string | null) => {});
 const auth = {localId: 'uid', idToken: 'first', refreshToken: 'r+&', expiresIn: '3600'};
 const renewed = {user_id: 'uid', id_token: 'second', refresh_token: 'rotated', expires_in: '3600'};
-const lock = (deviceId: string) => ({fields: {deviceId: {stringValue: deviceId}}});
+const lock = (deviceId: string) => ({updateTime: '2026-12-10T01:00:00Z', fields: {deviceId: {stringValue: deviceId}}});
 const reply = (status: number, body: unknown) => ({status, ok: status >= 200 && status < 300, json: async () => body});
 const next = (status: number, body: unknown) => transport.mockResolvedValueOnce(reply(status, body));
 const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   NativeModules.SecurityVault = {setAuthToken: native};
   globalThis.fetch = transport;
-  await signOut();
+  await AsyncStorage.removeItem("gdstream.firebase.session.v1");
   jest.clearAllMocks();
   transport.mockReset();
 });
 afterAll(() => { globalThis.fetch = originalFetch; });
 
-test('normalizes usernames, creates an immutable first binding, then publishes the verified session', async () => {
+test('normalizes usernames, creates the first device slot, then publishes the verified session', async () => {
   next(200, auth); next(404, {}); next(200, lock('tv'));
   const session = await signInWithUsernamePassword('  Nandhu ', 'secret', 'tv', 'Fire TV');
   const [sign, read, create] = transport.mock.calls;
@@ -33,31 +33,67 @@ test('normalizes usernames, creates an immutable first binding, then publishes t
   expect(read[0]).toMatch(/documents\/users\/uid$/);
   expect(create[0]).toMatch(/documents\/users\?documentId=uid$/);
   expect(create[1].headers.Authorization).toBe('Bearer first');
-  expect(JSON.parse(create[1].body).fields).toEqual({deviceId: {stringValue: 'tv'}, deviceModel: {stringValue: 'Fire TV'}, username: {stringValue: 'nandhu'}});
+  expect(JSON.parse(create[1].body).fields).toEqual({devices:{arrayValue:{values:[{mapValue:{fields:{
+    deviceId:{stringValue:'tv'}, deviceName:{stringValue:'Fire TV'},lastActiveAt:{timestampValue:expect.any(String)},
+  }}}]}},username:{stringValue:'nandhu'}});
   expect(session.expiresAt).toBeGreaterThan(Date.now());
   expect(native).toHaveBeenLastCalledWith('first');
   expect(await AsyncStorage.getItem('gdstream.firebase.session.v1')).toBe(JSON.stringify(session));
 });
 
-test.each([200, 409, 403])('another device owns the binding, including a racing create (%i)', async code => {
-  next(200, auth);
-  if (code !== 200) { next(404, {}); next(code, {}); }
-  next(200, lock('other'));
-  await expect(signInWithUsernamePassword('Mixed@Example.com', 'pw', 'tv', 'Fire TV')).rejects.toThrow('This account is already locked to another device. Contact admin to reset.');
-  expect(JSON.parse(transport.mock.calls[0][1].body).email).toBe('Mixed@Example.com');
-  expect(native).not.toHaveBeenCalledWith('first');
-  expect(native).toHaveBeenLastCalledWith(null);
-  expect(await verifyAndRefreshSession('tv')).toBeNull();
+function slots(ids: string[], max?: number) {
+  return {updateTime:'version',fields:{devices:{arrayValue:{values:ids.map(id=>({mapValue:{fields:{
+    deviceId:{stringValue:id}, deviceName:{stringValue:id}, lastActiveAt:{timestampValue:'2026-12-10T01:00:00Z'},
+  }}}))}},...(max!==undefined && {maxDevices:{integerValue:String(max)}})}};
+}
+const login = () => signInWithUsernamePassword('user','pw','tv','Fire TV');
+test('migrates the legacy slot and registers a second device with a conditional devices-only patch', async () => {
+  next(200,auth); next(200,lock('phone')); next(200,{});
+  const session=await login();
+  const [url, options]=transport.mock.calls[2];
+  expect(url).toContain('currentDocument.updateTime=');
+  const fields=JSON.parse(options.body).fields;
+  expect(Object.keys(fields)).toEqual(['devices']);
+  expect(fields.devices.arrayValue.values.map((d:any)=>d.mapValue.fields.deviceId.stringValue)).toEqual(['phone','tv']);
+  next(200,slots(['phone','tv']));
+  await expect(getDeviceUsage(session)).resolves.toEqual({activeDeviceCount:2,maxDevices:2});
+  next(200,slots(['phone','tv'])); next(200,{});
+  await signOut();
+  const released=JSON.parse(transport.mock.calls[5][1].body).fields;
+  expect(Object.keys(released)).toEqual(['devices']);
+  expect(released.devices.arrayValue.values).toHaveLength(1);
+  expect(released.devices.arrayValue.values[0].mapValue.fields.deviceId.stringValue).toBe('phone');
+});
+
+test.each([undefined, 1, 3])('enforces admin/default device limit %s', async max => {
+  const ids=Array.from({length:max ?? 2},(_,i)=>String(i));
+  next(200,auth); next(200,slots(ids,max));
+  await expect(login()).rejects.toThrow(`${max ?? 2}-device limit. Sign out on another device first.`);
+  expect(transport).toHaveBeenCalledTimes(2);
+});
+test('respects an increased limit and rechecks capacity if two devices race for the last slot', async () => {
+  next(200,auth); next(200,slots(['a','b'],3)); next(200,{});
+  await login();
+  expect(JSON.parse(transport.mock.calls[2][1].body).fields.devices.arrayValue.values).toHaveLength(3);
+  expect(transport.mock.calls[2][1].body).not.toContain('maxDevices');
+  next(200,auth); next(200,slots(['a'])); next(400,{error:{status:'FAILED_PRECONDITION'}});
+  next(200,slots(['a','winner']));
+  await expect(login()).rejects.toThrow('2-device limit');
+});
+test('signed-out legacy device is not resurrected from the retained scalar field', async () => {
+  next(200,auth); next(200,{...lock('old'),fields:{...lock('old').fields,devices:{arrayValue:{}}}}); next(200,{});
+  await login();
+  expect(transport.mock.calls[2][1].body).not.toContain('old');
 });
 
 async function signedIn() {
-  next(200, auth); next(200, lock('tv'));
+  next(200, auth); next(200, lock('tv')); next(200,{});
   await signInWithUsernamePassword('user', 'pw', 'tv', 'Fire TV');
   transport.mockClear(); native.mockClear();
 }
 test('concurrent verifications share one refresh and recheck the binding with the new token', async () => {
   await signedIn();
-  next(200, renewed); next(200, lock('tv'));
+  next(200, renewed); next(200, lock('tv')); next(200,{});
   const [a,b] = await Promise.all([verifyAndRefreshSession('tv'), verifyAndRefreshSession('tv')]);
   expect(a).toEqual(b);
   expect(a?.refreshToken).toBe('rotated');
@@ -68,7 +104,7 @@ test('concurrent verifications share one refresh and recheck the binding with th
 test.each(['USER_DISABLED','TOKEN_EXPIRED','INVALID_REFRESH_TOKEN','DEVICE_CHANGED','LOCK_REMOVED'])('invalidates stored and native sessions on %s', async code => {
   await signedIn();
   if (code === 'DEVICE_CHANGED' || code === 'LOCK_REMOVED') {
-    next(200, renewed); next(code === 'DEVICE_CHANGED' ? 200 : 404, lock('other'));
+    next(200, renewed); next(code === 'DEVICE_CHANGED' ? 200 : 404, slots(['other','second']));
   } else next(400, {error: {message: code}});
   await expect(verifyAndRefreshSession('tv')).rejects.toThrow();
   expect(native.mock.calls).toEqual([[null]]);
@@ -79,7 +115,7 @@ test('offline lock check retains rotated refresh credentials for retry but withh
   next(200, renewed); transport.mockRejectedValueOnce(new Error('offline'));
   await expect(verifyAndRefreshSession('tv')).rejects.toThrow('connection');
   expect(native.mock.calls).toEqual([[null]]);
-  next(200, renewed); next(200, lock('tv'));
+  next(200, renewed); next(200, lock('tv')); next(200,{});
   await verifyAndRefreshSession('tv');
   expect(transport.mock.calls[2][1].body).toContain('refresh_token=rotated');
 });
@@ -93,7 +129,7 @@ test('logout while the lock read is pending prevents late publication', async ()
     finish = () => resolve(reply(200, lock('tv'))); started();
   }));
   const refresh = verifyAndRefreshSession('tv');
-  await reading; await signOut(); finish();
+  await reading; next(200,slots(['tv'])); next(200,{}); await signOut(); finish();
   await expect(refresh).rejects.toThrow('Session changed');
   expect(native.mock.calls).toEqual([[null]]);
   expect(await verifyAndRefreshSession('tv')).toBeNull();
