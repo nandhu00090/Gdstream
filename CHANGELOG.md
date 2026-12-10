@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.68]
+
+- Phone PIN entry now uses the keyboard’s own keypress feedback. The Fire TV keypad retains its tactile tick.
+
 ## [1.9.67]
 
 - Sign-in checks cloud profiles before opening the profile picker or first-profile setup. Existing devices restore missing cloud profiles with their saved lists and watch progress.

@@ -119,7 +119,7 @@ export function ProfilePinPad(props: PinPrompt) {
   async function enter(text: string) {
     const next = text.replace(/[^0-9]/g, '').slice(0, 4);
     if (checking.current || next === value.current) return;
-    onyxHaptics.tick();
+    if (tv) onyxHaptics.tick();
     replace(next);
     setError('');
     setInvalid(false);

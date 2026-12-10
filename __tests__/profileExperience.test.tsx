@@ -247,15 +247,23 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   });
   for (let i = 0; i < 4; i++) expect(sheet.findByProps({ testID: 'pin-box-' + i })).toBeTruthy();
   expect(button('1')).toBeUndefined();
+  const feedback = NativeModules.OnyxHaptics;
+  feedback.tick.mockClear();
+  feedback.impact.mockClear();
+  feedback.confirm.mockClear();
+  await digits('1');
+  await digits(''); // Native keyboard backspace
   await digits('111');
   expect(labels()).not.toContain('Incorrect PIN');
   await digits('1111');
   await waitFor(() => labels().includes('Incorrect PIN'));
   expect(mounts).toBe(0);
   expect(field.props.value).toBe('');
-  expect(NativeModules.OnyxHaptics.impact).toHaveBeenCalled();
+  expect(feedback.impact).toHaveBeenCalledTimes(1);
   await digits('0246');
   await waitFor(() => mounts === 1);
+  expect(feedback.tick).not.toHaveBeenCalled();
+  expect(feedback.confirm).toHaveBeenCalledTimes(1);
   expect(labels()).toContain('Devices: 1 / 2');
   expect(getDeviceUsage).toHaveBeenCalledWith({ uid: 'viewer', idToken: 'token' });
   const card = tree.root.findByProps({ testID: 'active-profile-card' });
@@ -327,7 +335,9 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     const pad = () => tree.root.findByProps({ testID: 'profile-pin-sheet' });
     expect(pad().findAllByType(TextInput)).toHaveLength(0);
     expect(button('1').props).toMatchObject({ focusable: true, hasTVPreferredFocus: true });
+    NativeModules.OnyxHaptics.tick.mockClear();
     for (const k of ['0', '2', '5', 'Backspace', '4', '6']) await press(k);
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(6);
     await waitFor(() => mounts === 1);
     await press('Manage Profiles');
     await press('Add Profile');
