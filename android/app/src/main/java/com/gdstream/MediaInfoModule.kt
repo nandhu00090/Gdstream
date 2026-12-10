@@ -867,6 +867,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
         )
     }
 
+    private class ArchiveRegistrationMissing : java.io.IOException("Local archive member returned HTTP 404")
+
     private fun openRangeConnection(urlStr: String, rangeHeader: String): HttpURLConnection? {
         var currentUrl = urlStr
         var redirects = 0
@@ -881,6 +883,11 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 setRequestProperty("Range", rangeHeader)
             }
             val code = conn.responseCode
+            if (code == 404 && conn.url.host in listOf("127.0.0.1", "localhost") && conn.url.path.startsWith("/zip/ze_") &&
+                SecurityVaultModule.archiveEntry(currentUrl)?.archiveFormat != "ISO") {
+                conn.disconnect()
+                throw ArchiveRegistrationMissing()
+            }
             if (code in 301..308) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
@@ -990,6 +997,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
             val tsRes = parseMpegTsHeader(headBytes, tail, length, fileNameHint.ifBlank { urlStr }, originalLanguage)
             if (tsRes.tracks.isNotEmpty()) return tsRes
             return mkvRes
+        } catch (missing: ArchiveRegistrationMissing) {
+            throw missing
         } catch (_: Exception) {
             return HeaderParseResult(0L, 0.0, emptyList(), false, -1, false)
         } finally {
@@ -1238,6 +1247,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 }
                 if (width > 0 || audioLanguages.isNotEmpty()) SecurityVaultModule.rememberIsoInfo(url, result)
                 promise.resolve(result)
+            } catch (missing: ArchiveRegistrationMissing) {
+                promise.reject("E_ARCHIVE_REGISTRATION_404", missing)
             } catch (e: Exception) {
                 promise.reject("MEDIAINFO_ERROR", e.message)
             }

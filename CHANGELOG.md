@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.61]
+
+- Series playback and MediaInfo now resolve ZIP/RAR episodes against the active archive index, including after returning from the player. MediaInfo retries a missing local registration once.
+
 ## [1.9.60]
 
 - Home navigation now meets the bottom edge, with a gliding spotlight under the selected tab and a floating Filter Orb above My List.

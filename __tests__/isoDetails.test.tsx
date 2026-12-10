@@ -24,6 +24,7 @@ jest.mock('react-native', () => {
       { name: 'Example.2009.iso', size: '50000000000', id: 'outer', mimeType: 'application/octet-stream' },
     ] } })),
     listZipMediaEntries: jest.fn(),
+    reregisterArchiveMember: jest.fn(),
     getArchiveWatchAliases: jest.fn().mockResolvedValue(['inner', 'Example.2009 [Main Movie - 2h].m2ts', 'http://127.0.0.1:99/zip/inner/movie.m2ts']),
     writeDebugLog: jest.fn(),
     dvdPlaybackUrl: jest.fn(),
@@ -239,9 +240,10 @@ test('reopening the same archive member while its native MediaInfo scan is pendi
   ]}}));
   const name = 'Series.S01E01.mkv';
   const url = 'http://127.0.0.1:42/zip/member/episode.mkv';
-  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([
+  const index = JSON.stringify([
     {name, link: url, size: '1200000000', isZipEntry: true, archiveFormat: 'ZIP', mimeType: 'video/x-matroska'},
-  ]));
+  ]);
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(index).mockResolvedValueOnce(index).mockResolvedValueOnce(index);
   let finish!: (info: any) => void;
   const inspect = NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await mount();
@@ -258,6 +260,46 @@ test('reopening the same archive member while its native MediaInfo scan is pendi
   await pressControl('detail_specs_btn');
   expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('ready');
   expect(inspect).toHaveBeenCalledTimes(1);
+}, 20000);
+
+test.each([false, true])('Series Detail rebinds stale ZIP registrations for probes and playback (second 404: %s)', async second404 => {
+  const vault = NativeModules.SecurityVault;
+  const previous = vault.listZipMediaEntries.getMockImplementation();
+  const name = 'Daredevil.Born.Again.S01E01.Heavens.Half.Hour.mkv';
+  const path = 'Season 1/' + name;
+  const pack = {name: 'Daredevil.Born.Again.S01.zip', mimeType: 'application/zip', size: 20480};
+  const link = (id: number) => 'http://127.0.0.1:4242/zip/ze_' + id + '/' + name;
+  let id = 6;
+  const index = () => JSON.stringify([{name, archiveEntryPath: path, archiveFormat: 'ZIP', archiveEntryOffset: '256',
+    link: link(id), size: '4608', isZipEntry: true, mimeType: 'video/x-matroska'}]);
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [pack]}}));
+  vault.listZipMediaEntries.mockImplementation(async () => index());
+  vault.reregisterArchiveMember.mockImplementationOnce(async () => { id = 8; return index(); });
+  const missing = Object.assign(new Error('Local archive HTTP 404'), {code: 'E_ARCHIVE_REGISTRATION_404'});
+  const probe = NativeModules.MediaInfoModule.inspectMedia.mockRejectedValueOnce(missing);
+  if (second404) probe.mockRejectedValueOnce(missing);
+  else probe.mockResolvedValueOnce({width: 1920, durationSec: 1800, totalBytes: 4608, audioTracks: [{codec: 'AC3'}]});
+  try {
+    await mount();
+    await pressControl('card_0');
+    id = 7; // The listing still contains ze_6. Another registration is now live.
+    await pressControl('fcard_0');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(probe.mock.calls.map(([url]: [string]) => url)).toEqual([link(7), link(8)]);
+    expect(vault.reregisterArchiveMember).toHaveBeenCalledWith(expect.stringContaining(pack.name), pack.size, path, link(7));
+    await Renderer.act(async () => { jest.advanceTimersByTime(40000); });
+    expect(probe).toHaveBeenCalledTimes(2);
+
+    await pressControl('detail_play_btn');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(link(8));
+    await pressControl('player_back');
+    await pressControl('detail_back_btn');
+    id = 9;
+    await pressControl('fcard_0');
+    await pressControl('detail_play_btn');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(link(9));
+    expect(vault.reregisterArchiveMember).toHaveBeenCalledTimes(1);
+  } finally { vault.listZipMediaEntries.mockImplementation(previous); }
 }, 20000);
 
 test('X removes outer and persisted inner progress and remains removed after remount with stale native history', async () => {
@@ -2146,7 +2188,8 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files:
     path === '/0:/' ? [{name: 'Movie.2023.mkv'}] : path === '/0:/TV/' ? seasons.map(n => folder('Season ' + n)) :
       [{name: filename, mimeType: 'video/x-matroska'}, {name: 'E01.en.srt'}]}}));
-  if (kind === 'zip') vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify(seasons.map(n => ({
+  const previousArchive = vault.listZipMediaEntries.getMockImplementation();
+  if (kind === 'zip') vault.listZipMediaEntries.mockResolvedValue(JSON.stringify(seasons.map(n => ({
     name: filename, archiveEntryPath: entryPath(n), isZipEntry: true, link: 'http://127.0.0.1/zip/new/' + n,
   }))));
   const api = episodeTmdb(show, kind === 'zip' ? 411 : 412);
@@ -2178,7 +2221,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
     await pressControl('player_menu_episodes');
     expect(renderer.root.findByProps({focusId: 'tray_season_4'}).props.accessibilityState.selected).toBe(true);
     expect(renderer.root.findByProps({testID: 'tray-card-list'}).props.data[0].title).toBe('Chapter 4');
-  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); vault.listZipMediaEntries.mockImplementation(previousArchive); }
 }, 20000);
 
 test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {

@@ -191,6 +191,22 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private val youtubeChunkCache = ConcurrentHashMap<String, ByteArray>()
     private val youtubeChunkInflight = ConcurrentHashMap<String, java.util.concurrent.Future<ByteArray?>>()
     private val archiveEntryRegistry = ConcurrentHashMap<String, ArchiveEntryTarget>()
+    // Disk indexes describe bytes. Only this proxy instance can issue a live member handle.
+    private val memberNamespace = java.util.UUID.randomUUID().toString()
+
+    private fun archiveDigest(fields: JSONArray): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(fields.toString().toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(bytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+    }
+
+    private fun registerMember(target: ArchiveEntryTarget, path: String): ArchiveEntryTarget {
+        val identity = JSONArray().put(memberNamespace).put(target.archiveUrl.substringBefore('#')).put(target.sourceSize)
+            .put(path).put(target.fileName).put(target.archiveFormat).put(target.localHeaderOffset)
+            .put(target.compressedSize).put(target.uncompressedSize).put(target.compressionMethod)
+        val id = "ze_m_" + archiveDigest(identity)
+        return archiveEntryRegistry.computeIfAbsent(id) { target.copy(id = id) }
+    }
+
     private val offlineStreams = ProxyStreamRegistry()
     private val archiveEntryCounter = AtomicInteger(1)
 
@@ -1827,9 +1843,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val method = ((compInfo ushr 7) and 0x07L).toInt() // 0 = STORE
 
                     if (!isDir && unpackedSize > 0L && mediaExtensions.any { lowerName.endsWith(it) }) {
-                        val entryId = "ze_${System.nanoTime()}_${archiveEntryCounter.getAndIncrement()}"
-                        val target = ArchiveEntryTarget(
-                            id = entryId,
+                        val target = registerMember(ArchiveEntryTarget(
+                            id = "",
+                            sourceSize = totalSize,
                             archiveUrl = archiveUrl,
                             fileName = baseName,
                             archiveFormat = "RAR",
@@ -1838,8 +1854,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             uncompressedSize = unpackedSize,
                             localHeaderOffset = offset,
                             dataStartOffset = dataStartOffset
-                        )
-                        archiveEntryRegistry[entryId] = target
+                        ), fullEntryName)
+                        val entryId = target.id
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
                         val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
 
@@ -1847,6 +1863,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             put("id", entryId)
                             put("name", baseName)
                             put("archiveEntryPath", fullEntryName)
+                            put("archiveEntryOffset", target.localHeaderOffset.toString())
                             put("archiveFormat", "RAR")
                             put("size", unpackedSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")
@@ -1915,9 +1932,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val dataStartOffset = offset + headSize.toLong()
 
                     if (!isDir && unpSize > 0L && mediaExtensions.any { lowerName.endsWith(it) }) {
-                        val entryId = "ze_${System.nanoTime()}_${archiveEntryCounter.getAndIncrement()}"
-                        val target = ArchiveEntryTarget(
-                            id = entryId,
+                        val target = registerMember(ArchiveEntryTarget(
+                            id = "",
+                            sourceSize = totalSize,
                             archiveUrl = archiveUrl,
                             fileName = baseName,
                             archiveFormat = "RAR",
@@ -1926,8 +1943,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             uncompressedSize = unpSize,
                             localHeaderOffset = offset,
                             dataStartOffset = dataStartOffset
-                        )
-                        archiveEntryRegistry[entryId] = target
+                        ), rawNameStr)
+                        val entryId = target.id
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
                         val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
 
@@ -1935,6 +1952,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             put("id", entryId)
                             put("name", baseName)
                             put("archiveEntryPath", rawNameStr)
+                            put("archiveEntryOffset", target.localHeaderOffset.toString())
                             put("archiveFormat", "RAR")
                             put("size", unpSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")
@@ -1989,12 +2007,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun extractArchiveCacheKey(rawUrl: String, sizeHint: Double): String {
-        val qId = Regex("[?&]id=([a-zA-Z0-9_-]{15,})").find(rawUrl)?.groupValues?.getOrNull(1)
-        val pId = Regex("/d/([a-zA-Z0-9_-]{15,})").find(rawUrl)?.groupValues?.getOrNull(1)
-        val driveId = qId ?: pId
-        return if (!driveId.isNullOrEmpty()) "gd_$driveId" else "${rawUrl.substringBefore("#").substringBefore("?")}|${sizeHint.toLong()}"
+        // Older indexes dropped query parameters or size. Their ownership cannot be proven.
+        val source = JSONArray().put(rawUrl.substringBefore('#')).put(sizeHint.toLong())
+        return "member-v3-" + archiveDigest(source)
     }
 
+    @Synchronized
     private fun ensureZipDiskCacheLoaded() {
         if (!zipDiskLoaded.compareAndSet(false, true)) return
         try {
@@ -2005,7 +2023,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val v = rootObj.optString(k, "")
-                    if (v.isNotEmpty()) zipDiskCache[k] = v
+                    if (k.startsWith("member-v3-") && v.isNotEmpty()) zipDiskCache[k] = v
                 }
             }
         } catch (_: Throwable) {}
@@ -2043,7 +2061,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     break
                 }
             }
-            if (rawJson.isEmpty() || targetsArr.length() == 0 || (!hasIso && rawJson.contains("download.aspx", ignoreCase = true)) || hasUnstrippedM2ts) return null
+            if (rawJson.isEmpty() || targetsArr.length() == 0 || hasUnstrippedM2ts) return null
 
             if (!hasIso) ensureVaultSessionReady()
             val activePort = ensureArchiveProxyRunning()
@@ -2081,7 +2099,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     },
                     indexVariant = root.optString("indexVariant"),
                     archiveUrl = freshUrl,
-                    sourceSize = root.optLong("sourceSize"),
+                    sourceSize = o.optLong("sourceSize", root.optLong("sourceSize")),
                     fileName = o.optString("fileName", ""),
                     archiveFormat = o.optString("archiveFormat", "ZIP"),
                     compressionMethod = o.optInt("compressionMethod", 0),
@@ -2103,9 +2121,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val items = JSONArray(rawJson)
             for (i in 0 until items.length()) {
                 val item = items.getJSONObject(i)
-                val target = restoredTargets[item.getString("id")] ?: return null
+                val snapshot = restoredTargets[item.getString("id")] ?: return null
                 // Earlier indexes kept only display names. Re-index once to recover durable member/title IDs.
                 if (!item.has("archiveEntryPath") && !item.has("playlistId") && !item.has("vobGroup")) return null
+                val target = if (hasIso) snapshot else {
+                    if (item.getString("name") != snapshot.fileName) return null
+                    registerMember(snapshot, item.getString("archiveEntryPath")).also {
+                        item.put("id", it.id)
+                        item.put("archiveEntryOffset", it.localHeaderOffset.toString())
+                    }
+                }
                 val safeName = URLEncoder.encode(target.fileName, "UTF-8").replace("+", "%20")
                 if (target.archiveFormat == "ISO") item.optJSONObject("mediaInfo")?.let { info ->
                     restoredTargets[target.id] = target.copy(resolvedInfo = discInfoMap(info))
@@ -2113,8 +2138,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 item.put("link", "http://127.0.0.1:$activePort/zip/${target.id}/$safeName")
                 if (target.archiveFormat == "ISO") item.put("archiveFormat", "ISO")
             }
-            archiveEntryRegistry.putAll(restoredTargets)
-            if (hasIso) appendDebugLog("ISO_CACHE_RESTORE", "entries=${restoredTargets.size} port=$activePort source=${safeStreamUrl(freshUrl)}; signed redirect locations are not cached")
+            if (hasIso) {
+                archiveEntryRegistry.putAll(restoredTargets)
+                appendDebugLog("ISO_CACHE_RESTORE", "entries=${restoredTargets.size} port=$activePort source=${safeStreamUrl(freshUrl)}; signed redirect locations are not cached")
+            }
             items.toString()
         } catch (error: Exception) {
             appendDebugLog("ARCHIVE_CACHE_ERR", isoFailureDetails(error))
@@ -2134,6 +2161,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (variant.isNotEmpty()) archiveEntryRegistry.replace(id, t, t.copy(indexVariant = variant))
                 targetsArr.put(JSONObject().apply {
                     put("id", t.id)
+                    if (t.archiveFormat != "ISO") put("sourceSize", t.sourceSize)
                     put("fileName", t.fileName)
                     put("archiveFormat", t.archiveFormat)
                     put("compressionMethod", t.compressionMethod)
@@ -2202,6 +2230,31 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun listZipMediaEntries(zipUrl: String, fileSizeHint: Double, promise: Promise) =
         listArchive(zipUrl, fileSizeHint, null, promise)
+
+    @ReactMethod
+    fun reregisterArchiveMember(source: String, size: Double, path: String, rejectedUrl: String, promise: Promise) {
+        listArchive(source, size, null, object : Promise by promise {
+            override fun resolve(value: Any?) {
+                try {
+                    val rows = JSONArray(value as String)
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        if (row.getString("link") != rejectedUrl ||
+                            (row.optString("archiveEntryPath") != path && row.getString("name") != path)) continue
+                        val entry = archiveEntryRegistry[row.getString("id")] ?: throw java.io.IOException("Archive registration expired")
+                        require(entry.archiveFormat in listOf("ZIP", "RAR") && entry.archiveUrl.substringBefore('#') == source.substringBefore('#'))
+                        // One alternate probe handle per member. A concurrent player may still own the primary.
+                        val id = entry.id + "_probe"
+                        archiveEntryRegistry.putIfAbsent(id, entry.copy(id = id))
+                        val name = URLEncoder.encode(entry.fileName, "UTF-8").replace("+", "%20")
+                        row.put("id", id).put("link", "http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/$name")
+                        break
+                    }
+                    promise.resolve(rows.toString())
+                } catch (error: Exception) { promise.reject("E_ZIP", error) }
+            }
+        })
+    }
 
     private fun listArchive(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise) {
         ArchiveProxyStreams.registry.resume()
@@ -2521,9 +2574,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         baseName.isEmpty()
 
                     if (!isJunk && uncompSize > 0L && mediaExtensions.any { lowerName.endsWith(it) }) {
-                        val entryId = "ze_${archiveEntryCounter.getAndIncrement()}"
-                        val target = ArchiveEntryTarget(
-                            id = entryId,
+                        val target = registerMember(ArchiveEntryTarget(
+                            id = "",
+                            sourceSize = totalArchiveSize,
                             archiveUrl = zipUrl,
                             fileName = baseName,
                             archiveFormat = "ZIP",
@@ -2531,8 +2584,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             compressedSize = compSize,
                             uncompressedSize = uncompSize,
                             localHeaderOffset = localHdrOff
-                        )
-                        archiveEntryRegistry[entryId] = target
+                        ), fullEntryName)
+                        val entryId = target.id
 
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
                         val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
@@ -2541,6 +2594,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             put("id", entryId)
                             put("name", baseName)
                             put("archiveEntryPath", fullEntryName)
+                            put("archiveEntryOffset", target.localHeaderOffset.toString())
                             put("archiveFormat", "ZIP")
                             put("size", uncompSize.toString())
                             put("mimeType", if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) "video/mp4" else "video/x-matroska")

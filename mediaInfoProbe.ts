@@ -20,3 +20,17 @@ export class MediaInfoProbes<T> {
     return result;
   }
 }
+
+export const archiveRegistrationMissing = (error: unknown) =>
+  (error as {code?: string} | null)?.code === 'E_ARCHIVE_REGISTRATION_404';
+
+export async function inspectRegisteredMember<T>(url: string, inspect: (url: string) => Promise<T>,
+  renew: (rejected: string) => Promise<string>): Promise<T> {
+  try { return await inspect(url); } catch (error) {
+    if (!archiveRegistrationMissing(error)) throw error;
+    // A failed repair is terminal for this visit, even if the index itself was unavailable.
+    const replacement = await renew(url).catch(() => { throw error; });
+    if (replacement === url) throw error;
+    return inspect(replacement);
+  }
+}

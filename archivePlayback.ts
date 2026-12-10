@@ -113,3 +113,28 @@ export function sameShowEpisodes(selected: any, files: any[], parse: (name: stri
     })());
   return episodes.some(file => file.name === selected.name) && episodes.length > 1 ? episodes : [];
 }
+
+type ArchiveMember = {
+  name: string; isZipEntry?: boolean; archiveFormat?: string; archiveEntryPath?: string;
+  archiveEntryOffset?: string; outerUrl?: string; outerPath?: string; outerSize?: number; size?: string | number;
+};
+
+export function isArchiveMember(file: ArchiveMember) {
+  return file.isZipEntry && file.archiveFormat?.toUpperCase() !== 'ISO';
+}
+
+// Episode lists and resume records outlive the listener. Use only the outer source and
+// member descriptor from the row; the returned URL must come from this native index read.
+export async function resolveArchiveMember(file: ArchiveMember, base: string,
+  list: (source: string, size: number, path: string) => Promise<string>): Promise<string> {
+  const source = file.outerUrl || (file.outerPath && getPlayableUrl(base, '', '', file.outerPath));
+  if (!source) throw new Error('Missing source archive for this episode.');
+  const path = file.archiveEntryPath || file.name;
+  const rows = JSON.parse(await list(source, Number(file.outerSize) || 0, path));
+  const matches = Array.isArray(rows) ? rows.filter(row =>
+    (file.archiveEntryPath ? (row.archiveEntryPath || row.name) === path : row.name === file.name) &&
+    (file.archiveEntryOffset == null || String(row.archiveEntryOffset) === String(file.archiveEntryOffset)) &&
+    (!Number(file.size) || Number(file.size) === Number(row.size))) : [];
+  if (matches.length !== 1 || !matches[0].link) throw new Error('Could not identify this episode in its archive.');
+  return matches[0].link;
+}

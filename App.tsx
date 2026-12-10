@@ -86,9 +86,9 @@ import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { MediaInfoProbes } from './mediaInfoProbe';
+import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { usePlaybackSource } from './playbackSession';
-import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
+import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
   FolderClassification, mediaInfoKey,
@@ -1296,22 +1296,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   const [currentTimeRef] = useState(() => new PlayerValue(0));
   const [duration, setDuration] = useState(0);
   const durationRef = useRef(0);
-  const zipRawJsonCacheRef = useRef<Record<string, string>>({});
   const zipPrewarmQueuedRef = useRef<Set<string>>(new Set());
 
-  const fetchZipRawJsonFast = useCallback(async (url: string, sizeHint: number, cacheId?: string) => {
-    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/) || url.match(/\/d\/([a-zA-Z0-9_-]{15,})/);
-    const key = idMatch ? `gd_${idMatch[1]}` : (cacheId || `${url.split('?')[0]}|${sizeHint}`);
-    const isIso = isIsoArchiveUrl(url);
-    if (!isIso && zipRawJsonCacheRef.current[key]) {
-      return zipRawJsonCacheRef.current[key];
-    }
+  const fetchZipRawJsonFast = useCallback((url: string, sizeHint: number) => {
     const scan = (): Promise<string> => SecurityVault.listZipMediaEntries(url, sizeHint);
-    const rawJson = isIso ? await withArchiveTimeout(scan()) : await inCatalogSlot(scan);
-    if (typeof rawJson === 'string' && rawJson.startsWith('[') && rawJson.length > 2) {
-      zipRawJsonCacheRef.current[key] = rawJson;
-    }
-    return rawJson;
+    return isIsoArchiveUrl(url) ? withArchiveTimeout(scan()) : inCatalogSlot(scan);
   }, []);
 
   const progressBarRef = useRef<React.ComponentRef<typeof View>>(null);
@@ -2084,8 +2073,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
   }, []);
 
   const standaloneSources = useRef(new Map<string, Promise<string>>());
-  const resolvePlaybackUrl = useCallback(async (file: any) => {
+  const resolvePlaybackUrl = useCallback(async (file: any, rejectedUrl?: string) => {
     const listedUrl = getStreamUrl(file);
+    if (isArchiveMember(file) && !/^(file|content):/i.test(listedUrl)) {
+      return resolveArchiveMember(file, vaultRef.current.baseUrl, (source, size, path) => rejectedUrl
+        ? SecurityVault.reregisterArchiveMember(source, size, path, rejectedUrl)
+        : SecurityVault.listZipMediaEntries(source, size));
+    }
     const signedDisc = !file?.isZipEntry && /\/download\.aspx(?:[?#]|$)/i.test(listedUrl) &&
       (/\.(m2ts|vob)$/i.test(file?.name || '') || /mp2t/i.test(file?.mimeType || ''));
     const url = signedDisc && vaultRef.current.baseUrl
@@ -2706,6 +2700,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     }
   }, [selectedFile, playMode, resolvePlaybackUrl]);
 
+  // A terminal registration failure ends inspection for this visit, including metadata-driven rerenders.
+  const inspectedKey = selectedFile && mediaInfoKey(selectedFile);
+  const missingMemberProbes = useMemo(() => new Set<string>(), [scope, inspectedKey, playMode]);
   useEffect(() => {
     if (!selectedFile || selectedFile.isoPending || playMode !== null) return;
     const targets = [selectedFile, ...versionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
@@ -2749,7 +2746,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
         } catch {}
 
         if (signal.aborted) break; // The chooser handoff may have happened during the cache lookup.
-        if (!MediaInfoModule?.inspectMedia) {
+        if (!MediaInfoModule?.inspectMedia || missingMemberProbes.has(cacheKey)) {
           if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
           continue;
         }
@@ -2761,7 +2758,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           const probeKey = JSON.stringify([scope, cacheKey, fileObj.outerPath || streamUrl, originalLanguage]);
           const cacheable = (value: RealMediaInfo | null) => !!value && value.totalBytes > 0 && !!value.audioTracks?.length;
           const res = await mediaProbes.inspect(probeKey, async () => {
-            const info: RealMediaInfo | null = await MediaInfoModule.inspectMedia(streamUrl, fName, originalLanguage);
+            const inspect = (url: string): Promise<RealMediaInfo | null> => MediaInfoModule.inspectMedia(url, fName, originalLanguage);
+            const info = isArchiveMember(fileObj)
+              ? await inspectRegisteredMember(streamUrl, inspect, rejected => resolvePlaybackUrl(fileObj, rejected))
+              : await inspect(streamUrl);
             if (cacheable(info)) await AsyncStorage.setItem(cacheKey, JSON.stringify(info)).catch(() => {});
             return info;
           }, cacheable);
@@ -2773,7 +2773,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
               AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
             }
           }
-        } catch {} finally {
+        } catch (error) {
+          if (archiveRegistrationMissing(error)) missingMemberProbes.add(cacheKey);
+        } finally {
           if (!signal.aborted && fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
         }
       }
@@ -2785,7 +2787,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
       clearTimeout(miTimer);
       setSpecProbe(null);
     };
-  }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, scope]);
+  }, [selectedFile, versionGroup, playMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -4310,9 +4312,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
     const timer = setTimeout(() => {
       const queue = archives.flatMap((a: any) => {
         const sUrl = getStreamUrl(a);
-        const idMatch = sUrl.match(/[?&]id=([a-zA-Z0-9_-]{15,})/) || sUrl.match(/\/d\/([a-zA-Z0-9_-]{15,})/);
-        const k = idMatch ? `gd_${idMatch[1]}` : (a.id || a.name);
-        return zipRawJsonCacheRef.current[k] || zipPrewarmQueuedRef.current.has(k) ? [] : [{file: a, url: sUrl, key: k}];
+        const k = JSON.stringify([sUrl.split('#')[0], Number(a.size) || 0]);
+        return zipPrewarmQueuedRef.current.has(k) ? [] : [{file: a, url: sUrl, key: k}];
       }).slice(0, 35);
 
       if (queue.length === 0) return;
@@ -4324,9 +4325,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, legac
           try {
             if (url && !zipPrewarmQueuedRef.current.has(key)) {
               zipPrewarmQueuedRef.current.add(key);
-              await fetchZipRawJsonFast(url, Number(file.size || 0), file.id || file.name);
+              await fetchZipRawJsonFast(url, Number(file.size || 0));
             }
-          } catch {}
+          } catch { zipPrewarmQueuedRef.current.delete(key); }
           await new Promise<void>(r => setTimeout(r, 150));
         }
       };

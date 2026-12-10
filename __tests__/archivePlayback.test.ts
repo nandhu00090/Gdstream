@@ -1,4 +1,4 @@
-import { isIsoArchiveUrl, withArchiveTimeout, playbackDuration, archiveSourceUrl, isoMovieDetails,
+import { resolveArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, archiveSourceUrl, isoMovieDetails,
   getPlayableUrl, FILE_NOT_FOUND_MESSAGE, playbackErrorMessage, discInspectionErrorMessage } from '../archivePlayback';
 
 test('encodes library names and listed paths once while retaining signed query bytes', () => {
@@ -115,4 +115,16 @@ test('episodes require multiple actual episodes of the same show, never archive 
   expect(sameShowEpisodes(files[0], files, parse)).toEqual(files.slice(0, 2));
   expect(sameShowEpisodes(files[2], files, parse)).toEqual([]);
   expect(sameShowEpisodes({ name: 'Movie.m2ts', archiveFormat: 'ISO' }, files, parse)).toEqual([]);
+});
+
+test.each(['ZIP', 'RAR'])('resolves a %s row by its source, complete member path and byte extent', async archiveFormat => {
+  const file = {name: 'E01.mkv', archiveFormat, archiveEntryPath: 'Season 2/E01.mkv', archiveEntryOffset: '500',
+    outerSize: 4096, size: 128, outerUrl: 'https://library/pack?drive=2', link: 'http://127.0.0.1:1/zip/ze_6/E01.mkv'};
+  const live = 'http://127.0.0.1:2/zip/ze_m_live/E01.mkv';
+  const rows = [{...file, link: live}, {...file, archiveEntryOffset: '200'}, {...file, archiveEntryPath: 'Season 1/E01.mkv'}];
+  const list = jest.fn().mockResolvedValue(JSON.stringify(rows));
+  expect(await resolveArchiveMember(file, '', list)).toBe(live);
+  expect(list).toHaveBeenCalledWith(file.outerUrl, 4096, file.archiveEntryPath);
+  await expect(resolveArchiveMember({...file, archiveEntryOffset: undefined}, '', list)).rejects.toThrow(/identify/);
+  await expect(resolveArchiveMember({...file, archiveEntryPath: 'Season 3/E01.mkv'}, '', list)).rejects.toThrow(/identify/);
 });

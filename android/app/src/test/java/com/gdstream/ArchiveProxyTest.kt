@@ -1,5 +1,6 @@
 package com.gdstream
 
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -204,6 +205,86 @@ class ArchiveProxyTest {
         } finally { pool.shutdownNow(); (field(module, "ioExecutor") as ExecutorService).shutdownNow() }
     }
 
+    @Test fun restoredArchiveIndexesCannotStealAnotherMembersRegistration() {
+        val module = SecurityVaultModule(mock(ReactApplicationContext::class.java))
+        val name = "E01 + cut.mkv"
+        val restore = SecurityVaultModule::class.java.getDeclaredMethod("restoreArchiveFromDisk", String::class.java, String::class.java)
+            .apply { isAccessible = true }
+        // Both old indexes called their member ze_6 and both archives have the same filename.
+        fun bind(source: String, path: String, offset: Int, bytes: Int): JSONObject {
+            val target = JSONObject().put("id", "ze_6").put("fileName", name).put("archiveFormat", "ZIP")
+                .put("compressionMethod", 0).put("compressedSize", bytes).put("uncompressedSize", bytes).put("localHeaderOffset", offset)
+            val item = JSONObject().put("id", "ze_6").put("name", name).put("archiveEntryPath", path)
+            val blob = JSONObject().put("rawJson", JSONArray().put(item).toString()).put("targets", JSONArray().put(target))
+            val key = SecurityVaultModule::class.java.getDeclaredMethod("extractArchiveCacheKey", String::class.java, Double::class.java)
+                .apply { isAccessible = true }.invoke(module, source, 4096.0) as String
+            @Suppress("UNCHECKED_CAST")
+            val disk = field(module, "zipDiskCache") as ConcurrentHashMap<String, String>
+            disk[key] = blob.toString()
+            return JSONArray(restore.invoke(module, blob.toString(), source) as String).getJSONObject(0)
+        }
+        try {
+            val a = "https://example.test/download.aspx?archive=a"
+            val b = "https://example.test/download.aspx?archive=b"
+            val path = "Season 1/$name"
+            val first = bind(a, path, 500, 1024)
+            val second = bind(b, path, 500, 2048)
+            val otherOffset = bind(a, path, 650, 1024)
+            assertEquals(3, listOf(first, second, otherOffset).map { it.getString("id") }.distinct().size)
+            assertEquals(first.getString("link"), bind(a, path, 500, 1024).getString("link"))
+            val result = java.util.concurrent.CompletableFuture<String>()
+            val promise = mock(Promise::class.java) { call ->
+                when (call.method.name) {
+                    "resolve" -> result.complete(call.arguments[0] as String)
+                    "reject" -> result.completeExceptionally(AssertionError(call.arguments.contentToString()))
+                }
+                null
+            }
+            module.reregisterArchiveMember(a, 4096.0, path, first.getString("link"), promise)
+            val renewed = JSONArray(result.get(5, TimeUnit.SECONDS)).getJSONObject(0)
+            assertNotEquals(first.getString("link"), renewed.getString("link"))
+            for ((item, bytes) in listOf(first to 1024, second to 2048, renewed to 1024)) {
+                val connection = java.net.URL(item.getString("link")).openConnection() as java.net.HttpURLConnection
+                try {
+                    connection.requestMethod = "HEAD"
+                    connection.readTimeout = 3000
+                    assertEquals(200, connection.responseCode)
+                    assertEquals(bytes, connection.contentLength)
+                } finally { connection.disconnect() }
+            }
+        } finally {
+            (field(module, "archiveProxyServer") as ServerSocket).close()
+            (field(module, "ioExecutor") as ExecutorService).shutdownNow()
+        }
+    }
+
+    @Test fun mediaInfoRejectsLocalMember404BeforeInvokingPlatformExtractor() {
+        val inspector = MediaInfoModule(mock(ReactApplicationContext::class.java))
+        val promise = mock(Promise::class.java)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                val work = pool.submit {
+                    server.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        assertTrue(reader.readLine().startsWith("GET /zip/ze_6/E01.mkv "))
+                        while (!reader.readLine().isNullOrEmpty()) { /* read headers */ }
+                        socket.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                }
+                inspector.inspectMedia("http://127.0.0.1:${server.localPort}/zip/ze_6/E01.mkv", "E01.mkv", "", promise)
+                work.get(5, TimeUnit.SECONDS)
+                org.mockito.Mockito.verify(promise, org.mockito.Mockito.timeout(5000)).reject(
+                    org.mockito.ArgumentMatchers.eq("E_ARCHIVE_REGISTRATION_404"), org.mockito.ArgumentMatchers.any(Throwable::class.java))
+                org.mockito.Mockito.verifyNoMoreInteractions(promise)
+            }
+        } finally {
+            pool.shutdownNow()
+            (MediaInfoModule::class.java.getDeclaredField("inspectorPool").apply { isAccessible = true }.get(inspector) as ExecutorService)
+                .shutdownNow()
+        }
+    }
+
     @Test fun isoCacheInvalidationAndRestorationKeepProxyIdsAndLengthsConsistent() {
         val module = SecurityVaultModule(mock(ReactApplicationContext::class.java))
         try {
@@ -235,6 +316,9 @@ class ArchiveProxyTest {
             target.put("uncompressedSize", 188) // Old per-extent rounding must not survive validation.
             assertNull(restore.invoke(module, cache.toString(), "https://example/disc.iso"))
             target.put("archiveFormat", "ZIP").put("isBdavM2ts", false)
+            item.remove("playlistId")
+            item.put("archiveEntryPath", "Movie.m2ts")
+            cache.put("rawJson", JSONArray().put(item).toString())
             cache.remove("isoIndexVersion")
             assertNotNull(restore.invoke(module, cache.toString(), "https://example/archive.zip"))
         } finally {
