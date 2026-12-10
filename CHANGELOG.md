@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.66]
+
+- The phone PIN sheet stays above the Android number pad during setup and unlock. Tap the PIN boxes to reopen a dismissed keyboard.
+- Enlarged and aligned the ruby emblem and NYX lettering on the profile picker.
+
 ## [1.9.65]
 
 - Profile PINs use four masked boxes and the phone keyboard. Fire TV keeps its remote keypad. Existing PINs upgrade after successful verification for faster future unlocks.

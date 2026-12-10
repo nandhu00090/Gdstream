@@ -2,6 +2,8 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import {
   Animated,
+  DeviceEventEmitter,
+  Modal,
   Image,
   Keyboard,
   NativeModules,
@@ -208,8 +210,22 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await mount();
   expect(labels()).toContain("Who's Watching?");
   const mark = tree.root.findByProps({ accessibilityLabel: 'ONYX' });
-  expect(mark.findByType(Gemstone)).toBeTruthy();
-  expect(mark.findByType(Text).props.children).toBe('NYX');
+  expect(mark.findByType(Gemstone).props.size).toBe(29);
+  expect(StyleSheet.flatten(mark.props.style)).toMatchObject({
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  });
+  const letters = mark.findByType(Text);
+  expect(letters.props.children).toBe('NYX');
+  expect(StyleSheet.flatten(letters.props.style)).toMatchObject({
+    fontSize: 25,
+    lineHeight: 29,
+    letterSpacing: 4,
+    fontFamily: 'PlusJakartaSans-Bold',
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  });
   expect(button('Add Profile')).toBeUndefined();
   expect(tree.root.findByProps({ testID: 'lock-' + ids[1] })).toBeTruthy();
   await press('Viewer 2');
@@ -361,4 +377,99 @@ test('a rejected phone PIN shakes the boxes, keeps the input open and accepts an
     shake.mockRestore();
     dismiss.mockRestore();
   }
+});
+
+describe('Android phone PIN keyboard positioning', () => {
+  let os: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    os = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+  });
+  afterEach(async () => {
+    await hide();
+    if (os) Object.defineProperty(Platform, 'OS', os);
+  });
+  const viewport = () => tree.root.findByProps({ testID: 'pin-viewport' });
+  const margin = () =>
+    StyleSheet.flatten(tree.root.findByProps({ testID: 'pin-available-space' }).props.style).marginBottom;
+  const layout = (height: number) =>
+    act(async () => {
+      viewport().props.onLayout({ nativeEvent: { layout: { width: 400, height, x: 0, y: 0 } } });
+    });
+  const show = (height: number) =>
+    act(async () => {
+      DeviceEventEmitter.emit('keyboardDidShow', {
+        duration: 0,
+        easing: 'keyboard',
+        endCoordinates: { height, screenY: 800 - height, screenX: 0, width: 400 },
+      });
+    });
+  const hide = () =>
+    act(async () => {
+      DeviceEventEmitter.emit('keyboardDidHide', {});
+    });
+
+  test('unlock shares the activity window, accounts for a partial or full resize, and refocuses after Back', async () => {
+    await seed(2, true);
+    await mount();
+    await press('Viewer 2');
+    expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+    await layout(800);
+    await show(300);
+    expect(margin()).toBe(300);
+    await layout(680);
+    expect(margin()).toBe(180);
+    await layout(500);
+    expect(margin()).toBe(0);
+    await input('Enter PIN', '02');
+    await hide();
+    await layout(800);
+    expect(margin()).toBe(0);
+    const field = tree.root.findByType(TextInput);
+    field.instance.isFocused.mockReturnValue(true);
+    field.instance.focus.mockClear();
+    field.instance.blur.mockClear();
+    await act(async () => field.props.onPressIn());
+    expect(field.instance.blur).toHaveBeenCalledTimes(1);
+    expect(field.instance.focus).toHaveBeenCalledTimes(1);
+    await show(280);
+    expect(margin()).toBe(280);
+    expect(field.props.value).toBe('02');
+    await input('Enter PIN', '0246');
+    await waitFor(() => mounts === 1);
+  });
+
+  test('setup and confirm count a resize delivered before the show event only once', async () => {
+    await mount();
+    await press('Lock with 4-digit PIN');
+    expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+    await layout(800);
+    await layout(500);
+    await show(300);
+    expect(margin()).toBe(0);
+    await layout(800);
+    expect(margin()).toBe(300);
+    await input('Create PIN', '1234');
+    await input('Confirm PIN', '9999');
+    expect(labels()).toContain('The PINs don’t match.');
+    expect(margin()).toBe(300);
+    await hide();
+    expect(margin()).toBe(0);
+  });
+
+  test('reads an already-open keyboard on entry and uses the measured window bottom', async () => {
+    await mount();
+    await show(300);
+    await press('Lock with 4-digit PIN');
+    expect(margin()).toBe(300);
+    const host = tree.root.findAllByType(View).find(n => n.props.testID === 'pin-viewport')!;
+    host.instance.getBoundingClientRect = () => ({ bottom: 500 });
+    await layout(500);
+    expect(margin()).toBe(0);
+    host.instance.getBoundingClientRect = () => ({ bottom: 800 });
+    await layout(800);
+    expect(margin()).toBe(300);
+    await hide();
+    expect(margin()).toBe(0);
+  });
 });

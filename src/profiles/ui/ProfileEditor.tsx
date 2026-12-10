@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useProfileStore } from '../ProfileContext';
 import type { Profile } from '../profileModel';
 import { profileAvatar } from '../../utils/profileAvatars';
@@ -105,47 +106,53 @@ export function ProfileEditor({
   }
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={style.content}>
-        <View style={style.form}>
-          <Text accessibilityRole="header" style={s.heading}>
-            {profile ? 'Edit profile' : 'Create profile'}
-          </Text>
-          <AvatarCarousel id={avatar} choose={setAvatar} reduced={reduced} />
-          <Field label="Your Name" value={name} change={setName} invalid={!!error && !name.trim()} />
-          <View style={style.lockCard}>
-            <Toggle
-              label="Lock with 4-digit PIN"
-              checked={lock || setup}
-              toggle={() => {
-                onyxHaptics.tick();
-                setError('');
-                if (lock) {
-                  setLock(false);
-                  setPin('');
-                } else if (profile?.pinHash) setLock(true);
-                else setSetup(true);
-              }}
-            />
-            {lock && <Action compact label="Change PIN" press={() => setSetup(true)} />}
-          </View>
-          {legacy && first && (
-            <View style={style.legacy}>
-              <Icon name="bookmark-border" size={18} color="#DBC0C9" />
-              <Text style={[s.label, { flex: 1 }]}>
-                Your saved My List &amp; Continue Watching will be kept in this profile
-              </Text>
-            </View>
-          )}
-          {!!error && (
-            <Text style={s.error} accessibilityLiveRegion="polite">
-              {error}
+      <SafeAreaView style={{ flex: 1 }}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={style.content}
+          importantForAccessibility={setup ? 'no-hide-descendants' : 'auto'}
+        >
+          <View style={style.form}>
+            <Text accessibilityRole="header" style={s.heading}>
+              {profile ? 'Edit profile' : 'Create profile'}
             </Text>
-          )}
-          <Action primary label={profile ? 'Save' : 'Continue'} disabled={busy} press={submit} />
-          {cancel && <Action label="Cancel" disabled={busy} press={cancel} />}
-          {profile && removable && <Action destructive label="Delete profile" disabled={busy} press={remove} />}
-        </View>
-      </ScrollView>
+            <AvatarCarousel id={avatar} choose={setAvatar} reduced={reduced} />
+            <Field label="Your Name" value={name} change={setName} invalid={!!error && !name.trim()} />
+            <View style={style.lockCard}>
+              <Toggle
+                label="Lock with 4-digit PIN"
+                checked={lock || setup}
+                toggle={() => {
+                  onyxHaptics.tick();
+                  setError('');
+                  if (lock) {
+                    setLock(false);
+                    setPin('');
+                  } else if (profile?.pinHash) setLock(true);
+                  else setSetup(true);
+                }}
+              />
+              {lock && <Action compact label="Change PIN" press={() => setSetup(true)} />}
+            </View>
+            {legacy && first && (
+              <View style={style.legacy}>
+                <Icon name="bookmark-border" size={18} color="#DBC0C9" />
+                <Text style={[s.label, { flex: 1 }]}>
+                  Your saved My List &amp; Continue Watching will be kept in this profile
+                </Text>
+              </View>
+            )}
+            {!!error && (
+              <Text style={s.error} accessibilityLiveRegion="polite">
+                {error}
+              </Text>
+            )}
+            <Action primary label={profile ? 'Save' : 'Continue'} disabled={busy} press={submit} />
+            {cancel && <Action label="Cancel" disabled={busy} press={cancel} />}
+            {profile && removable && <Action destructive label="Delete profile" disabled={busy} press={remove} />}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
       {setup && (
         <ProfilePinPad
           reduced={reduced}

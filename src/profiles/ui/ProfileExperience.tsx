@@ -19,6 +19,7 @@ import type { Profile } from '../profileModel';
 import { ProfilePicker } from './ProfilePicker';
 import { ProfileEditor, type ProfileInput } from './ProfileEditor';
 import { ProfilePinPad } from './ProfilePinPad';
+import { ProfileOverlay } from './ProfileOverlay';
 import { Action, Portrait, s } from './ProfileControls';
 
 type Page = 'home' | 'first' | 'picker' | 'manage' | 'add' | 'edit';
@@ -59,6 +60,8 @@ export function ProfileExperience({
   const item = profiles.find(p => p.id === target);
   const screen: Page = page === 'home' && !activeProfile ? (profiles.length ? 'picker' : 'first') : page;
   const covered = screen !== 'home';
+  const profilesUnavailable = screen === 'first' && syncError && !profiles.length;
+  const editorOpen = !handoff && !profilesUnavailable && (screen === 'edit' || screen === 'add' || screen === 'first');
   useEffect(() => {
     if (covered) onReady?.();
   }, [covered, onReady]);
@@ -239,14 +242,7 @@ export function ProfileExperience({
     <>
       {homeMounted && children({ covered, revealingHome: !!handoff, openProfiles })}
       {visible && covered && (
-        <Modal
-          visible
-          transparent
-          animationType="none"
-          statusBarTranslucent
-          navigationBarTranslucent
-          onRequestClose={back}
-        >
+        <ProfileOverlay underSystemBars close={back}>
           <SafeAreaProvider
             style={{ flex: 1 }}
             initialMetrics={
@@ -257,12 +253,13 @@ export function ProfileExperience({
             }
           >
             <Animated.View
+              importantForAccessibility={challenge ? 'no-hide-descendants' : 'auto'}
               style={[
                 s.page,
                 { opacity: handoff ? fade.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) : 1 },
               ]}
             >
-              <SafeAreaView style={{ flex: 1 }}>
+              <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : undefined}>
                 <View pointerEvents="none" style={s.aura} />
                 {handoff ? (
                   <Animated.View
@@ -276,7 +273,7 @@ export function ProfileExperience({
                     <Portrait id={handoff.avatarId} size={105} />
                     <Text style={s.heading}>{handoff.name}</Text>
                   </Animated.View>
-                ) : screen === 'first' && syncError && !profiles.length ? (
+                ) : profilesUnavailable ? (
                   <View style={styles.spotlight}>
                     <Text style={s.heading}>Profiles unavailable</Text>
                     <Text style={s.label}>Check your connection to load your profiles.</Text>
@@ -290,7 +287,7 @@ export function ProfileExperience({
                       }}
                     />
                   </View>
-                ) : screen === 'edit' || screen === 'add' || screen === 'first' ? (
+                ) : editorOpen ? (
                   <ProfileEditor
                     key={screen + target}
                     profile={screen === 'edit' ? item : undefined}
@@ -362,7 +359,7 @@ export function ProfileExperience({
               </ScrollView>
             </Modal>
           )}
-        </Modal>
+        </ProfileOverlay>
       )}
     </>
   );

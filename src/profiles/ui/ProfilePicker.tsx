@@ -186,7 +186,7 @@ export function ProfilePicker({
       </View>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.brand} accessible accessibilityRole="image" accessibilityLabel="ONYX">
-          <Gemstone size={16} />
+          <Gemstone size={29} />
           <Text style={styles.word}>NYX</Text>
         </View>
         <Text accessibilityRole="header" style={s.heading}>
@@ -223,7 +223,15 @@ const styles = StyleSheet.create({
     paddingTop: 16,
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 3, marginBottom: 12 },
-  word: { fontFamily: theme.bold, fontSize: 16, color: '#DAD8E1', letterSpacing: 3 },
+  word: {
+    fontFamily: theme.bold,
+    fontSize: 25,
+    lineHeight: 29,
+    color: theme.silver,
+    letterSpacing: 4,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  },
   tiles: {
     marginTop: 30,
     justifyContent: 'center',
