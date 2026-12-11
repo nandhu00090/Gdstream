@@ -1,5 +1,5 @@
-import React, {useState} from 'react';
-import {Animated, Image, Platform, StyleSheet, Text, View} from 'react-native';
+import React from 'react';
+import {Image, Platform, StyleSheet, Text, View} from 'react-native';
 
 // Android's launcher foreground is the transparent cutout of the master gemstone.
 const stone = require('../../android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png');
@@ -8,10 +8,6 @@ export const brandType = StyleSheet.create({
   semibold: Platform.OS === 'android' ? {fontFamily: 'PlusJakartaSans-SemiBold'} : {fontWeight: '600'},
   bold: Platform.OS === 'android' ? {fontFamily: 'PlusJakartaSans-Bold'} : {fontWeight: '700'},
 });
-
-export function tween(clock: Animated.Value, inputRange: number[], outputRange: number[]) {
-  return clock.interpolate({inputRange, outputRange, extrapolate: 'clamp'});
-}
 
 export function Gemstone({size, tintColor}: {size: number; tintColor?: string}) {
   // The emblem occupies the central 248 units of the 432-unit adaptive icon canvas.
@@ -29,41 +25,18 @@ export function OnyxLogo({size, wordmark = true}: {size: number; wordmark?: bool
   </View>;
 }
 
-export function LaunchLockup({clock}: {clock: Animated.Value}) {
-  const [width, setWidth] = useState(207);
-  const centerOffset = (width - 63) / 2;
-  return <View accessible accessibilityRole="image" accessibilityLabel="Onyx"
-    onLayout={e => setWidth(e.nativeEvent.layout.width)} style={s.lockup}>
-    <Animated.View style={[s.stoneSlot, {transform: [
-      {translateX: tween(clock, [320, 400, 590, 710], [centerOffset, centerOffset * 0.86, centerOffset * 0.12, 0])},
-    ]}]}>
-      <Animated.View pointerEvents="none" testID="impact-ring" style={[s.ring, {
-        opacity: tween(clock, [0, 180, 245, 320], [0, 0, 0.65, 0]),
-        transform: [{scale: tween(clock, [180, 320], [0.85, 1.22])}],
-      }]} />
-      <Animated.View testID="impact-stone" style={{
-        opacity: tween(clock, [0, 135], [0, 1]),
-        transform: [{scale: tween(clock, [0, 220, 320], [0.45, 1.08, 1])},
-          {rotate: clock.interpolate({inputRange: [0, 220, 320], outputRange: ['-28deg', '2deg', '0deg'], extrapolate: 'clamp'})}],
-      }}><Gemstone size={63}/></Animated.View>
-    </Animated.View>
-    {Array.from('NYX', (letter, index) => {
-      const start = 320 + 75 * index;
-      return <Animated.View key={letter} testID={'launch-letter-' + letter} style={{
-        opacity: tween(clock, [start, start + 165], [0, 1]),
-        transform: [{translateX: tween(clock, [start, start + 260], [-14, 0])},
-          {scale: tween(clock, [start, start + 195, start + 310], [0.72, 1.06, 1])}],
-      }}><Text allowFontScaling={false} style={[s.launchLetter, brandType.bold]}>{letter}</Text></Animated.View>;
-    })}
+// Same 216 x 84 canvas and glyph origins as the bundled 1080 x 420 composition.
+export function LaunchLockup() {
+  return <View accessible accessibilityLabel="Onyx" accessibilityRole="image" style={s.lockup}>
+    <View style={{position: 'absolute', left: 6, top: 12}}><Gemstone size={60}/></View>
+    {['N', 'Y', 'X'].map((letter, i) => <Text key={letter} allowFontScaling={false}
+      style={[s.letter, brandType.bold, {left: [73.2, 124.6, 175.8][i]}]}>{letter}</Text>)}
   </View>;
 }
 
 const s = StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', gap: 8},
   word: {letterSpacing: -0.7, includeFontPadding: false, color: '#FAF7F8'},
-  lockup: {flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 15, paddingVertical: 32},
-  stoneSlot: {width: 63, height: 63},
-  ring: {position: 'absolute', left: 4, top: 4, width: 55, height: 55, borderRadius: 28,
-    borderWidth: 1, borderColor: '#CB627F', borderTopColor: '#FAD2BC', borderLeftColor: '#EF9BAE'},
-  launchLetter: {fontSize: 47, includeFontPadding: false, color: '#FBF9FA'},
+  lockup: {width: 216, height: 84, direction: 'ltr'},
+  letter: {position: 'absolute', top: 0, height: 84, textAlignVertical: 'center', fontSize: 52, includeFontPadding: false, color: '#FFFFFF'},
 });

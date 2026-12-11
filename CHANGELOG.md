@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.78]
+
+- A native vector intro builds the ruby ring, reveals the ONYX lettering, and sweeps a highlight across the wordmark before it glides into Home.
+
 ## [1.9.77]
 
 - The ruby ring assembles into ONYX on obsidian and docks before profiles or Home appear. The Hero reserves its space while loading to keep Continue Watching steady.

@@ -1,6 +1,7 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {playColdStartIntro} from '../startupSound';
-import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
+import {AccessibilityInfo, Animated, Platform, StatusBar, StyleSheet, View} from 'react-native';
+import LottieView from 'lottie-react-native';
 import {LaunchLockup} from './OnyxLogo';
 import {HomeLogoFlight} from './HomeLogoFlight';
 export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
@@ -8,10 +9,13 @@ export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
 export function CinemaSplash({verificationComplete, route, onIntroDone, progress}: {
   verificationComplete: boolean; route?: 'home' | 'profiles' | 'login'; onIntroDone: () => void; progress: Animated.Value;
 }) {
-  const formation = useRef(new Animated.Value(0)).current;
+  const finishedIntro = useRef(false);
+  const blend = useRef(new Animated.Value(0)).current;
+  const [playing, setPlaying] = useState(false);
+  const [settling, setSettling] = useState(false);
+  const complete = useCallback(() => setSettling(true), []);
   const source = useRef<React.ComponentRef<typeof View>>(null);
   const [formed, setFormed] = useState(false);
-  const [held, setHeld] = useState(false);
   const [simple, setSimple] = useState<boolean | null>(Platform.isTV ? true : null);
   useEffect(() => {
     if (Platform.isTV) return;
@@ -24,38 +28,29 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
   const fly = (route === 'home' || route === 'profiles') && simple === false;
   useEffect(() => {
     if (simple === null) return;
-    let motion: Animated.CompositeAnimation | undefined;
-    let revealing = true;
-    let started = false;
-    const startFormation = () => {
-      if (!revealing || started) return;
-      started = true;
-      if (simple) {
-        formation.setValue(800);
-        revealing = false;
-        setFormed(true);
-        return;
-      }
-      motion = Animated.timing(formation, {toValue: 800, duration: 800, easing: Easing.linear,
-        useNativeDriver: true, isInteraction: false});
-      motion.start(({finished}) => {
-        if (finished) { revealing = false; setFormed(true); }
-      });
+    let live = true;
+    const start = () => {
+      if (!live) return;
+      if (simple) { finishedIntro.current = true; setFormed(true); }
+      else setPlaying(true);
     };
-    // The entry point preloads the preference. Launch both together on the fast
-    // path, but let the logo proceed if storage is slow or unavailable.
-    const deadline = setTimeout(startFormation, 120);
-    void playColdStartIntro(() => revealing).finally(() => {
-      clearTimeout(deadline);
-      startFormation();
-    });
-    return () => { revealing = false; clearTimeout(deadline); motion?.stop(); };
-  }, [formation, simple]);
+    const deadline = setTimeout(start, 120);
+    void playColdStartIntro(() => live && !finishedIntro.current).finally(() => { clearTimeout(deadline); start(); });
+    return () => { live = false; clearTimeout(deadline); };
+  }, [simple]);
   useEffect(() => {
-    if (!formed || simple) return;
-    const hold = setTimeout(() => setHeld(true), 325);
-    return () => clearTimeout(hold);
-  }, [formed, simple]);
+    if (!playing || settling) return;
+    const timeout = setTimeout(complete, 1800);
+    return () => clearTimeout(timeout);
+  }, [playing, settling, complete]);
+  useEffect(() => {
+    if (!settling) return;
+    finishedIntro.current = true;
+    let live = true;
+    const crossfade = Animated.timing(blend, {toValue: 1, duration: 120, useNativeDriver: true, isInteraction: false});
+    crossfade.start(({finished}) => { if (live && finished) setFormed(true); });
+    return () => { live = false; crossfade.stop(); };
+  }, [blend, settling]);
   useEffect(() => {
     if (!formed || !route || fly) return;
     const exit = Animated.timing(progress, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
@@ -64,12 +59,19 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
     return () => { live = false; exit.stop(); };
   }, [formed, route, fly, progress, onIntroDone]);
 
-  return <HomeLogoFlight active={fly && held} progress={progress} source={source} sourceScale={2.25}
-    sourceMark={<LaunchLockup clock={formation}/>} finished={onIntroDone}>
+  return <HomeLogoFlight active={fly && formed} progress={progress} source={source} sourceScale={2.25}
+    sourceMark={<LaunchLockup/>} finished={onIntroDone}>
     {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: fly ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
       <StatusBar barStyle="light-content"/>
       <View testID="launch-logo-source" ref={source} collapsable={false} style={{opacity: flying ? 0 : 1}}>
-        <LaunchLockup clock={formation}/>
+        <Animated.View style={{opacity: simple ? 1 : blend}}><LaunchLockup/></Animated.View>
+        {playing && !formed && <Animated.View style={[StyleSheet.absoluteFill, {
+          opacity: blend.interpolate({inputRange: [0, 1], outputRange: [1, 0]}),
+        }]}>
+          <LottieView testID="onyx-native-intro" source={require('../../assets/onyx_intro.json')}
+            autoPlay loop={false} resizeMode="contain" renderMode="AUTOMATIC" style={StyleSheet.absoluteFill}
+            onAnimationFailure={complete} onAnimationFinish={cancelled => { if (!cancelled) complete(); }}/>
+        </Animated.View>}
       </View>
     </Animated.View>}
   </HomeLogoFlight>;

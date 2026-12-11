@@ -21,6 +21,12 @@ let onState: (s: 'active' | 'background') => void;
 let logout: () => void;
 let markHomeReady: (uid: string, route?: 'home' | 'profiles') => void;
 const stages = new Map<number, () => void>();
+async function finishIntro() {
+  const player = tree.root.findByProps({testID: 'onyx-native-intro'});
+  expect(player.props).toMatchObject({autoPlay: true, loop: false, renderMode: 'AUTOMATIC', source: {fr: 60, op: 82}});
+  await act(async () => player.props.onAnimationFinish(false));
+  await finishStage(120);
+}
 async function finishStage(duration: number) {
   const finish = stages.get(duration);
   expect(finish).toBeDefined();
@@ -42,7 +48,7 @@ beforeEach(() => {
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
     const duration = config.duration ?? 0;
-    if (![800, 200, 500].includes(duration) || config.isInteraction !== false) return animation;
+    if (![120, 200, 500].includes(duration) || config.isInteraction !== false) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => {
       stages.set(duration, () => { stages.delete(duration); callback?.({finished: true}); });
@@ -65,13 +71,13 @@ test('the splash finishes if the sound preference is slow, and drops the late cu
   verify.mockResolvedValueOnce(null);
   await mount();
   await act(async () => { jest.advanceTimersByTime(120); });
-  await finishStage(800);
+  await finishIntro();
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(revealing()).toBe(false);
   await act(async () => finishRead());
-  expect(stages.has(800)).toBe(false);
-});
+  expect(tree.root.findAllByProps({testID: 'onyx-native-intro'})).toHaveLength(0);
+}, 20000);
 
 test('the library never mounts while verifying, after rejection, or while signed out', async () => {
   let finish!: (x: null) => void;
@@ -80,7 +86,7 @@ test('the library never mounts while verifying, after rejection, or while signed
   expect(tree.root.findByProps({accessibilityLabel: 'Verifying session'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
   await act(async () => finish(null));
-  await finishStage(800);
+  await finishIntro();
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
@@ -172,7 +178,7 @@ test('reduced motion masks pasted input immediately and completes verified feedb
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(true);
   verify.mockResolvedValueOnce(null);
   await mount();
-  expect(stages.has(800)).toBe(false);
+  expect(tree.root.findAllByProps({testID: 'onyx-native-intro'})).toHaveLength(0);
   await finishStage(200);
   const password = () => tree.root.findByProps({accessibilityLabel: 'Password'});
   await act(async () => password().props.onChangeText('a long pasted phrase!'));
@@ -189,9 +195,8 @@ test('reduced motion masks pasted input immediately and completes verified feedb
 test('refresh keeps playback mounted, background suspends the timer, overdue resume checks the device', async () => {
   verify.mockImplementation(async () => fresh());
   await mount();
-  await finishStage(800);
+  await finishIntro();
   await act(async () => markHomeReady('uid'));
-  await act(async () => jest.advanceTimersByTime(325));
   await act(async () => jest.advanceTimersByTime(100));
   await finishStage(500);
   await act(async () => onState('active'));
@@ -211,7 +216,7 @@ test('refresh keeps playback mounted, background suspends the timer, overdue res
 test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian before revealing %s', async route => {
   verify.mockResolvedValueOnce(fresh());
   await mount(route === 'profiles');
-  await finishStage(800);
+  await finishIntro();
   const header = () => tree.root.findByProps({testID: 'home-header-logo'});
   expect(header().props.style.opacity).toBe(0);
   expect(stages.has(500)).toBe(false);
@@ -225,7 +230,6 @@ test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian bef
       callback(...rects[this.props.testID]);
     });
   }
-  await act(async () => jest.advanceTimersByTime(324));
   expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
   await act(async () => jest.advanceTimersByTime(1));
   await act(async () => jest.advanceTimersByTime(100));
@@ -244,6 +248,22 @@ test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian bef
   expect(entered).toHaveBeenCalledTimes(1);
 });
 
+test('a missing native finish event settles the mark once and still docks', async () => {
+  verify.mockResolvedValueOnce(fresh());
+  await mount();
+  await act(async () => markHomeReady('uid'));
+  const player = tree.root.findByProps({testID: 'onyx-native-intro'});
+  await act(async () => player.props.onAnimationFinish(true));
+  await act(async () => jest.advanceTimersByTime(1799));
+  expect(stages.has(120)).toBe(false);
+  await act(async () => jest.advanceTimersByTime(1));
+  await act(async () => player.props.onAnimationFinish(false));
+  await finishStage(120);
+  await act(async () => jest.advanceTimersByTime(100));
+  await finishStage(500);
+  expect(tree.root.findAllByProps({testID: 'launch-obsidian'})).toHaveLength(0);
+});
+
 test.each(['TV', 'reduced motion'])('%s reveals the picker without a flight or hold timer', async mode => {
   const tv = Platform.isTV;
   try {
@@ -252,7 +272,7 @@ test.each(['TV', 'reduced motion'])('%s reveals the picker without a flight or h
     verify.mockResolvedValueOnce(fresh());
     await mount(true);
     await act(async () => markHomeReady('uid', 'profiles'));
-    expect(stages.has(800)).toBe(false);
+    expect(tree.root.findAllByProps({testID: 'onyx-native-intro'})).toHaveLength(0);
     await finishStage(200);
     expect(tree.root.findAllByProps({testID: 'logo-flight-stage'})).toHaveLength(0);
     expect(tree.root.findAllByProps({children: "Who's Watching?"}).length).toBeGreaterThan(0);
