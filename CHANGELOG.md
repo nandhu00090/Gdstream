@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.79]
+
+- The real ruby gem springs into view with crimson shockwaves and staggered lettering. The Home glide now follows the shimmer directly, independently of the burst animation.
+
 ## [1.9.78]
 
 - A native vector intro builds the ruby ring, reveals the ONYX lettering, and sweeps a highlight across the wordmark before it glides into Home.

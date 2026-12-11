@@ -1,6 +1,6 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {playColdStartIntro} from '../startupSound';
-import {AccessibilityInfo, Animated, Platform, StatusBar, StyleSheet, View} from 'react-native';
+import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
 import LottieView from 'lottie-react-native';
 import {LaunchLockup} from './OnyxLogo';
 import {HomeLogoFlight} from './HomeLogoFlight';
@@ -10,10 +10,8 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
   verificationComplete: boolean; route?: 'home' | 'profiles' | 'login'; onIntroDone: () => void; progress: Animated.Value;
 }) {
   const finishedIntro = useRef(false);
-  const blend = useRef(new Animated.Value(0)).current;
+  const clock = useRef(new Animated.Value(0)).current;
   const [playing, setPlaying] = useState(false);
-  const [settling, setSettling] = useState(false);
-  const complete = useCallback(() => setSettling(true), []);
   const source = useRef<React.ComponentRef<typeof View>>(null);
   const [formed, setFormed] = useState(false);
   const [simple, setSimple] = useState<boolean | null>(Platform.isTV ? true : null);
@@ -39,18 +37,22 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
     return () => { live = false; clearTimeout(deadline); };
   }, [simple]);
   useEffect(() => {
-    if (!playing || settling) return;
-    const timeout = setTimeout(complete, 1800);
-    return () => clearTimeout(timeout);
-  }, [playing, settling, complete]);
-  useEffect(() => {
-    if (!settling) return;
-    finishedIntro.current = true;
+    if (!playing) return;
     let live = true;
-    const crossfade = Animated.timing(blend, {toValue: 1, duration: 120, useNativeDriver: true, isInteraction: false});
-    crossfade.start(({finished}) => { if (live && finished) setFormed(true); });
-    return () => { live = false; crossfade.stop(); };
-  }, [blend, settling]);
+    const finish = () => {
+      if (!live) return;
+      live = false;
+      clearTimeout(deadline);
+      finishedIntro.current = true;
+      clock.setValue(1170);
+      setFormed(true);
+    };
+    const deadline = setTimeout(finish, 1290);
+    const intro = Animated.timing(clock, {toValue: 1170, duration: 1170, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false});
+    intro.start(({finished}) => { if (finished) finish(); });
+    return () => { live = false; clearTimeout(deadline); intro.stop(); };
+  }, [clock, playing]);
   useEffect(() => {
     if (!formed || !route || fly) return;
     const exit = Animated.timing(progress, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
@@ -64,14 +66,10 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
     {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: fly ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
       <StatusBar barStyle="light-content"/>
       <View testID="launch-logo-source" ref={source} collapsable={false} style={{opacity: flying ? 0 : 1}}>
-        <Animated.View style={{opacity: simple ? 1 : blend}}><LaunchLockup/></Animated.View>
-        {playing && !formed && <Animated.View style={[StyleSheet.absoluteFill, {
-          opacity: blend.interpolate({inputRange: [0, 1], outputRange: [1, 0]}),
-        }]}>
-          <LottieView testID="onyx-native-intro" source={require('../../assets/onyx_intro.json')}
-            autoPlay loop={false} resizeMode="contain" renderMode="AUTOMATIC" style={StyleSheet.absoluteFill}
-            onAnimationFailure={complete} onAnimationFinish={cancelled => { if (!cancelled) complete(); }}/>
-        </Animated.View>}
+        <LaunchLockup clock={simple ? undefined : clock} burst={playing && !formed &&
+          <LottieView testID="onyx-burst" source={require('../../assets/onyx_burst_fx.json')}
+            autoPlay loop={false} resizeMode="contain" renderMode="AUTOMATIC"
+            style={{position: 'absolute', left: 18, top: -48, width: 180, height: 180}}/>}/>
       </View>
     </Animated.View>}
   </HomeLogoFlight>;

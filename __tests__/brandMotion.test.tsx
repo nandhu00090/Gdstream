@@ -8,28 +8,47 @@ import art from '../assets/onyx-flame.json';
 let tree: Renderer.ReactTestRenderer;
 afterEach(async () => { await act(async () => tree?.unmount()); jest.restoreAllMocks(); });
 
-test('the native intro and resting mark share a canvas and a complete vector lockup', async () => {
-  const intro = require('../assets/onyx_intro.json');
-  expect(intro).toMatchObject({v: '5.12.2', fr: 60, ip: 0, op: 82, w: 1080, h: 420});
-  await act(async () => { tree = Renderer.create(<LaunchLockup/>); });
-  expect(StyleSheet.flatten(tree.root.findByProps({accessibilityLabel: 'Onyx'}).props.style))
-    .toMatchObject({width: intro.w / 5, height: intro.h / 5});
-  const layers: any[] = intro.layers;
-  const byName = (name: string) => layers.find(l => l.nm === name);
-  expect(layers.filter(l => l.nm.startsWith('Spark '))).toHaveLength(8);
-  expect(layers.filter(l => l.nm.startsWith('Shockwave '))).toHaveLength(2);
-  expect(byName('Faceted ruby O').shapes[0].it).toContainEqual(expect.objectContaining({ty: 'tm'}));
-  expect(byName('Diagonal specular sweep')).toMatchObject({ip: 54, op: 75, tt: 1});
-  expect(byName('Masked NYX').tt).toBe(1);
-  expect(intro.assets[0].layers.map((l: any) => l.nm)).toEqual(['N', 'Y', 'X']);
-  for (const stack of [layers, ...intro.assets.map((asset: any) => asset.layers)]) {
-    expect(new Set(stack.map((l: any) => l.ind)).size).toBe(stack.length);
-    stack.forEach((l: any, index: number) => {
-      expect(l.op).toBeGreaterThan(l.ip);
-      if (l.tt) expect(stack[index - 1].nm).toMatch(/matte|aperture/i);
-      if (l.refId) expect(intro.assets.some((a: any) => a.id === l.refId)).toBe(true);
-    });
+test('the real gem stretches, squashes and settles as the letters hop in sequence', async () => {
+  const clock = new Animated.Value(0);
+  await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock}/>); });
+  const gem = tree.root.findByProps({testID: 'launch-gem'});
+  expect(gem.findByType(Gemstone).props.size).toBe(60);
+  const read = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
+  const transform = (node: Renderer.ReactTestInstance, key: string) =>
+    read(node).transform.find((entry: any) => entry[key] !== undefined)[key].__getValue();
+  expect(transform(gem, 'translateX')).toBe(72);
+  for (const [ms, x, y] of [[0, .42, .42], [150, .86, 1.22], [250, 1.18, .84], [360, 1, 1]]) {
+    clock.setValue(ms);
+    expect(transform(gem, 'scaleX')).toBeCloseTo(x);
+    expect(transform(gem, 'scaleY')).toBeCloseTo(y);
   }
+  for (const [i, letter] of ['N','Y','X'].entries()) {
+    const node = tree.root.findByProps({testID: 'launch-letter-' + letter});
+    const start = 320 + i * 60;
+    clock.setValue(start);
+    expect(transform(node, 'translateY')).toBe(14);
+    clock.setValue(start + 140);
+    expect(transform(node, 'translateY')).toBe(-7);
+    clock.setValue(start + 340);
+    expect(transform(node, 'translateY')).toBe(0);
+  }
+  expect(transform(gem, 'translateX')).toBe(0);
+});
+
+test('the 60fps impact composition contains only circular shockwaves, long sparks and the radial flare', () => {
+  const intro = require('../assets/onyx_burst_fx.json');
+  expect(intro).toMatchObject({fr: 60, ip: 0, op: 34, assets: []});
+  const layers: any[] = intro.layers;
+  expect(layers).toHaveLength(13);
+  expect(layers.filter(layer => layer.nm.startsWith('Spark '))).toHaveLength(10);
+  const rings = layers.filter(layer => layer.nm.startsWith('Shockwave '));
+  expect(rings).toHaveLength(2);
+  for (const ring of rings) {
+    expect(ring.shapes.map((shape: any) => shape.ty)).toEqual(['el','st']);
+    expect(ring.ks.s.k[0].s).toEqual([65,65]);
+    expect(ring.ks.s.k.at(-1).s).toEqual([235,235]);
+  }
+  expect(layers.at(-1).shapes[1]).toMatchObject({ty: 'gf', t: 2});
   function validate(node: any) {
     expect(node).not.toBeNull();
     if (typeof node === 'number') expect(Number.isFinite(node)).toBe(true);
