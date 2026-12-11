@@ -4,6 +4,8 @@ import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Pl
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
+import {BlurView} from '@nguyenduy1412/react-native-blur';
+import {GlassSurface} from '../src/components/GlassSurface';
 import {GlassPressable} from '../src/components/OnyxGlass';
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
@@ -100,10 +102,10 @@ test('the anchored bar names all four tabs but labels only the active one, and c
   await measure(600);
   expect(style('dock-spotlight').transform[0].translateX.__getValue()).toBe(470);
   expect(spring).not.toHaveBeenCalled();
-  expect(impact).toHaveBeenCalledTimes(3);
+  expect(impact).not.toHaveBeenCalled();
   await press('filter');
   expect(openFilters).toHaveBeenCalledTimes(1);
-  expect(tick).toHaveBeenCalledTimes(1);
+  expect(tick).not.toHaveBeenCalled();
 });
 
 test('the spotlight glides to a new tab on the native driver and realigns immediately after rotation', async () => {
@@ -157,7 +159,8 @@ test('holding Fire TV Select while the heart has focus opens reactions without t
 
 test('the mobile dock slides the slate-blue pill and reveals Filter as a matching fifth slot', async () => {
   const detect = jest.spyOn(PanResponder, 'create');
-  const hit = jest.spyOn(onyxHaptics, 'impact');
+  const tick = jest.spyOn(onyxHaptics, 'tick');
+  const impact = jest.spyOn(onyxHaptics, 'impact');
   const openFilters = jest.fn();
   const props = {Button, insets: {bottom: 16, left: 0, right: 0}, openFilters};
   function Home({filtered, sheetVisible}: {filtered: boolean; sheetVisible: boolean}) {
@@ -181,14 +184,12 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
     expect(style('dock-filter-slot').opacity.__getValue()).toBe(visible ? 1 : 0);
     expect(style('dock-tabs').paddingRight).toBe(visible ? 72 : 0);
   };
-  expect(style('home-navigation')).toMatchObject({left: 0, right: 0, bottom: 0});
-  expect(style('liquid-bottom-bar').paddingBottom).toBe(16);
+  expect(style('home-navigation')).toMatchObject({left: 12, right: 12, bottom: 24});
   expect(tree.root.findAllByProps({testID: 'dock-orb-row'})).toHaveLength(0);
   await tap(() => get('dock-tabs').props.onLayout({nativeEvent: {layout: {width: 360}}}));
   const glassPill = {backgroundColor: 'rgba(96, 145, 220, 0.22)', borderColor: 'rgba(165, 200, 255, 0.24)',
     borderTopColor: 'rgba(189, 218, 255, 0.40)', borderWidth: 1, borderRadius: 24, top: 5, bottom: 5};
-  expect(style('liquid-bottom-bar')).toMatchObject({backgroundColor: 'rgba(10, 14, 22, 0.96)',
-    borderTopColor: 'rgba(148, 184, 255, 0.14)'});
+  expect(style('liquid-bottom-bar')).toMatchObject({borderRadius: 30, overflow: 'hidden'});
   expect(style('dock-pill')).toMatchObject(glassPill);
   check(false);
   expect(await swipe(8)).toBe(false);
@@ -200,8 +201,9 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
     expect(button.findByType(Text).props.children).toBe(label);
     expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(4 + i * 90);
   }
-  expect(hit).toHaveBeenCalledTimes(3);
+  expect(tick).toHaveBeenCalledTimes(3);
   expect(await swipe(32)).toBe(true);
+  expect(impact).toHaveBeenCalledTimes(1);
   check(true);
   const filter = () => tree.root.findByProps({focusId: 'dock_filter'});
   expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(211);
@@ -246,4 +248,37 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
   await swipe(40);
   await swipe(-40);
   check(false);
+});
+
+test.each([
+  [31, false, false, false, true], [36, true, false, false, false],
+  [30, false, false, false, false], [34, false, true, false, false], [35, false, false, true, false],
+] as const)('glass on API %i, TV %s, reduced transparency %s, high contrast %s', async (api, tv, reduced, contrast, native) => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  jest.spyOn(Platform, 'Version', 'get').mockReturnValue(api);
+  jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(tv);
+  jest.spyOn(AccessibilityInfo, 'isReduceTransparencyEnabled').mockResolvedValue(reduced);
+  jest.spyOn(AccessibilityInfo, 'isHighTextContrastEnabled').mockResolvedValue(contrast);
+  await tap(() => { tree = Renderer.create(<GlassSurface radius={30}/>); });
+  const blur = tree.root.findAllByType(BlurView);
+  expect(blur).toHaveLength(native ? 1 : 0);
+  if (native) expect(blur[0].props).toMatchObject({mode: 'backdrop', blurRadius: 16, syncVideo: false});
+  expect(tree.root.findAllByType(View).some(v =>
+    StyleSheet.flatten(v.props.style)?.backgroundColor === 'rgba(10, 12, 18, 0.64)')).toBe(true);
+});
+
+test('selecting a mobile dock tab springs to its slot and ticks once', async () => {
+  jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(false);
+  const spring = jest.spyOn(Animated, 'spring');
+  const tick = jest.spyOn(onyxHaptics, 'tick');
+  function Dock() {
+    const [category, select] = React.useState('all');
+    return <LiquidBottomBar Button={Button} category={category} select={select}
+      insets={{left: 0, bottom: 0, right: 0}} filtered={false} openFilters={jest.fn()}/>;
+  }
+  await tap(() => { tree = Renderer.create(<Dock/>); });
+  spring.mockClear();
+  await tap(tree.root.findByProps({focusId: 'dock_series'}).props.onPress);
+  expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 2, useNativeDriver: true}));
+  expect(tick).toHaveBeenCalledTimes(1);
 });

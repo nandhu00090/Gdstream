@@ -3,7 +3,10 @@ import {Animated, PanResponder, Platform, StyleSheet, Text, View, type LayoutCha
 import {initialWindowMetrics, type SafeAreaListenerProps} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {glass, GlassPressable, nativeMotion, useReducedMotion, type CatalogButton} from './OnyxGlass';
-import {onyxHaptics} from '../utils/onyxHaptics';
+import {navigationHaptics} from '../utils/navigationHaptics';
+
+import {GlassSurface} from './GlassSurface';
+import {TactileSpringPressable} from '../../LoadingAnimations';
 
 const tabs = [
   {id: 'all', label: 'Home', icon: 'home'},
@@ -40,7 +43,7 @@ export function useHomeDockInsets(active: boolean) {
 
 type DockProps = {
   category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton;
-  filtered: boolean; openFilters: () => void; sheetVisible?: boolean;
+  filtered: boolean; openFilters: () => void; sheetVisible?: boolean; blurActive?: boolean;
 };
 
 export const LiquidBottomBar = React.memo(function LiquidBottomBar(props: DockProps) {
@@ -87,12 +90,13 @@ function TvDock({category, select, insets, Button, filtered, openFilters}: DockP
     <View testID="dock-orb-row" pointerEvents="box-none" style={[s.orbRow, {paddingRight: insets.right + 16}]}>
       <Button catalog Component={GlassPressable} focusId="dock_filter" accessibilityRole="button" accessibilityLabel="Filter and sort"
         accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
-        focusedStyle={glass.focus} style={s.orb} onPress={() => { onyxHaptics.tick(); openFilters(); }}>
+        focusedStyle={glass.focus} style={s.orb} onPress={() => { navigationHaptics.selection(); openFilters(); }}>
         <Icon name="tune" color="#F5F5FB" size={22}/>
         {filtered && <View pointerEvents="none" testID="filter-active-dot" style={s.indicator}/>}
       </Button>
     </View>
     <View testID="liquid-bottom-bar" style={[s.bar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
+      <GlassSurface/>
       <View testID="dock-tabs" style={s.track} onLayout={measureTrack}>
         {width > 0 && index >= 0 && <Animated.View testID="dock-spotlight" pointerEvents="none"
           style={[s.spotlight, {width: glowWidth, transform: [{translateX: lead}, {scaleX: stretch}]}]}>
@@ -103,7 +107,7 @@ function TvDock({category, select, insets, Button, filtered, openFilters}: DockP
           return <View key={id} style={s.slot}>
             <Button catalog Component={GlassPressable} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
               accessibilityState={{selected}} focusedStyle={glass.focus} style={s.button} onPress={() => {
-                if (!selected) { onyxHaptics.impact(); select(id); }
+                if (!selected) { navigationHaptics.impactLight(); select(id); }
               }}>
               <Icon name={icon} size={22} color={selected ? '#FFFFFF' : '#8A94A8'}/>
               {selected && <Text numberOfLines={1} style={s.label}>{label}</Text>}
@@ -127,9 +131,9 @@ function MobileDockItem({icon, label, active, dot = false}: {icon: string; label
   </>;
 }
 
-const dockSpring = {...nativeMotion, stiffness: 240, damping: 24, mass: 0.85, overshootClamping: true};
+const dockSpring = {...nativeMotion, stiffness: 320, damping: 28, mass: 0.82, overshootClamping: true};
 
-function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false}: DockProps) {
+function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false, blurActive = true}: DockProps) {
   const reduced = useReducedMotion();
   const index = tabs.findIndex(tab => tab.id === category);
   const [width, setWidth] = useState(0);
@@ -155,13 +159,16 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
   const pan = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponderCapture: (_, {dx, dy, moveX, numberActiveTouches}) => {
       const dock = swipeState.current;
-      const startX = moveX - dx - dock.left;
+      const startX = moveX - dx - dock.left - 12;
       if (numberActiveTouches !== 1 || startX < 20 || startX > dock.width - 20 ||
           Math.abs(dx) <= 24 || Math.abs(dx) <= Math.abs(dy) || dock.pinned) return false;
       revealingSwipe.current = dx > 0;
       return revealingSwipe.current !== dock.shown;
     },
-    onPanResponderGrant: () => setPeek(revealingSwipe.current ? 'swipe' : 'closed'),
+    onPanResponderGrant: () => {
+      navigationHaptics.impactLight();
+      setPeek(revealingSwipe.current ? 'swipe' : 'closed');
+    },
   }), []);
 
   const [slide] = useState(() => new Animated.Value(shown ? 1 : 0));
@@ -202,12 +209,13 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
 
   const open = () => {
     if (!shown) setPeek('swipe');
-    onyxHaptics.tick();
+    navigationHaptics.impactLight();
     openFilters();
   };
-  return <View testID="home-navigation" pointerEvents="box-none" style={s.anchor}>
-    <View testID="dock-scrim" pointerEvents="none" style={s.scrim}/>
-    <View testID="liquid-bottom-bar" style={[s.bar, s.mobileBar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
+  return <View testID="home-navigation" pointerEvents="box-none" style={[s.anchor, {bottom: insets.bottom + 8,
+    left: insets.left + 12, right: insets.right + 12}]}>
+    <View testID="liquid-bottom-bar" style={s.mobileBar}>
+      <GlassSurface radius={dockHeight / 2} active={blurActive}/>
       <View testID="dock-tabs" onLayout={measure} {...pan.panHandlers} style={[s.track, s.clip, {paddingRight: shown ? filterSlot : 0}]}>
         {width > 0 && index >= 0 && <Animated.View pointerEvents="none" testID="dock-pill"
           style={[s.pill, {width: motion.pillWidth, transform: [{translateX: motion.pillX}, {scaleX: motion.pillScale}]}]}>
@@ -216,10 +224,10 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
         {tabs.map(({id, label, icon}, i) => {
           const selected = id === category;
           return <Animated.View key={id} style={[s.slot, {transform: [{translateX: motion.tabX[i]}]}]}>
-            <Button catalog Component={GlassPressable} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
+            <Button catalog Component={TactileSpringPressable} scaleOnly activeScale={reduced ? 1 : 0.94} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
               accessibilityState={{selected}} accessibilityActions={selected ? [{name: 'filters', label: 'Filter and sort'}] : undefined}
               onAccessibilityAction={(event: {nativeEvent: {actionName: string}}) => { if (event.nativeEvent.actionName === 'filters') open(); }}
-              style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { onyxHaptics.impact(); select(id); } }}>
+              style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { navigationHaptics.selection(); select(id); } }}>
               <MobileDockItem icon={icon} active={selected} label={selected ? label : undefined}/>
             </Button>
           </Animated.View>;
@@ -249,15 +257,15 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
 const s = StyleSheet.create({
   anchor: {position: 'absolute', left: 0, right: 0, bottom: 0},
   scrim: {position: 'absolute', left: 0, right: 0, bottom: 0, top: -12,
-    backgroundImage: 'linear-gradient(180deg, rgba(8,8,11,0), rgba(8,8,11,0.45) 42px, #08080B 72px, #08080B)'},
+    backgroundImage: 'linear-gradient(180deg, rgba(8,8,11,0), rgba(8,8,11,0.24) 42px, rgba(8,8,11,0.48))'},
   orbRow: {alignItems: 'flex-end', marginBottom: orbGap},
   orb: {height: orbSize, width: orbSize, borderRadius: orbSize / 2, alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: '#FFFFFF24', borderTopColor: '#FFFFFF48', backgroundColor: '#101117',
     backgroundImage: 'linear-gradient(155deg, #22242D, #101117 80%)'},
   indicator: {position: 'absolute', right: 3, top: 3, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E11D48'},
   bar: {borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden',
-    backgroundColor: 'rgba(10,11,16,0.97)', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)'},
-  mobileBar: {backgroundColor: 'rgba(10, 14, 22, 0.96)', borderTopColor: 'rgba(148, 184, 255, 0.14)'},
+    borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)'},
+  mobileBar: {height: dockHeight, borderRadius: dockHeight / 2, overflow: 'hidden', justifyContent: 'center'},
   track: {height: dockHeight - 1, flexDirection: 'row', alignItems: 'center'},
   clip: {overflow: 'hidden'},
   pill: {position: 'absolute', top: 5, bottom: 5, left: 0, borderRadius: 24, borderWidth: 1,

@@ -537,7 +537,7 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
       expect(get('liquid-bottom-bar')).toBe(bar);
       expect(renderer.root.findByProps({focusId: 'dock_filter'})).toBe(orb);
       expect(get('dock-pill')).toBe(spotlight);
-      expect(StyleSheet.flatten(bar.props.style).paddingBottom).toBe(bottom);
+      expect(StyleSheet.flatten(get('home-navigation').props.style).bottom).toBe(bottom + 8);
       expect(renderer.root.findByProps({focusId: 'dock_movies'}).props.accessibilityState.selected).toBe(true);
       expect(get('dock-filter-slot').props.pointerEvents).toBe('none');
     };
@@ -566,7 +566,7 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
     await track(772);
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
     assertDock(0);
-    expect(StyleSheet.flatten(bar.props.style).paddingRight).toBe(28);
+    expect(StyleSheet.flatten(get('home-navigation').props.style).right).toBe(40);
     await openDockFilters();
     expect(renderer.root.findByProps({focusId: 'filter_newest'})).toBeDefined();
   } finally {
@@ -611,7 +611,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(indicator()).toBe(false);
     expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
     expect(names()[0]).toBe(name);
-    expect(tick).toHaveBeenCalledTimes(6);
+    expect(tick).toHaveBeenCalledTimes(5);
     await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(400));
     expect(renderer.root.findAllByProps({focusId: 'filter_newest'})).toHaveLength(0);
@@ -1481,6 +1481,29 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
     expect(grid.props.data[0].name).toBe(name);
   } finally { api.mockRestore(); foreground.mockRestore(); }
 }, 30000);
+
+test('scrolling beneath the fixed header fades in the glass and preserves the measured logo host', async () => {
+  const event = Animated.event;
+  const binding = jest.spyOn(Animated, 'event').mockImplementation((mapping, config) =>
+    event(mapping, {...config, useNativeDriver: false}));
+  try {
+    await mount();
+    const logo = () => renderer.root.findByProps({testID: 'home-header-logo'});
+    const target = logo();
+    expect(target.props.collapsable).toBe(false);
+    const list = renderer.root.findAllByType(FlatList)[0];
+    const opacity = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'catalog-header-frost'}).props.style).opacity.__getValue();
+    const scroll = (y: number) => Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {x: 0, y}}}));
+    expect(opacity()).toBe(0);
+    await scroll(48);
+    expect(opacity()).toBe(1);
+    expect(logo()).toBe(target);
+    await scroll(0);
+    expect(opacity()).toBe(0);
+    expect(binding).toHaveBeenCalledWith([{nativeEvent: {contentOffset: {y: expect.any(Animated.Value)}}}],
+      expect.objectContaining({useNativeDriver: true, listener: expect.any(Function)}));
+  } finally { binding.mockRestore(); }
+});
 
 test('the Home carousel stops beyond its own measured height and restarts on returning to the top', async () => {
   const files = ['First', 'Second', 'Third'].map((title, i) => ({

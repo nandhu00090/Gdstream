@@ -14,6 +14,9 @@ import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './c
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
+import {GlassSurface} from './src/components/GlassSurface';
+import {useReducedMotion} from './src/components/OnyxGlass';
+import {navigationHaptics} from './src/utils/navigationHaptics';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
 import {ProfileExperience, type ProfileNavigation} from './src/profiles/ui/ProfileExperience';
 import {ActiveProfileCard} from './src/profiles/ui/ActiveProfileCard';
@@ -1107,6 +1110,33 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const continueWatchingItems = useMemo(() => historyRows.filter(isContinuable)
     .map(row => ({name: row.fileName, id: row.mediaKey, _history: row})), [historyRows]);
   const homeViewport = useCatalogViewport({...structural, files: homeFiles, hasHistory: continueWatchingItems.length > 0}, viewMode + numColumns, true);
+  const homeScrollY = useRef(new Animated.Value(0)).current;
+  const reduceChromeMotion = useReducedMotion();
+  const headerOpacity = useMemo(() => homeScrollY.interpolate({
+    inputRange: reduceChromeMotion ? [31, 32] : [16, 48], outputRange: [0, 1], extrapolate: 'clamp',
+  }), [homeScrollY, reduceChromeMotion]);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+  const scrolled = useRef(false);
+  const catalogScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: homeScrollY}}}], {
+    useNativeDriver: true, listener: (event: Parameters<typeof homeViewport.onScroll>[0]) => {
+      homeViewport.onScroll(event);
+      const away = event.nativeEvent.contentOffset.y > 0;
+      if (away !== scrolled.current) {
+        scrolled.current = away;
+        setHeaderScrolled(away);
+      }
+    },
+  }), [homeScrollY, homeViewport.onScroll]);
+  React.useLayoutEffect(() => {
+    homeScrollY.setValue(0);
+    scrolled.current = false;
+    setHeaderScrolled(false);
+  }, [viewMode, numColumns, homeScrollY]);
+  const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
+  const measureChrome = useCallback(({nativeEvent: {layout}}: LayoutChangeEvent) => {
+    if (layout.height > 0) setChromeHeight(layout.height);
+  }, []);
+  const scrollUnderHeader = !searchOpen && !isInsideFolder;
   const folderViewport = useCatalogViewport({...structural, files: folderFiles}, currentPath + viewMode + numColumns);
   const resetCatalog = isInsideFolder ? folderViewport.reset : homeViewport.reset;
   const selectCategory = useCallback((category: string) => {
@@ -5830,14 +5860,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const reserveHero = homeRails && !searchOpen && !searchQuery &&
     (loading || syncingCatalog || awaitingHeroFolders);
   const homeHeader = useMemo(() => (
-    <View collapsable={false} onLayout={measureHeader}>
+    <View collapsable={false} onLayout={measureHeader} style={scrollUnderHeader && {paddingTop: chromeHeight}}>
       {hasFeatured ? <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
         <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
           apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
       </View> : reserveHero ? <HeroPlaceholder/> : null}
       <ContinueWatchingHeader render={renderContinueWatching} />
     </View>
-  ), [reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
+  ), [scrollUnderHeader, chromeHeight, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5866,6 +5896,61 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
+  const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
+  const liveGlass = !isCatalogCovered && !profileNavigation.covered;
+  const catalogHeader = <View pointerEvents="box-none" onLayout={measureChrome} style={styles.fixedCatalogHeader}>
+    {scrollUnderHeader && <View pointerEvents="none" style={styles.headerScrim}/>}
+    {scrollUnderHeader && <Animated.View testID="catalog-header-frost" pointerEvents="none"
+      style={[StyleSheet.absoluteFill, {opacity: headerOpacity}]}>
+      <GlassSurface active={liveGlass && headerScrolled}/>
+    </Animated.View>}
+    <View style={styles.topHeaderBar}>
+      <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
+        style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => { navigationHaptics.selection(); openStudio('logs'); }}>
+        <OnyxHeaderBrand revealed={!isCatalogCovered} />
+      </FocusableButton>
+
+      <HomeRevealSurface style={styles.homeHeaderActions}>
+        <FocusableButton focusId="hdr_search" catalog {...actionFeedback} glowBorderRadius={20} isHeaderControl accessibilityLabel="Search catalog"
+          accessibilityState={{expanded: searchOpen}} style={styles.headerIconBtn}
+          hitSlop={{top: 8, bottom: 8, left: 8, right: 8}} onPress={() => {
+            navigationHaptics.selection();
+            if (searchOpen) closeSearch();
+            else {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              pendingInitialFocusId = '';
+              setSearchOpen(true);
+            }
+          }}>
+          <Icon name="search" size={22} color="white" />
+        </FocusableButton>
+        <FocusableButton focusId="hdr_dl" catalog {...actionFeedback} glowBorderRadius={20} accessibilityLabel="Downloads" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); setActiveTab('downloads'); }}>
+          <DownloadPulseBadge active={activeDownloadsCount > 0}>
+            <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
+            {downloads.length > 0 && (
+              <View style={styles.dlBadgeDot}><Text style={styles.dlBadgeDotText}>{downloads.length}</Text></View>
+            )}
+          </DownloadPulseBadge>
+        </FocusableButton>
+        <FocusableButton focusId="hdr_refresh" catalog {...actionFeedback} glowBorderRadius={20} accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={[styles.headerIconBtn, refreshing && {borderColor: '#E11D48', borderWidth: 1}]} onPress={() => { navigationHaptics.selection(); handleRefresh(); }}>
+          <SpinningIcon active={!isCatalogCovered && refreshing}><Icon name="refresh" size={21} color="white" /></SpinningIcon>
+        </FocusableButton>
+        <FocusableButton focusId="hdr_view" catalog {...actionFeedback} glowBorderRadius={20}
+          accessibilityLabel={`Switch catalog view, currently ${numColumns === 1 ? 'list' : numColumns + '-column grid'}`}
+          isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
+          navigationHaptics.selection();
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          const next = nextCatalogView(viewMode);
+          setViewMode(next);
+          void AsyncStorage.setItem(catalogViewKey(uid), next).catch(() => {});
+        }}>
+          <Icon name={{grid2: 'grid-view', grid3: 'grid-on', list: 'view-list'}[viewMode]} size={22} color="white" />
+        </FocusableButton>
+      </HomeRevealSurface>
+    </View>
+    {!scrollUnderHeader && <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />}
+  </View>;
+
   return (
     <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
@@ -5881,51 +5966,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
-        <View style={styles.topHeaderBar}>
-          <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
-            style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => openStudio('logs')}>
-            <OnyxHeaderBrand revealed={!isCatalogCovered} />
-          </FocusableButton>
+        {IS_TV && catalogHeader}
 
-          <HomeRevealSurface style={styles.homeHeaderActions}>
-            <FocusableButton focusId="hdr_search" catalog glowBorderRadius={20} isHeaderControl accessibilityLabel="Search catalog"
-              accessibilityState={{expanded: searchOpen}} style={styles.headerIconBtn}
-              hitSlop={{top: 8, bottom: 8, left: 8, right: 8}} onPress={() => {
-                if (searchOpen) closeSearch();
-                else {
-                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  pendingInitialFocusId = '';
-                  setSearchOpen(true);
-                }
-              }}>
-              <Icon name="search" size={22} color="white" />
-            </FocusableButton>
-            <FocusableButton focusId="hdr_dl" catalog glowBorderRadius={20} accessibilityLabel="Downloads" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => setActiveTab('downloads')}>
-              <DownloadPulseBadge active={activeDownloadsCount > 0}>
-                <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
-                {downloads.length > 0 && (
-                  <View style={styles.dlBadgeDot}><Text style={styles.dlBadgeDotText}>{downloads.length}</Text></View>
-                )}
-              </DownloadPulseBadge>
-            </FocusableButton>
-            <FocusableButton focusId="hdr_refresh" catalog glowBorderRadius={20} accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={[styles.headerIconBtn, refreshing && {borderColor: '#E11D48', borderWidth: 1}]} onPress={handleRefresh}>
-              <SpinningIcon active={!isCatalogCovered && refreshing}><Icon name="refresh" size={21} color="white" /></SpinningIcon>
-            </FocusableButton>
-            <FocusableButton focusId="hdr_view" catalog glowBorderRadius={20}
-              accessibilityLabel={`Switch catalog view, currently ${numColumns === 1 ? 'list' : numColumns + '-column grid'}`}
-              isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
-              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-              const next = nextCatalogView(viewMode);
-              setViewMode(next);
-              void AsyncStorage.setItem(catalogViewKey(uid), next).catch(() => {});
-            }}>
-              <Icon name={{grid2: 'grid-view', grid3: 'grid-on', list: 'view-list'}[viewMode]} size={22} color="white" />
-            </FocusableButton>
-          </HomeRevealSurface>
-        </View>
-        <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />
-
-        {searchOpen && <View style={styles.searchRow}>
+        {searchOpen && <View style={[styles.searchRow, {marginTop: chromeHeight}]}>
           <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
           <CatalogSearchInput key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
             focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
@@ -5939,7 +5982,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
         </View>}
 
-        <HomeRevealSurface style={{ flex: 1, position: 'relative' }}>
+        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !searchOpen ? chromeHeight : 0 }}>
           {/* Home Catalog FlatList stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
@@ -5947,7 +5990,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             style={{ flex: 1 }}
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
             pointerEvents={isInsideFolder ? 'none' : 'auto'}>
-              <FlatList
+              <Animated.FlatList
                 focusable={false}
                 key={`home-catalog-${viewMode}-${numColumns}`}
                 data={homeDisplayedFiles}
@@ -5956,7 +5999,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 {...catalogWindow}
                 ref={homeViewport.list}
                 onScrollBeginDrag={homeViewport.hold}
-                onScroll={homeViewport.onScroll}
+                onScroll={catalogScroll}
                 onScrollEndDrag={homeViewport.onScroll}
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
@@ -5975,7 +6018,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
 
-          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
+          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={liveGlass}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
@@ -6023,6 +6066,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </FocusLayerContext.Provider>
           )}
         </HomeRevealSurface>
+        {!IS_TV && catalogHeader}
       </SafeAreaListener>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
@@ -6091,7 +6135,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
   concealedCatalog: {opacity: 0},
-  catalogViewport: { flex: 1, paddingTop: homeHeaderTop },
+  catalogViewport: { flex: 1 },
+  fixedCatalogHeader: {position: 'absolute', zIndex: 1, left: 0, top: 0, right: 0, paddingTop: homeHeaderTop},
+  headerScrim: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0.50), rgba(7,8,12,0))'},
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },

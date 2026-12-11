@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.83]
+
+- Catalog art scrolls beneath a frosted Home header and floating navigation capsule on Android 12+. Tab switches and filter swipes pair spring motion with subtle touch feedback.
+
 ## [1.9.82]
 
 - A luminous ruby-rose overlay travels across the white startup letters, with the corner star lighting up as the highlight fades from X.
