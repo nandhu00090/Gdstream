@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.71]
+
+- Landscape trailers extend behind the camera cutout. The buffering ring and label stay centered on the play button as controls appear and fade.
+
 ## [1.9.70]
 
 - YouTube trailers recover from HTML5 Error 5 at the last playback position, retaining the selected quality or the active 4K rendition on Auto. Debug Logs report both recovery attempts and their outcome.

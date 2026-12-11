@@ -3246,8 +3246,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.window?.apply {
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    attributes = attributes.apply {
+                attributes = attributes.apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        // The window frame itself must include the inset area before its decor lays out.
+                        setFitInsetsTypes(0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                 }
@@ -3255,7 +3259,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 statusBarColor = Color.TRANSPARENT
                 navigationBarColor = Color.TRANSPARENT
                 addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
                 addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
                 decorView.systemUiVisibility = (
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -3375,9 +3379,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                 val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
                     androidx.core.view.WindowInsetsCompat.Type.systemBars())
-                hud.controls.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                hud.settings.setPadding(dp(20) + safe.left, dp(12) + safe.top, dp(20) + safe.right, dp(12) + safe.bottom)
-                insets
+                hud.applySafeInsets(safe.left, safe.top, safe.right, safe.bottom)
+                androidx.core.view.WindowInsetsCompat.CONSUMED
             }
             val hideControlsRunnable = Runnable {
                 if (!hud.settingsOpen) {
@@ -4049,8 +4052,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 } catch (_: Throwable) {}
             }
 
+            dialog.window?.apply {
+                decorView.setPadding(0, 0, 0, 0)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
             dialog.show()
-            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            androidx.core.view.ViewCompat.requestApplyInsets(root)
             resetAutoHideTimer()
             promise.resolve(true)
         }

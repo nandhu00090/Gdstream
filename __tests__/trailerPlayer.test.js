@@ -256,17 +256,39 @@ test('frozen 4K playback retries at the same timestamp and quality at most twice
   } finally { jest.useRealTimers(); }
 });
 
-test('trailer dialog covers the cutout with black video and applies safe insets to HUD controls', () => {
+test('trailer fits the physical window before show, consumes cutout insets at the HUD and handles hardware back', () => {
   const native = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/SecurityVaultModule.kt'), 'utf8')
     .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
   expect(native).toContain('WindowCompat.setDecorFitsSystemWindows(this, false)');
   expect(native).toContain('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES');
-  expect(native).toContain('dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)');
+  expect(native).toMatch(/Build\.VERSION_CODES\.R\)\s*\{[^}]*setFitInsetsTypes\(0\)/);
+  expect(native).toContain('FLAG_LAYOUT_IN_SCREEN');
+  expect(native).toMatch(/decorView\.setPadding\(0, 0, 0, 0\)\s*setLayout\(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT\)\s*}\s*dialog.show\(\)/);
+  const viewportLayout = /FrameLayout.LayoutParams\(\s*ViewGroup.LayoutParams.MATCH_PARENT,\s*ViewGroup.LayoutParams.MATCH_PARENT,\s*Gravity.CENTER\s*\)/;
+  expect(native.split('val playerStage =')[1].split('root.addView(playerStage)')[0]).toMatch(viewportLayout);
+  expect(native.split('fun createWebView()')[1].split('var webView =')[0]).toMatch(viewportLayout);
   expect(native).toMatch(/val root = FrameLayout\(activity\).apply\s*\{\s*setBackgroundColor\(Color.BLACK\)/);
-  expect(native).toContain('hud.controls.setPadding(safe.left');
+  expect(native).toMatch(/hud\.applySafeInsets\(safe.left, safe.top, safe.right, safe.bottom\)\s*androidx.core.view.WindowInsetsCompat.CONSUMED/);
+  expect(native).not.toContain('hud.controls.setPadding');
+  const back = native.split('if (keyCode == android.view.KeyEvent.KEYCODE_BACK)')[1].split('KEYCODE_MEDIA_PLAY_PAUSE')[0];
+  expect(back).toMatch(/if \(hud.settingsOpen\)\s*\{\s*hud.closeSettings\(\)[\s\S]*?return@setOnKeyListener true\s*}\s*dialog.dismiss\(\)/);
   expect(native).not.toMatch(/(?:root|playerStage|webView)\.setPadding/);
   expect(native).toContain('override fun getDefaultVideoPoster()');
   expect(embed().head.appendChild.mock.calls[0][0].textContent).toContain('video::-webkit-media-controls');
+});
+
+test('transport button, buffering arc and caption use the same unpadded viewport center', () => {
+  const hud = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/TrailerStudioHud.kt'), 'utf8');
+  const insets = hud.split('fun applySafeInsets(')[1].split('\n    }')[0];
+  expect([...insets.matchAll(/(\w+)\.setPadding\(/g)].map(match => match[1])).toEqual(['top', 'timeline', 'settings']);
+  expect(hud).toContain('controls.addView(center, frame(-1, -2, Gravity.CENTER))');
+  const transport = hud.split('val center = row().apply {')[1].split('controls.addView(center')[0];
+  expect(transport).toMatch(/gravity = Gravity.CENTER\s+addView\(rewind\)\s+addView\(play,[^\n]*setMargins\(dp\(54\), 0, dp\(54\), 0\)[^\n]*\n\s*addView\(forward\)/);
+  expect(hud).toContain('addView(arc, frame(dp(30), dp(30), Gravity.CENTER))');
+  expect(hud).toMatch(/private val caption = text\("", 12\).apply \{[^}]*gravity = Gravity.CENTER/);
+  expect(hud).toContain('addView(caption, frame(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))');
+  expect(hud).toContain('caption.translationY = dp(48).toFloat()');
+  expect(hud).not.toMatch(/controls\.animate\(\)[^\n]*\.translation[XY]/);
 });
 
 describe('HTML5 trailer recovery', () => {

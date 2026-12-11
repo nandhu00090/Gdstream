@@ -73,6 +73,8 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     val controls = FrameLayout(context).apply {
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xDB000000.toInt(), 0x00000000, 0x00000000, 0xE6000000.toInt()))
     }
+    private val top = row()
+    private val timeline = row()
     val back = icon('\ue5c4', "Back")
     val gear = icon('\ue8b8', "Settings")
     val fit = icon('\ue85b', "Fit")
@@ -102,10 +104,14 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         thumbTintList = null
     }
     private val arc = OnyxStudioArc(context)
-    private val caption = text("", 12).apply { setTextColor(silver) }
+    private val caption = text("", 12).apply {
+        setTextColor(silver)
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+    }
     val loading = FrameLayout(context).apply {
         addView(arc, frame(dp(30), dp(30), Gravity.CENTER))
-        addView(caption, frame(-2, -2, Gravity.CENTER))
+        addView(caption, frame(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         caption.translationY = dp(48).toFloat()
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
@@ -117,7 +123,6 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     private val hideToast = Runnable { toast.animate().alpha(0f).setDuration(140).withEndAction { toast.visibility = View.GONE }.start() }
     val settings = column().apply {
         visibility = View.GONE
-        setPadding(dp(20), dp(12), dp(20), dp(12))
         setBackgroundColor(0xF008090D.toInt())
         isClickable = true
     }
@@ -136,7 +141,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     private var qualityActive = true
 
     init {
-        val top = row().apply { setPadding(dp(22), dp(12), dp(22), 0) }
+        applySafeInsets(0, 0, 0, 0)
         top.addView(back)
         val titles = column().apply { setPadding(dp(12), 0, dp(12), 0) }
         titles.addView(text(title, 17, bold))
@@ -148,24 +153,21 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         top.addView(titles, weighted())
         top.addView(gear)
         top.addView(fit)
-        val zones = column()
-        controls.addView(zones, frame(-1, -1, Gravity.FILL))
-        zones.addView(top, LinearLayout.LayoutParams(-1, -2))
+        controls.addView(top, frame(-1, -2, Gravity.TOP))
         val center = row().apply {
             gravity = Gravity.CENTER
             addView(rewind)
             addView(play, LinearLayout.LayoutParams(dp(68), dp(68)).apply { setMargins(dp(54), 0, dp(54), 0) })
             addView(forward)
         }
-        zones.addView(center, LinearLayout.LayoutParams(-1, 0, 1f))
+        // The transport and the independently visible buffering arc share the viewport center.
+        controls.addView(center, frame(-1, -2, Gravity.CENTER))
         elapsed.fontFeatureSettings = "tnum"
         remaining.fontFeatureSettings = "tnum"
-        zones.addView(row().apply {
-            setPadding(dp(22), dp(8), dp(22), dp(18))
-            addView(elapsed)
-            addView(seek, weighted())
-            addView(remaining)
-        }, LinearLayout.LayoutParams(-1, -2))
+        timeline.addView(elapsed)
+        timeline.addView(seek, weighted())
+        timeline.addView(remaining)
+        controls.addView(timeline, frame(-1, -2, Gravity.BOTTOM))
         controls.addView(toast, frame(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {topMargin = dp(62)})
         val tabs = row()
         for (tab in listOf(qualityTab, languageTab)) {
@@ -189,6 +191,12 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         gear.setOnClickListener {openSettings(true, gear)}
         qualityTab.setOnClickListener {openSettings(true, opener)}
         languageTab.setOnClickListener {openSettings(false, opener)}
+    }
+
+    fun applySafeInsets(left: Int, topInset: Int, right: Int, bottom: Int) {
+        top.setPadding(dp(22) + left, dp(12) + topInset, dp(22) + right, 0)
+        timeline.setPadding(dp(22) + left, dp(8), dp(22) + right, dp(18) + bottom)
+        settings.setPadding(dp(20) + left, dp(12) + topInset, dp(20) + right, dp(12) + bottom)
     }
 
     fun metadata(resolution: String, lang: String) {
@@ -228,7 +236,10 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun showControls(show: Boolean) {
         controls.animate().cancel()
         if (show) controls.visibility = View.VISIBLE
-        controls.animate().alpha(if (show) 1f else 0f).translationY(if (show) 0f else dp(6).toFloat())
+        val slide = if (show) 0f else dp(6).toFloat()
+        top.animate().translationY(-slide).setDuration(150).start()
+        timeline.animate().translationY(slide).setDuration(150).start()
+        controls.animate().alpha(if (show) 1f else 0f)
             .setDuration(150).withEndAction {if (!show) controls.visibility = View.GONE}.start()
     }
     fun openSettings(forQuality: Boolean, source: View) {
