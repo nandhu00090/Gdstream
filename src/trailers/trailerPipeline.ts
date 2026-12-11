@@ -8,6 +8,10 @@ const clients: Client[] = [
   {id: '85', clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', clientVersion: '2.0', ua: 'Mozilla/5.0 (SMART-TV; Linux)'},
 ];
 const searchClient = {id: '1', clientName: 'WEB', clientVersion: '2.20250101.00.00', ua: 'Mozilla/5.0'};
+const botChallenge = /\b(?:not a bot|automated (?:traffic|requests))\b/i;
+const cooldownMs = 12 * 60 * 1000;
+let challengedUntil = 0;
+let loggedSkip = false;
 const idPattern = /^[\w-]{11}$/;
 const restricted = /red[\s-]*band|age[\s-]*restricted|18\+|nsfw/i;
 
@@ -35,7 +39,7 @@ const post: Post = async (endpoint, client, payload, signal) => {
   const timeout = setTimeout(abort, 5000);
   try {
     const {ua, id, ...identity} = client;
-    const context = {client: {...identity, hl: 'en'}, ...(client.id === '85' ? {thirdParty: {embedUrl: 'https://com.gdstream/'}} : {})};
+    const context = {client: {...identity, hl: 'en', ...(endpoint === 'search' ? {gl: 'IN'} : {})}, ...(client.id === '85' ? {thirdParty: {embedUrl: 'https://com.gdstream/'}} : {})};
     const response = await fetch('https://www.youtube.com/youtubei/v1/' + endpoint, {
       method: 'POST', headers: {'Content-Type': 'application/json', 'User-Agent': ua,
         'X-YouTube-Client-Name': id, 'X-YouTube-Client-Version': client.clientVersion},
@@ -58,7 +62,7 @@ export function parseTrailerResponse(raw: any, client: Client, videoId: string):
   const play = raw?.playabilityStatus;
   const base = {streams: [] as Stream[], durationSeconds: Number(raw?.videoDetails?.lengthSeconds) || 0,
     clientUsed: client.clientName, reason: String(play?.reason || play?.status || 'Missing playability status').slice(0, 180)};
-  if (play?.status === 'LOGIN_REQUIRED' && /bot|automated|confirm you.re not/i.test(base.reason)) return {...base, status: 'EXTRACT_FAILED'};
+  if (play?.status === 'LOGIN_REQUIRED' && botChallenge.test(base.reason)) return {...base, status: 'EXTRACT_FAILED'};
   if (['LOGIN_REQUIRED', 'AGE_CHECK_REQUIRED', 'CONTENT_CHECK_REQUIRED'].includes(play?.status)) return {...base, status: 'AGE_RESTRICTED'};
   if (play?.playableInEmbed === false) return {...base, status: 'UNPLAYABLE', reason: 'Embedding disabled'};
   if (play?.status === 'UNPLAYABLE') return {...base, status: 'UNPLAYABLE'};
@@ -89,9 +93,22 @@ export async function extractTrailer(videoId: string, log: Log, signal?: AbortSi
   if (!idPattern.test(videoId)) return last;
   for (const client of clients) {
     if (signal?.aborted) break;
+    if (Date.now() < challengedUntil) {
+      if (!loggedSkip) {
+        loggedSkip = true;
+        log('TRAILER_EXTRACT_SKIPPED', 'reason=bot_challenge_cooldown');
+      }
+      return {...last, status: 'EXTRACT_FAILED' as const, streams: [], reason: 'bot_challenge_cooldown'};
+    }
     try {
       const raw = await request('player', client, {videoId}, signal);
       last = parseTrailerResponse(raw, client, videoId);
+      if (raw?.playabilityStatus?.status === 'LOGIN_REQUIRED' && botChallenge.test(last.reason)) {
+        if (Date.now() >= challengedUntil) {
+          challengedUntil = Date.now() + cooldownMs;
+          loggedSkip = false;
+        }
+      }
     } catch (e) {
       last = {...last, status: 'EXTRACT_FAILED', streams: [], reason: e instanceof Error ? e.message : 'Request failed', clientUsed: client.clientName};
     }
@@ -117,11 +134,11 @@ function rendererText(value: any): string {
 }
 const words = (s: string): string[] => s.toLowerCase().normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
 
-export function mirrorIds(raw: any, q: Query): string[] {
-  const selected = new Set<string>();
+function searchCandidates(raw: any, q: Query, purpose: 'discovery' | 'mirror'): Candidate[] {
+  const selected = new Map<string, Candidate>();
   const movie = words(q.title).join(' ');
   function walk(node: any) {
-    if (!node || typeof node !== 'object' || selected.size === 2) return;
+    if (!node || typeof node !== 'object') return;
     // Search responses use both the classic renderer and the newer lockup metadata.
     const lockup = node.lockupViewModel;
     const meta = lockup?.metadata?.lockupMetadataViewModel;
@@ -139,19 +156,28 @@ export function mirrorIds(raw: any, q: Query): string[] {
       const officialChannel = /^(warner bros|marvel entertainment|sony pictures|netflix|disney|prime video|paramount pictures|universal pictures|sun tv|lyca productions|hombale films|zee studios|dream warrior pictures)$/i.test(channel.trim());
       if (v.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url?.startsWith('/shorts/') ||
           v.thumbnailOverlays?.some((o: any) => o.thumbnailOverlayTimeStatusRenderer?.style === 'SHORTS')) return;
-      if (!movie || !idPattern.test(v.videoId) || q.ids.includes(v.videoId) || restricted.test(name) ||
+      // Regional distributors can publish an official dub without a YouTube verification badge.
+      // Keep stricter channel checks for substitute mirrors after a playback denial.
+      const official = /\bofficial\b/i.test(name);
+      const studio = officialChannel || /pictures|films|studios|productions|entertainment|movies|music/i.test(channel);
+      const trusted = purpose === 'mirror' ? verified && studio : official || verified || studio;
+      if (!movie || !idPattern.test(v.videoId) || q.ids.includes(v.videoId) || (purpose === 'mirror' && restricted.test(name)) ||
           /shorts?|reactions?|reviews?|fan[ -]?made|concept|explained|breakdown|parody|recap/i.test(name) ||
-          !/\bofficial\b.*\b(trailer|teaser)\b|\btheatrical trailer\b/i.test(name) ||
+          !/\b(trailer|teaser)\b/i.test(name) || (purpose === 'mirror' && !official && !/\btheatrical trailer\b/i.test(name)) ||
           !tokens.includes(' ' + movie + ' ') || /^\s*(?:part\s*)?(?:[1-9]\b|ii+\b|iv\b)/i.test(tokens.split(' ' + movie + ' ')[1] || '') || (q.language && !tokens.includes(' ' + q.language.toLowerCase() + ' ')) ||
           (q.year && (name.match(/\b(?:19|20)\d{2}\b/g) || []).some(y => y !== q.year && !q.title.includes(y))) ||
-          (!verified || /\bfans?\b/i.test(channel) || !(officialChannel || /pictures|films|studios|productions|entertainment|movies|music/i.test(channel)))) return;
-      selected.add(v.videoId);
+          (!trusted || /\b(fans?|reactions?|reviews?)\b/i.test(channel))) return;
+      selected.set(v.videoId, {key: v.videoId, name, official, type: /\btrailer\b/i.test(name) ? 'Trailer' : 'Teaser'});
     } else {
       Object.values(node).forEach(walk);
     }
   }
   walk(raw?.contents);
-  return [...selected];
+  return orderTrailerCandidates([...selected.values()]).slice(0, purpose === 'mirror' ? 2 : 3);
+}
+
+export function mirrorIds(raw: any, q: Query): string[] {
+  return searchCandidates(raw, q, 'mirror').map(v => v.key);
 }
 
 export type Route = {engine: 'native' | 'web' | 'restricted'; videoId: string; streams?: Stream[]};
@@ -180,43 +206,49 @@ export async function resolveTrailerLanguage(q: Query, log: Log, signal?: AbortS
     if (signal?.aborted) throw error;
     log('TRAILER_MIRROR_SEARCH', `language=${q.language} search unavailable`);
     const untried = q.ids.find(id => !q.excluded?.includes(id));
-    return {engine: 'web', videoId: untried || q.ids[0]};
+    return untried ? {engine: 'web', videoId: untried} : {engine: 'restricted', videoId: q.ids[0]};
   }
 }
 
 const languages: Record<string,string> = {ta:'Tamil', te:'Telugu', hi:'Hindi', ml:'Malayalam', kn:'Kannada', en:'English', ja:'Japanese', ko:'Korean', fr:'French', es:'Spanish'};
 
 // Keep dubbed language slots discoverable even when TMDB only lists the original.
-const discoveryCache = new Map<string, {until: number; ids: string[]}>();
+const discoveryCache = new Map<string, {until: number; candidates: Candidate[]}>();
 export async function discoverTrailerLanguages(title: string, year: string, original: string,
-    candidates: (Candidate & {lang: string})[], signal?: AbortSignal): Promise<(Candidate & {lang: string})[]> {
-  const present = new Set(candidates.map(v => {
+    candidates: (Candidate & {lang: string})[], signal?: AbortSignal, request: Post = post): Promise<(Candidate & {lang: string})[]> {
+  const present = new Set(candidates.filter(v => !restricted.test(v.name || '')).map(v => {
     const dubbed = Object.entries(languages).find(([,lang]) => words(v.name || '').includes(lang.toLowerCase()));
     return dubbed?.[0] || v.lang;
   }));
-  if (present.size >= 4) return candidates;
-  const codes = [...new Set([original, 'ta', 'te', 'hi', 'ml', 'en'])].filter(code => languages[code] && !present.has(code));
-  const found = await Promise.all(codes.map(async code => {
-    const q = {title, year, language: languages[code], ids: candidates.map(v => v.key)};
+  const codes = [...new Set([original, 'ta', 'te', 'hi', 'ml', 'kn', 'en'])].filter(code => languages[code] && !present.has(code));
+
+  async function search(code: string) {
+    const language = languages[code] || '';
+    const query = [title, year, language, 'Official Trailer'].filter(Boolean).join(' ');
     try {
-      const query = [title, year, q.language, 'Official Trailer'].join(' ');
       const cached = discoveryCache.get(query);
-      let ids = cached?.ids;
-      if (!cached || cached.until < Date.now()) {
-        const raw = await post('search', searchClient, {query}, signal);
-        if (!raw?.contents) return [];
-        ids = mirrorIds(raw, {...q, ids: []});
-        if (discoveryCache.size >= 120) discoveryCache.delete(discoveryCache.keys().next().value!);
-        discoveryCache.set(query, {until: Date.now() + 3600000, ids});
+      let hits: Candidate[];
+      if (cached && cached.until > Date.now()) {
+        hits = cached.candidates;
+      } else {
+        const raw = await request('search', searchClient, {query}, signal);
+        hits = searchCandidates(raw, {title, year, language, ids: []}, 'discovery');
+        if (hits.length && !signal?.aborted) {
+          if (discoveryCache.size >= 120) discoveryCache.delete(discoveryCache.keys().next().value!);
+          discoveryCache.set(query, {until: Date.now() + 3600000, candidates: hits});
+        }
       }
-      return (ids || []).filter(id => !q.ids.includes(id)).map(key => ({key, name: q.language + ' Official Trailer', lang: code, official: true}));
+      return hits.map(v => ({...v, lang: code}));
     } catch { return []; }
-  }));
-  const slots = candidates.concat(...found.filter(rows => rows.length).slice(0, Math.max(0, 4 - present.size)));
+  }
+
+  const found = await Promise.all(codes.map(search));
+  const seen = new Set<string>();
+  const slots = orderTrailerCandidates([...candidates, ...found.flat()]).filter(v => {
+    if (seen.has(v.key)) return false;
+    seen.add(v.key);
+    return true;
+  });
   if (slots.length || signal?.aborted) return slots;
-  // Preserve original-language discovery for official trailers without a dub name in their title.
-  try {
-    const raw = await post('search', searchClient, {query: [title, year, 'Official Trailer'].filter(Boolean).join(' ')}, signal);
-    return mirrorIds(raw, {title, year, language: '', ids: []}).map(key => ({key, lang: '', official: true}));
-  } catch { return []; }
+  return search('');
 }

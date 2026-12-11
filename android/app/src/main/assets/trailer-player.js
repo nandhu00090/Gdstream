@@ -384,16 +384,22 @@
   window.gdTrailer = {
     status() {
       const current = player();
-      if (!current) {
-        // A blocked embed can publish its denial before installing the playback API.
-        const response = document.getElementById('movie_player')?.getPlayerResponse?.();
+      // An age gate can replace the player, or appear inside an already identified player.
+      const element = document.getElementById('movie_player');
+      const response = element?.getPlayerResponse?.();
+      const responseId = response?.videoDetails?.videoId || element?.getVideoData?.()?.video_id;
+      if ((!responseId || responseId === videoId) && (!current || current.getPlayerState?.() !== 1)) {
         const status = response?.playabilityStatus;
-        if ((!response?.videoDetails?.videoId || response.videoDetails.videoId === videoId) &&
-            (status?.playableInEmbed === false || status?.status === 'UNPLAYABLE')) {
+        const gate = document.querySelector('.ytp-error-content, yt-playability-error-supported-renderers');
+        const reason = [status?.reason, gate?.textContent].filter(Boolean).join(' ');
+        const ageGate = status?.status === 'AGE_CHECK_REQUIRED' || /confirm your age|age[- ]restricted|age verification/i.test(reason);
+        if (ageGate || status?.playableInEmbed === false || status?.status === 'UNPLAYABLE') {
           if (reportedError === 101) return null;
           reportedError = 101;
-          return {videoId, error: {errorCode: 101, state: -1, requested, reason: status.reason}};
+          return {videoId, error: {errorCode: 101, state: -1, requested, reason}};
         }
+      }
+      if (!current) {
         if (!recovery && !(wantsPlay && errorEvents !== handledEvents && errorCode === 5)) return null;
         return {videoId, ...monitor(null, null, -1, 0, '')};
       }

@@ -33,7 +33,7 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto'], ex
         style: {setProperty: (key, value) => css.set(key, value)},
       },
       getElementById: () => player,
-      querySelector: name => name === 'video' ? video : viewport,
+      querySelector: name => name.startsWith('.ytp-error-content') ? extras.gate : name === 'video' ? video : viewport,
       createElement: tag => tag === 'div' ? {style: {}, animate: extras.animate} : {},
       head: {appendChild: jest.fn()}, body,
     },
@@ -423,5 +423,21 @@ test('a fallback embed can report an explicit embedding denial before video data
   const {api} = embed(english, [], {player: {getVideoData: () => ({}),
     getPlayerResponse: () => ({playabilityStatus: {playableInEmbed: false, reason: 'Embedding disabled'}})}});
   expect(api.status()).toMatchObject({videoId: english, error: {errorCode: 101}});
+  expect(api.status()).toBeNull();
+});
+
+
+test.each([true, false])('an explicit age gate advances the WebView queue with an identified player: %s', identified => {
+  const {api} = embed(tamil, [], {player: {
+    getVideoData: () => identified ? {video_id: tamil} : {},
+    getPlayerState: () => -1,
+  }, gate: {textContent: 'Sign in to confirm your age'}});
+  expect(api.status()).toMatchObject({videoId: tamil, error: {errorCode: 101}});
+  expect(api.status()).toBeNull();
+});
+
+test('a sign-in bot check does not report an age-restricted trailer', () => {
+  const {api} = embed(tamil, [], {player: {getVideoData: () => ({})},
+    gate: {textContent: 'Sign in to confirm you’re not a bot'}});
   expect(api.status()).toBeNull();
 });

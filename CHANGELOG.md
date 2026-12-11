@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.73]
+
+- Restored regional trailer discovery, including Tamil releases from distributors without a YouTube verification badge. After a bot check, Onyx opens subsequent trailers directly in the WebView for 12 minutes and continues through same-language alternatives when an embed is blocked.
+
 ## [1.9.72]
 
 - Trailers can play in native Media3 with separate video and audio streams and exact-quality switching. Onyx tries same-language alternatives for blocked trailers and retains the WebView for playback failures.

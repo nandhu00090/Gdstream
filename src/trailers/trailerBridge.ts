@@ -16,7 +16,12 @@ export function listenForTrailerRequests() {
       const result = await resolveTrailerLanguage(event, (tag, msg) => vault.writeDebugLog(tag, msg), controller.signal);
       if (!controller.signal.aborted) vault.completeTrailerRequest(event.id, JSON.stringify(result));
     } catch {
-      if (!controller.signal.aborted) vault.completeTrailerRequest(event.id, JSON.stringify({engine: 'web', videoId: event.ids[0]}));
+      if (!controller.signal.aborted) {
+        const candidate = event.ids.find((id: string) => !event.excluded?.includes(id));
+        vault.completeTrailerRequest(event.id, JSON.stringify(candidate
+          ? {engine: 'web', videoId: candidate}
+          : {engine: 'restricted', videoId: event.ids[0]}));
+      }
     } finally { pending.delete(event.id); }
   });
   return () => { sub.remove(); pending.forEach(controller => controller.abort()); };

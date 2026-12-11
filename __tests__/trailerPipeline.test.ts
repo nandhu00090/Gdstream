@@ -1,4 +1,4 @@
-import {extractTrailer, mirrorIds, orderTrailerCandidates, resolveTrailerLanguage} from '../src/trailers/trailerPipeline';
+import {discoverTrailerLanguages, extractTrailer, mirrorIds, orderTrailerCandidates, resolveTrailerLanguage} from '../src/trailers/trailerPipeline';
 
 const id = 'aaaaaaaaaaa', second = 'bbbbbbbbbbb', mirror = 'ccccccccccc';
 const query = {ids: [id, second], title: 'Example Film', year: '2026', language: 'Tamil'};
@@ -69,15 +69,13 @@ test('restricted card requires confirmed denials for all discovered candidates a
   expect(await resolveTrailerLanguage(query, log, undefined, request)).toEqual({engine: 'restricted', videoId: id});
 });
 
-test('missing stream data, search failures and a sign-in challenge use the WebView safety net', async () => {
+test('missing stream data and search failures use the WebView safety net', async () => {
   const network = jest.fn().mockRejectedValue(new Error('offline'));
   expect(await resolveTrailerLanguage(query, log, undefined, network)).toEqual({engine: 'web', videoId: id});
   expect(network).toHaveBeenCalledTimes(3);
   const searchFailure = jest.fn().mockResolvedValueOnce(denied).mockResolvedValueOnce(blocked).mockRejectedValueOnce(new Error('search timeout'));
   expect(await resolveTrailerLanguage(query, log, undefined, searchFailure)).toEqual({engine: 'web', videoId: id});
-  const challenge = jest.fn().mockResolvedValue({playabilityStatus: {status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm you are not a bot'}});
-  expect(await resolveTrailerLanguage(query, log, undefined, challenge)).toEqual({engine: 'web', videoId: id});
-  expect(challenge).toHaveBeenCalledTimes(1);
+
 });
 
 test('a locked 4K selection uses an exact match from another client, or hands off to WebView', async () => {
@@ -144,4 +142,55 @@ test('an unknown embed policy or denied HTTP request hands off to the WebView im
     expect(await resolveTrailerLanguage(query, log, undefined, request)).toEqual({engine: 'web', videoId: id});
     expect(request).toHaveBeenCalledTimes(1);
   }
+});
+
+
+test('discovery restores the unbadged Tamil trailer, retains every language, and puts green-band candidates first', async () => {
+  const title = 'Fall 2 Deadpoint';
+  const candidates = [
+    {key: id, lang: 'en', name: 'Official Trailer', type: 'Trailer'},
+    {key: second, lang: 'hi', name: 'Official Hindi Trailer'},
+    {key: 'ddddddddddd', lang: 'ta', name: 'Red Band Tamil Trailer'},
+    {key: 'eeeeeeeeeee', lang: 'te', name: 'Telugu Trailer'},
+    {key: 'fffffffffff', lang: 'ja', name: 'Japanese Trailer'},
+  ];
+  const tamil = 'gfuwaFpziV8';
+  const tamilHit = {videoRenderer: {
+    videoId: tamil, title: {runs: [{text: 'Fall 2: Deadpoint | Official Tamil Trailer 2 | Survival Movie Trailer'}]},
+    ownerText: {runs: [{text: 'MVP Entertainment India'}]},
+  }};
+  const request = jest.fn(async (_endpoint, _client, {query: search}) => ({
+    contents: search.includes('Tamil') ? [tamilHit, tamilHit] : search.includes('Malayalam')
+      ? [render(mirror, 'Fall 2: Deadpoint | Malayalam Teaser')] : [],
+  }));
+  const aggregated = await discoverTrailerLanguages(title, '2026', 'en', candidates, undefined, request);
+  expect(aggregated.filter(c => c.lang === 'ta').map(c => c.key)).toEqual([tamil, 'ddddddddddd']);
+  expect(new Set(aggregated.map(c => c.lang))).toEqual(new Set(['en','hi','ta','te','ja','ml']));
+  expect(request.mock.calls.map(call => call[2].query)).not.toContain('Fall 2 Deadpoint 2026 Hindi Official Trailer');
+});
+
+test('a carrier bot check hands off immediately, skips once per cooldown and resumes extraction after expiry', async () => {
+  let resolve!: typeof resolveTrailerLanguage;
+  jest.isolateModules(() => { resolve = require('../src/trailers/trailerPipeline').resolveTrailerLanguage; });
+  jest.useFakeTimers();
+  const start = Date.now();
+  try {
+    const request = jest.fn().mockResolvedValueOnce({playabilityStatus: {
+      status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm you’re not a bot',
+    }}).mockResolvedValue(ok(id));
+    expect(await resolve(query, log, undefined, request)).toEqual({engine: 'web', videoId: id});
+    expect(request.mock.calls.map(call => call[1].clientName)).toEqual(['ANDROID_VR']);
+    const next = {...query, language: 'English', ids: [second, id], quality: 'hd2160'};
+    expect(await resolve(next, log, undefined, request)).toEqual({engine: 'web', videoId: second});
+    expect(await resolve({...next, excluded: [second]}, log, undefined, request)).toEqual({engine: 'web', videoId: id});
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.filter(([tag]) => tag === 'TRAILER_EXTRACT_SKIPPED')).toEqual([
+      ['TRAILER_EXTRACT_SKIPPED', 'reason=bot_challenge_cooldown'],
+    ]);
+    request.mockRejectedValueOnce(new Error('search offline'));
+    expect(await resolve({...next, excluded: [id, second]}, log, undefined, request)).toEqual({engine: 'restricted', videoId: second});
+    expect(request.mock.calls[1][0]).toBe('search');
+    jest.setSystemTime(start + 12 * 60 * 1000);
+    expect(await resolve(query, log, undefined, request)).toMatchObject({engine: 'native', videoId: id});
+  } finally { jest.useRealTimers(); }
 });
