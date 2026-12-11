@@ -44,6 +44,7 @@ import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
+import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
 import {FeaturedHero} from './src/components/FeaturedHero';
 import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
@@ -5860,12 +5861,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const reserveHero = homeRails && !searchOpen && !searchQuery &&
     (loading || syncingCatalog || awaitingHeroFolders);
   const homeHeader = useMemo(() => (
-    <View collapsable={false} onLayout={measureHeader} style={scrollUnderHeader && {paddingTop: chromeHeight}}>
-      {hasFeatured ? <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
-        <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
-          apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
-      </View> : reserveHero ? <HeroPlaceholder/> : null}
-      <ContinueWatchingHeader render={renderContinueWatching} />
+    <View collapsable={false} onLayout={measureHeader} style={!hasFeatured && scrollUnderHeader && {paddingTop: chromeHeight}}>
+      {hasFeatured ? <HeroAmbientFrame headerHeight={scrollUnderHeader ? chromeHeight : 0}>
+        <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
+          <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
+            apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
+        </View>
+      </HeroAmbientFrame> : reserveHero ? <HeroPlaceholder/> : null}
+      <View style={hasFeatured && {paddingHorizontal: 10}}><ContinueWatchingHeader render={renderContinueWatching}/></View>
     </View>
   ), [scrollUnderHeader, chromeHeight, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
@@ -6003,6 +6006,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 onScrollEndDrag={homeViewport.onScroll}
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
+                ListHeaderComponentStyle={hasFeatured ? {marginHorizontal: -10} : undefined}
                 ListHeaderComponent={homeHeader}
                 ListEmptyComponent={loading && !home.files.length && !continueWatchingItems.length
                   ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0

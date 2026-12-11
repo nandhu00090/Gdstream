@@ -1,7 +1,9 @@
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
+import {AccessibilityInfo, Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
+import {HeroAmbientFrame} from '../src/components/HeroAmbientFrame';
+import {cinemaTint, defaultAmbient, heroAmbientColor} from '../src/components/heroAmbient';
 import {HeroCarousel, HeroPlaceholder, heroPosition} from '../src/components/StudioRails';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -20,6 +22,8 @@ const trayProps = {episodes: [], open: true, visible: true, tab: 'watch' as cons
   selectTab: jest.fn(), choose: jest.fn(), openPeek: jest.fn(), setPreview: jest.fn()};
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
+beforeEach(() => { jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false); });
+afterEach(() => { jest.restoreAllMocks(); });
 
 test('hero paging pauses during touch and while Home is covered', async () => {
   jest.useFakeTimers();
@@ -204,7 +208,7 @@ test('Hero shows the approved logo, falls back on PNG failure and keeps titled b
     const title = () => tree.root.findAllByType(Text).find(node => node.props.children === 'Example');
     expect(image(art.heroBackdropUrl)).toBeDefined();
     expect(image('old-poster.jpg')).toBeUndefined();
-    expect(title()).toBeDefined();
+    expect(title()).toBeUndefined();
     const logo = image('tamil.png')!;
     expect(logo.props.resizeMode).toBe('contain');
     const width = tree.root.findByType(ScrollView).props.snapToInterval!;
@@ -252,6 +256,7 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
   let tree!: Renderer.ReactTestRenderer;
   const image = (uri: string) => tree.root.findAllByType(Image).find(n => (n.props.source as any)?.uri === uri);
   const timing = jest.spyOn(Animated, 'timing');
+  const motion = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
   try {
     await act(async () => { tree = Renderer.create(content); });
     expect(image(url)).toBeDefined();
@@ -260,8 +265,10 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
     await act(async () => { finish({hasText: kind === 'baked', blocks: kind === 'baked' ? ['SUMMER HOLIDAYS'] : [], maxTextHeightRatio: 0.02}); });
     if (kind === 'clean') {
       expect(image(logo)).toBeDefined();
+      await act(async () => { image(url)!.props.onLoad!({} as any); });
+      expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220}));
       await act(async () => { image(logo)!.props.onLoad!({} as any); });
-      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 200}));
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 220}));
     } else expect(image(logo)).toBeUndefined();
     if (kind === 'unavailable') return;
     if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith('https://image.tmdb.org/t/p/w780/' + kind + '.jpg');
@@ -271,7 +278,7 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
     await act(async () => { tree = Renderer.create(content); });
     expect(await new HeroTextCache().check(url, title, false)).toBe(kind !== 'clean');
     expect(detect).toHaveBeenCalledTimes(kind === 'unverified' ? 0 : 1);
-  } finally { await act(async () => tree?.unmount()); hook.mockReset(); timing.mockRestore(); delete NativeModules.HeroTextDetector; }
+  } finally { await act(async () => tree?.unmount()); hook.mockReset(); timing.mockRestore(); motion.mockRestore(); delete NativeModules.HeroTextDetector; }
 });
 
 test('an existing direct-CDN OCR verdict applies across proxied Hero and thumbnail sizes after restart', async () => {
@@ -333,7 +340,7 @@ test('Hero has a static readable strip with zero width or a single title', async
   try {
     await act(async () => { tree = Renderer.create(render(2)); });
     const strip = () => tree.root.findByProps({testID: 'hero-metadata-strip'});
-    const layers = () => strip().findAllByType(Animated.View);
+    const layers = () => strip().findAllByType(Animated.View).filter(node => node.props.testID === 'hero-metadata-layer');
     const expectStatic = () => {
       expect(layers()).toHaveLength(1);
       expect(StyleSheet.flatten(layers()[0].props.style)).toMatchObject({opacity: 1, transform: [{translateY: 0}]});
@@ -353,6 +360,7 @@ test('Hero has a static readable strip with zero width or a single title', async
 });
 
 test('the native scroll binding drives both layers and dots through a fractional swipe and both loop seams', async () => {
+  const reduced = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
   // Deliver scroll frames through the JS implementation of the same mapping in the renderer.
   const event = Animated.event;
   const binding = jest.spyOn(Animated, 'event').mockImplementation((mapping, config) =>
@@ -372,7 +380,7 @@ test('the native scroll binding drives both layers and dots through a fractional
     const frame = (slot: number) => ({nativeEvent: {contentOffset: {x: slot * step}}} as any);
     const swipe = (slot: number) => act(async () => pager.props.onScroll!(frame(slot)));
     const settle = (slot: number) => act(async () => pager.props.onMomentumScrollEnd!(frame(slot)));
-    const layers = () => tree.root.findByProps({testID: 'hero-metadata-strip'}).findAllByType(Animated.View);
+    const layers = () => tree.root.findByProps({testID: 'hero-metadata-strip'}).findAllByType(Animated.View).filter(node => node.props.testID === 'hero-metadata-layer');
     const dots = () => tree.root.find(n => n.type === View && /^Featured title [0-9]/.test(n.props.accessibilityLabel))
       .findAllByType(Animated.View);
     const style = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
@@ -407,7 +415,7 @@ test('the native scroll binding drives both layers and dots through a fractional
       expect(scale(real)).toBe(2.5);
       expect(button.props.accessibilityLabel).toBe('Details • ' + cards[real].title);
     }
-  } finally { await act(async () => tree?.unmount()); binding.mockRestore(); }
+  } finally { await act(async () => tree?.unmount()); binding.mockRestore(); reduced.mockRestore(); }
 });
 
 test('Hero keeps quality at the right and centers the active page dots below the metadata', async () => {
@@ -503,4 +511,114 @@ test('loading and populated Hero slots reserve identical banner, metadata and pa
       style(tree.root.findByProps({testID: 'hero-metadata-strip'})).height,
       style(tree.root.findByProps({accessibilityLabel: 'Featured title 1 of 1'})).height]).toEqual(reserved);
   } finally { await act(async () => tree?.unmount()); }
+});
+
+test('ambient sampling coalesces requests by display URI, caps bright saturated art, and caches a safe fallback', async () => {
+  const prefetch = jest.spyOn(Image, 'prefetch').mockResolvedValue(true);
+  const sample = jest.fn().mockResolvedValueOnce('#00FFFF').mockRejectedValueOnce(new Error('no cached image'));
+  NativeModules.HeroAmbient = {sample};
+  try {
+    const a = 'https://art.example/palette/cyan', b = 'https://art.example/palette/missing';
+    expect(await Promise.all([heroAmbientColor(a), heroAmbientColor(a)])).toEqual(['#216868', '#216868']);
+    expect(await heroAmbientColor(a)).toBe('#216868');
+    expect(await heroAmbientColor(b)).toBe(defaultAmbient);
+    expect(await heroAmbientColor(b)).toBe(defaultAmbient);
+    expect(sample.mock.calls).toEqual([[a], [b]]);
+    expect(prefetch).toHaveBeenCalledTimes(2);
+    expect(cinemaTint('#FFFFFF')).toBe('#686868');
+    expect(cinemaTint('invalid')).toBe(defaultAmbient);
+  } finally { delete NativeModules.HeroAmbient; prefetch.mockRestore(); }
+});
+
+test('Home warms the adjacent loop pages and blends the selected backdrop under the header; cached artwork revisits together', async () => {
+  const prefetch = jest.spyOn(Image, 'prefetch').mockResolvedValue(true);
+  const motion = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+  const animate = Animated.timing;
+  let finishBlend: (() => void) | undefined;
+  const timing = jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
+    const animation = animate(value, config);
+    if (config.duration === 420) animation.start = done => { finishBlend = () => done?.({finished: true}); };
+    return animation;
+  });
+  NativeModules.HeroTextDetector = {detectTextInImage: jest.fn().mockResolvedValue({hasText: false, blocks: [], maxTextHeightRatio: 0})};
+  NativeModules.HeroAmbient = {sample: jest.fn(async (uri: string) => uri.includes('Amber') ? '#FFA000' : '#0088FF')};
+  const base = 'https://art.example/warm/';
+  const cards = ['Amber', 'Blue', 'Green', 'Rose'].map(key => ({key, title: key, artTarget: key, details: jest.fn()}));
+  const hook = jest.mocked(useTitleArtwork).mockImplementation(key => ({
+    heroBackdropUrl: base + key + '.jpg', logoUrl: base + key + '.png', unverifiedTextlessBackdrop: false,
+    heroBackdropIsTextless: true, logoAspectRatio: 3, detailBackdrops: [], posterUrl: null,
+  }));
+  const render = () => <HeroAmbientFrame headerHeight={70}><HeroCarousel cards={cards} active={false}
+    Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}/></HeroAmbientFrame>;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(render()); });
+    expect(StyleSheet.flatten(tree.root.findByProps({testID: 'hero-ambient-frame'}).props.style).paddingTop).toBe(70);
+    expect(prefetch.mock.calls.map(([uri]) => uri).sort()).toEqual(
+      ['Amber','Blue','Rose'].flatMap(title => ['.jpg','.png'].map(ext => base + title + ext)).sort());
+    const byId = (testID: string) => tree.root.findByProps({testID});
+    const incoming = () => StyleSheet.flatten(byId('hero-ambient-blend').props.style).backgroundImage;
+    expect(incoming()).toContain(cinemaTint('#FFA000'));
+    await act(async () => finishBlend!());
+    const image = (ext: string) => byId('hero-slide-1').findAllByType(Image)
+      .find(node => (node.props.source as any)?.uri === base + 'Amber' + ext)!;
+    const opacity = () => numeric(StyleSheet.flatten(byId('hero-reveal-1').props.style).opacity);
+    await act(async () => image('.jpg').props.onLoad!({} as any));
+    expect(opacity()).toBe(0);
+    await act(async () => image('.png').props.onLoad!({} as any));
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220, useNativeDriver: true}));
+    const pager = tree.root.findByType(ScrollView);
+    await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: 2 * pager.props.snapToInterval!}}} as any));
+    expect(incoming()).toContain(cinemaTint('#0088FF'));
+    expect(NativeModules.HeroAmbient.sample).toHaveBeenCalledWith(base + 'Blue.jpg');
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 420, useNativeDriver: true}));
+    await act(async () => tree.unmount());
+    prefetch.mockClear();
+    await act(async () => { tree = Renderer.create(render()); });
+    expect(prefetch).not.toHaveBeenCalled();
+    expect(image('.png')).toBeDefined();
+    timing.mockClear();
+    await act(async () => image('.jpg').props.onLoad!({} as any));
+    expect(opacity()).toBe(0);
+    await act(async () => image('.png').props.onLoad!({} as any));
+    expect(opacity()).toBe(1);
+    expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220}));
+  } finally {
+    await act(async () => tree?.unmount());
+    hook.mockReset(); motion.mockRestore(); timing.mockRestore(); prefetch.mockRestore();
+    delete NativeModules.HeroAmbient; delete NativeModules.HeroTextDetector;
+  }
+});
+
+test.each([[false, false], [false, true], [true, false]])('swipe depth on TV=%s with reduced motion=%s', async (tv, reduced) => {
+  const platform = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(tv);
+  const preference = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(reduced);
+  const binding = jest.spyOn(Animated, 'event');
+  const hook = jest.mocked(useTitleArtwork).mockImplementation(key => ({
+    heroBackdropUrl: 'https://art.example/depth/' + key, logoUrl: null,
+    heroBackdropIsTextless: true, logoAspectRatio: null, detailBackdrops: [], posterUrl: null,
+  }));
+  const cards = ['Left','Right'].map(key => ({key, title: key, artTarget: key, details: jest.fn()}));
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false} Button={Pressable}
+      focused={jest.fn()} restoreFocus={jest.fn()}/>); });
+    await measureHero(tree, 320);
+    const back = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-art-plane-1'}).props.style);
+    const front = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-title-plane-1'}).props.style);
+    if (tv || reduced) {
+      expect(back.transform).toBeUndefined();
+      expect(front.transform).toBeUndefined();
+    } else {
+      const [mapping, config] = binding.mock.calls[binding.mock.calls.length - 1];
+      expect(config?.useNativeDriver).toBe(true);
+      (mapping[0] as any).nativeEvent.contentOffset.x.setValue(480);
+      expect(numeric(back.transform[0].translateX)).toBe(16);
+      expect(numeric(front.transform[0].translateX)).toBe(-6);
+      expect(numeric(front.opacity)).toBeCloseTo(0.675);
+    }
+  } finally {
+    await act(async () => tree?.unmount());
+    hook.mockReset(); platform.mockRestore(); preference.mockRestore(); binding.mockRestore();
+  }
 });

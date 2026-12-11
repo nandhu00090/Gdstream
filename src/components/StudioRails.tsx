@@ -1,4 +1,6 @@
-import {ArtworkPrefetch} from './catalogHydration';
+import {heroAmbientColor, heroImageLoaded, markHeroImageLoaded, prefetchHeroImage} from './heroAmbient';
+import {HeroAmbientSource} from './HeroAmbientFrame';
+import {useReducedMotion} from './OnyxGlass';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
@@ -11,66 +13,111 @@ export interface HeroCard {
 }
 type ButtonType = React.ComponentType<any>;
 
-function HeroTitle({title, art, width, active}: {title: string; art: TitleArtwork; width: number; active: boolean}) {
-  const {heroBackdropUrl, logoUrl, logoAspectRatio, unverifiedTextlessBackdrop} = art;
-  const [approved, setApproved] = useState(false);
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!active || !logoUrl || !heroBackdropUrl || unverifiedTextlessBackdrop === undefined) return;
-    let live = true;
-    void heroTextCache.check(heroBackdropUrl, title, unverifiedTextlessBackdrop).then(baked => {
-      if (live && baked === false) setApproved(true);
-    });
-    return () => { live = false; };
-  }, [active, heroBackdropUrl, title, logoUrl, unverifiedTextlessBackdrop]);
-  useEffect(() => {
-    if (!approved || status !== 'loaded') return;
-    const fade = Animated.timing(opacity, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
-    fade.start();
-    return () => fade.stop();
-  }, [approved, status, opacity]);
-  if (unverifiedTextlessBackdrop || (logoUrl && !approved)) return null;
-  const ratio = logoAspectRatio && Number.isFinite(logoAspectRatio) && logoAspectRatio > 0 ? logoAspectRatio : 3;
-  const logoWidth = Math.min(width, 50 * ratio);
-  return <>
-    <View pointerEvents="none" style={s.vignette} />
-    <View pointerEvents="none" style={[s.content, {width, height: 50, justifyContent: 'flex-end'}]}>
-      {(!logoUrl || status !== 'loaded') && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-      {!!logoUrl && status !== 'failed' && <Animated.Image accessible={false} source={{uri: displayArtwork(logoUrl, 'thumbnail')}} resizeMode="contain"
-          onLoad={() => setStatus('loaded')} onError={() => setStatus('failed')}
-          style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio, opacity,
-            filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}} />}
-    </View>
-  </>;
+interface SlideProps {
+  id: string; title: string; target?: string; fallback?: string; details: HeroCard['details'];
+  width: number; large: boolean; warm: boolean; selected: boolean; slot: number; scrollX: Animated.Value;
+  mobileMotion: boolean; reveal: Animated.Value;
 }
 
-const HeroSlide = React.memo(function HeroSlide({id, title, target, fallback, details, width, large, active, slot, scrollX}: {
-  id: string; title: string; target?: string; fallback?: string; details: HeroCard['details'];
-  width: number; large: boolean; active: boolean; slot: number; scrollX: Animated.Value;
-}) {
-  const art = useTitleArtwork(target || '', undefined, false, active);
-  const image = displayArtwork(art?.heroBackdropUrl || fallback, 'hero', large);
-  const [prefetch] = useState(() => new ArtworkPrefetch());
+const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
+  const art = useTitleArtwork(props.target || '', undefined, false, props.warm);
+  const image = displayArtwork(art?.heroBackdropUrl || props.fallback, 'hero', props.large);
+  const logo = art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
+  const ambient = React.useContext(HeroAmbientSource);
   useEffect(() => {
-    if (active) prefetch.update([image]);
-    return () => prefetch.update([]);
-  }, [active, image, prefetch]);
+    if (!props.warm) return;
+    if (image) void heroAmbientColor(image);
+    if (logo) void prefetchHeroImage(logo);
+    if (props.selected) ambient(image);
+  }, [props.warm, props.selected, image, logo, ambient]);
+  return <SlideArtwork key={JSON.stringify([image, logo, art?.heroBackdropIsTextless, art?.unverifiedTextlessBackdrop, props.title])}
+    {...props} art={art} image={image} logo={logo}/>;
+});
+
+function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo}:
+  SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
+  const backdrop = art?.heroBackdropUrl;
+  const unverified = art?.unverifiedTextlessBackdrop;
+  const checkLogo = !!(logo && backdrop && unverified !== undefined);
+  const [cachedVerdict] = useState(() => backdrop ? heroTextCache.cachedVerdict(backdrop) : undefined);
+  const [decision, setDecision] = useState(() => {
+    if (!art?.heroBackdropIsTextless || unverified || (logo && !checkLogo)) return 'hide';
+    if (!logo || cachedVerdict === false) return 'show';
+    return cachedVerdict ? 'hide' : 'pending';
+  });
+  // A remembered load avoids replaying the entrance. Still wait for both native
+  // views to display their bitmaps: Fresco can evict a decoded image between visits.
+  const [seen] = useState(() => heroImageLoaded(image) && (!logo || decision === 'hide' || heroImageLoaded(logo)));
+  const [backdropReady, setBackdropReady] = useState(!image);
+  const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  useEffect(() => {
+    if (!warm || !checkLogo || !backdrop || (cachedVerdict !== undefined && (!unverified || cachedVerdict))) return;
+    let live = true;
+    void heroTextCache.check(backdrop, title, !!unverified).then(baked => {
+      if (live) setDecision(current => current === 'pending' ? (baked === false ? 'show' : 'hide') : current);
+    });
+    return () => { live = false; };
+  }, [warm, checkLogo, backdrop, title, unverified, cachedVerdict]);
+
+  const [lateFallback, setLateFallback] = useState<'text' | 'omit'>();
+  const waitingForArtwork = !!(target && image && art === undefined);
+  const titleReady = !waitingForArtwork && decision !== 'pending' && !(decision === 'show' && logo && logoState === 'loading');
+  const ready = backdropReady && (titleReady || !!lateFallback);
+  // A slow scan or PNG must not leave a decoded backdrop hidden indefinitely.
+  // Keep the fallback for this visit. The next visit can use the finished scan and PNG.
+  useEffect(() => {
+    if (!selected) { setLateFallback(undefined); return; }
+    if (!warm || !backdropReady || ready) return;
+    const timeout = setTimeout(() => setLateFallback(decision === 'show' ? 'text' : 'omit'), 1250);
+    return () => clearTimeout(timeout);
+  }, [warm, selected, backdropReady, ready, decision]);
+  const wasReady = useRef(ready);
+  React.useLayoutEffect(() => {
+    const entering = ready && !wasReady.current;
+    wasReady.current = ready;
+    if (!entering || seen || !mobileMotion) {
+      reveal.setValue(ready ? 1 : 0);
+      return;
+    }
+    const entrance = Animated.timing(reveal, {toValue: 1, duration: 220, isInteraction: false, useNativeDriver: true});
+    entrance.start();
+    return () => entrance.stop();
+  }, [ready, seen, mobileMotion, reveal]);
   const open = useCallback(() => details(id), [details, id]);
   const motion = useMemo(() => {
+    if (!mobileMotion) return;
     const inputRange = [(slot - 1) * width, slot * width, (slot + 1) * width];
-    return {opacity: scrollX.interpolate({inputRange, outputRange: [0.83, 1, 0.83], extrapolate: 'clamp'}),
-      transform: [{scale: scrollX.interpolate({inputRange, outputRange: [0.985, 1, 0.985], extrapolate: 'clamp'})}]};
-  }, [scrollX, slot, width]);
-  return <Animated.View style={[{width, aspectRatio: 16/9, justifyContent: 'flex-end'}, motion]}>
+    const offset = (outputRange: number[]) => scrollX.interpolate({inputRange, outputRange, extrapolate: 'clamp'});
+    return {back: {transform: [{translateX: offset([-32, 0, 32])}]},
+      front: {opacity: offset([0.35, 1, 0.35]), transform: [{translateX: offset([12, 0, -12])}]}};
+  }, [mobileMotion, scrollX, slot, width]);
+  const aspect = art?.logoAspectRatio;
+  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
+  const logoWidth = Math.min(width * 0.70, 50 * ratio);
+  return <View style={{width, aspectRatio: 16/9, overflow: 'hidden'}}>
     <Pressable testID={'hero-slide-' + slot} accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={open}>
-      {!!image && <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={120} style={StyleSheet.absoluteFill} />}
-      {!!art?.heroBackdropUrl && art.heroBackdropIsTextless && <HeroTitle
-        key={JSON.stringify([image, title, art.logoUrl, art.unverifiedTextlessBackdrop])}
-        title={title} art={art} active={active} width={Math.min(width * 0.70, Math.max(0, width - 32))} />}
+      <Animated.View testID={'hero-reveal-' + slot} style={[StyleSheet.absoluteFill, {opacity: reveal}]}>
+        {!!image && <Animated.View testID={'hero-art-plane-' + slot} style={[StyleSheet.absoluteFill, motion?.back]}>
+          <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
+            onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }} onError={() => setBackdropReady(true)}/>
+        </Animated.View>}
+        {decision === 'show' && lateFallback !== 'omit' && <>
+          <View pointerEvents="none" style={s.vignette} />
+          <Animated.View testID={'hero-title-plane-' + slot} pointerEvents="none" style={[s.content, motion?.front]}>
+            <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
+              transform: [{translateY: reveal.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
+              {(!logo || logoState === 'failed' || lateFallback === 'text') && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+              {!!logo && logoState !== 'failed' && lateFallback !== 'text' && <Image accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
+                onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }} onError={() => setLogoState('failed')}
+                style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio,
+                  filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}}/>}
+            </Animated.View>
+          </Animated.View>
+        </>}
+      </Animated.View>
     </Pressable>
-  </Animated.View>;
-});
+  </View>;
+}
 
 function HeroMetadata({card, selected}: {card: HeroCard; selected: boolean}) {
   const rating = card.rating && Number.isFinite(card.rating) && card.rating > 0 ? '★ ' + card.rating.toFixed(1) : '';
@@ -98,13 +145,16 @@ export function heroPosition(slot: number, count: number) {
   return {real, canonical: real + 1};
 }
 
-function footerMotion(scrollX: Animated.Value, width: number, count: number) {
+function footerMotion(scrollX: Animated.Value, width: number, count: number, parallax: boolean) {
   if (width <= 0 || count < 2) return;
   // The scroll view has a copy of the last title at slot zero and the first after the real titles.
   const offsets = Array.from({length: count + 2}, (_, i) => i * width);
   const rows = offsets.map(x => ({
     opacity: scrollX.interpolate({inputRange: [x - 0.6 * width, x, x + 0.6 * width], outputRange: [0, 1, 0], extrapolate: 'clamp'}),
-    transform: [{translateY: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [6, 0, -4], extrapolate: 'clamp'})}],
+    transform: parallax ? [
+      {translateY: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [6, 0, -4], extrapolate: 'clamp'})},
+      {translateX: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [12, 0, -12], extrapolate: 'clamp'})},
+    ] : undefined,
   }));
   const dots = Array.from({length: count}, (_, i) => {
     const active = offsets.map((_, slot) => heroPosition(slot, count).real === i);
@@ -143,10 +193,13 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const count = cards.length;
   const loop = count > 1;
+  const reduced = useReducedMotion();
+  const mobileMotion = !Platform.isTV && !reduced;
+  const reveals = useMemo(() => Array.from({length: loop ? count + 2 : count}, () => new Animated.Value(0)), [count, loop]);
   const firstSlot = loop ? 1 : 0;
   const slots = loop ? [cards[count - 1], ...cards, cards[0]] : cards;
   const scrollX = useRef(new Animated.Value(firstSlot * width)).current;
-  const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count), [scrollX, measuredWidth, count]);
+  const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count, mobileMotion), [scrollX, measuredWidth, count, mobileMotion]);
   const real = useRef(0);
   const movingTo = useRef<number | null>(null);
   const selected = Math.min(page, count - 1);
@@ -228,19 +281,25 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
         onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
         {slots.map((card, i) => {
           const clone = loop && (i === 0 || i === count + 1);
+          const index = heroPosition(i, count).real;
+          const distance = Math.abs(selected - index);
           return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
             target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
-            active={artworkActive && card.key === current.key} slot={i} scrollX={scrollX} />;
+            warm={artworkActive && Math.min(distance, count - distance) <= 1} selected={!clone && index === selected}
+            mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} scrollX={scrollX} />;
         })}
       </Animated.ScrollView>
     </Button>
     <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: metadataHeight(fontScale)}]}>
       {(motion ? slots : [current]).map((card, slot) => {
         const isSelected = !motion || slot === selected + firstSlot;
-        return <Animated.View key={slot + ':' + card.key} pointerEvents="none" accessibilityElementsHidden={!isSelected}
+        return <Animated.View testID="hero-metadata-layer" key={slot + ':' + card.key} pointerEvents="none" accessibilityElementsHidden={!isSelected}
           importantForAccessibility={isSelected ? 'auto' : 'no-hide-descendants'}
           style={[StyleSheet.absoluteFill, motion?.rows[slot] ?? s.stillRow]}>
-          <HeroMetadata card={card} selected={isSelected} />
+          <Animated.View testID="hero-meta-reveal" style={{opacity: reveals[motion ? slot : selected + firstSlot],
+            transform: [{translateY: reveals[motion ? slot : selected + firstSlot].interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
+            <HeroMetadata card={card} selected={isSelected} />
+          </Animated.View>
         </Animated.View>;
       })}
     </View>

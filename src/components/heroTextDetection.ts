@@ -49,6 +49,10 @@ export class HeroTextCache {
     return this.ready && !this.pending.has(key) && this.saved.get(key) !== true;
   }
 
+  cachedVerdict(backdrop: string) {
+    return this.saved.get(tmdbImageUrl(backdrop, 'w1280'));
+  }
+
   hydrate() {
     return this.boot ??= AsyncStorage.getItem(storageKey).then(raw => {
       const entries = JSON.parse(raw || '[]');

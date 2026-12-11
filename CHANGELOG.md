@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.85]
+
+- Home picks up the featured artwork’s color behind the header. Backdrops and approved title logos reveal together, with subtle depth as you swipe.
+
 ## [1.9.84]
 
 - Android navigation haptics now use a short tactile pulse when the phone cannot confirm support for a native tick or click.
