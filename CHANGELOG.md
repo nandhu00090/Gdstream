@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.74]
+
+- The mobile Home dock now uses a smoky-grey sliding tab indicator. Swipe right on the bar to reveal filters. Active filters stay visible, and the control retracts after inactivity or a reset.
+
 ## [1.9.73]
 
 - Restored regional trailer discovery, including Tamil releases from distributors without a YouTube verification badge. After a bot check, Onyx opens subsequent trailers directly in the WebView for 12 minutes and continues through same-language alternatives when an embed is blocked.

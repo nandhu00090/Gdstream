@@ -1,5 +1,5 @@
-import React, {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Platform, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Animated, PanResponder, Platform, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
 import {initialWindowMetrics, type SafeAreaListenerProps} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {glass, GlassPressable, nativeMotion, useReducedMotion, type CatalogButton} from './OnyxGlass';
@@ -14,7 +14,7 @@ const tabs = [
 export const dockHeight = 60;
 const orbSize = 48;
 const orbGap = 12;
-export const dockClearance = dockHeight + orbGap + orbSize + 12;
+export const dockClearance = dockHeight + (Platform.isTV ? orbGap + orbSize : 0) + 12;
 
 type Insets = {left: number; right: number; bottom: number};
 
@@ -38,9 +38,16 @@ export function useHomeDockInsets(active: boolean) {
   return [insets, onChange] as const;
 }
 
-export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, select, insets, Button, filtered, openFilters}: {
-  category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton; filtered: boolean; openFilters: () => void;
-}) {
+type DockProps = {
+  category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton;
+  filtered: boolean; openFilters: () => void; sheetVisible?: boolean;
+};
+
+export const LiquidBottomBar = React.memo(function LiquidBottomBar(props: DockProps) {
+  return Platform.isTV ? <TvDock {...props}/> : <MobileDock {...props}/>;
+});
+
+function TvDock({category, select, insets, Button, filtered, openFilters}: DockProps) {
   const reduced = useReducedMotion();
   const [width, setWidth] = useState(0);
   const index = tabs.findIndex(tab => tab.id === category);
@@ -106,7 +113,120 @@ export const LiquidBottomBar = React.memo(function LiquidBottomBar({category, se
       </View>
     </View>
   </View>;
-});
+}
+
+const filterSlot = 56;
+const dockSpring = {...nativeMotion, stiffness: 240, damping: 24, mass: 0.85, overshootClamping: true};
+
+function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false}: DockProps) {
+  const reduced = useReducedMotion();
+  const index = tabs.findIndex(tab => tab.id === category);
+  const [width, setWidth] = useState(0);
+  const [peek, setPeek] = useState<'closed' | 'swipe' | 'reset'>('closed');
+  const wasFiltered = useRef(filtered);
+  const revealingSwipe = useRef(false);
+  const shown = filtered || sheetVisible || peek !== 'closed';
+  useLayoutEffect(() => {
+    if (wasFiltered.current && !filtered) setPeek('reset');
+    wasFiltered.current = filtered;
+  }, [filtered]);
+  useEffect(() => {
+    if (filtered || sheetVisible || peek === 'closed') return;
+    const timer = setTimeout(() => setPeek('closed'), peek === 'reset' ? 2500 : 3500);
+    return () => clearTimeout(timer);
+  }, [peek, filtered, sheetVisible]);
+
+  const swipeState = useRef({width, left: insets.left, pinned: filtered || sheetVisible, shown});
+  useLayoutEffect(() => {
+    swipeState.current = {width, left: insets.left, pinned: filtered || sheetVisible, shown};
+  }, [width, insets.left, filtered, sheetVisible, shown]);
+  const pan = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, {dx, dy, moveX, numberActiveTouches}) => {
+      const dock = swipeState.current;
+      const startX = moveX - dx - dock.left;
+      if (numberActiveTouches !== 1 || startX < 20 || startX > dock.width - 20 ||
+          Math.abs(dx) <= 24 || Math.abs(dx) <= Math.abs(dy) || dock.pinned) return false;
+      revealingSwipe.current = dx > 0;
+      return revealingSwipe.current !== dock.shown;
+    },
+    onPanResponderGrant: () => setPeek(revealingSwipe.current ? 'swipe' : 'closed'),
+  }), []);
+
+  const [slide] = useState(() => new Animated.Value(shown ? 1 : 0));
+  const [selection] = useState(() => new Animated.Value(Math.max(0, index)));
+  useLayoutEffect(() => {
+    const target = shown ? 1 : 0;
+    if (reduced) { slide.setValue(target); return; }
+    const animation = Animated.spring(slide, {...dockSpring, toValue: target});
+    animation.start();
+    return () => animation.stop();
+  }, [slide, shown, reduced]);
+  useLayoutEffect(() => {
+    if (index < 0) return;
+    if (reduced) { selection.setValue(index); return; }
+    const animation = Animated.spring(selection, {...dockSpring, toValue: index});
+    animation.start();
+    return () => animation.stop();
+  }, [index, reduced, selection]);
+
+  const measure = useCallback(({nativeEvent: {layout}}: LayoutChangeEvent) => {
+    if (layout.width > 0) setWidth(layout.width);
+  }, []);
+  const motion = useMemo(() => {
+    const full = width / tabs.length;
+    const compression = filterSlot / tabs.length;
+    const slotWidth = Animated.subtract(full, Animated.multiply(slide, compression));
+    const pillWidth = Math.max(1, Math.min(112, full - 8));
+    const compactWidth = Math.max(1, Math.min(112, full - compression - 8));
+    const center = Animated.multiply(Animated.add(selection, 0.5), slotWidth);
+    return {
+      pillWidth, pillX: Animated.subtract(center, pillWidth / 2),
+      pillScale: slide.interpolate({inputRange: [0, 1], outputRange: [1, compactWidth / pillWidth]}),
+      filterX: slide.interpolate({inputRange: [0, 1], outputRange: [filterSlot, 0]}),
+      // Layout establishes the final hit areas. Translate their centers for the duration of the spring.
+      tabX: tabs.map((_, i) => Animated.multiply(Animated.subtract(shown ? 1 : 0, slide), compression * (i + 0.5))),
+    };
+  }, [width, selection, slide, shown]);
+
+  const open = () => {
+    if (!shown) setPeek('swipe');
+    onyxHaptics.tick();
+    openFilters();
+  };
+  return <View testID="home-navigation" pointerEvents="box-none" style={s.anchor}>
+    <View testID="dock-scrim" pointerEvents="none" style={s.scrim}/>
+    <View testID="liquid-bottom-bar" style={[s.bar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
+      <View testID="dock-tabs" onLayout={measure} {...pan.panHandlers} style={[s.track, s.clip, {paddingRight: shown ? filterSlot : 0}]}>
+        {width > 0 && index >= 0 && <Animated.View pointerEvents="none" testID="dock-pill"
+          style={[s.pill, {width: motion.pillWidth, transform: [{translateX: motion.pillX}, {scaleX: motion.pillScale}]}]}>
+          <View style={glass.glint}/>
+        </Animated.View>}
+        {tabs.map(({id, label, icon}, i) => {
+          const selected = id === category;
+          return <Animated.View key={id} style={[s.slot, {transform: [{translateX: motion.tabX[i]}]}]}>
+            <Button catalog Component={GlassPressable} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
+              accessibilityState={{selected}} accessibilityActions={selected ? [{name: 'filters', label: 'Filter and sort'}] : undefined}
+              onAccessibilityAction={(event: {nativeEvent: {actionName: string}}) => { if (event.nativeEvent.actionName === 'filters') open(); }}
+              style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { onyxHaptics.impact(); select(id); } }}>
+              <Icon name={icon} size={22} color={selected ? '#FFFFFF' : '#8A94A8'}/>
+              {selected && <Text numberOfLines={1} style={s.label}>{label}</Text>}
+            </Button>
+          </Animated.View>;
+        })}
+        <Animated.View testID="dock-filter-slot" pointerEvents={shown ? 'auto' : 'none'} accessibilityElementsHidden={!shown}
+          importantForAccessibility={shown ? 'auto' : 'no-hide-descendants'}
+          style={[s.inlineFilter, {opacity: slide, transform: [{translateX: motion.filterX}]}]}>
+          <Button catalog Component={GlassPressable} focusId="dock_filter" disabled={!shown} accessibilityRole="button"
+            accessibilityLabel="Filter and sort" accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
+            focusedStyle={glass.focus} style={s.filterButton} onPress={open}>
+            <Icon name="tune" color="#FFFFFF" size={21}/>
+            {filtered && <View pointerEvents="none" testID="filter-active-dot" style={s.activeDot}/>}
+          </Button>
+        </Animated.View>
+      </View>
+    </View>
+  </View>;
+}
 
 const s = StyleSheet.create({
   anchor: {position: 'absolute', left: 0, right: 0, bottom: 0},
@@ -120,6 +240,13 @@ const s = StyleSheet.create({
   bar: {borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden',
     backgroundColor: 'rgba(10,11,16,0.97)', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)'},
   track: {height: dockHeight - 1, flexDirection: 'row', alignItems: 'center'},
+  clip: {overflow: 'hidden'},
+  pill: {position: 'absolute', top: 5, bottom: 5, left: 0, borderRadius: 24, borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.12)'},
+  inlineFilter: {position: 'absolute', right: 0, top: 0, bottom: 0, width: filterSlot, alignItems: 'center', justifyContent: 'center'},
+  filterButton: {height: 44, width: 44, borderRadius: 22, borderWidth: 1, borderColor: '#FFFFFF22',
+    borderTopColor: '#FFFFFF38', backgroundColor: '#26272F', alignItems: 'center', justifyContent: 'center'},
+  activeDot: {position: 'absolute', right: 4, top: 4, width: 6, height: 6, borderRadius: 3, backgroundColor: '#F5F5FA'},
   spotlight: {position: 'absolute', top: 0, bottom: 0, left: 0,
     backgroundImage: 'radial-gradient(ellipse at 50% 0%, rgba(232,220,230,0.30), rgba(140,49,78,0.24) 42%, rgba(78,29,50,0) 80%)'},
   rimLight: {alignSelf: 'center', width: '74%', height: 2, borderRadius: 1,

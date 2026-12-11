@@ -5972,7 +5972,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusLayerContext.Provider>
 
           {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory}
-            select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} openFilters={filterSheet.show}/>}
+            select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
           {isInsideFolder && !inCollection && !inSeries && (

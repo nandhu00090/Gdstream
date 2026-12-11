@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, Platform, StyleSheet, Text, View} from 'react-native';
+import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, StyleSheet, Text, View} from 'react-native';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
@@ -61,6 +61,7 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
 }, 20000);
 
 test('the anchored bar names all four tabs but labels only the active one, and clears the inset', async () => {
+  jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   const spring = jest.spyOn(Animated, 'spring');
   const impact = jest.spyOn(onyxHaptics, 'impact');
   const tick = jest.spyOn(onyxHaptics, 'tick');
@@ -108,6 +109,7 @@ test('the anchored bar names all four tabs but labels only the active one, and c
 test('the spotlight glides to a new tab on the native driver and realigns immediately after rotation', async () => {
   let setMotion!: (reduced: boolean) => void;
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockImplementationOnce(() => new Promise(resolve => { setMotion = resolve; }));
+  jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   const spring = jest.spyOn(Animated, 'spring');
   const props = {Button, insets: {bottom: 0, left: 0, right: 0}, filtered: false, select: jest.fn(), openFilters: jest.fn()};
   await Renderer.act(async () => { tree = Renderer.create(<LiquidBottomBar {...props} category="all"/>); });
@@ -150,4 +152,82 @@ test('holding Fire TV Select while the heart has focus opens reactions without t
     await tap(tree.root.findByType(Modal).findByProps({accessibilityLabel: 'Loved'}).props.onPress);
     expect(onToggle).toHaveBeenCalledTimes(1);
   } finally { tv.mockRestore(); }
+});
+
+
+test('the phone dock slides the smoky pill between all four tabs and folds filters into the row', async () => {
+  const detect = jest.spyOn(PanResponder, 'create');
+  const hit = jest.spyOn(onyxHaptics, 'impact');
+  const openFilters = jest.fn();
+  const props = {Button, insets: {bottom: 16, left: 0, right: 0}, openFilters};
+  function Home({filtered, sheetVisible}: {filtered: boolean; sheetVisible: boolean}) {
+    const [category, select] = React.useState('all');
+    return <LiquidBottomBar {...props} {...{category, select, filtered, sheetVisible}}/>;
+  }
+  const update = (filtered: boolean, sheetVisible: boolean) => tap(() => tree.update(<Home {...{filtered, sheetVisible}}/>));
+  await tap(() => { tree = Renderer.create(<Home filtered={false} sheetVisible={false}/>); });
+  const get = (testID: string) => tree.root.findByProps({testID});
+  const style = (testID: string) => StyleSheet.flatten(get(testID).props.style);
+  const delay = (ms: number) => tap(() => jest.advanceTimersByTime(ms));
+  const gesture = detect.mock.calls[0][0];
+  async function swipe(dx: number, dy = 0, start = 100) {
+    const drag = {dx, dy, moveX: start + dx, numberActiveTouches: 1} as any;
+    const claimed = gesture.onMoveShouldSetPanResponderCapture!({} as any, drag);
+    if (claimed) await tap(() => gesture.onPanResponderGrant!({} as any, drag));
+    return claimed;
+  }
+  const check = (visible: boolean) => {
+    expect(get('dock-filter-slot').props.pointerEvents).toBe(visible ? 'auto' : 'none');
+    expect(style('dock-filter-slot').opacity.__getValue()).toBe(visible ? 1 : 0);
+    expect(style('dock-tabs').paddingRight).toBe(visible ? 56 : 0);
+  };
+  expect(style('home-navigation')).toMatchObject({left: 0, right: 0, bottom: 0});
+  expect(style('liquid-bottom-bar').paddingBottom).toBe(16);
+  expect(tree.root.findAllByProps({testID: 'dock-orb-row'})).toHaveLength(0);
+  await tap(() => get('dock-tabs').props.onLayout({nativeEvent: {layout: {width: 360}}}));
+  expect(style('dock-pill').backgroundColor).toBe('rgba(255,255,255,0.14)');
+  check(false);
+  expect(await swipe(8)).toBe(false);
+  expect(await swipe(32, 40)).toBe(false);
+  expect(await swipe(40, 0, 5)).toBe(false);
+  for (const [i, label] of ['Home','Movies','Series','My List'].entries()) {
+    const button = tree.root.findByProps({accessibilityLabel: label});
+    await tap(button.props.onPress);
+    expect(get('dock-tabs').findAllByType(Text).map(n => n.props.children)).toEqual([label]);
+    expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(4 + i * 90);
+  }
+  expect(hit).toHaveBeenCalledTimes(3);
+  expect(await swipe(32)).toBe(true);
+  check(true);
+  expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(225);
+  await delay(3499);
+  check(true);
+  await delay(1);
+  check(false);
+  await swipe(32);
+  await tap(tree.root.findByProps({focusId: 'dock_filter'}).props.onPress);
+  expect(openFilters).toHaveBeenCalledTimes(1);
+  await update(false, true);
+  await delay(5000);
+  check(true);
+  await update(false, false);
+  await delay(3500);
+  check(false);
+  await update(true, false);
+  expect(get('filter-active-dot')).toBeDefined();
+  expect(await swipe(-40)).toBe(false);
+  await delay(5000);
+  check(true);
+  await update(true, true);
+  await update(false, true);
+  await delay(5000);
+  check(true);
+  await update(false, false);
+  await delay(2499);
+  check(true);
+  await delay(1);
+  check(false);
+  await swipe(40);
+  await swipe(-40);
+  check(false);
 });

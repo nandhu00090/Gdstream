@@ -92,6 +92,22 @@ async function pressLabel(label: string) {
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
+async function openDockFilters() {
+  const track = renderer.root.findByProps({testID: 'dock-tabs'});
+  if (renderer.root.findByProps({testID: 'dock-filter-slot'}).props.pointerEvents === 'none') {
+    await Renderer.act(async () => track.props.onLayout({nativeEvent: {layout: {width: 360}}}));
+    const touch = (x: number, time: number) => ({
+      nativeEvent: {touches: [{pageX: x, pageY: 35}]},
+      touchHistory: {numberActiveTouches: 1, indexOfSingleActiveTouch: 0, mostRecentTimeStamp: time,
+        touchBank: [{touchActive: true, previousPageX: 100, currentPageX: x, previousPageY: 35, currentPageY: 35, currentTimeStamp: time}]},
+    });
+    const move = touch(136, 30);
+    track.props.onStartShouldSetResponderCapture(touch(100, 1));
+    expect(track.props.onMoveShouldSetResponderCapture(move)).toBe(true);
+    await Renderer.act(async () => { track.props.onResponderGrant(move); track.props.onResponderRelease(move); });
+  }
+  await pressControl('dock_filter');
+}
 async function closeSpecs() {
   await pressControl('specs_close');
   await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
@@ -516,18 +532,14 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
     await track(360);
     const bar = get('liquid-bottom-bar');
     const orb = renderer.root.findByProps({focusId: 'dock_filter'});
-    const spotlight = get('dock-spotlight');
+    const spotlight = get('dock-pill');
     const assertDock = (bottom: number) => {
       expect(get('liquid-bottom-bar')).toBe(bar);
       expect(renderer.root.findByProps({focusId: 'dock_filter'})).toBe(orb);
-      expect(get('dock-spotlight')).toBe(spotlight);
+      expect(get('dock-pill')).toBe(spotlight);
       expect(StyleSheet.flatten(bar.props.style).paddingBottom).toBe(bottom);
       expect(renderer.root.findByProps({focusId: 'dock_movies'}).props.accessibilityState.selected).toBe(true);
-      for (let node: Renderer.ReactTestInstance | null = orb; node; node = node.parent) {
-        const style = StyleSheet.flatten(node.props.style);
-        expect(style?.display).not.toBe('none');
-        expect(style?.opacity).not.toBe(0);
-      }
+      expect(get('dock-filter-slot').props.pointerEvents).toBe('none');
     };
     assertDock(24);
     cloudRead.mockClear();
@@ -554,8 +566,8 @@ test('Recents preserves the Home dock, Filter Orb and spotlight throughout silen
     await track(772);
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
     assertDock(0);
-    expect(StyleSheet.flatten(get('dock-orb-row').props.style).paddingRight).toBe(44);
-    await pressControl('dock_filter');
+    expect(StyleSheet.flatten(bar.props.style).paddingRight).toBe(28);
+    await openDockFilters();
     expect(renderer.root.findByProps({focusId: 'filter_newest'})).toBeDefined();
   } finally {
     await transition('active');
@@ -584,7 +596,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(renderer.root.findAll(n => /^chip_|^hdr_sort$/.test(n.props.focusId || ''))).toHaveLength(0);
     expect(renderer.root.findAllByType(Text).some(n => n.props.children === '4K UHD')).toBe(false);
     expect(indicator()).toBe(false);
-    await pressControl('dock_filter');
+    await openDockFilters();
     expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
     await pressControl('filter_az');
     expect(indicator()).toBe(true);
@@ -603,7 +615,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(400));
     expect(renderer.root.findAllByProps({focusId: 'filter_newest'})).toHaveLength(0);
-    await pressControl('dock_filter');
+    await openDockFilters();
     const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
     await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 280}}}));
     await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
@@ -1557,7 +1569,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     expect(scroll.mock.calls).toEqual([[{offset: 0, animated: false}]]);
     await pressControl('dock_movies');
     expect(scroll).toHaveBeenCalledTimes(1);
-    await pressControl('dock_filter');
+    await openDockFilters();
     await pressControl('filter_az');
     await pressControl('filter_close');
     await Renderer.act(async () => jest.advanceTimersByTime(400));
