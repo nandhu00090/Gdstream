@@ -1,3 +1,5 @@
+import {discoverTrailerLanguages, orderTrailerCandidates} from './src/trailers/trailerPipeline';
+import {listenForTrailerRequests} from './src/trailers/trailerBridge';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
@@ -818,6 +820,7 @@ function legacyOwner(uid: string) {
 const catalogViewKey = (uid: string) => 'gdstream.account.' + encodeURIComponent(uid) + '.catalogViewMode';
 
 export const AuthenticatedApp = (props: AccountProps) => {
+  useEffect(listenForTrailerRequests, []);
   return <ProfileProvider uid={props.uid} token={props.idToken}><AccountBootstrap {...props}/></ProfileProvider>;
 };
 const AccountBootstrap = (props: AccountProps) => {
@@ -1176,6 +1179,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return;
     }
 
+    const trailerAbort = new AbortController();
     const fetchEpisodeAndVerifiedTrailer = async () => {
       const tmdbKey = vaultRef.current?.tmdbKey || '';
       const parsed = parseMediaFilename(selectedFile.archiveFormat === 'ISO' ? selectedFile.outerName || rawName : rawName, false);
@@ -1191,7 +1195,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const cacheKey = `${searchTitle}_${year}_${isSeriesEp ? 'tv' : 'mv'}`.toLowerCase();
 
       setTrailerState({ loading: true, available: false, cacheKey, bestQuality: '', title: searchTitle || 'Official Trailer' });
-      const tmdbYtVideos: Array<{ key: string; lang: string; name: string; official: boolean }> = [];
+      let tmdbYtVideos: Array<{ key: string; lang: string; name?: string; official?: boolean; type?: string }> = [];
       let imdbId = '';
       try {
         if (searchTitle) {
@@ -1224,18 +1228,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             if (isSeriesEp && !selectedFile._discoveryTitle) propagateShowMetadataToParent(meta, searchTitle);
             const origLang = String(meta.originalLanguage || parsed.langCode || '').toLowerCase();
             imdbId = `${meta.tmdbId}|${kind}|${origLang}`;
-            const score = (v: NonNullable<typeof details>['videos'][number]) =>
-              (origLang && v.iso_639_1?.toLowerCase() === origLang ? 25 : 0) + (v.type === 'Trailer' ? 10 : 0) + (v.official ? 5 : 0);
-            for (const v of [...(details?.videos || [])].sort((a, b) => score(b) - score(a))) {
+            for (const v of orderTrailerCandidates(details?.videos || [])) {
               if (v.key && !tmdbYtVideos.some(video => video.key === v.key)) {
                 tmdbYtVideos.push({key: v.key, lang: String(v.iso_639_1 || origLang || 'en').toLowerCase(),
-                  name: v.name || '', official: Boolean(v.official)});
+                  name: v.name || '', official: Boolean(v.official), type: v.type});
               }
             }
           }
         }
 
         if (!cancelled && SecurityVault?.resolveVerifiedTrailer && searchTitle) {
+          if (SecurityVault.completeTrailerRequest) {
+            tmdbYtVideos = await discoverTrailerLanguages(searchTitle, String(year), imdbId.split('|')[2] || effectiveLangCode, tmdbYtVideos, trailerAbort.signal);
+            if (cancelled) return;
+          }
           const verified = await SecurityVault.resolveVerifiedTrailer(
             cacheKey,
             searchTitle,
@@ -1268,7 +1274,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
 
     void fetchEpisodeAndVerifiedTrailer();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; trailerAbort.abort(); };
   }, [selectedFile, vaultReady, playMode]);
 
   const selectedFileRef = useRef<any>(null);

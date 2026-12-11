@@ -109,7 +109,7 @@ test('both trailer engines use the studio HUD and the same Android arc as the mo
   expect(vault).toContain('hud.onQuality = ::openQualitySheet');
   expect(vault).toContain('for (i in streams.indices) hud.option');
   expect(hud).toContain('openSettings(false, opener)');
-  expect(hud).toContain('openSettings(true, gear)');
+  expect(hud).toContain('openSettings(!restricted, gear)');
   expect(hud).toContain('OnyxStudioArc(context)');
   expect(vault).not.toContain('ProgressBar(activity)');
 });
@@ -405,4 +405,23 @@ describe('HTML5 trailer recovery', () => {
     expect(native).not.toContain('settings.userAgentString');
     expect(native).not.toContain('shouldInterceptRequest');
   });
+});
+
+test('native fatal errors hand position, current quality and pause intent to the WebView; the restriction card leaves language navigation accessible', () => {
+  const dir = path.join(__dirname, '../android/app/src/main/java/com/gdstream');
+  const controller = fs.readFileSync(path.join(dir, 'SecurityVaultModule.kt'), 'utf8').split('fun playYoutubeTrailer(')[1];
+  expect(controller).toContain('openWeb(position, selected.getString("quality"), view.paused)');
+  expect(controller).toContain('if (selected !== track) playTrack(track, view.position)');
+  const hud = fs.readFileSync(path.join(dir, 'TrailerStudioHud.kt'), 'utf8');
+  expect(hud).toContain('Age-Restricted Trailer');
+  expect(hud).toContain('Watch on YouTube');
+  expect(hud).toContain('timeline.visibility = visible');
+  expect(hud).toContain('watch.requestFocus()');
+});
+
+test('a fallback embed can report an explicit embedding denial before video data is ready', () => {
+  const {api} = embed(english, [], {player: {getVideoData: () => ({}),
+    getPlayerResponse: () => ({playabilityStatus: {playableInEmbed: false, reason: 'Embedding disabled'}})}});
+  expect(api.status()).toMatchObject({videoId: english, error: {errorCode: 101}});
+  expect(api.status()).toBeNull();
 });

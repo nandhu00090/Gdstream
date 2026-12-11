@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.72]
+
+- Trailers can play in native Media3 with separate video and audio streams and exact-quality switching. Onyx tries same-language alternatives for blocked trailers and retains the WebView for playback failures.
+
 ## [1.9.71]
 
 - Landscape trailers extend behind the camera cutout. The buffering ring and label stay centered on the play button as controls appear and fade.

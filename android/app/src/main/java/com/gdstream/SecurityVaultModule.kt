@@ -68,7 +68,6 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.regex.Pattern
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 import javax.net.ssl.HttpsURLConnection
@@ -106,7 +105,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val langName: String,
         val videoId: String,
         val label: String,
-        val isOriginal: Boolean
+        val isOriginal: Boolean,
+        val alternates: List<String> = emptyList()
     )
 
     data class VerifiedTrailerInfo(
@@ -115,7 +115,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val directStreams: List<DirectTrailerStream>,
         val maxQualityLabel: String,
         val languages: List<TrailerLanguageOption> = emptyList(),
-        val activeLangName: String = ""
+        val activeLangName: String = "",
+        val year: String = "",
+        val catalogCandidates: String = ""
     )
 
     internal data class ArchiveEntryTarget(
@@ -2624,48 +2626,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     // 🎬 4-TIER TRAILER RESOLVER & LANDSCAPE CHROMELESS CINEMA PLAYER
     // =========================================================================
 
-    private fun isReviewOrJunkTitle(rawTitle: String): Boolean {
-        val t = rawTitle.lowercase(Locale.ROOT)
-        val junkWords = listOf(
-            "review", "reaction", "public talk", "public review", "public opinion",
-            "fdfs", "explained", "breakdown", "roast", "troll", "spoof", "parody",
-            "interview", "press meet", "audio launch", "success meet", "making",
-            "behind the scenes", "full movie", "jukebox", "lyrical", "video song",
-            "whatsapp status", "shorts", "#shorts", "top cinemas", "galatta", "behindwoods"
-        )
-        return junkWords.any { t.contains(it) }
-    }
-
-    private fun verifyYoutubeOembedClean(videoId: String, allowAnyOfficialTmdb: Boolean = false): Boolean {
-        try {
-            if (videoId.length != 11) return false
-            val oembedUrl = "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json"
-            val oConn = (URL(oembedUrl).openConnection(Proxy.NO_PROXY) as HttpsURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            }
-            val code = oConn.responseCode
-            if (code !in 200..299) {
-                oConn.disconnect()
-                return false
-            }
-            val oJson = BufferedReader(InputStreamReader(oConn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            oConn.disconnect()
-
-            val oObj = JSONObject(oJson)
-            val oTitle = oObj.optString("title", "")
-            val oAuthor = oObj.optString("author_name", "")
-            if (!allowAnyOfficialTmdb && (isReviewOrJunkTitle(oTitle) || isReviewOrJunkTitle(oAuthor))) {
-                return false
-            }
-            return true
-        } catch (_: Throwable) {
-            return false
-        }
-    }
-
     private fun fetchKinocheckTrailerId(tmdbId: String, isSeries: Boolean): String {
         try {
             if (tmdbId.isEmpty()) return ""
@@ -2684,7 +2644,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val root = JSONObject(txt)
                 val trailerObj = root.optJSONObject("trailer")
                 val ytId = trailerObj?.optString("youtube_video_id", "") ?: ""
-                if (ytId.length == 11 && verifyYoutubeOembedClean(ytId, true)) {
+                if (ytId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
                     return ytId
                 }
             }
@@ -2769,81 +2729,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
         }
         val mapped = langCodeToDisplayName(fallbackCode)
-        return if (mapped.isNotEmpty()) Pair(fallbackCode.lowercase(Locale.ROOT), mapped) else Pair("en", "Original")
-    }
-
-    private fun searchStrictOfficialTrailerIds(titleQuery: String, year: String, langHint: String = ""): List<String> {
-        val candidates = ArrayList<String>()
-        try {
-            val clean = titleQuery.trim()
-            if (clean.isEmpty()) return emptyList()
-
-            val searchQuery = buildString {
-                append(clean)
-                if (year.isNotEmpty()) append(" $year")
-                if (langHint.isNotEmpty()) append(" $langHint")
-                append(" Official Trailer")
-            }
-            val payload = JSONObject().apply {
-                put("context", JSONObject().apply {
-                    put("client", JSONObject().apply {
-                        put("clientName", "WEB")
-                        put("clientVersion", "2.20250101.00.00")
-                        put("hl", "en")
-                        put("gl", "IN")
-                    })
-                })
-                put("query", searchQuery)
-            }.toString()
-
-            val conn = (URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
-                .openConnection(Proxy.NO_PROXY) as HttpsURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                requestMethod = "POST"
-                doInput = true
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            }
-
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            val resp = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            conn.disconnect()
-
-            val titleWords = clean.lowercase(Locale.ROOT)
-                .replace(Regex("[^a-z0-9\\s]"), " ")
-                .split(Regex("\\s+"))
-                .filter { it.length >= 3 && it != "the" && it != "and" }
-
-            val chunks = resp.split("\"videoRenderer\":{\"videoId\":\"")
-            for (i in 1 until chunks.size) {
-                val chunk = chunks[i]
-                if (chunk.length < 11) continue
-                val vid = chunk.substring(0, 11)
-                if (!vid.matches(Regex("[a-zA-Z0-9_-]{11}"))) continue
-
-                val titleMatch = Pattern.compile(""""title":\{"runs":\[\{"text":"([^"]+)"""").matcher(chunk)
-                if (!titleMatch.find()) continue
-                val vTitle = (titleMatch.group(1) ?: "").lowercase(Locale.ROOT)
-
-                if (!vTitle.contains("trailer") && !vTitle.contains("teaser")) continue
-                if (isReviewOrJunkTitle(vTitle)) continue
-                if (langHint.isNotEmpty() && !vTitle.contains(langHint.lowercase(Locale.ROOT))) continue
-
-                val matchesMovie = if (titleWords.isNotEmpty()) {
-                    titleWords.all { w -> vTitle.contains(w) }
-                } else {
-                    vTitle.contains(clean.lowercase(Locale.ROOT))
-                }
-
-                if (matchesMovie && !candidates.contains(vid)) {
-                    candidates.add(vid)
-                    if (candidates.size >= 3) break
-                }
-            }
-        } catch (_: Throwable) {}
-        return candidates
+        val code = fallbackCode.lowercase(Locale.ROOT).substringBefore('-')
+        if (mapped.isNotEmpty()) return Pair(code, mapped)
+        val language = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH)
+        return if (language.isNotBlank() && language != code) Pair(code, language) else Pair("", "Original")
     }
 
     private fun fetchYtChunkBytes(target: YoutubeProxyTarget, chunkIndex: Long): ByteArray? {
@@ -2987,6 +2876,18 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         out.flush()
     }
 
+    private val trailerRequests = TrailerRequests(reactContext)
+
+    @ReactMethod
+    fun acknowledgeTrailerRequest(id: String) {
+        UiThreadUtil.runOnUiThread { trailerRequests.acknowledge(id) }
+    }
+
+    @ReactMethod
+    fun completeTrailerRequest(id: String, json: String) {
+        UiThreadUtil.runOnUiThread { trailerRequests.complete(id, json) }
+    }
+
     @ReactMethod
     fun resolveVerifiedTrailer(
         cacheKey: String,
@@ -2999,7 +2900,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         ioExecutor.submit {
             try {
                 val cached = verifiedTrailerCache[cacheKey]
-                if (cached != null) {
+                if (cached != null && cached.catalogCandidates == tmdbYtKeysJson) {
                     val res = Arguments.createMap()
                     res.putBoolean("available", true)
                     res.putString("cacheKey", cacheKey)
@@ -3035,13 +2936,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             key = rawElem.trim()
                         }
 
-                        if (key.length == 11 && !usedVideoIds.contains(key) && verifyYoutubeOembedClean(key, true)) {
+                        if (Regex("[A-Za-z0-9_-]{11}").matches(key) && usedVideoIds.add(key)) {
                             val (detCode, detName) = detectLanguageFromTitle(vName, vLang)
                             val isOrig = (origLangCode.isNotEmpty() && detCode == origLangCode) ||
                                 (origLangName.isNotEmpty() && detName.equals(origLangName, ignoreCase = true))
                             val slotKey = detName.lowercase(Locale.ROOT)
-                            if (!langOptionsMap.containsKey(slotKey)) {
-                                usedVideoIds.add(key)
+                            val previous = langOptionsMap[slotKey]
+                            if (previous != null) {
+                                langOptionsMap[slotKey] = previous.copy(alternates = previous.alternates + key)
+                            } else {
                                 langOptionsMap[slotKey] = TrailerLanguageOption(
                                     langCode = detCode,
                                     langName = detName,
@@ -3054,25 +2957,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } catch (_: Throwable) {}
 
-                // 2. If Original Language trailer wasn't in TMDb results, search YouTube specifically for it first!
-                if (origLangName.isNotEmpty() && !langOptionsMap.containsKey(origLangName.lowercase(Locale.ROOT))) {
-                    val origCandidates = searchStrictOfficialTrailerIds(title, year, origLangName)
-                    for (candId in origCandidates) {
-                        if (!usedVideoIds.contains(candId) && verifyYoutubeOembedClean(candId, false)) {
-                            usedVideoIds.add(candId)
-                            langOptionsMap[origLangName.lowercase(Locale.ROOT)] = TrailerLanguageOption(
-                                langCode = origLangCode,
-                                langName = origLangName,
-                                videoId = candId,
-                                label = "$origLangName (Original)",
-                                isOriginal = true
-                            )
-                            break
-                        }
-                    }
-                }
-
-                // 3. Fallback to KinoCheck if no YouTube trailer found yet
+                // Keep KinoCheck and Apple previews available when discovery has no matching video.
                 if (langOptionsMap.isEmpty() && tmdbIdStr.isNotEmpty()) {
                     val kcKey = fetchKinocheckTrailerId(tmdbIdStr, isTv)
                     if (kcKey.length == 11 && !usedVideoIds.contains(kcKey)) {
@@ -3088,54 +2973,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
 
-                // 4. General strict YouTube search fallback if still empty
-                if (langOptionsMap.isEmpty()) {
-                    val ytCandidates = searchStrictOfficialTrailerIds(title, year, "")
-                    for (candId in ytCandidates) {
-                        if (!usedVideoIds.contains(candId) && verifyYoutubeOembedClean(candId, false)) {
-                            usedVideoIds.add(candId)
-                            val dName = origLangName.ifEmpty { "Original" }
-                            langOptionsMap[dName.lowercase(Locale.ROOT)] = TrailerLanguageOption(
-                                langCode = origLangCode.ifEmpty { "en" },
-                                langName = dName,
-                                videoId = candId,
-                                label = if (origLangName.isNotEmpty()) "$dName (Original)" else "Official Trailer",
-                                isOriginal = true
-                            )
-                            break
-                        }
-                    }
-                }
-
-                // 5. Discover additional dubbed language trailers (Tamil / Telugu / Hindi / Malayalam / English)
-                if (langOptionsMap.isNotEmpty()) {
-                    val extraLangs = listOf(
-                        Pair("ta", "Tamil"),
-                        Pair("te", "Telugu"),
-                        Pair("hi", "Hindi"),
-                        Pair("ml", "Malayalam"),
-                        Pair("en", "English")
-                    )
-                    for ((code, name) in extraLangs) {
-                        if (langOptionsMap.size >= 4) break
-                        if (langOptionsMap.containsKey(name.lowercase(Locale.ROOT))) continue
-                        val cands = searchStrictOfficialTrailerIds(title, year, name)
-                        for (cid in cands) {
-                            if (!usedVideoIds.contains(cid) && verifyYoutubeOembedClean(cid, false)) {
-                                usedVideoIds.add(cid)
-                                langOptionsMap[name.lowercase(Locale.ROOT)] = TrailerLanguageOption(
-                                    langCode = code,
-                                    langName = name,
-                                    videoId = cid,
-                                    label = name,
-                                    isOriginal = false
-                                )
-                                break
-                            }
-                        }
-                    }
-                }
-
                 if (langOptionsMap.isNotEmpty()) {
                     val sortedLangs = langOptionsMap.values.sortedWith(
                         compareByDescending<TrailerLanguageOption> { it.isOriginal }
@@ -3148,6 +2985,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         directStreams = emptyList(),
                         maxQualityLabel = "YouTube",
                         languages = sortedLangs,
+                        year = year,
+                        catalogCandidates = tmdbYtKeysJson,
                         activeLangName = primary.langName
                     )
                     verifiedTrailerCache[cacheKey] = info
@@ -3161,11 +3000,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     return@submit
                 }
 
-                // 6. Final Apple iTunes direct stream fallback
+                // Final Apple iTunes direct stream fallback
                 val appleStreams = fetchAppleItunesTrailerStreams(title, year)
                 if (appleStreams.isNotEmpty()) {
                     val bestQ = appleStreams.first().label
-                    val info = VerifiedTrailerInfo("IMDB_DIRECT", "", appleStreams, bestQ, emptyList(), "English")
+                    val info = VerifiedTrailerInfo("IMDB_DIRECT", "", appleStreams, bestQ, emptyList(), "English", year, tmdbYtKeysJson)
                     verifiedTrailerCache[cacheKey] = info
                     val res = Arguments.createMap()
                     res.putBoolean("available", true)
@@ -3383,7 +3222,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 androidx.core.view.WindowInsetsCompat.CONSUMED
             }
             val hideControlsRunnable = Runnable {
-                if (!hud.settingsOpen) {
+                if (!hud.settingsOpen && !hud.restricted) {
                     controlsVisible = false
                     hud.showControls(false)
                 }
@@ -3394,6 +3233,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
             hud.onClose = ::resetAutoHideTimer
             fun setControlsShown(show: Boolean) {
+                if (!show && hud.restricted) return
                 controlsVisible = show
                 hud.showControls(show)
                 if (show) {
@@ -3631,6 +3471,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
             var mediaPlayer: MediaPlayer? = null
             var activeWebView: WebView? = null
+            var clearTrailerSession: () -> Unit = {}
 
             fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel)
             hud.onLanguage = { hud.option(activeLangLabel, true) }
@@ -3788,256 +3629,413 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
                     "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
 
-                var pageGeneration = 0
-                var sheetRequest = 0
-                var recoverySeed: JSONObject? = null
-                var responsiveGeneration = -1
-                val origin = "https://${activity.packageName}"
-                val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
-                val posterClient = object : WebChromeClient() {
-                    private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
-                    override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
-                }
-                val embedClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                        request.isForMainFrame && (request.url.scheme != "https" ||
-                            request.url.host != "www.youtube.com" || request.url.path != "/embed/$currentVideoId")
-
-                    private fun presentEmbed(view: WebView, url: String, finished: Boolean) {
-                        if (view !== activeWebView || view.visibility == View.VISIBLE ||
-                            android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
-                        val generation = pageGeneration
-                        val expected = JSONObject.quote(currentVideoId)
-                        view.evaluateJavascript("window.onyxTrailerRecovery = ${recoverySeed ?: "null"};\n" + controlsScript) { installed ->
-                            if (generation != pageGeneration || activeWebView !== view) return@evaluateJavascript
-                            // A completed error page must also be visible if the embed could not initialize.
-                            if (installed != expected && !finished) return@evaluateJavascript
-                            view.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
-                                override fun onComplete(requestId: Long) {
-                                    if (generation == pageGeneration && activeWebView === view) {
-                                        view.visibility = View.VISIBLE
-                                        hud.buffering(null)
-                                    }
-                                }
-                            })
-                        }
+                var qualityLock = "auto"
+                var requestId: String? = null
+                var native: OnyxTrailerPlayerView? = null
+                var generation = 0
+                val blockedIds = mutableSetOf<String>()
+                lateinit var retryLanguage: () -> Unit
+                fun clearEngine() {
+                    generation++
+                    trailerRequests.cancel(requestId)
+                    requestId = null
+                    onSeekDelta = null
+                    onTogglePlay = null
+                    hud.seek.setOnSeekBarChangeListener(null)
+                    hud.onQuality = { hud.option("Loading qualities…") }
+                    native?.let { view ->
+                        native = null
+                        view.emit = { _, _ -> }
+                        view.release()
+                        playerStage.removeView(view)
                     }
-
-                    override fun onPageCommitVisible(view: WebView, url: String) = presentEmbed(view, url, false)
-                    override fun onPageFinished(view: WebView, url: String) = presentEmbed(view, url, true)
-                }
-                fun createWebView() = WebView(activity).apply {
-                    setBackgroundColor(Color.BLACK)
-                    isClickable = false
-                    isFocusable = false
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        Gravity.CENTER
-                    )
-                    settings.javaScriptEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    settings.domStorageEnabled = true
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = posterClient
-                    webViewClient = embedClient
-                }
-                var webView = createWebView()
-                activeWebView = webView
-                playerStage.addView(webView)
-                fun loadTrailer(id: String, seed: JSONObject? = null) {
-                    recoverySeed = seed
-                    pageGeneration++
-                    sheetRequest++
-                    webView.visibility = View.INVISIBLE
-                    hud.buffering("Loading trailer...")
-                    totalDurationSec = 0
-                    hud.seek.progress = 0
-                    val start = seed?.optInt("startSeconds") ?: 0
-                    val quality = seed?.optString("requested") ?: "auto"
-                    val url = "https://www.youtube.com/embed/${android.net.Uri.encode(id)}" +
-                        "?autoplay=1&controls=0&disablekb=1&playsinline=1&fs=0&rel=0" +
-                        "&origin=${android.net.Uri.encode(origin)}&start=$start&vq=${android.net.Uri.encode(quality)}"
-                    appendDebugLog("TRAILER_INIT", "videoId=$id host=www.youtube.com origin=$origin layerType=hardware requested=$quality")
-                    webView.loadUrl(url, mapOf("Referer" to "$origin/"))
-                    if (seed != null) {
-                        val generation = pageGeneration
-                        uiHandler.postDelayed({
-                            if (generation == pageGeneration && responsiveGeneration != generation) {
-                                appendDebugLog("TRAILER_RECOVERY", "videoId=$id attempt=2 outcome=failed reason=no-bridge start=$start requested=$quality")
-                            }
-                        }, 20000L)
+                    activeWebView?.let { view ->
+                        activeWebView = null
+                        playerStage.removeView(view)
+                        view.stopLoading()
+                        view.destroy()
                     }
+                    hud.restriction(null)
                 }
+                clearTrailerSession = ::clearEngine
+                fun openWeb(startSeconds: Int, initialQuality: String, initialPaused: Boolean) {
+                    clearEngine()
+                    appendDebugLog("TRAILER_FALLBACK_WEBVIEW", "videoId=$currentVideoId quality=$initialQuality start=$startSeconds")
+                    var pageGeneration = 0
+                    var sheetRequest = 0
+                    var recoverySeed: JSONObject? = null
+                    var responsiveGeneration = -1
+                    val origin = "https://${activity.packageName}"
+                    val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
+                    val posterClient = object : WebChromeClient() {
+                        private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                        override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
+                    }
+                    val embedClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                            request.isForMainFrame && (request.url.scheme != "https" ||
+                                request.url.host != "www.youtube.com" || request.url.path != "/embed/$currentVideoId")
 
-                fun remountTrailer(recovery: JSONObject) {
-                    val old = webView
-                    playerStage.removeView(old)
-                    old.stopLoading()
-                    old.destroy()
-                    webView = createWebView()
-                    activeWebView = webView
-                    playerStage.addView(webView)
-                    loadTrailer(currentVideoId, JSONObject()
-                        .put("requested", recovery.optString("requested", "auto"))
-                        .put("startSeconds", recovery.optInt("startSeconds").coerceAtLeast(0)))
-                }
-
-                // If the in-player reload also takes down the bridge, its JS deadline cannot report back.
-                var silentBridgeTimeout: Runnable? = null
-                fun cancelBridgeTimeout() {
-                    silentBridgeTimeout?.let { uiHandler.removeCallbacks(it) }
-                    silentBridgeTimeout = null
-                }
-
-                val progressRunner = object : Runnable {
-                    override fun run() {
-                        if (activeWebView !== webView) return
-                        val generation = pageGeneration
-                        webView.evaluateJavascript("window.gdTrailer?.status()") { result ->
-                            if (generation == pageGeneration && activeWebView === webView) {
-                                val state = runCatching { JSONObject(result) }.getOrNull()
-                                if (state?.optString("videoId") == currentVideoId) {
-                                    responsiveGeneration = generation
-                                    state.optJSONObject("stall")?.let { appendDebugLog("TRAILER_STALL", "videoId=$currentVideoId $it") }
-                                    state.optJSONObject("error")?.let { appendDebugLog("TRAILER_ERROR", "videoId=$currentVideoId $it") }
-                                    val recovery = state.optJSONObject("recovery")
-                                    if (recovery != null) {
-                                        appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId $recovery")
-                                        when (recovery.optString("outcome")) {
-                                            "reload" -> {
-                                                cancelBridgeTimeout()
-                                                val timeout = Runnable {
-                                                    if (pageGeneration == generation && activeWebView === webView && webView.windowVisibility == View.VISIBLE) {
-                                                        appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId attempt=2 outcome=remount reason=no-bridge start=${recovery.optInt("startSeconds")} requested=${recovery.optString("requested")}")
-                                                        remountTrailer(recovery)
-                                                    }
-                                                }
-                                                silentBridgeTimeout = timeout
-                                                uiHandler.postDelayed(timeout, 5200L)
-                                            }
-                                            "remount" -> {
-                                                cancelBridgeTimeout()
-                                                remountTrailer(recovery)
-                                                return@evaluateJavascript
-                                            }
-                                            "playing", "failed" -> {
-                                                cancelBridgeTimeout()
-                                                recoverySeed = null
-                                            }
+                        private fun presentEmbed(view: WebView, url: String, finished: Boolean) {
+                            if (view !== activeWebView || view.visibility == View.VISIBLE ||
+                                android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
+                            val generation = pageGeneration
+                            val expected = JSONObject.quote(currentVideoId)
+                            view.evaluateJavascript("window.onyxTrailerStart = ${JSONObject().put("quality", initialQuality).put("paused", initialPaused)}; window.onyxTrailerRecovery = ${recoverySeed ?: "null"};\n" + controlsScript) { installed ->
+                                if (generation != pageGeneration || activeWebView !== view) return@evaluateJavascript
+                                // A completed error page must also be visible if the embed could not initialize.
+                                if (installed != expected && !finished) return@evaluateJavascript
+                                view.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        if (generation == pageGeneration && activeWebView === view) {
+                                            view.visibility = View.VISIBLE
+                                            hud.buffering(null)
                                         }
                                     }
-                                    val c = state.optInt("time").coerceAtLeast(0)
-                                    val d = state.optInt("duration").coerceAtLeast(0)
-                                    totalDurationSec = d
-                                    val aspect = state.optDouble("aspect").toFloat()
-                                    if (aspect.isFinite() && aspect > 0 && videoAspect != aspect) {
-                                        videoAspect = aspect
-                                        layoutPicture()
-                                    }
-                                    hud.playing(state.optBoolean("playing"))
-                                    if (webView.visibility == View.VISIBLE) {
-                                        hud.buffering(if (state.optBoolean("buffering")) "Buffering..." else null)
-                                    }
-                                    if (d > 0 && !isSeeking) {
-                                        hud.seek.progress = ((c.toLong() * 1000L) / d).toInt()
-                                        hud.elapsed.text = formatTimeSec(c)
-                                        hud.remaining.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
-                                    }
-                                    val quality = qualityLabels[state.optString("quality")]
-                                    if (quality != null && quality != activeQualityLabel) {
-                                        activeQualityLabel = quality
-                                        appendDebugLog("TRAILER_QUALITY", "language=$activeLangLabel videoId=$currentVideoId quality=$quality")
-                                        updateBadgesUI()
-                                    }
-                                }
+                                })
                             }
                         }
-                        uiHandler.postDelayed(this, 400)
-                    }
-                }
-                onTogglePlay = {
-                    cancelBridgeTimeout()
-                    webView.evaluateJavascript("window.gdTrailer?.toggle()", null)
-                }
-                onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
 
-                fun openQualitySheet() {
-                    val id = currentVideoId
-                    val request = ++sheetRequest
-                    fun isOpen() = activeWebView === webView && request == sheetRequest &&
-                        hud.showingQuality()
-                    hud.clearRows()
-                    hud.option("Loading qualities…")
-                    fun query(attempt: Int) {
-                        if (!isOpen()) return
-                        webView.evaluateJavascript("window.gdTrailer?.qualities()") { result ->
-                            if (!isOpen()) return@evaluateJavascript
-                            val menu = runCatching { JSONObject(result) }.getOrNull()
-                            val levels = menu?.takeIf { it.optString("videoId") == id }?.optJSONArray("levels")
-                            if (levels == null || levels.length() == 0) {
-                                if (attempt < 6) uiHandler.postDelayed({ query(attempt + 1) }, 300)
-                                else {
-                                    hud.clearRows()
-                                    hud.option("Qualities unavailable · Retry") { openQualitySheet() }
+                        override fun onPageCommitVisible(view: WebView, url: String) = presentEmbed(view, url, false)
+                        override fun onPageFinished(view: WebView, url: String) = presentEmbed(view, url, true)
+                    }
+                    fun createWebView() = WebView(activity).apply {
+                        setBackgroundColor(Color.BLACK)
+                        isClickable = false
+                        isFocusable = false
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER
+                        )
+                        settings.javaScriptEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        settings.domStorageEnabled = true
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = posterClient
+                        webViewClient = embedClient
+                    }
+                    var webView = createWebView()
+                    activeWebView = webView
+                    playerStage.addView(webView)
+                    fun loadTrailer(id: String, seed: JSONObject? = null) {
+                        recoverySeed = seed
+                        pageGeneration++
+                        sheetRequest++
+                        webView.visibility = View.INVISIBLE
+                        hud.buffering("Loading trailer...")
+                        totalDurationSec = 0
+                        hud.seek.progress = 0
+                        val start = seed?.optInt("startSeconds") ?: startSeconds
+                        val quality = seed?.optString("requested") ?: initialQuality
+                        val url = "https://www.youtube.com/embed/${android.net.Uri.encode(id)}" +
+                            "?autoplay=${if (initialPaused && seed == null) 0 else 1}&controls=0&disablekb=1&playsinline=1&fs=0&rel=0" +
+                            "&origin=${android.net.Uri.encode(origin)}&start=$start&vq=${android.net.Uri.encode(quality)}"
+                        appendDebugLog("TRAILER_INIT", "videoId=$id host=www.youtube.com origin=$origin layerType=hardware requested=$quality")
+                        webView.loadUrl(url, mapOf("Referer" to "$origin/"))
+                        if (seed != null) {
+                            val generation = pageGeneration
+                            uiHandler.postDelayed({
+                                if (activeWebView === webView && generation == pageGeneration && responsiveGeneration != generation) {
+                                    appendDebugLog("TRAILER_RECOVERY", "videoId=$id attempt=2 outcome=failed reason=no-bridge start=$start requested=$quality")
                                 }
-                                return@evaluateJavascript
+                            }, 20000L)
+                        }
+                    }
+
+                    fun remountTrailer(recovery: JSONObject) {
+                        val old = webView
+                        playerStage.removeView(old)
+                        old.stopLoading()
+                        old.destroy()
+                        webView = createWebView()
+                        activeWebView = webView
+                        playerStage.addView(webView)
+                        loadTrailer(currentVideoId, JSONObject()
+                            .put("requested", recovery.optString("requested", "auto"))
+                            .put("startSeconds", recovery.optInt("startSeconds").coerceAtLeast(0)))
+                    }
+
+                    // If the in-player reload also takes down the bridge, its JS deadline cannot report back.
+                    var silentBridgeTimeout: Runnable? = null
+                    fun cancelBridgeTimeout() {
+                        silentBridgeTimeout?.let { uiHandler.removeCallbacks(it) }
+                        silentBridgeTimeout = null
+                    }
+
+                    val progressRunner = object : Runnable {
+                        override fun run() {
+                            if (activeWebView !== webView) return
+                            val generation = pageGeneration
+                            webView.evaluateJavascript("window.gdTrailer?.status()") { result ->
+                                if (generation == pageGeneration && activeWebView === webView) {
+                                    val state = runCatching { JSONObject(result) }.getOrNull()
+                                    if (state?.optString("videoId") == currentVideoId) {
+                                        responsiveGeneration = generation
+                                        state.optJSONObject("stall")?.let { appendDebugLog("TRAILER_STALL", "videoId=$currentVideoId $it") }
+                                        state.optJSONObject("error")?.let { error ->
+                                            appendDebugLog("TRAILER_ERROR", "videoId=$currentVideoId $error")
+                                            if (error.optInt("errorCode") in listOf(101, 150, 152) && blockedIds.add(currentVideoId)) {
+                                                retryLanguage()
+                                                return@evaluateJavascript
+                                            }
+                                        }
+                                        val recovery = state.optJSONObject("recovery")
+                                        if (recovery != null) {
+                                            appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId $recovery")
+                                            when (recovery.optString("outcome")) {
+                                                "reload" -> {
+                                                    cancelBridgeTimeout()
+                                                    val timeout = Runnable {
+                                                        if (pageGeneration == generation && activeWebView === webView && webView.windowVisibility == View.VISIBLE) {
+                                                            appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId attempt=2 outcome=remount reason=no-bridge start=${recovery.optInt("startSeconds")} requested=${recovery.optString("requested")}")
+                                                            remountTrailer(recovery)
+                                                        }
+                                                    }
+                                                    silentBridgeTimeout = timeout
+                                                    uiHandler.postDelayed(timeout, 5200L)
+                                                }
+                                                "remount" -> {
+                                                    cancelBridgeTimeout()
+                                                    remountTrailer(recovery)
+                                                    return@evaluateJavascript
+                                                }
+                                                "playing", "failed" -> {
+                                                    cancelBridgeTimeout()
+                                                    recoverySeed = null
+                                                }
+                                            }
+                                        }
+                                        val c = state.optInt("time").coerceAtLeast(0)
+                                        val d = state.optInt("duration").coerceAtLeast(0)
+                                        totalDurationSec = d
+                                        val aspect = state.optDouble("aspect").toFloat()
+                                        if (aspect.isFinite() && aspect > 0 && videoAspect != aspect) {
+                                            videoAspect = aspect
+                                            layoutPicture()
+                                        }
+                                        hud.playing(state.optBoolean("playing"))
+                                        if (webView.visibility == View.VISIBLE) {
+                                            hud.buffering(if (state.optBoolean("buffering")) "Buffering..." else null)
+                                        }
+                                        if (d > 0 && !isSeeking) {
+                                            hud.seek.progress = ((c.toLong() * 1000L) / d).toInt()
+                                            hud.elapsed.text = formatTimeSec(c)
+                                            hud.remaining.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
+                                        }
+                                        val quality = qualityLabels[state.optString("quality")]
+                                        if (quality != null && quality != activeQualityLabel) {
+                                            activeQualityLabel = quality
+                                            appendDebugLog("TRAILER_QUALITY", "language=$activeLangLabel videoId=$currentVideoId quality=$quality")
+                                            updateBadgesUI()
+                                        }
+                                    }
+                                }
                             }
-                            hud.clearRows()
-                            for (i in 0 until levels.length()) {
-                                val key = levels.getString(i)
-                                hud.option(qualityLabels[key] ?: key, key == menu.optString("requested")) {
-                                    val cmd = "window.gdTrailer?.choose(${JSONObject.quote(id)}, ${JSONObject.quote(key)})"
-                                    webView.evaluateJavascript(cmd) choose@{ applied ->
-                                        if (!isOpen()) return@choose
-                                        if (applied == "true") {
-                                            appendDebugLog("TRAILER_QUALITY_SELECT", "language=$activeLangLabel videoId=$id requested=$key")
-                                            hud.closeSettings()
-                                            resetAutoHideTimer()
-                                        } else openQualitySheet()
+                            uiHandler.postDelayed(this, 400)
+                        }
+                    }
+                    onTogglePlay = {
+                        cancelBridgeTimeout()
+                        webView.evaluateJavascript("window.gdTrailer?.toggle()", null)
+                    }
+                    onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
+
+                    fun openQualitySheet() {
+                        val id = currentVideoId
+                        val request = ++sheetRequest
+                        fun isOpen() = activeWebView === webView && request == sheetRequest &&
+                            hud.showingQuality()
+                        hud.clearRows()
+                        hud.option("Loading qualities…")
+                        fun query(attempt: Int) {
+                            if (!isOpen()) return
+                            webView.evaluateJavascript("window.gdTrailer?.qualities()") { result ->
+                                if (!isOpen()) return@evaluateJavascript
+                                val menu = runCatching { JSONObject(result) }.getOrNull()
+                                val levels = menu?.takeIf { it.optString("videoId") == id }?.optJSONArray("levels")
+                                if (levels == null || levels.length() == 0) {
+                                    if (attempt < 6) uiHandler.postDelayed({ query(attempt + 1) }, 300)
+                                    else {
+                                        hud.clearRows()
+                                        hud.option("Qualities unavailable · Retry") { openQualitySheet() }
+                                    }
+                                    return@evaluateJavascript
+                                }
+                                hud.clearRows()
+                                for (i in 0 until levels.length()) {
+                                    val key = levels.getString(i)
+                                    hud.option(qualityLabels[key] ?: key, key == menu.optString("requested")) {
+                                        val cmd = "window.gdTrailer?.choose(${JSONObject.quote(id)}, ${JSONObject.quote(key)})"
+                                        webView.evaluateJavascript(cmd) choose@{ applied ->
+                                            if (!isOpen()) return@choose
+                                            if (applied == "true") {
+                                                if (key in qualityLabels) qualityLock = key
+                                                appendDebugLog("TRAILER_QUALITY_SELECT", "language=$activeLangLabel videoId=$id requested=$key")
+                                                hud.closeSettings()
+                                                resetAutoHideTimer()
+                                            } else openQualitySheet()
+                                        }
                                     }
                                 }
                             }
                         }
+                        query(0)
                     }
-                    query(0)
+                    hud.onQuality = ::openQualitySheet
+                    loadTrailer(currentVideoId)
+                    uiHandler.post(progressRunner)
+
+                    hud.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
+                        override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
+                        override fun onStopTrackingTouch(sb: SeekBar?) {
+                            isSeeking = false
+                            if (sb != null && totalDurationSec > 0) {
+                                val targetSec = (sb.progress.toLong() * totalDurationSec) / 1000L
+                                webView.evaluateJavascript("window.gdTrailer?.seek($targetSec, false)", null)
+                            }
+                            resetAutoHideTimer()
+                        }
+                    })
                 }
-                hud.onQuality = ::openQualitySheet
+                fun openNative(streams: JSONArray) {
+                    val renditions = (0 until streams.length()).mapNotNull { streams.optJSONObject(it) }
+                    val initial = if (qualityLock == "auto") renditions.firstOrNull()
+                        else renditions.find { it.optString("quality") == qualityLock }
+                    if (initial == null) { openWeb(0, qualityLock, false); return }
+                    val view = OnyxTrailerPlayerView(activity)
+                    native = view
+                    playerStage.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                    var selected: JSONObject = initial
+                    fun playTrack(track: JSONObject, position: Long) {
+                        selected = track
+                        val key = track.getString("quality")
+                        activeQualityLabel = qualityLabels[key] ?: "${track.optInt("height")}p"
+                        updateBadgesUI()
+                        hud.buffering("Loading trailer...")
+                        try {
+                            val headers = track.getJSONObject("headers")
+                            view.applySource(TrailerSource(track.getString("videoUrl"), track.optString("audioUrl").ifBlank { null },
+                                mapOf("User-Agent" to headers.getString("User-Agent"))), position)
+                        } catch (error: Exception) {
+                            appendDebugLog("TRAILER_NATIVE_ERROR", "videoId=$currentVideoId prepare=${error.javaClass.simpleName}")
+                            openWeb((position / 1000).toInt(), key, view.paused)
+                        }
+                    }
+                    view.emit = events@{ event, data ->
+                        if (native !== view) return@events
+                        when (event) {
+                            "onLoad" -> {
+                                val w = data.getInt("videoWidth")
+                                val h = data.getInt("videoHeight")
+                                if (w > 0 && h > 0) { videoAspect = w.toFloat() / h; layoutPicture() }
+                            }
+                            "onProgress" -> if (!isSeeking && view.duration > 0) {
+                                hud.seek.progress = (view.position * 1000 / view.duration).toInt()
+                                hud.elapsed.text = formatTimeSec((view.position / 1000).toInt())
+                                hud.remaining.text = "-" + formatTimeSec(((view.duration - view.position).coerceAtLeast(0) / 1000).toInt())
+                            }
+                            "onBuffer" -> hud.buffering(if (data.getBoolean("isBuffering")) "Buffering..." else null)
+                            "onEnd" -> { hud.playing(false); setControlsShown(true) }
+                            "onError" -> {
+                                val position = (view.position / 1000).toInt()
+                                val failedTrack = selected
+                                appendDebugLog("TRAILER_NATIVE_ERROR", "videoId=$currentVideoId code=${data.getString("code")}")
+                                // Leave the Media3 listener dispatch before releasing its player.
+                                uiHandler.post { if (native === view && selected === failedTrack) openWeb(position, selected.getString("quality"), view.paused) }
+                            }
+                        }
+                    }
+                    hud.playing(true)
+                    onTogglePlay = {
+                        if (view.ended) { view.seek(0); view.paused = false }
+                        else view.paused = !view.paused
+                        hud.playing(!view.paused)
+                    }
+                    onSeekDelta = { delta -> view.seek(view.position + delta * 1000L) }
+                    hud.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
+                        override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
+                        override fun onStopTrackingTouch(sb: SeekBar) {
+                            isSeeking = false
+                            view.seek(view.duration * sb.progress / 1000)
+                            resetAutoHideTimer()
+                        }
+                    })
+                    hud.onQuality = {
+                        renditions.forEach { track ->
+                            val quality = track.getString("quality")
+                            hud.option(qualityLabels[quality] ?: "${track.optInt("height")}p", track === selected) {
+                                hud.closeSettings()
+                                qualityLock = quality
+                                if (selected !== track) playTrack(track, view.position)
+                            }
+                        }
+                    }
+                    playTrack(initial, 0)
+                }
+
+                fun selectLanguage(opt: TrailerLanguageOption) {
+                    clearEngine()
+                    isSeeking = false
+                    videoAspect = 16f / 9f
+                    layoutPicture()
+                    activeLangLabel = opt.langName
+                    activeQualityLabel = qualityLabels[qualityLock] ?: qualityLock
+                    currentVideoId = opt.videoId
+                    updateBadgesUI()
+                    hud.seek.progress = 0
+                    hud.elapsed.text = formatTimeSec(0)
+                    hud.remaining.text = ""
+                    hud.buffering("Loading trailer...")
+                    val pending = generation
+                    requestId = trailerRequests.start(title, info.year, opt.langName, listOf(opt.videoId) + opt.alternates, blockedIds, qualityLock) { result ->
+                        if (generation == pending) {
+                            requestId = null
+                            currentVideoId = result?.optString("videoId")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: opt.videoId
+                            when (result?.optString("engine")) {
+                                "native" -> openNative(result.optJSONArray("streams") ?: JSONArray())
+                                "restricted" -> {
+                                    appendDebugLog("TRAILER_RESTRICTED", "videoId=$currentVideoId language=${opt.langName}")
+                                    controlsVisible = true
+                                    hud.restriction {
+                                        val url = android.net.Uri.parse("https://www.youtube.com/watch?v=$currentVideoId")
+                                        try {
+                                            activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
+                                        } catch (_: android.content.ActivityNotFoundException) {
+                                            android.widget.Toast.makeText(activity, "Install YouTube or a browser to open this trailer.", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                                else -> openWeb(0, qualityLock, false)
+                            }
+                        }
+                    }
+                    uiHandler.postDelayed({
+                        if (generation == pending && trailerRequests.awaiting(requestId)) openWeb(0, qualityLock, false)
+                    }, 8000L)
+                }
                 hud.onLanguage = {
-                    sheetRequest++
-                    if (info.languages.isEmpty()) hud.option(activeLangLabel, true)
-                    for (opt in info.languages) hud.option(opt.label, opt.videoId == currentVideoId) {
-                        hud.closeSettings()
-                        if (opt.videoId != currentVideoId) {
-                            currentVideoId = opt.videoId
-                            activeLangLabel = opt.langName
-                            activeQualityLabel = "Auto"
-                            updateBadgesUI()
-                            loadTrailer(opt.videoId)
+                    info.languages.forEach { opt ->
+                        hud.option(opt.label, opt.langName == activeLangLabel) {
+                            hud.closeSettings()
+                            if (opt.langName != activeLangLabel) {
+                                blockedIds.clear()
+                                selectLanguage(opt)
+                            }
                         }
                     }
                 }
+                retryLanguage = { selectLanguage(info.languages.first { it.langName == activeLangLabel }) }
+                selectLanguage(info.languages.first())
 
-                loadTrailer(currentVideoId)
-                uiHandler.post(progressRunner)
-
-                hud.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {}
-                    override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
-                    override fun onStopTrackingTouch(sb: SeekBar?) {
-                        isSeeking = false
-                        if (sb != null && totalDurationSec > 0) {
-                            val targetSec = (sb.progress.toLong() * totalDurationSec) / 1000L
-                            webView.evaluateJavascript("window.gdTrailer?.seek($targetSec, false)", null)
-                        }
-                        resetAutoHideTimer()
-                    }
-                })
             }
 
             dialog.setOnDismissListener {
+                clearTrailerSession()
                 uiHandler.removeCallbacksAndMessages(null)
                 try { mediaPlayer?.stop() } catch (_: Throwable) {}
                 try { mediaPlayer?.release() } catch (_: Throwable) {}

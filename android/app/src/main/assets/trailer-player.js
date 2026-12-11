@@ -91,13 +91,13 @@
   let seekPulse;
   let pulseAnimation;
   const replacement = window.onyxTrailerRecovery;
-  let requested = replacement?.requested || 'auto';
+  let requested = replacement?.requested || window.onyxTrailerStart?.quality || 'auto';
   let lastQuality = '';
   let recovery = replacement ? {...replacement, attempt: 2, since: Date.now()} : null;
   let errorEvents = 0;
   let handledEvents = 0;
 
-  let wantsPlay = true;
+  let wantsPlay = replacement ? true : !window.onyxTrailerStart?.paused;
   let started = false;
   let attempts = 0;
   let lastTime = 0;
@@ -385,6 +385,15 @@
     status() {
       const current = player();
       if (!current) {
+        // A blocked embed can publish its denial before installing the playback API.
+        const response = document.getElementById('movie_player')?.getPlayerResponse?.();
+        const status = response?.playabilityStatus;
+        if ((!response?.videoDetails?.videoId || response.videoDetails.videoId === videoId) &&
+            (status?.playableInEmbed === false || status?.status === 'UNPLAYABLE')) {
+          if (reportedError === 101) return null;
+          reportedError = 101;
+          return {videoId, error: {errorCode: 101, state: -1, requested, reason: status.reason}};
+        }
         if (!recovery && !(wantsPlay && errorEvents !== handledEvents && errorCode === 5)) return null;
         return {videoId, ...monitor(null, null, -1, 0, '')};
       }

@@ -188,9 +188,45 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
             isVerticalScrollBarEnabled = false
             addView(options)
         })
-        gear.setOnClickListener {openSettings(true, gear)}
+        gear.setOnClickListener {openSettings(!restricted, gear)}
         qualityTab.setOnClickListener {openSettings(true, opener)}
         languageTab.setOnClickListener {openSettings(false, opener)}
+    }
+
+    private var restrictedCard: View? = null
+    val restricted get() = restrictedCard != null
+
+    fun restriction(open: (() -> Unit)?) {
+        restrictedCard?.let { controls.removeView(it) }
+        restrictedCard = null
+        val visible = if (open == null) View.VISIBLE else View.GONE
+        (play.parent as View).visibility = visible
+        timeline.visibility = visible
+        fit.visibility = visible
+        qualityBadge.visibility = visible
+        if (open == null) return
+        buffering(null)
+        showControls(true)
+        val card = column().apply {
+            gravity = Gravity.CENTER
+            background = box(0xF007080C.toInt(), 18, 0x28FFFFFF)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        card.addView(text("Age-Restricted Trailer", 17, bold))
+        card.addView(text("YouTube only allows this trailer to play directly in the YouTube app.", 13).apply {
+            isSingleLine = false
+            gravity = Gravity.CENTER
+            setTextColor(silver)
+        })
+        val watch = button(text("Watch on YouTube", 14, bold), 0xFF801B38.toInt(), 0x44FFFFFF).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), 0, dp(18), 0)
+            setOnClickListener { open() }
+        }
+        card.addView(watch, LinearLayout.LayoutParams(-2, dp(40)).apply { topMargin = dp(8) })
+        controls.addView(card, frame(-2, -2, Gravity.CENTER).apply {setMargins(dp(32), 0, dp(32), 0)})
+        restrictedCard = card
+        watch.requestFocus()
     }
 
     fun applySafeInsets(left: Int, topInset: Int, right: Int, bottom: Int) {
