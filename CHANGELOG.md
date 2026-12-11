@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.84]
+
+- Android navigation haptics now use a short tactile pulse when the phone cannot confirm support for a native tick or click.
+
 ## [1.9.83]
 
 - Catalog art scrolls beneath a frosted Home header and floating navigation capsule on Android 12+. Tab switches and filter swipes pair spring motion with subtle touch feedback.

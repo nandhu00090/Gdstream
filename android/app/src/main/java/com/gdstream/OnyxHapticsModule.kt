@@ -6,11 +6,9 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.provider.Settings
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.common.LifecycleState
 
 class OnyxHapticsModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     override fun getName() = "OnyxHaptics"
@@ -33,22 +31,22 @@ class OnyxHapticsModule(private val context: ReactApplicationContext) : ReactCon
     @Suppress("DEPRECATION")
     private fun vibrate(id: Int) {
         try {
-            if (context.lifecycleState != LifecycleState.RESUMED) return
-            if (Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
             val vibrator = motor ?: return
             if (!vibrator.hasVibrator()) return
 
             val doubleClick = id == VibrationEffect.EFFECT_DOUBLE_CLICK
-            val duration = if (id == VibrationEffect.EFFECT_TICK) 8L else 14L
+            val duration = if (id == VibrationEffect.EFFECT_CLICK) 14L else 12L
             if (Build.VERSION.SDK_INT < 26) {
                 if (doubleClick) vibrator.vibrate(DOUBLE_PATTERN, -1, touchUsage)
                 else vibrator.vibrate(duration, touchUsage)
                 return
             }
             val effect = when {
-                Build.VERSION.SDK_INT >= 29 -> VibrationEffect.createPredefined(id)
+                Build.VERSION.SDK_INT >= 30 && vibrator.areAllEffectsSupported(id) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES ->
+                    VibrationEffect.createPredefined(id)
+                Build.VERSION.SDK_INT == 29 -> VibrationEffect.createPredefined(id)
                 doubleClick -> VibrationEffect.createWaveform(DOUBLE_PATTERN, intArrayOf(0, 55, 0, 75), -1)
-                else -> VibrationEffect.createOneShot(duration, if (id == VibrationEffect.EFFECT_TICK) 42 else 80)
+                else -> VibrationEffect.createOneShot(duration, if (id == VibrationEffect.EFFECT_CLICK) 120 else 90)
             }
             if (Build.VERSION.SDK_INT >= 33) {
                 vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))

@@ -20,6 +20,7 @@ import { ProfileStore } from '../src/profiles/profileStorage';
 import { PROFILE_AVATARS, profileAvatar } from '../src/utils/profileAvatars';
 import { ProfileExperience, type ProfileNavigation } from '../src/profiles/ui/ProfileExperience';
 import { ActiveProfileCard } from '../src/profiles/ui/ActiveProfileCard';
+import {onyxHaptics} from '../src/utils/onyxHaptics';
 import { ProfilePinPad } from '../src/profiles/ui/ProfilePinPad';
 import type { Profile } from '../src/profiles/profileModel';
 import {useReducedMotion} from '../src/components/OnyxGlass';
@@ -316,6 +317,7 @@ test('adding, cancelling a deletion, and deleting a locked profile require the a
 test('TV PIN setup and unlock keep focusable numeric keys and never open a numeric TextInput', async () => {
   const old = Object.getOwnPropertyDescriptor(Platform, 'isTV');
   Object.defineProperty(Platform, 'isTV', { configurable: true, value: true });
+  const keyFeedback = jest.spyOn(onyxHaptics, 'tick');
   try {
     await seed(2, true);
     await mount();
@@ -323,9 +325,11 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     const pad = () => tree.root.findByProps({ testID: 'profile-pin-sheet' });
     expect(pad().findAllByType(TextInput)).toHaveLength(0);
     expect(button('1').props).toMatchObject({ focusable: true, hasTVPreferredFocus: true });
+    keyFeedback.mockClear();
     NativeModules.OnyxHaptics.tick.mockClear();
     for (const k of ['0', '2', '5', 'Backspace', '4', '6']) await press(k);
-    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(6);
+    expect(keyFeedback).toHaveBeenCalledTimes(6);
+    expect(NativeModules.OnyxHaptics.tick).not.toHaveBeenCalled();
     await waitFor(() => mounts === 1);
     await press('Manage Profiles');
     await press('Add Profile');
@@ -337,6 +341,7 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     expect(labels()).toContain('Create profile');
     expect(button('Lock with 4-digit PIN').props.accessibilityState.checked).toBe(false);
   } finally {
+    keyFeedback.mockRestore();
     if (old) Object.defineProperty(Platform, 'isTV', old);
     else Reflect.deleteProperty(Platform, 'isTV');
   }

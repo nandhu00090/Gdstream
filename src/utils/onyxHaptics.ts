@@ -1,10 +1,13 @@
-import {NativeModules} from 'react-native';
+import {Platform, TurboModuleRegistry, type TurboModule} from 'react-native';
 
 type Feedback = 'tick' | 'impact' | 'confirm';
 
+type HapticsModule = TurboModule & Record<Feedback, () => void>;
+
 function vibrate(feedback: Feedback) {
+  if (Platform.isTV) return;
   try {
-    NativeModules.OnyxHaptics?.[feedback]?.();
+    TurboModuleRegistry.get<HapticsModule>('OnyxHaptics')?.[feedback]();
   } catch {
     // Optional on platforms and devices without haptics.
   }

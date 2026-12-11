@@ -19,6 +19,7 @@ import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 jest.mock('react-native', () => {
   const rn = jest.requireActual('react-native');
   rn.Platform.OS = 'android';
+  rn.NativeModules.OnyxHaptics = {tick: jest.fn(), impact: jest.fn(), confirm: jest.fn()};
   rn.NativeModules.SecurityVault = {
     getVaultConfig: jest.fn().mockResolvedValue({ baseUrl: 'https://library' }),
     securePostDirectory: jest.fn().mockResolvedValue(JSON.stringify({ data: { files: [
@@ -1312,7 +1313,9 @@ test('header Search opens a focused field and either close control clears the ca
   for (const close of ['search_close', 'hdr_search']) {
     expect(control('hdr_search').props.accessibilityState.expanded).toBe(false);
     expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
+    NativeModules.OnyxHaptics.tick.mockClear();
     await press('hdr_search');
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
     expect(input().props.autoFocus).toBe(true);
     expect(input().props.value).toBe('');
     await Renderer.act(async () => input().props.onChangeText('no such'));

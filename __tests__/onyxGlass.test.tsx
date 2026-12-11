@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, StyleSheet, Text, View} from 'react-native';
+import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
@@ -159,8 +159,10 @@ test('holding Fire TV Select while the heart has focus opens reactions without t
 
 test('the mobile dock slides the slate-blue pill and reveals Filter as a matching fifth slot', async () => {
   const detect = jest.spyOn(PanResponder, 'create');
-  const tick = jest.spyOn(onyxHaptics, 'tick');
-  const impact = jest.spyOn(onyxHaptics, 'impact');
+  const native = {tick: jest.fn(), impact: jest.fn(), getConstants: () => ({})};
+  const getModule = TurboModuleRegistry.get;
+  jest.spyOn(TurboModuleRegistry, 'get').mockImplementation(name =>
+    name === 'OnyxHaptics' ? native : getModule(name));
   const openFilters = jest.fn();
   const props = {Button, insets: {bottom: 16, left: 0, right: 0}, openFilters};
   function Home({filtered, sheetVisible}: {filtered: boolean; sheetVisible: boolean}) {
@@ -201,9 +203,9 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
     expect(button.findByType(Text).props.children).toBe(label);
     expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(4 + i * 90);
   }
-  expect(tick).toHaveBeenCalledTimes(3);
+  expect(native.tick).toHaveBeenCalledTimes(3);
   expect(await swipe(32)).toBe(true);
-  expect(impact).toHaveBeenCalledTimes(1);
+  expect(native.impact).toHaveBeenCalledTimes(1);
   check(true);
   const filter = () => tree.root.findByProps({focusId: 'dock_filter'});
   expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(211);
@@ -221,6 +223,7 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
   check(false);
   await swipe(32);
   await tap(tree.root.findByProps({focusId: 'dock_filter'}).props.onPress);
+  expect(native.impact).toHaveBeenCalledTimes(3);
   expect(openFilters).toHaveBeenCalledTimes(1);
   await update(false, true);
   await delay(5000);
