@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.82]
+
+- A luminous ruby-rose overlay travels across the white startup letters, with the corner star lighting up as the highlight fades from X.
+
 ## [1.9.81]
 
 - The startup letters emerge in white. A brief rose highlight travels from N to Y to X, clearing as the corner star lights up.

@@ -69,16 +69,22 @@ export function LaunchLockup({clock, burst}: {clock?: Animated.Value; burst?: Re
         {letters.map((letter, i) => {
           const start = 320 + i * 60;
           const hop = [start, start + 140, start + 255, start + 340];
-          // Two 75 ms beats per reflection. X returns to white at the 960 ms corner glint.
-          const blush = 660 + i * 75;
-          const color = clock ? clock.interpolate({inputRange: [blush, blush + 75, blush + 150],
-            outputRange: ['#FFFFFF', '#FF6B8A', '#FFFFFF'], extrapolate: 'clamp'}) : '#FFFFFF';
+          const highlightStart = 760 + i * 110;
+          const peak = highlightStart + 95;
+          // Sample an ease-out rise and an ease-in-out fall on the native intro clock.
+          const opacity = phase([highlightStart, highlightStart + 24, highlightStart + 48, highlightStart + 71, peak,
+            peak + 36, peak + 72.5, peak + 109, peak + 145], [0, .40, .69, .86, .92, .805, .46, .115, 0]);
           return <Animated.View key={letter} testID={'launch-letter-' + letter}
             style={{position: 'absolute', top: 0, left: origins[i] - maskLeft, opacity: phase([start, start + 120], [0, 1]),
               transform: [{translateX: phase(hop, [-18, 2, 0, 0])}, {translateY: phase(hop, [14, -7, 2, 0])},
                 {scaleY: phase(hop, [.8, 1.12, .96, 1])}]}}>
-            <Animated.Text allowFontScaling={false} style={[s.letter, brandType.bold, {color}]}>{letter}</Animated.Text>
-            {clock && letter === 'X' && <StarGlint clock={clock} start={960} duration={260} size={26} top={9} corner/>}
+            <View collapsable={false}>
+              <Text allowFontScaling={false} style={[s.letter, brandType.bold]}>{letter}</Text>
+              {clock && <Animated.Text testID={'launch-highlight-' + letter} pointerEvents="none"
+                accessible={false} importantForAccessibility="no-hide-descendants" allowFontScaling={false}
+                style={[s.letter, brandType.bold, s.highlight, {opacity}]}>{letter}</Animated.Text>}
+            </View>
+            {clock && letter === 'X' && <StarGlint clock={clock} start={peak} duration={145} size={26} top={9} corner/>}
           </Animated.View>;
         })}
       </Animated.View>
@@ -93,5 +99,7 @@ const s = StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', gap: 8},
   word: {letterSpacing: -0.7, includeFontPadding: false, color: '#FAF7F8'},
   lockup: {...launchSize, direction: 'ltr'},
+  highlight: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1, color: '#FF1E4D',
+    textShadowColor: 'rgba(255, 30, 77, 0.65)', textShadowOffset: {width: 0, height: 0}, textShadowRadius: 2},
   letter: {height: 84, textAlignVertical: 'center', fontSize: 52, includeFontPadding: false, color: '#FFFFFF'},
 });

@@ -35,7 +35,7 @@ test('the real gem stretches, squashes and settles as the letters hop in sequenc
   expect(transform(gem, 'translateX')).toBe(0);
 });
 
-test('the mask clears the moving gem and the staggered rose wave finishes with a glint on X', async () => {
+test('the letter mask clears the moving gem', async () => {
   const clock = new Animated.Value(0);
   await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock}/>); });
   const style = (id: string) => StyleSheet.flatten(tree.root.findByProps({testID: id}).props.style);
@@ -47,26 +47,45 @@ test('the mask clears the moving gem and the staggered rose wave finishes with a
     const edge = gem.left + gem.transform[0].translateX.__getValue() + 30 + 30 * gem.transform[2].scaleX.__getValue();
     expect(mask.left + mask.transform[0].translateX.__getValue() - edge).toBeGreaterThanOrEqual(7);
   }
-  const colors = ['N', 'Y', 'X'].map(letter => {
+});
+
+test('each white glyph carries a native-clock rose opacity pulse, ending with the X glint', async () => {
+  const clock = new Animated.Value(0);
+  await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock}/>); });
+  const overlays = ['N', 'Y', 'X'].map(letter => {
     const node = tree.root.findByProps({testID: 'launch-letter-' + letter});
-    return StyleSheet.flatten(node.findByType(Animated.Text).props.style).color;
+    const overlay = node.findByType(Animated.Text);
+    expect(overlay.props).toMatchObject({children: letter, allowFontScaling: false, pointerEvents: 'none'});
+    const base = overlay.parent!.findAllByType(Text).find(text => text.props.children === letter &&
+      StyleSheet.flatten(text.props.style).color === '#FFFFFF')!;
+    expect(base.props.allowFontScaling).toBe(false);
+    const layer = StyleSheet.flatten(overlay.props.style);
+    expect(layer).toMatchObject({...StyleSheet.flatten(base.props.style), position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+      zIndex: 1, color: '#FF1E4D', textShadowColor: 'rgba(255, 30, 77, 0.65)'});
+    return layer.opacity;
   });
-  const white = 'rgba(255, 255, 255, 1)';
-  const rose = 'rgba(255, 107, 138, 1)';
-  const colorsAt = (ms: number) => {
+  function pulsesAt(ms: number): number[] {
     act(() => clock.setValue(ms));
-    return colors.map(color => color.__getValue());
-  };
-  for (const ms of [0, 320, 380, 440, 660]) expect(colorsAt(ms)).toEqual([white, white, white]);
-  expect(colorsAt(735)).toEqual([rose, white, white]);
-  expect(colorsAt(810)).toEqual([white, rose, white]);
-  expect(colorsAt(885)).toEqual([white, white, rose]);
-  expect(colorsAt(960)).toEqual([white, white, white]);
-  expect(colorsAt(1220)).toEqual([white, white, white]);
+    return overlays.map(opacity => opacity.__getValue());
+  }
+  expect(pulsesAt(0)).toEqual([0, 0, 0]);
+  expect(pulsesAt(760)).toEqual([0, 0, 0]);
+  for (let i = 0; i < 3; i++) {
+    const start = 760 + i * 110;
+    expect(pulsesAt(start)[i]).toBe(0);
+    expect(pulsesAt(start + 48)[i]).toBeGreaterThan(.46);
+    const peaks = pulsesAt(start + 95);
+    expect(peaks[i]).toBeCloseTo(.92);
+    expect(peaks.filter(value => value > .5)).toHaveLength(1);
+    expect(pulsesAt(start + 167.5)[i]).toBeCloseTo(.46);
+    expect(pulsesAt(start + 240)[i]).toBe(0);
+  }
+  expect(pulsesAt(980)[0]).toBeLessThan(.07);
+  expect(pulsesAt(1220)).toEqual([0, 0, 0]);
   const x = tree.root.findByProps({testID: 'launch-letter-X'});
   const glint = StyleSheet.flatten(x.findByProps({testID: 'launch-x-glint'}).props.style);
   expect(glint.right).toBe(-glint.width / 2);
-  for (const [time, opacity] of [[960, 0], [960 + 260 * .32, 1], [1220, 0]]) {
+  for (const [time, opacity] of [[1075, 0], [1075 + 145 * .32, 1], [1220, 0]]) {
     act(() => clock.setValue(time));
     expect(glint.opacity.__getValue()).toBeCloseTo(opacity);
   }
