@@ -1,7 +1,7 @@
 // Installed in the top-level YouTube document before Android reveals the WebView.
 (() => {
   const videoId = location.pathname.split('/')[2];
-  if (location.origin !== 'https://www.youtube-nocookie.com' ||
+  if (location.origin !== 'https://www.youtube.com' ||
       !/^\/embed\/[\w-]{11}$/.test(location.pathname)) return;
   if (window.gdTrailer) return videoId;
 
@@ -66,7 +66,10 @@
 
   function player() {
     const current = document.getElementById('movie_player');
-    return current?.getVideoData?.()?.video_id === videoId ? current : null;
+    const id = current?.getVideoData?.()?.video_id;
+    // An already identified player may momentarily drop its video data on Error 5.
+    if (id === videoId || (!id && current && current === observedPlayer)) return current;
+    return null;
   }
   function levels(current) {
     if (typeof current?.setPlaybackQualityRange !== 'function') return [];
@@ -87,7 +90,12 @@
   let clearance = 0;
   let seekPulse;
   let pulseAnimation;
-  let requested = 'auto';
+  const replacement = window.onyxTrailerRecovery;
+  let requested = replacement?.requested || 'auto';
+  let lastQuality = '';
+  let recovery = replacement ? {...replacement, attempt: 2, since: Date.now()} : null;
+  let errorEvents = 0;
+  let handledEvents = 0;
 
   let wantsPlay = true;
   let started = false;
@@ -100,6 +108,7 @@
   let reportedError = null;
   let observedPlayer;
   function onError(event) {
+    errorEvents++;
     errorCode = typeof event === 'number' ? event : event?.data;
   }
   function resetWatch(time) {
@@ -111,17 +120,56 @@
     if (current !== observedPlayer) {
       observedPlayer?.removeEventListener?.('onError', onError);
       observedPlayer = current;
-      current.addEventListener?.('onError', onError);
+      current?.addEventListener?.('onError', onError);
       lastMismatch = '';
     }
-    const code = video?.error?.code ?? errorCode ?? null;
+    const code = errorCode ?? video?.error?.code ?? null;
+    const newError = code === 5 && (errorEvents !== handledEvents || reportedError !== 5);
+    handledEvents = errorEvents;
+    const activeQuality = quality && quality !== 'auto' && quality !== 'unknown' ? quality : '';
+    if (state === 1 && activeQuality) lastQuality = activeQuality;
     const details = {state, time, quality, requested, errorCode: code};
-    const error = code != null && reportedError !== code ? details : null;
+    const error = code != null && (newError || reportedError !== code) ? details : null;
     reportedError = code;
-    if (document.hidden || !wantsPlay || state === 0 || !Number.isFinite(time)) {
+    if (document.hidden || !wantsPlay || (state === 0 && !recovery && code !== 5) || !Number.isFinite(time)) {
       resetWatch(time);
       if (state === 0) started = false;
       return {error};
+    }
+    if (recovery) {
+      if (recovery.terminal) return {error};
+      if (recovery.attempt === 2 && current && !recovery.lockApplied && requested !== 'auto' && current.setPlaybackQualityRange) {
+        current.setPlaybackQualityRange(requested, requested);
+        recovery.lockApplied = true;
+      }
+      if (state === 1 && time >= recovery.startSeconds - 1 && !newError &&
+          (requested === 'auto' || requested === quality)) {
+        const success = {attempt: recovery.attempt, outcome: 'playing', startSeconds: recovery.startSeconds, requested, quality, time};
+        recovery = null;
+        errorCode = null;
+        resetWatch(time);
+        return {error, recovery: success};
+      }
+      if (newError || Date.now() - recovery.since >= (recovery.attempt === 1 ? 4500 : 12000)) {
+        const remount = recovery.attempt === 1;
+        recovery.terminal = true;
+        return {error, recovery: {attempt: 2, outcome: remount ? 'remount' : 'failed',
+          startSeconds: recovery.startSeconds, requested, quality, state, errorCode: code}};
+      }
+      return {error};
+    }
+    if (newError || (state === -1 && (started || time > 0))) {
+      if (requested === 'auto') requested = activeQuality || lastQuality || 'auto';
+      const startSeconds = Math.max(0, Math.floor(time || lastTime));
+      recovery = {attempt: 1, startSeconds, requested, since: Date.now()};
+      try {
+        current.loadVideoById({videoId, startSeconds, suggestedQuality: requested});
+        if (requested !== 'auto') current.setPlaybackQualityRange?.(requested, requested);
+        current.playVideo();
+      } catch {
+        recovery.since -= 4500; // Escalate on the next status poll.
+      }
+      return {error, recovery: {attempt: 1, outcome: 'reload', startSeconds, requested, quality, state, errorCode: code}};
     }
     const mismatch = requested !== 'auto' && quality !== requested ? quality : '';
     if (mismatch && mismatch !== lastMismatch) current.setPlaybackQualityRange(requested, requested);
@@ -129,7 +177,7 @@
     if (state === 1 || state === 3) started = true;
     // A seek can land on a keyframe and jump the clock without decoding
     // anything. Only successive playing samples clear the retry budget.
-    const position = state === -1 && time === 0 ? lastTime : time;
+    const position = time;
     if (position > lastTime + 0.05 || position < lastTime - 0.5) {
       if (state === 1 && previousState === 1 && time > lastTime) attempts = 0;
       lastTime = position;
@@ -137,7 +185,7 @@
     }
     previousState = state;
     if (!started) { lastProgress = Date.now(); return {error}; }
-    const stopped = state === 2 || state === -1;
+    const stopped = state === 2;
     const frozen = Date.now() - lastProgress > 6000;
     if (attempts < 2 && ((stopped && (attempts === 0 || frozen)) || ((state === 3 || state === 1) && frozen))) {
       attempts++;
@@ -336,7 +384,10 @@
   window.gdTrailer = {
     status() {
       const current = player();
-      if (!current) return null;
+      if (!current) {
+        if (!recovery && !(wantsPlay && errorEvents !== handledEvents && errorCode === 5)) return null;
+        return {videoId, ...monitor(null, null, -1, 0, '')};
+      }
       const video = document.querySelector('video');
       syncCaptions(current, video);
       positionCaptions(video);
@@ -371,7 +422,9 @@
       const current = player();
       if (!current) return;
       const state = current.getPlayerState();
-      wantsPlay = !(wantsPlay && (state === 1 || state === 3));
+      wantsPlay = !(wantsPlay && (state === 1 || state === 3 || (recovery && !recovery.terminal)));
+      recovery = null;
+      if (wantsPlay) errorCode = null;
       resetWatch(current.getCurrentTime());
       if (wantsPlay) current.playVideo(); else current.pauseVideo();
     },

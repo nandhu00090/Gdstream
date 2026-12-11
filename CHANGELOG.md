@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.70]
+
+- YouTube trailers recover from HTML5 Error 5 at the last playback position, retaining the selected quality or the active 4K rendition on Auto. Debug Logs report both recovery attempts and their outcome.
+
 ## [1.9.69]
 
 - Trailers retry frozen playback at the selected quality, suppress Android’s default video poster, and cover landscape display cutouts.

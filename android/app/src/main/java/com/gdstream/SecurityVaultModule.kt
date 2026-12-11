@@ -25,7 +25,6 @@ import android.view.Window
 import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -3779,7 +3778,52 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 })
             } else {
                 // GDStream owns the controls. The active embed supplies its actual renditions.
-                val webView = WebView(activity).apply {
+                var isSeeking = false
+                var totalDurationSec = 0
+                val qualityLabels = mapOf("auto" to "Auto", "highres" to "High resolution",
+                    "hd4320" to "4320p 8K", "hd2160" to "2160p 4K",
+                    "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
+                    "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
+
+                var pageGeneration = 0
+                var sheetRequest = 0
+                var recoverySeed: JSONObject? = null
+                var responsiveGeneration = -1
+                val origin = "https://${activity.packageName}"
+                val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
+                val posterClient = object : WebChromeClient() {
+                    private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                    override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
+                }
+                val embedClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                        request.isForMainFrame && (request.url.scheme != "https" ||
+                            request.url.host != "www.youtube.com" || request.url.path != "/embed/$currentVideoId")
+
+                    private fun presentEmbed(view: WebView, url: String, finished: Boolean) {
+                        if (view !== activeWebView || view.visibility == View.VISIBLE ||
+                            android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
+                        val generation = pageGeneration
+                        val expected = JSONObject.quote(currentVideoId)
+                        view.evaluateJavascript("window.onyxTrailerRecovery = ${recoverySeed ?: "null"};\n" + controlsScript) { installed ->
+                            if (generation != pageGeneration || activeWebView !== view) return@evaluateJavascript
+                            // A completed error page must also be visible if the embed could not initialize.
+                            if (installed != expected && !finished) return@evaluateJavascript
+                            view.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (generation == pageGeneration && activeWebView === view) {
+                                        view.visibility = View.VISIBLE
+                                        hud.buffering(null)
+                                    }
+                                }
+                            })
+                        }
+                    }
+
+                    override fun onPageCommitVisible(view: WebView, url: String) = presentEmbed(view, url, false)
+                    override fun onPageFinished(view: WebView, url: String) = presentEmbed(view, url, true)
+                }
+                fun createWebView() = WebView(activity).apply {
                     setBackgroundColor(Color.BLACK)
                     isClickable = false
                     isFocusable = false
@@ -3793,30 +3837,56 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     settings.domStorageEnabled = true
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webChromeClient = posterClient
+                    webViewClient = embedClient
                 }
+                var webView = createWebView()
                 activeWebView = webView
                 playerStage.addView(webView)
-
-                var isSeeking = false
-                var totalDurationSec = 0
-                val qualityLabels = mapOf("auto" to "Auto", "highres" to "High resolution",
-                    "hd4320" to "4320p 8K", "hd2160" to "2160p 4K",
-                    "hd1440" to "1440p QHD", "hd1080" to "1080p FHD", "hd720" to "720p HD",
-                    "large" to "480p", "medium" to "360p", "small" to "240p", "tiny" to "144p")
-
-                var pageGeneration = 0
-                var sheetRequest = 0
-                fun loadTrailer(id: String) {
+                fun loadTrailer(id: String, seed: JSONObject? = null) {
+                    recoverySeed = seed
                     pageGeneration++
                     sheetRequest++
                     webView.visibility = View.INVISIBLE
                     hud.buffering("Loading trailer...")
                     totalDurationSec = 0
                     hud.seek.progress = 0
-                    val url = "https://www.youtube-nocookie.com/embed/${android.net.Uri.encode(id)}" +
-                        "?autoplay=1&controls=0&disablekb=1&playsinline=1&fs=0&rel=0"
-                    webView.loadUrl(url, mapOf("Referer" to "https://${activity.packageName}/"))
+                    val start = seed?.optInt("startSeconds") ?: 0
+                    val quality = seed?.optString("requested") ?: "auto"
+                    val url = "https://www.youtube.com/embed/${android.net.Uri.encode(id)}" +
+                        "?autoplay=1&controls=0&disablekb=1&playsinline=1&fs=0&rel=0" +
+                        "&origin=${android.net.Uri.encode(origin)}&start=$start&vq=${android.net.Uri.encode(quality)}"
+                    appendDebugLog("TRAILER_INIT", "videoId=$id host=www.youtube.com origin=$origin layerType=hardware requested=$quality")
+                    webView.loadUrl(url, mapOf("Referer" to "$origin/"))
+                    if (seed != null) {
+                        val generation = pageGeneration
+                        uiHandler.postDelayed({
+                            if (generation == pageGeneration && responsiveGeneration != generation) {
+                                appendDebugLog("TRAILER_RECOVERY", "videoId=$id attempt=2 outcome=failed reason=no-bridge start=$start requested=$quality")
+                            }
+                        }, 20000L)
+                    }
+                }
+
+                fun remountTrailer(recovery: JSONObject) {
+                    val old = webView
+                    playerStage.removeView(old)
+                    old.stopLoading()
+                    old.destroy()
+                    webView = createWebView()
+                    activeWebView = webView
+                    playerStage.addView(webView)
+                    loadTrailer(currentVideoId, JSONObject()
+                        .put("requested", recovery.optString("requested", "auto"))
+                        .put("startSeconds", recovery.optInt("startSeconds").coerceAtLeast(0)))
+                }
+
+                // If the in-player reload also takes down the bridge, its JS deadline cannot report back.
+                var silentBridgeTimeout: Runnable? = null
+                fun cancelBridgeTimeout() {
+                    silentBridgeTimeout?.let { uiHandler.removeCallbacks(it) }
+                    silentBridgeTimeout = null
                 }
 
                 val progressRunner = object : Runnable {
@@ -3827,8 +3897,35 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             if (generation == pageGeneration && activeWebView === webView) {
                                 val state = runCatching { JSONObject(result) }.getOrNull()
                                 if (state?.optString("videoId") == currentVideoId) {
+                                    responsiveGeneration = generation
                                     state.optJSONObject("stall")?.let { appendDebugLog("TRAILER_STALL", "videoId=$currentVideoId $it") }
                                     state.optJSONObject("error")?.let { appendDebugLog("TRAILER_ERROR", "videoId=$currentVideoId $it") }
+                                    val recovery = state.optJSONObject("recovery")
+                                    if (recovery != null) {
+                                        appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId $recovery")
+                                        when (recovery.optString("outcome")) {
+                                            "reload" -> {
+                                                cancelBridgeTimeout()
+                                                val timeout = Runnable {
+                                                    if (pageGeneration == generation && activeWebView === webView && webView.windowVisibility == View.VISIBLE) {
+                                                        appendDebugLog("TRAILER_RECOVERY", "videoId=$currentVideoId attempt=2 outcome=remount reason=no-bridge start=${recovery.optInt("startSeconds")} requested=${recovery.optString("requested")}")
+                                                        remountTrailer(recovery)
+                                                    }
+                                                }
+                                                silentBridgeTimeout = timeout
+                                                uiHandler.postDelayed(timeout, 5200L)
+                                            }
+                                            "remount" -> {
+                                                cancelBridgeTimeout()
+                                                remountTrailer(recovery)
+                                                return@evaluateJavascript
+                                            }
+                                            "playing", "failed" -> {
+                                                cancelBridgeTimeout()
+                                                recoverySeed = null
+                                            }
+                                        }
+                                    }
                                     val c = state.optInt("time").coerceAtLeast(0)
                                     val d = state.optInt("duration").coerceAtLeast(0)
                                     totalDurationSec = d
@@ -3858,7 +3955,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         uiHandler.postDelayed(this, 400)
                     }
                 }
-                onTogglePlay = { webView.evaluateJavascript("window.gdTrailer?.toggle()", null) }
+                onTogglePlay = {
+                    cancelBridgeTimeout()
+                    webView.evaluateJavascript("window.gdTrailer?.toggle()", null)
+                }
                 onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
 
                 fun openQualitySheet() {
@@ -3914,53 +4014,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             updateBadgesUI()
                             loadTrailer(opt.videoId)
                         }
-                    }
-                }
-
-                val blockedAdHosts = listOf(
-                    "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-                    "/pagead/", "/api/stats/ads", "adservice.google"
-                )
-
-                val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
-                webView.webChromeClient = object : WebChromeClient() {
-                    private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
-                    override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
-                }
-                webView.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                        request.isForMainFrame && (request.url.scheme != "https" ||
-                            request.url.host != "www.youtube-nocookie.com" || request.url.path != "/embed/$currentVideoId")
-
-                    private fun presentEmbed(view: WebView, url: String, finished: Boolean) {
-                        if (view !== activeWebView || view.visibility == View.VISIBLE ||
-                            android.net.Uri.parse(url).path != "/embed/$currentVideoId") return
-                        val generation = pageGeneration
-                        val expected = JSONObject.quote(currentVideoId)
-                        view.evaluateJavascript(controlsScript) { installed ->
-                            if (generation != pageGeneration || activeWebView !== view) return@evaluateJavascript
-                            // A completed error page must also be visible if the embed could not initialize.
-                            if (installed != expected && !finished) return@evaluateJavascript
-                            view.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
-                                override fun onComplete(requestId: Long) {
-                                    if (generation == pageGeneration && activeWebView === view) {
-                                        view.visibility = View.VISIBLE
-                                        hud.buffering(null)
-                                    }
-                                }
-                            })
-                        }
-                    }
-
-                    override fun onPageCommitVisible(view: WebView, url: String) = presentEmbed(view, url, false)
-                    override fun onPageFinished(view: WebView, url: String) = presentEmbed(view, url, true)
-
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val u = request?.url?.toString()?.lowercase(Locale.ROOT) ?: ""
-                        if (blockedAdHosts.any { u.contains(it) }) {
-                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                        }
-                        return super.shouldInterceptRequest(view, request)
                     }
                 }
 

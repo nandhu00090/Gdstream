@@ -15,6 +15,7 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto'], ex
     getCurrentTime: () => 42,
     getDuration: () => 120,
     getPlayerState: () => 1,
+    loadVideoById: jest.fn(), addEventListener: jest.fn(),
     seekTo: jest.fn(), pauseVideo: jest.fn(), playVideo: jest.fn(), ...extras.player,
   };
   const viewport = {};
@@ -24,8 +25,8 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto'], ex
   const body = {appendChild: jest.fn(), animate: extras.animate};
   const context = {
     Date,
-    window: {innerWidth: 900, innerHeight: 400, ytplayer: {config: {args: {cc_load_policy: '1'}}}},
-    location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
+    window: {onyxTrailerRecovery: extras.replacement, innerWidth: 900, innerHeight: 400, ytplayer: {config: {args: {cc_load_policy: '1'}}}},
+    location: {origin: 'https://www.youtube.com', pathname: '/embed/' + id},
     document: {
       documentElement: {
         removeAttribute: key => attrs.delete(key), setAttribute: (key, value) => attrs.set(key, value),
@@ -232,8 +233,7 @@ test('frozen 4K playback retries at the same timestamp and quality at most twice
     jest.advanceTimersByTime(400);
     expect(api.status().stall).toMatchObject({state: 3, time: 59, quality: 'hd2160', requested: 'hd2160', attempt: 1});
     expect(player.seekTo).toHaveBeenCalledWith(59.1, true);
-    time = 0; // An unstarted player can lose its reported position.
-    state = -1;
+    time = 59.1; // The seek returned, but buffering continues without new frames.
     jest.advanceTimersByTime(6500);
     expect(api.status().stall.attempt).toBe(2);
     expect(player.seekTo.mock.calls[1][0]).toBeCloseTo(59.2);
@@ -267,4 +267,120 @@ test('trailer dialog covers the cutout with black video and applies safe insets 
   expect(native).not.toMatch(/(?:root|playerStage|webView)\.setPadding/);
   expect(native).toContain('override fun getDefaultVideoPoster()');
   expect(embed().head.appendChild.mock.calls[0][0].textContent).toContain('video::-webkit-media-controls');
+});
+
+describe('HTML5 trailer recovery', () => {
+  const id = 'Krs0VDIjhmE';
+  function session(replacement) {
+    let state = replacement ? 3 : 1;
+    let time = replacement ? replacement.startSeconds : 59.716076;
+    const {api, player} = embed(id, undefined, {replacement, player: {
+      getPlayerState: () => state, getCurrentTime: () => time, getPlaybackQuality: () => 'hd2160',
+    }});
+    api.status();
+    const fail = () => player.addEventListener.mock.calls.find(([name]) => name === 'onError')[1]({data: 5});
+    return {api, player, fail, position: (s, t) => { state = s; time = t; }};
+  }
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test.each(['second error', 'timeout'])('a %s escalates from in-player reload to one new embed at the same 4K position', trigger => {
+    const first = session();
+    first.fail();
+    first.position(-1, 59.716076);
+    expect(first.api.status()).toMatchObject({
+      error: {errorCode: 5, state: -1, time: 59.716076, quality: 'hd2160', requested: 'auto'},
+      recovery: {attempt: 1, outcome: 'reload', startSeconds: 59, requested: 'hd2160'},
+    });
+    expect(first.player.loadVideoById).toHaveBeenCalledWith({videoId: id, startSeconds: 59, suggestedQuality: 'hd2160'});
+    expect(first.player.playVideo).toHaveBeenCalledTimes(1);
+    expect(first.player.seekTo).not.toHaveBeenCalled();
+    first.position(-1, 0);
+    jest.advanceTimersByTime(4499);
+    expect(first.api.status().recovery).toBeUndefined();
+    if (trigger === 'second error') first.fail();
+    else jest.advanceTimersByTime(1);
+    const next = first.api.status().recovery;
+    expect(next).toMatchObject({attempt: 2, outcome: 'remount', startSeconds: 59, requested: 'hd2160'});
+    expect(first.api.status().recovery).toBeUndefined();
+
+    const second = session({startSeconds: next.startSeconds, requested: next.requested});
+    expect(second.api.qualities().requested).toBe('hd2160');
+    if (trigger === 'second error') {
+      second.fail();
+      expect(second.api.status().recovery).toMatchObject({attempt: 2, outcome: 'failed'});
+      jest.advanceTimersByTime(15000);
+      expect(second.api.status().recovery).toBeUndefined();
+    } else {
+      second.position(1, 60);
+      expect(second.api.status().recovery).toMatchObject({attempt: 2, outcome: 'playing'});
+    }
+    expect(second.player.loadVideoById).not.toHaveBeenCalled();
+    for (const {player} of [first, second]) {
+      expect(player.setPlaybackQualityRange.mock.calls).toEqual([['hd2160', 'hd2160']]);
+    }
+  });
+
+  test('unexpected UNSTARTED without an error recovers the last position and respects a subsequent pause', () => {
+    const {api, player, fail, position} = session();
+    position(-1, 0);
+    expect(api.status().recovery).toMatchObject({attempt: 1, outcome: 'reload', startSeconds: 59});
+    api.toggle();
+    fail();
+    jest.advanceTimersByTime(12000);
+    expect(api.status().recovery).toBeUndefined();
+    expect(player.pauseVideo).toHaveBeenCalledTimes(1);
+    expect(player.loadVideoById).toHaveBeenCalledTimes(1);
+  });
+
+  test('Auto uses the rendition at failure even if the stream just switched to 4K', () => {
+    let quality = 'hd720';
+    let state = 1;
+    const {api, player} = embed(id, undefined, {player: {
+      getPlaybackQuality: () => quality, getPlayerState: () => state,
+    }});
+    api.status();
+    quality = 'hd2160';
+    state = -1;
+    expect(api.status().recovery.requested).toBe('hd2160');
+    expect(player.setPlaybackQualityRange).toHaveBeenLastCalledWith('hd2160', 'hd2160');
+  });
+
+  test('a successful first reload resumes without remounting or repeating the error', () => {
+    const {api, player, fail, position} = session();
+    api.choose(id, 'hd2160');
+    fail();
+    expect(api.status().recovery.outcome).toBe('reload');
+    position(1, 60.2);
+    expect(api.status().recovery).toMatchObject({attempt: 1, outcome: 'playing', requested: 'hd2160'});
+    jest.advanceTimersByTime(5000);
+    position(1, 65);
+    expect(api.status().recovery).toBeUndefined();
+    expect(player.loadVideoById).toHaveBeenCalledTimes(1);
+  });
+
+  test('manual pause before Error 5 suppresses both recovery stages', () => {
+    const {api, player, fail, position} = session();
+    api.toggle();
+    position(-1, 59);
+    fail();
+    jest.advanceTimersByTime(10000);
+    expect(api.status().recovery).toBeUndefined();
+    expect(player.loadVideoById).not.toHaveBeenCalled();
+    expect(player.playVideo).not.toHaveBeenCalled();
+  });
+
+  test('a replacement Android WebView uses the same embed, origin, cookies and hardware settings', () => {
+    const native = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/SecurityVaultModule.kt'), 'utf8')
+      .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
+    for (const required of ['settings.domStorageEnabled = true', 'settings.javaScriptEnabled = true',
+      'settings.mediaPlaybackRequiresUserGesture = false', 'setLayerType(View.LAYER_TYPE_HARDWARE',
+      'CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)', 'https://www.youtube.com/embed/',
+      'android.net.Uri.encode(origin)', 'mapOf("Referer" to "$origin/")', '&start=$start&vq=',
+      'old.destroy()', 'webView = createWebView()', 'webChromeClient = posterClient', 'loadTrailer(currentVideoId, JSONObject()',
+      'appendDebugLog("TRAILER_INIT"', 'appendDebugLog("TRAILER_RECOVERY"']) expect(native).toContain(required);
+    expect(native).not.toContain('settings.userAgentString');
+    expect(native).not.toContain('shouldInterceptRequest');
+  });
 });
