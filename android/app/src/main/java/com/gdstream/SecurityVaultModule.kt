@@ -3246,6 +3246,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.window?.apply {
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    attributes = attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+                statusBarColor = Color.TRANSPARENT
+                navigationBarColor = Color.TRANSPARENT
                 addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
                 addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
@@ -3364,6 +3373,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             root.addView(gestureHudPill)
 
             root.addView(hud.settings)
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+                val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                hud.controls.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                hud.settings.setPadding(dp(20) + safe.left, dp(12) + safe.top, dp(20) + safe.right, dp(12) + safe.bottom)
+                insets
+            }
             val hideControlsRunnable = Runnable {
                 if (!hud.settingsOpen) {
                     controlsVisible = false
@@ -3811,6 +3827,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             if (generation == pageGeneration && activeWebView === webView) {
                                 val state = runCatching { JSONObject(result) }.getOrNull()
                                 if (state?.optString("videoId") == currentVideoId) {
+                                    state.optJSONObject("stall")?.let { appendDebugLog("TRAILER_STALL", "videoId=$currentVideoId $it") }
+                                    state.optJSONObject("error")?.let { appendDebugLog("TRAILER_ERROR", "videoId=$currentVideoId $it") }
                                     val c = state.optInt("time").coerceAtLeast(0)
                                     val d = state.optInt("duration").coerceAtLeast(0)
                                     totalDurationSec = d
@@ -3905,7 +3923,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 )
 
                 val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
-                webView.webChromeClient = WebChromeClient()
+                webView.webChromeClient = object : WebChromeClient() {
+                    private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                    override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
+                }
                 webView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                         request.isForMainFrame && (request.url.scheme != "https" ||
@@ -3976,6 +3997,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             dialog.show()
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             resetAutoHideTimer()
             promise.resolve(true)
         }

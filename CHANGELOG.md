@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.69]
+
+- Trailers retry frozen playback at the selected quality, suppress Android’s default video poster, and cover landscape display cutouts.
+
 ## [1.9.68]
 
 - Phone PIN entry now uses the keyboard’s own keypress feedback. The Fire TV keypad retains its tactile tick.

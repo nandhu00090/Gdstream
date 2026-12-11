@@ -29,6 +29,8 @@
     }
     #player, #movie_player { position: fixed !important; background: #000; }
     #movie_player video.html5-main-video { object-fit: contain !important; object-position: 50% 50% !important; }
+    video::-webkit-media-controls { display: none !important; }
+    video { background: #000; }
     ytm-watch-player-controls,
     #movie_player .ytp-chrome-top, #movie_player .ytp-chrome-bottom,
     #movie_player .ytp-gradient-top, #movie_player .ytp-gradient-bottom,
@@ -86,6 +88,69 @@
   let seekPulse;
   let pulseAnimation;
   let requested = 'auto';
+
+  let wantsPlay = true;
+  let started = false;
+  let attempts = 0;
+  let lastTime = 0;
+  let lastProgress = Date.now();
+  let previousState;
+  let lastMismatch = '';
+  let errorCode = null;
+  let reportedError = null;
+  let observedPlayer;
+  function onError(event) {
+    errorCode = typeof event === 'number' ? event : event?.data;
+  }
+  function resetWatch(time) {
+    lastTime = time;
+    lastProgress = Date.now();
+    attempts = 0;
+  }
+  function monitor(current, video, state, time, quality) {
+    if (current !== observedPlayer) {
+      observedPlayer?.removeEventListener?.('onError', onError);
+      observedPlayer = current;
+      current.addEventListener?.('onError', onError);
+      lastMismatch = '';
+    }
+    const code = video?.error?.code ?? errorCode ?? null;
+    const details = {state, time, quality, requested, errorCode: code};
+    const error = code != null && reportedError !== code ? details : null;
+    reportedError = code;
+    if (document.hidden || !wantsPlay || state === 0 || !Number.isFinite(time)) {
+      resetWatch(time);
+      if (state === 0) started = false;
+      return {error};
+    }
+    const mismatch = requested !== 'auto' && quality !== requested ? quality : '';
+    if (mismatch && mismatch !== lastMismatch) current.setPlaybackQualityRange(requested, requested);
+    lastMismatch = mismatch;
+    if (state === 1 || state === 3) started = true;
+    // A seek can land on a keyframe and jump the clock without decoding
+    // anything. Only successive playing samples clear the retry budget.
+    const position = state === -1 && time === 0 ? lastTime : time;
+    if (position > lastTime + 0.05 || position < lastTime - 0.5) {
+      if (state === 1 && previousState === 1 && time > lastTime) attempts = 0;
+      lastTime = position;
+      lastProgress = Date.now();
+    }
+    previousState = state;
+    if (!started) { lastProgress = Date.now(); return {error}; }
+    const stopped = state === 2 || state === -1;
+    const frozen = Date.now() - lastProgress > 6000;
+    if (attempts < 2 && ((stopped && (attempts === 0 || frozen)) || ((state === 3 || state === 1) && frozen))) {
+      attempts++;
+      lastProgress = Date.now();
+      // Discount our own seek when deciding whether playback actually resumed.
+      lastTime = position + 0.1;
+      if (requested !== 'auto') current.setPlaybackQualityRange(requested, requested);
+      current.seekTo(lastTime, true);
+      current.playVideo();
+      return {error, stall: {...details, resumeAt: lastTime, attempt: attempts}};
+    }
+    return {error};
+  }
 
   function mediaTracks(video) {
     return Array.from(video?.textTracks || []).filter(track => track.kind === 'captions' || track.kind === 'subtitles');
@@ -276,10 +341,13 @@
       syncCaptions(current, video);
       positionCaptions(video);
       const state = current.getPlayerState();
+      const time = current.getCurrentTime();
+      const quality = current.getPlaybackQuality();
       return {
+        ...monitor(current, video, state, time, quality),
         aspect: video?.videoHeight ? video.videoWidth / video.videoHeight : null,
-        videoId, time: current.getCurrentTime(), duration: current.getDuration(),
-        playing: state === 1, buffering: state === 3, quality: current.getPlaybackQuality()
+        videoId, time, duration: current.getDuration(),
+        playing: state === 1, buffering: state === 3, quality
       };
     },
     qualities() {
@@ -293,6 +361,8 @@
       if (levels(current).includes(choice)) {
         current.setPlaybackQualityRange(choice, choice);
         requested = choice;
+        lastMismatch = '';
+        resetWatch(current.getCurrentTime());
         return true;
       }
       return settings(current, document.querySelector('video')).get(choice)?.() || false;
@@ -300,12 +370,17 @@
     toggle() {
       const current = player();
       if (!current) return;
-      if (current.getPlayerState() === 1) current.pauseVideo(); else current.playVideo();
+      const state = current.getPlayerState();
+      wantsPlay = !(wantsPlay && (state === 1 || state === 3));
+      resetWatch(current.getCurrentTime());
+      if (wantsPlay) current.playVideo(); else current.pauseVideo();
     },
     seek(seconds, relative) {
       const current = player();
       if (!current) return;
-      current.seekTo(Math.max(0, seconds + (relative ? current.getCurrentTime() : 0)), true);
+      const target = Math.max(0, seconds + (relative ? current.getCurrentTime() : 0));
+      resetWatch(target);
+      current.seekTo(target, true);
       if (relative) pulseSkip(seconds > 0);
     }
   };

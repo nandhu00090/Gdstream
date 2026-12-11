@@ -23,6 +23,7 @@ function embed(id = english, options = ['hd2160', 'hd1080', 'hd720', 'auto'], ex
   const video = extras.video || {videoHeight: 1080, videoWidth: 1920};
   const body = {appendChild: jest.fn(), animate: extras.animate};
   const context = {
+    Date,
     window: {innerWidth: 900, innerHeight: 400, ytplayer: {config: {args: {cc_load_policy: '1'}}}},
     location: {origin: 'https://www.youtube-nocookie.com', pathname: '/embed/' + id},
     document: {
@@ -213,4 +214,57 @@ test('skip feedback follows seek direction, reuses its layer and honors reduced 
   api.seek(10, true);
   api.seek(30, false);
   expect(animate).toHaveBeenCalledTimes(2);
+});
+
+test('frozen 4K playback retries at the same timestamp and quality at most twice until playback advances', () => {
+  jest.useFakeTimers();
+  try {
+    let state = 1, time = 59;
+    const {api, player} = embed(english, undefined, {player: {
+      getPlayerState: () => state, getCurrentTime: () => time, getPlaybackQuality: () => 'hd2160',
+    }});
+    api.choose(english, 'hd2160');
+    api.status();
+    state = 3;
+    api.status();
+    jest.advanceTimersByTime(6000);
+    expect(api.status().stall).toBeUndefined();
+    jest.advanceTimersByTime(400);
+    expect(api.status().stall).toMatchObject({state: 3, time: 59, quality: 'hd2160', requested: 'hd2160', attempt: 1});
+    expect(player.seekTo).toHaveBeenCalledWith(59.1, true);
+    time = 0; // An unstarted player can lose its reported position.
+    state = -1;
+    jest.advanceTimersByTime(6500);
+    expect(api.status().stall.attempt).toBe(2);
+    expect(player.seekTo.mock.calls[1][0]).toBeCloseTo(59.2);
+    jest.advanceTimersByTime(12000);
+    expect(api.status().stall).toBeUndefined();
+    expect(player.playVideo).toHaveBeenCalledTimes(2);
+    state = 1;
+    api.status();
+    time = 61;
+    api.status();
+    state = 2;
+    expect(api.status().stall.attempt).toBe(1);
+    expect(player.setPlaybackQualityRange.mock.calls.every(([min,max]) => min === 'hd2160' && max === min)).toBe(true);
+    state = 3;
+    api.toggle();
+    state = 2;
+    jest.advanceTimersByTime(12000);
+    expect(api.status().stall).toBeUndefined();
+    expect(player.playVideo).toHaveBeenCalledTimes(3);
+  } finally { jest.useRealTimers(); }
+});
+
+test('trailer dialog covers the cutout with black video and applies safe insets to HUD controls', () => {
+  const native = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/SecurityVaultModule.kt'), 'utf8')
+    .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
+  expect(native).toContain('WindowCompat.setDecorFitsSystemWindows(this, false)');
+  expect(native).toContain('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES');
+  expect(native).toContain('dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)');
+  expect(native).toMatch(/val root = FrameLayout\(activity\).apply\s*\{\s*setBackgroundColor\(Color.BLACK\)/);
+  expect(native).toContain('hud.controls.setPadding(safe.left');
+  expect(native).not.toMatch(/(?:root|playerStage|webView)\.setPadding/);
+  expect(native).toContain('override fun getDefaultVideoPoster()');
+  expect(embed().head.appendChild.mock.calls[0][0].textContent).toContain('video::-webkit-media-controls');
 });
