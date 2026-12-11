@@ -33,8 +33,8 @@ afterEach(async () => {
 });
 
 test('the spectrum fits portrait and landscape with feathered edges and a permanent center shade', async () => {
-  const greeting = new Animated.Value(0);
-  await mount(<CinemaSpectrumBackdrop greeting={greeting} />);
+  const formation = new Animated.Value(1050);
+  await mount(<CinemaSpectrumBackdrop formation={formation} />);
   const ids = new Set(tree.root.findAll(n => typeof n.type === 'string' &&
     /^spectrum-(ambient|ribbons|filaments)-\d+$/.test(n.props.testID ?? '')).map(n => n.props.testID as string));
   expect(ids.size).toBe(15);
@@ -58,10 +58,10 @@ test('the spectrum fits portrait and landscape with feathered edges and a perman
   expect(Animated.loop).toHaveBeenCalledTimes(3);
 }, 20000);
 
-test('the logo bloom gives way to gentler pulses and a darker welcome on the same moving ribbons', async () => {
+test('the logo bloom keeps the same moving ribbons until the splash unmounts', async () => {
   const timing = jest.spyOn(Animated, 'timing');
-  const formation = new Animated.Value(0), greeting = new Animated.Value(0);
-  await mount(<CinemaSpectrumBackdrop formation={formation} greeting={greeting} />);
+  const formation = new Animated.Value(0);
+  await mount(<CinemaSpectrumBackdrop formation={formation} />);
   expect(timing).toHaveBeenCalledTimes(3);
   expect(new Set(timing.mock.calls.map(([, c]) => c.duration)).size).toBe(3);
   expect(timing.mock.calls.every(([, c]) => c.useNativeDriver && c.isInteraction === false)).toBe(true);
@@ -82,17 +82,7 @@ test('the logo bloom gives way to gentler pulses and a darker welcome on the sam
     expect(numeric(style(layer).transform[0].translateX)).not.toBeCloseTo(x);
     return Math.abs(numeric(style(layer).opacity) - light);
   };
-  const launchSwing = await pulseSwing();
-  await act(async () => tree.update(<CinemaSpectrumBackdrop greeting={greeting} />));
-  const scrim = () => numeric(style('spectrum-house-lights').opacity);
-  expect(scrim()).toBe(0);
-  await act(async () => greeting.setValue(200));
-  const midway = scrim();
-  expect(midway).toBeGreaterThan(0);
-  await act(async () => greeting.setValue(720));
-  expect(scrim()).toBeGreaterThan(midway);
-  expect(scrim()).toBeLessThan(0.5);
-  expect(await pulseSwing()).toBeLessThan(launchSwing);
+  expect(await pulseSwing()).toBeGreaterThan(0);
   expect(node(id)).toBe(ribbon);
   expect(Animated.loop).toHaveBeenCalledTimes(3);
   await act(async () => appState('background'));

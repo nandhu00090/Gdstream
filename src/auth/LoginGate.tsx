@@ -1,6 +1,7 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import {Alert, AppState, NativeModules, Platform, View} from 'react-native';
+import {ActivityIndicator, Alert, Animated, AppState, NativeModules, Platform, View} from 'react-native';
 import {stopIntroSound} from '../startupSound';
+import {HomeLogoDestination} from '../components/OnyxHeaderBrand';
 import {CinemaSplash, LoginScreen} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
 
@@ -8,15 +9,17 @@ const REFRESH_MS = 45 * 60_000;
 type Gate = {status: 'checking'} | {status: 'login'; error?: string; retry?: boolean} |
   {status: 'authenticated'; session: Session};
 
-export function LoginGate({children}: {children: (session: Session, logout: () => void, onHomeReady: (uid: string) => void, homeVisible: boolean) => ReactNode}) {
+export function LoginGate({children}: {children: (session: Session, logout: () => void, onHomeReady: (uid: string, route?: 'home' | 'profiles') => void, homeVisible: boolean) => ReactNode}) {
   const [gate, setGate] = useState<Gate>({status: 'checking'});
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [coldIntro, setColdIntro] = useState(true);
   const finishIntro = useCallback(() => setColdIntro(false), []);
-  const [readyUid, setReadyUid] = useState<string | null>(null);
-  const [welcome, setWelcome] = useState<'reopen' | 'signIn' | null>(null);
-  const finishWelcome = useCallback(() => setWelcome(null), []);
+  const target = useRef<React.ComponentRef<typeof View>>(null);
+  const progress = useRef(new Animated.Value(0)).current;
+  const [destination, setDestination] = useState<{uid: string; route: 'home' | 'profiles'} | null>(null);
+  const ready = useCallback((uid: string, route: 'home' | 'profiles' = 'home') =>
+    setDestination(prev => prev?.uid === uid && prev.route === route ? prev : {uid, route}), []);
   const [busy, setBusy] = useState(false);
   const [showSignInFeedback, setShowSignInFeedback] = useState(false);
   const finishSignInFeedback = useCallback(() => setShowSignInFeedback(false), []);
@@ -39,12 +42,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       if (version !== operation.current) return;
       const verified = await verifyAndRefreshSession(device);
       if (version !== operation.current) return;
-      const reopening = !session.current;
       session.current = verified;
-      if (verified && reopening) {
-        setReadyUid(null);
-        setWelcome('reopen');
-      }
       if (verified) {
         due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
         setGate({status: 'authenticated', session: verified});
@@ -91,12 +89,11 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       session.current = verified;
       due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
       setPassword('');
-      setReadyUid(null);
-      setWelcome('signIn');
+      setDestination(null);
       setGate({status: 'authenticated', session: verified});
       if (active.current) timer.current = setTimeout(verify, Math.max(1000, due.current - Date.now()));
     } catch (error) {
-      if (operation.current === version) setGate({status: 'login', error: message(error)});
+      if (operation.current === version) { setShowSignInFeedback(false); setGate({status: 'login', error: message(error)}); }
     } finally {
       if (operation.current === version) { working.current = false; setBusy(false); }
     }
@@ -110,8 +107,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       await signOut();
       if (operation.current === version) {
         session.current = null;
-        setReadyUid(null);
-        setWelcome(null);
+        setDestination(null);
         setGate({status:'login'});
       }
     } catch (error) {
@@ -123,19 +119,25 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     finally { if (operation.current === version) { working.current = false; setBusy(false); } }
   }
 
-  const signedIn = gate.status === 'authenticated' && welcome === 'signIn' && showSignInFeedback;
+  const signedIn = gate.status === 'authenticated' && showSignInFeedback;
   if (!coldIntro && (gate.status === 'login' || signedIn)) return <LoginScreen username={name} setUsername={setName} password={password}
     setPassword={setPassword} busy={busy} attempt={operation.current} success={signedIn} onSuccessShown={finishSignInFeedback}
     error={gate.status === 'login' ? gate.error : undefined} onSignIn={() => { setShowSignInFeedback(true); return login(); }}
     onRetry={gate.status === 'login' && gate.retry ? verify : undefined} />;
-  return <View style={{flex: 1, backgroundColor: '#090A0E'}}>
-    {gate.status === 'authenticated' && children(gate.session, logout, setReadyUid, !coldIntro && welcome === null)}
-    {(coldIntro || gate.status === 'checking' || welcome !== null) && <CinemaSplash onDone={finishWelcome}
-      intro={coldIntro} verificationComplete={gate.status !== 'checking'} onIntroDone={finishIntro}
-      homeReady={gate.status === 'authenticated' && readyUid === gate.session.uid}
-      welcome={gate.status === 'authenticated' && welcome
-        ? {username: gate.session.username, returning: welcome === 'reopen'} : undefined} />}
-  </View>;
+  const route = gate.status === 'login' ? 'login' : gate.status === 'authenticated' && destination?.uid === gate.session.uid
+    ? destination.route : undefined;
+  return <HomeLogoDestination.Provider value={{target, hidden: coldIntro}}>
+    <View style={{flex: 1, backgroundColor: '#090A0E'}}>
+      {gate.status === 'authenticated' && <Animated.View pointerEvents={coldIntro ? 'none' : 'auto'}
+        importantForAccessibility={coldIntro ? 'no-hide-descendants' : 'auto'}
+        style={{flex: 1, opacity: coldIntro ? progress.interpolate({inputRange: [0, 0.12, 0.86], outputRange: [0, 0, 1], extrapolate: 'clamp'}) : 1}}>
+        {children(gate.session, logout, ready, !coldIntro)}
+      </Animated.View>}
+      {!coldIntro && gate.status === 'checking' && <ActivityIndicator accessibilityLabel="Verifying session" color="#FFFFFF" style={{flex: 1}}/>}
+      {coldIntro && <CinemaSplash verificationComplete={gate.status !== 'checking'} route={route}
+        onIntroDone={finishIntro} progress={progress}/>}
+    </View>
+  </HomeLogoDestination.Provider>;
 }
 async function getDeviceId(): Promise<string> {
   const id = await NativeModules.SecurityVault?.getDeviceId?.();

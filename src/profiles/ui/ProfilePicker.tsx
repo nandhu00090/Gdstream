@@ -158,7 +158,15 @@ function Tile({
     </Animated.View>
   );
 }
+export function PickerWordmark() {
+  return <>
+    <Gemstone size={29}/>
+    <Text style={styles.word}>NYX</Text>
+  </>;
+}
+
 export function ProfilePicker({
+  brandRef, hideBrand,
   profiles,
   manage,
   reduced,
@@ -167,6 +175,8 @@ export function ProfilePicker({
   add,
   cancel,
 }: {
+  brandRef: React.RefObject<React.ComponentRef<typeof View> | null>;
+  hideBrand: boolean;
   profiles: Profile[];
   manage: boolean;
   reduced: boolean;
@@ -185,9 +195,8 @@ export function ProfilePicker({
         <Action compact label={manage ? 'Done' : 'Manage'} icon={manage ? 'check' : 'edit'} press={toggle} />
       </View>
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.brand} accessible accessibilityRole="image" accessibilityLabel="ONYX">
-          <Gemstone size={29} />
-          <Text style={styles.word}>NYX</Text>
+        <View ref={brandRef} collapsable={false} style={[styles.brand, hideBrand && {opacity: 0}]} accessible accessibilityRole="image" accessibilityLabel="ONYX">
+          <PickerWordmark/>
         </View>
         <Text accessibilityRole="header" style={s.heading}>
           {manage ? 'Manage profiles' : "Who's Watching?"}

@@ -804,7 +804,7 @@ const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
   );
 });
 
-type AccountProps = {homeVisible?: boolean; uid: string; idToken?: string; onLogout: () => void; onHomeReady?: (uid: string) => void};
+type AccountProps = {homeVisible?: boolean; uid: string; idToken?: string; onLogout: () => void; onHomeReady?: (uid: string, route?: 'home' | 'profiles') => void};
 
 // Pre-cloud progress on this installation belongs to the first verified account that imports it.
 let claimingLegacy = Promise.resolve('');
@@ -837,7 +837,7 @@ const AccountBootstrap = (props: AccountProps) => {
       });
     return () => { live = false; };
   }, [props.uid, accountTracks, titleCache, store]);
-  const ready = useCallback(() => props.onHomeReady?.(props.uid), [props.uid, props.onHomeReady]);
+  const ready = useCallback(() => props.onHomeReady?.(props.uid, 'profiles'), [props.uid, props.onHomeReady]);
   return settings?.uid === props.uid ? <ProfileExperience visible={props.homeVisible !== false} onReady={ready}>
     {navigation => <AccountLibrary key={props.uid} {...props} homeVisible={props.homeVisible !== false && (!navigation.covered || navigation.revealingHome)}
       profileNavigation={navigation} accountTracks={accountTracks} titleCache={titleCache} accountLegacy={settings.legacy}

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.76]
+
+- The startup and profile-picker logos now glide into the Home header as the catalog fades in. Returning viewers go straight to Home after profile selection or PIN unlock.
+
 ## [1.9.75]
 
 - The mobile Home dock pairs a midnight surface with a slate-blue glass tab indicator. Swipe to reveal Filter as a fifth labeled slot, with a matching pill and cyan dot when filters are active.

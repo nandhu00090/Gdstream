@@ -2,6 +2,9 @@ import React, {useEffect, useRef} from 'react';
 import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
 import {brandType, Gemstone} from './OnyxLogo';
 
+export type LogoRef = React.RefObject<React.ComponentRef<typeof View> | null>;
+export const HomeLogoDestination = React.createContext<{target: LogoRef; hidden: boolean} | null>(null);
+
 export const OnyxHeaderBrand = React.memo(function OnyxHeaderBrand({revealed = true}: {revealed?: boolean}) {
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -11,15 +14,23 @@ export const OnyxHeaderBrand = React.memo(function OnyxHeaderBrand({revealed = t
     motion.start();
     return () => motion.stop();
   }, [phase, revealed]);
-  return <View style={styles.lockup}>
-    <Gemstone size={28} />
-    <Text allowFontScaling={false} style={[brandType.bold, styles.word]}>NYX</Text>
+  const destination = React.useContext(HomeLogoDestination);
+  return <View ref={destination?.target} collapsable={false} testID="home-header-logo"
+    style={{opacity: destination?.hidden ? 0 : 1}}><OnyxWordmark>
     <Animated.View pointerEvents="none" style={{position: 'absolute', width: 9, top: -8, bottom: -8,
       backgroundImage: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent)',
       opacity: phase.interpolate({inputRange: [0, 0.12, 0.88, 1], outputRange: [0, 1, 1, 0]}),
       transform: [{translateX: phase.interpolate({inputRange: [0, 1], outputRange: [-20, 120]})}, {rotate: '20deg'}]}} />
-  </View>;
+  </OnyxWordmark></View>;
 });
+
+export function OnyxWordmark({children}: React.PropsWithChildren) {
+  return <View style={styles.lockup}>
+    <Gemstone size={28}/>
+    <Text allowFontScaling={false} style={[brandType.bold, styles.word]}>NYX</Text>
+    {children}
+  </View>;
+}
 
 const styles = StyleSheet.create({
   lockup: {overflow: 'hidden', height: 40, flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 5},

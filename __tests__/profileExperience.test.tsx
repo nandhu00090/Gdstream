@@ -22,6 +22,8 @@ import { ProfileExperience, type ProfileNavigation } from '../src/profiles/ui/Pr
 import { ActiveProfileCard } from '../src/profiles/ui/ActiveProfileCard';
 import { ProfilePinPad } from '../src/profiles/ui/ProfilePinPad';
 import type { Profile } from '../src/profiles/profileModel';
+import {useReducedMotion} from '../src/components/OnyxGlass';
+import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
 import { Gemstone } from '../src/components/OnyxLogo';
 import { getDeviceUsage } from '../src/auth/firebaseAuth';
 
@@ -50,7 +52,7 @@ jest.mock('@react-native-async-storage/async-storage', () => {
 });
 jest.mock('../src/components/OnyxGlass', () => ({
   ...jest.requireActual('../src/components/OnyxGlass'),
-  useReducedMotion: () => true,
+  useReducedMotion: jest.fn(() => true),
 }));
 jest.setTimeout(30000);
 const originalFetch = globalThis.fetch;
@@ -70,6 +72,7 @@ function Home({ navigation }: { navigation: ProfileNavigation }) {
   }, []);
   return (
     <View>
+      <OnyxHeaderBrand/>
       <Text testID="home-profile">{activeProfile?.name}</Text>
       <ActiveProfileCard uid="viewer" idToken="token" open={navigation.openProfiles} />
     </View>
@@ -580,4 +583,47 @@ test('a failed initial profile read shows Retry and creates a first profile only
   globalThis.fetch = fetchCloud;
   await press('Retry');
   expect(labels()).toContain('Create profile');
+});
+
+
+test.each([false, true])('picker hands off the measured header once after profile selection (PIN %s)', async locked => {
+  const motion = jest.mocked(useReducedMotion);
+  motion.mockReturnValue(false);
+  let finish: (() => void) | undefined;
+  const originalTiming = Animated.timing;
+  const timing = jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
+    const animation = originalTiming(value, config);
+    if (config.duration !== 460) return animation;
+    expect(config.useNativeDriver).toBe(true);
+    return {...animation, start: callback => { finish = () => callback?.({finished: true}); }};
+  });
+  try {
+    await seed(2, locked);
+    await mount();
+    const select = jest.spyOn(store, 'switchActiveProfile');
+    const tap = button('Viewer 2').props.onPress;
+    await act(async () => { tap(); tap(); });
+    if (locked) {
+      expect(mounts).toBe(0);
+      await digits('1111');
+      await waitFor(() => labels().includes('Incorrect PIN'));
+      expect(mounts).toBe(0);
+      select.mockClear();
+      await digits('0246');
+    }
+    await waitFor(() => !!finish);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(labels()).not.toContain('WELCOME BACK');
+    expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
+    expect(tree.root.findByProps({testID: 'home-logo-flight'})).toBeDefined();
+    await act(async () => finish!());
+    expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
+    expect(labels()).not.toContain("Who's Watching?");
+    expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(1);
+    expect(nav.covered).toBe(false);
+    expect(mounts).toBe(1);
+  } finally {
+    timing.mockRestore();
+    motion.mockReturnValue(true);
+  }
 });

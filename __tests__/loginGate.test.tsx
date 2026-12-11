@@ -1,9 +1,9 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import { AccessibilityInfo, Animated, AppState, NativeModules, StyleSheet, Text } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, NativeModules, StyleSheet, Text, View } from 'react-native';
 import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill';
 import {LaunchLockup} from '../src/components/OnyxLogo';
-import {displayName, WelcomeOverlay} from '../src/components/AuthScreens';
+import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
 import * as startupSound from '../src/startupSound';
 import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
@@ -27,7 +27,7 @@ async function finishStage(duration: number) {
   await act(async () => finish!());
 }
 const entered = jest.fn();
-function Home() { React.useEffect(entered, []); return <Text>Library</Text>; }
+function Home() { React.useEffect(entered, []); return <OnyxHeaderBrand/>; }
 async function mount() {
   await act(async () => {
     tree = Renderer.create(<LoginGate>{(_session, leave, ready) => { logout = leave; markHomeReady = ready; return <Home/>; }}</LoginGate>);
@@ -42,7 +42,7 @@ beforeEach(() => {
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
     const duration = config.duration ?? 0;
-    if (![1050, 200, 720, 230].includes(duration) || config.isInteraction !== false) return animation;
+    if (![1050, 200, 460].includes(duration) || config.isInteraction !== false) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => {
       stages.set(duration, () => { stages.delete(duration); callback?.({finished: true}); });
@@ -190,10 +190,10 @@ test('refresh keeps playback mounted, background suspends the timer, overdue res
   verify.mockImplementation(async () => fresh());
   await mount();
   await finishStage(1050);
-  await finishStage(200);
   await act(async () => markHomeReady('uid'));
-  await finishStage(720);
-  await finishStage(230);
+  await act(async () => jest.advanceTimersByTime(400));
+  await act(async () => jest.advanceTimersByTime(100));
+  await finishStage(460);
   await act(async () => onState('active'));
   await act(async () => { jest.advanceTimersByTime(45 * 60_000); });
   expect(verify).toHaveBeenCalledTimes(2);
@@ -208,45 +208,35 @@ test('refresh keeps playback mounted, background suspends the timer, overdue res
   expect(tree.root.findByProps({accessibilityLiveRegion: 'polite'}).props.children).toContain('disabled');
 });
 
-test.each([
-  ['nandhu@gdstream.app', 'Nandhu'], [' NANDHU ', 'Nandhu'],
-  ['divya.kumar+tv@example.com', 'Divya Kumar'], ['mei_lin', 'Mei Lin'],
-])('formats the welcome name from %s', (input, expected) => expect(displayName(input)).toBe(expected));
-
-test.each([true, false])('cold intro runs once and welcome exits into a mounted Home (returning=%s)', async returning => {
-  let verified!: (value: ReturnType<typeof fresh> | null) => void;
-  verify.mockImplementationOnce(() => new Promise(resolve => { verified = resolve; }));
+test('auto-entry holds the finished mark until Home is ready, then swaps it for the header in one commit', async () => {
+  verify.mockResolvedValueOnce(fresh());
   await mount();
-  const lockup = tree.root.findByType(LaunchLockup);
-  const stage = tree.root.findByProps({testID: 'theatre-backdrop'});
-  if (returning) {
-    await act(async () => verified(fresh()));
-    expect(entered).toHaveBeenCalledTimes(1);
-    expect(tree.root.findByType(LaunchLockup)).toBe(lockup);
-    expect(stages.has(200)).toBe(false);
-    await finishStage(1050);
-  } else {
-    await finishStage(1050);
-    expect(stages.has(200)).toBe(false);
-    expect(entered).not.toHaveBeenCalled();
-    await act(async () => verified(null));
-  }
-  await finishStage(200);
-  if (!returning) {
-    login.mockResolvedValueOnce(fresh());
-    await act(async () => tree.root.findByProps({accessibilityLabel: 'Password'}).props.onSubmitEditing());
-    await act(async () => { jest.advanceTimersByTime(760); });
-  }
-  expect(tree.root.findAllByType(LaunchLockup)).toHaveLength(0);
-  expect(stages.has(1050)).toBe(false);
-  if (returning) expect(tree.root.findByProps({testID: 'theatre-backdrop'})).toBe(stage);
-  const overlay = tree.root.findByType(WelcomeOverlay);
-  expect(overlay.findByProps({children: returning ? 'WELCOME BACK' : 'WELCOME TO ONYX'})).toBeDefined();
-  expect(overlay.findByProps({children: 'User'})).toBeDefined();
-  await finishStage(720);
-  expect(stages.has(230)).toBe(false);
+  await finishStage(1050);
+  const header = () => tree.root.findByProps({testID: 'home-header-logo'});
+  expect(header().props.style.opacity).toBe(0);
+  expect(stages.has(460)).toBe(false);
   await act(async () => markHomeReady('uid'));
-  await finishStage(230);
-  expect(tree.root.findAllByType(WelcomeOverlay)).toHaveLength(0);
+  const rects: Record<string, number[]> = {
+    'logo-flight-stage': [4, 24, 400, 700], 'launch-logo-source': [114, 330, 180, 90], 'home-header-logo': [22, 67, 90, 40],
+  };
+  for (const id of Object.keys(rects)) {
+    const host = tree.root.findAllByType(View).find(n => n.props.testID === id)!;
+    host.instance.measureInWindow.mockImplementation(function (this: Renderer.ReactTestInstance, callback: (...args: number[]) => void) {
+      callback(...rects[this.props.testID]);
+    });
+  }
+  await act(async () => jest.advanceTimersByTime(399));
+  expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
+  await act(async () => jest.advanceTimersByTime(1));
+  await act(async () => jest.advanceTimersByTime(100));
+  const flight = tree.root.findByProps({testID: 'home-logo-flight'});
+  expect(StyleSheet.flatten(flight.props.style)).toMatchObject({left: 18, top: 43, width: 90, height: 40});
+  expect(StyleSheet.flatten(flight.props.style).transform[2].scale.__getValue()).toBe(2);
+  expect(header().props.style.opacity).toBe(0);
+  expect(tree.root.findAllByProps({children: 'WELCOME BACK'})).toHaveLength(0);
+  await finishStage(460);
+  expect(header().props.style.opacity).toBe(1);
+  expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
+  expect(tree.root.findAllByType(LaunchLockup)).toHaveLength(0);
   expect(entered).toHaveBeenCalledTimes(1);
 });
