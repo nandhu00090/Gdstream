@@ -155,7 +155,7 @@ test('holding Fire TV Select while the heart has focus opens reactions without t
 });
 
 
-test('the phone dock slides the smoky pill between all four tabs and folds filters into the row', async () => {
+test('the mobile dock slides the slate-blue pill and reveals Filter as a matching fifth slot', async () => {
   const detect = jest.spyOn(PanResponder, 'create');
   const hit = jest.spyOn(onyxHaptics, 'impact');
   const openFilters = jest.fn();
@@ -179,13 +179,17 @@ test('the phone dock slides the smoky pill between all four tabs and folds filte
   const check = (visible: boolean) => {
     expect(get('dock-filter-slot').props.pointerEvents).toBe(visible ? 'auto' : 'none');
     expect(style('dock-filter-slot').opacity.__getValue()).toBe(visible ? 1 : 0);
-    expect(style('dock-tabs').paddingRight).toBe(visible ? 56 : 0);
+    expect(style('dock-tabs').paddingRight).toBe(visible ? 72 : 0);
   };
   expect(style('home-navigation')).toMatchObject({left: 0, right: 0, bottom: 0});
   expect(style('liquid-bottom-bar').paddingBottom).toBe(16);
   expect(tree.root.findAllByProps({testID: 'dock-orb-row'})).toHaveLength(0);
   await tap(() => get('dock-tabs').props.onLayout({nativeEvent: {layout: {width: 360}}}));
-  expect(style('dock-pill').backgroundColor).toBe('rgba(255,255,255,0.14)');
+  const glassPill = {backgroundColor: 'rgba(96, 145, 220, 0.22)', borderColor: 'rgba(165, 200, 255, 0.24)',
+    borderTopColor: 'rgba(189, 218, 255, 0.40)', borderWidth: 1, borderRadius: 24, top: 5, bottom: 5};
+  expect(style('liquid-bottom-bar')).toMatchObject({backgroundColor: 'rgba(10, 14, 22, 0.96)',
+    borderTopColor: 'rgba(148, 184, 255, 0.14)'});
+  expect(style('dock-pill')).toMatchObject(glassPill);
   check(false);
   expect(await swipe(8)).toBe(false);
   expect(await swipe(32, 40)).toBe(false);
@@ -193,13 +197,22 @@ test('the phone dock slides the smoky pill between all four tabs and folds filte
   for (const [i, label] of ['Home','Movies','Series','My List'].entries()) {
     const button = tree.root.findByProps({accessibilityLabel: label});
     await tap(button.props.onPress);
-    expect(get('dock-tabs').findAllByType(Text).map(n => n.props.children)).toEqual([label]);
+    expect(button.findByType(Text).props.children).toBe(label);
     expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(4 + i * 90);
   }
   expect(hit).toHaveBeenCalledTimes(3);
   expect(await swipe(32)).toBe(true);
   check(true);
-  expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(225);
+  const filter = () => tree.root.findByProps({focusId: 'dock_filter'});
+  expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(211);
+  expect(style('dock-filter-slot').width).toBe(72);
+  expect(style('dock-filter-divider')).toMatchObject({width: 1, height: 24, backgroundColor: 'rgba(148, 184, 255, 0.16)'});
+  expect(filter().findByType(Text).props.children).toBe('Filter');
+  expect(StyleSheet.flatten(filter().findByType(Text).props.style)).toMatchObject({color: '#8A94A6'});
+  expect(StyleSheet.flatten(filter().props.style).backgroundColor).toBeUndefined();
+  expect(StyleSheet.flatten(filter().props.style).borderWidth).toBeUndefined();
+  expect(tree.root.findAllByProps({testID: 'dock-filter-pill'})).toHaveLength(0);
+  expect(tree.root.findAllByProps({testID: 'filter-active-dot'})).toHaveLength(0);
   await delay(3499);
   check(true);
   await delay(1);
@@ -214,7 +227,10 @@ test('the phone dock slides the smoky pill between all four tabs and folds filte
   await delay(3500);
   check(false);
   await update(true, false);
-  expect(get('filter-active-dot')).toBeDefined();
+  expect(style('dock-filter-pill')).toMatchObject({...glassPill, width: style('dock-pill').width});
+  expect(style('dock-filter-pill').transform[0].scaleX).toBe(style('dock-pill').transform[1].scaleX);
+  expect(style('filter-active-dot').backgroundColor).toBe('#A9E9FF');
+  expect(StyleSheet.flatten(filter().findByType(Text).props.style).color).toBe('#FFFFFF');
   expect(await swipe(-40)).toBe(false);
   await delay(5000);
   check(true);

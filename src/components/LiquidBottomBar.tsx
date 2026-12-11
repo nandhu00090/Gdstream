@@ -115,13 +115,25 @@ function TvDock({category, select, insets, Button, filtered, openFilters}: DockP
   </View>;
 }
 
-const filterSlot = 56;
+const mutedSlate = '#8A94A6';
+
+function MobileDockItem({icon, label, active, dot = false}: {icon: string; label?: string; active: boolean; dot?: boolean}) {
+  return <>
+    <View>
+      <Icon name={icon} size={22} color={active ? '#FFFFFF' : mutedSlate}/>
+      {dot && <View pointerEvents="none" testID="filter-active-dot" style={s.activeDot}/>}
+    </View>
+    {label && <Text numberOfLines={1} style={[s.label, !active && s.mutedLabel]}>{label}</Text>}
+  </>;
+}
+
 const dockSpring = {...nativeMotion, stiffness: 240, damping: 24, mass: 0.85, overshootClamping: true};
 
 function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false}: DockProps) {
   const reduced = useReducedMotion();
   const index = tabs.findIndex(tab => tab.id === category);
   const [width, setWidth] = useState(0);
+  const filterSlot = width > 0 ? width / (tabs.length + 1) : 56;
   const [peek, setPeek] = useState<'closed' | 'swipe' | 'reset'>('closed');
   const wasFiltered = useRef(filtered);
   const revealingSwipe = useRef(false);
@@ -186,7 +198,7 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
       // Layout establishes the final hit areas. Translate their centers for the duration of the spring.
       tabX: tabs.map((_, i) => Animated.multiply(Animated.subtract(shown ? 1 : 0, slide), compression * (i + 0.5))),
     };
-  }, [width, selection, slide, shown]);
+  }, [width, selection, slide, shown, filterSlot]);
 
   const open = () => {
     if (!shown) setPeek('swipe');
@@ -195,11 +207,11 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
   };
   return <View testID="home-navigation" pointerEvents="box-none" style={s.anchor}>
     <View testID="dock-scrim" pointerEvents="none" style={s.scrim}/>
-    <View testID="liquid-bottom-bar" style={[s.bar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
+    <View testID="liquid-bottom-bar" style={[s.bar, s.mobileBar, {paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
       <View testID="dock-tabs" onLayout={measure} {...pan.panHandlers} style={[s.track, s.clip, {paddingRight: shown ? filterSlot : 0}]}>
         {width > 0 && index >= 0 && <Animated.View pointerEvents="none" testID="dock-pill"
           style={[s.pill, {width: motion.pillWidth, transform: [{translateX: motion.pillX}, {scaleX: motion.pillScale}]}]}>
-          <View style={glass.glint}/>
+          <View style={s.pillSheen}/>
         </Animated.View>}
         {tabs.map(({id, label, icon}, i) => {
           const selected = id === category;
@@ -208,19 +220,25 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
               accessibilityState={{selected}} accessibilityActions={selected ? [{name: 'filters', label: 'Filter and sort'}] : undefined}
               onAccessibilityAction={(event: {nativeEvent: {actionName: string}}) => { if (event.nativeEvent.actionName === 'filters') open(); }}
               style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { onyxHaptics.impact(); select(id); } }}>
-              <Icon name={icon} size={22} color={selected ? '#FFFFFF' : '#8A94A8'}/>
-              {selected && <Text numberOfLines={1} style={s.label}>{label}</Text>}
+              <MobileDockItem icon={icon} active={selected} label={selected ? label : undefined}/>
             </Button>
           </Animated.View>;
         })}
         <Animated.View testID="dock-filter-slot" pointerEvents={shown ? 'auto' : 'none'} accessibilityElementsHidden={!shown}
           importantForAccessibility={shown ? 'auto' : 'no-hide-descendants'}
-          style={[s.inlineFilter, {opacity: slide, transform: [{translateX: motion.filterX}]}]}>
+          style={[s.inlineFilter, {width: filterSlot, opacity: slide, transform: [{translateX: motion.filterX}]}]}>
+          <View pointerEvents="none" testID="dock-filter-divider" style={s.filterDivider}/>
+          {filtered && width > 0 && <Animated.View pointerEvents="none" testID="dock-filter-pill" style={[s.pill, {
+            left: (filterSlot - motion.pillWidth) / 2, width: motion.pillWidth, transform: [{scaleX: motion.pillScale}],
+          }]}>
+            <View style={s.pillSheen}/>
+          </Animated.View>}
           <Button catalog Component={GlassPressable} focusId="dock_filter" disabled={!shown} accessibilityRole="button"
             accessibilityLabel="Filter and sort" accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
             focusedStyle={glass.focus} style={s.filterButton} onPress={open}>
-            <Icon name="tune" color="#FFFFFF" size={21}/>
-            {filtered && <View pointerEvents="none" testID="filter-active-dot" style={s.activeDot}/>}
+            {({pressed}: {pressed: boolean}) => <View style={[s.filterContent, pressed && s.pressed]}>
+              <MobileDockItem icon="tune" label="Filter" active={filtered} dot={filtered}/>
+            </View>}
           </Button>
         </Animated.View>
       </View>
@@ -239,14 +257,22 @@ const s = StyleSheet.create({
   indicator: {position: 'absolute', right: 3, top: 3, width: 8, height: 8, borderRadius: 4, backgroundColor: '#E11D48'},
   bar: {borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden',
     backgroundColor: 'rgba(10,11,16,0.97)', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)'},
+  mobileBar: {backgroundColor: 'rgba(10, 14, 22, 0.96)', borderTopColor: 'rgba(148, 184, 255, 0.14)'},
   track: {height: dockHeight - 1, flexDirection: 'row', alignItems: 'center'},
   clip: {overflow: 'hidden'},
   pill: {position: 'absolute', top: 5, bottom: 5, left: 0, borderRadius: 24, borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.12)'},
-  inlineFilter: {position: 'absolute', right: 0, top: 0, bottom: 0, width: filterSlot, alignItems: 'center', justifyContent: 'center'},
-  filterButton: {height: 44, width: 44, borderRadius: 22, borderWidth: 1, borderColor: '#FFFFFF22',
-    borderTopColor: '#FFFFFF38', backgroundColor: '#26272F', alignItems: 'center', justifyContent: 'center'},
-  activeDot: {position: 'absolute', right: 4, top: 4, width: 6, height: 6, borderRadius: 3, backgroundColor: '#F5F5FA'},
+    backgroundColor: 'rgba(96, 145, 220, 0.22)', borderColor: 'rgba(165, 200, 255, 0.24)',
+    borderTopColor: 'rgba(189, 218, 255, 0.40)'},
+  pillSheen: {position: 'absolute', top: 0, left: '21%', right: '21%', height: 1,
+    backgroundImage: 'linear-gradient(90deg, transparent, rgba(211, 231, 255, 0.44), transparent)'},
+  inlineFilter: {position: 'absolute', right: 0, top: 0, bottom: 0, justifyContent: 'center'},
+  filterDivider: {position: 'absolute', left: 0, width: 1, height: 24, backgroundColor: 'rgba(148, 184, 255, 0.16)'},
+  filterButton: {flex: 1, margin: 3, justifyContent: 'center', alignItems: 'center'},
+  filterContent: {alignItems: 'center', gap: 2},
+  pressed: {opacity: 0.7},
+  mutedLabel: {color: mutedSlate},
+  activeDot: {position: 'absolute', right: -2, top: 0, width: 5, height: 5, borderRadius: 3,
+    backgroundColor: '#A9E9FF', boxShadow: '0px 0px 4px rgba(120, 213, 255, 0.7)'},
   spotlight: {position: 'absolute', top: 0, bottom: 0, left: 0,
     backgroundImage: 'radial-gradient(ellipse at 50% 0%, rgba(232,220,230,0.30), rgba(140,49,78,0.24) 42%, rgba(78,29,50,0) 80%)'},
   rimLight: {alignSelf: 'center', width: '74%', height: 2, borderRadius: 1,

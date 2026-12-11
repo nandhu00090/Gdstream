@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.75]
+
+- The mobile Home dock pairs a midnight surface with a slate-blue glass tab indicator. Swipe to reveal Filter as a fifth labeled slot, with a matching pill and cyan dot when filters are active.
+
 ## [1.9.74]
 
 - The mobile Home dock now uses a smoky-grey sliding tab indicator. Swipe right on the bar to reveal filters. Active filters stay visible, and the control retracts after inactivity or a reset.
