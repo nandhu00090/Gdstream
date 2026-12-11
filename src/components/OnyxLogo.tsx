@@ -69,9 +69,10 @@ export function LaunchLockup({clock, burst}: {clock?: Animated.Value; burst?: Re
         {letters.map((letter, i) => {
           const start = 320 + i * 60;
           const hop = [start, start + 140, start + 255, start + 340];
-          const blush = 680 + i * 75;
-          const color = clock ? clock.interpolate({inputRange: [blush, blush + 55, blush + 150],
-            outputRange: ['#FF2A55', '#FF4D6D', '#FFFFFF'], extrapolate: 'clamp'}) : '#FFFFFF';
+          // Two 75 ms beats per reflection. X returns to white at the 960 ms corner glint.
+          const blush = 660 + i * 75;
+          const color = clock ? clock.interpolate({inputRange: [blush, blush + 75, blush + 150],
+            outputRange: ['#FFFFFF', '#FF6B8A', '#FFFFFF'], extrapolate: 'clamp'}) : '#FFFFFF';
           return <Animated.View key={letter} testID={'launch-letter-' + letter}
             style={{position: 'absolute', top: 0, left: origins[i] - maskLeft, opacity: phase([start, start + 120], [0, 1]),
               transform: [{translateX: phase(hop, [-18, 2, 0, 0])}, {translateY: phase(hop, [14, -7, 2, 0])},

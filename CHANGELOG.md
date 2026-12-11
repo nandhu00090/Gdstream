@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.81]
+
+- The startup letters emerge in white. A brief rose highlight travels from N to Y to X, clearing as the corner star lights up.
+
 ## [1.9.80]
 
 - Onyx opens on obsidian with a ruby charge, rose-to-white lettering, and a star glint on the X. The logo now glides into the header while profile loading finishes.

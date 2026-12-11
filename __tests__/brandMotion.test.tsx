@@ -47,15 +47,22 @@ test('the mask clears the moving gem and the staggered rose wave finishes with a
     const edge = gem.left + gem.transform[0].translateX.__getValue() + 30 + 30 * gem.transform[2].scaleX.__getValue();
     expect(mask.left + mask.transform[0].translateX.__getValue() - edge).toBeGreaterThanOrEqual(7);
   }
-  for (const [i, letter] of ['N','Y','X'].entries()) {
+  const colors = ['N', 'Y', 'X'].map(letter => {
     const node = tree.root.findByProps({testID: 'launch-letter-' + letter});
-    const glyph = node.findByType(Animated.Text);
-    const color = StyleSheet.flatten(glyph.props.style).color;
-    act(() => clock.setValue(680 + i * 75));
-    expect(color.__getValue()).toBe('rgba(255, 42, 85, 1)');
-    act(() => clock.setValue(830 + i * 75));
-    expect(color.__getValue()).toBe('rgba(255, 255, 255, 1)');
-  }
+    return StyleSheet.flatten(node.findByType(Animated.Text).props.style).color;
+  });
+  const white = 'rgba(255, 255, 255, 1)';
+  const rose = 'rgba(255, 107, 138, 1)';
+  const colorsAt = (ms: number) => {
+    act(() => clock.setValue(ms));
+    return colors.map(color => color.__getValue());
+  };
+  for (const ms of [0, 320, 380, 440, 660]) expect(colorsAt(ms)).toEqual([white, white, white]);
+  expect(colorsAt(735)).toEqual([rose, white, white]);
+  expect(colorsAt(810)).toEqual([white, rose, white]);
+  expect(colorsAt(885)).toEqual([white, white, rose]);
+  expect(colorsAt(960)).toEqual([white, white, white]);
+  expect(colorsAt(1220)).toEqual([white, white, white]);
   const x = tree.root.findByProps({testID: 'launch-letter-X'});
   const glint = StyleSheet.flatten(x.findByProps({testID: 'launch-x-glint'}).props.style);
   expect(glint.right).toBe(-glint.width / 2);
