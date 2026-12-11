@@ -116,6 +116,20 @@ function footerMotion(scrollX: Animated.Value, width: number, count: number) {
   return {rows, dots};
 }
 
+function metadataHeight(fontScale: number) {
+  return Math.max(30, Math.ceil(17 * fontScale) + 10);
+}
+
+export function HeroPlaceholder() {
+  const {fontScale} = useWindowDimensions();
+  return <View testID="hero-placeholder" style={s.section} pointerEvents="none"
+    importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+    <View style={[s.hero, s.placeholder]}/>
+    <View style={{height: metadataHeight(fontScale)}}/>
+    <View style={s.dots}/>
+  </View>;
+}
+
 export function HeroCarousel({cards, active, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; artworkActive?: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const {width: windowWidth, height, fontScale} = useWindowDimensions();
@@ -220,7 +234,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
         })}
       </Animated.ScrollView>
     </Button>
-    <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: Math.max(30, Math.ceil(17 * fontScale) + 10)}]}>
+    <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: metadataHeight(fontScale)}]}>
       {(motion ? slots : [current]).map((card, slot) => {
         const isSelected = !motion || slot === selected + firstSlot;
         return <Animated.View key={slot + ':' + card.key} pointerEvents="none" accessibilityElementsHidden={!isSelected}
@@ -239,7 +253,8 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
 
 const s = StyleSheet.create({
   section: {marginHorizontal: 5, marginBottom: 12},
-  hero: {borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C'},
+  placeholder: {backgroundColor: '#101118'},
+  hero: {aspectRatio: 16 / 9, borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C'},
   content: {position: 'absolute', left: 16, bottom: 12},
   vignette: {...StyleSheet.absoluteFill,
     backgroundImage: 'linear-gradient(180deg, transparent 44%, rgba(7,8,12,0.12) 68%, rgba(7,8,12,0.62) 100%)'},
@@ -259,7 +274,7 @@ const s = StyleSheet.create({
   chipText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 11, fontVariant: ['tabular-nums'], color: '#E2E3E8'},
   uhdBox: {borderColor: '#AD9066', backgroundColor: 'rgba(222,183,113,0.07)'},
   uhdText: {color: '#F6D69C'},
-  dots: {alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 5},
+  dots: {height: 14, alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 5},
   dot: {marginHorizontal: 3.5, width: 4, height: 4, borderRadius: 3, backgroundColor: 'white'},
   activeDot: {opacity: 1, transform: [{scaleX: 2.5}]},
   inactiveDot: {opacity: 0.35, transform: [{scaleX: 1}]},

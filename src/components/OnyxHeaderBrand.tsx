@@ -1,9 +1,20 @@
 import React, {useEffect, useRef} from 'react';
-import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
+import {Animated, Easing, Platform, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {brandType, Gemstone} from './OnyxLogo';
 
 export type LogoRef = React.RefObject<React.ComponentRef<typeof View> | null>;
-export const HomeLogoDestination = React.createContext<{target: LogoRef; hidden: boolean} | null>(null);
+// Both the catalog and the pre-selection header use the same layout in the activity window.
+export const homeHeaderTop = Platform.isTV ? 16 : (StatusBar.currentHeight || 30) + 6;
+export const homeHeaderInset = 16;
+export const homeBrandHeight = 40;
+export const HomeLogoDestination = React.createContext<{
+  target: LogoRef; hidden: boolean; contentOpacity?: Animated.Value | number;
+} | null>(null);
+
+export function HomeRevealSurface(props: React.ComponentProps<typeof Animated.View>) {
+  const opacity = React.useContext(HomeLogoDestination)?.contentOpacity ?? 1;
+  return <Animated.View {...props} style={[props.style, {opacity}]}/>;
+}
 
 export const OnyxHeaderBrand = React.memo(function OnyxHeaderBrand({revealed = true}: {revealed?: boolean}) {
   const phase = useRef(new Animated.Value(0)).current;
@@ -33,7 +44,7 @@ export function OnyxWordmark({children}: React.PropsWithChildren) {
 }
 
 const styles = StyleSheet.create({
-  lockup: {overflow: 'hidden', height: 40, flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 5},
+  lockup: {overflow: 'hidden', height: homeBrandHeight, flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 5},
   word: {fontSize: 22, includeFontPadding: false, letterSpacing: 2.6, color: '#FAF7F8'},
 });
 

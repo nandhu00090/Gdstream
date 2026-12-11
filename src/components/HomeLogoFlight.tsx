@@ -52,8 +52,8 @@ export function HomeLogoFlight({active, source, sourceRect, sourceScale, progres
   const prepared = frames !== null;
   useLayoutEffect(() => {
     if (!active || !prepared) return;
-    const run = Animated.timing(progress, {...nativeMotion, toValue: 1, duration: 460,
-      easing: Easing.inOut(Easing.cubic)});
+    const run = Animated.timing(progress, {...nativeMotion, toValue: 1, duration: 500,
+      easing: Easing.out(Easing.cubic)});
     let live = true;
     run.start(({finished: done}) => { if (live && done) finished(); });
     return () => { live = false; run.stop(); };

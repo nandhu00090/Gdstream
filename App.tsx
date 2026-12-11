@@ -40,8 +40,8 @@ import {displayArtwork} from './src/components/imageSizing';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
+import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {FeaturedHero} from './src/components/FeaturedHero';
-import type {HeroCard} from './src/components/StudioRails';
 import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
@@ -56,7 +56,7 @@ import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
-import {OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
+import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
@@ -2160,6 +2160,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return url;
     }
   }, [getStreamUrl, currentPath, metadataMap, fetchSingleMetadata]);
+  const [inspectedHeroFolders, setInspectedHeroFolders] = useState<any[] | null>(null);
   useEffect(() => {
     const rawList: any[] = Array.isArray(activeRawFiles) ? activeRawFiles : [];
     if (rawList.length === 0 || !vaultReady || !catalogActive) return;
@@ -2300,7 +2301,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       classificationBatch.flush();
       if (!cancelled && seriesRefresh.current === refreshAt) seriesRefresh.current = undefined;
     };
-    void inspectFolders();
+    void inspectFolders().finally(() => {
+      if (!cancelled && currentPath === '/0:/') setInspectedHeroFolders(rawList);
+    });
     return () => { cancelled = true; classificationBatch.flush(); };
   }, [activeRawFiles, vaultReady, catalogActive, folderPathForItem, searchQuery]);
 
@@ -5822,15 +5825,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, renderHistoryCard]);
 
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
+  const awaitingHeroFolders = !library.length && vaultReady && inspectedHeroFolders !== homeFiles &&
+    homeFiles.some(file => file.mimeType?.includes('folder') && !checkedFolderPaths.current.has(rootPath(file)));
+  const reserveHero = homeRails && !searchOpen && !searchQuery &&
+    (loading || syncingCatalog || awaitingHeroFolders);
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader}>
-      {hasFeatured && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
+      {hasFeatured ? <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
         <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
           apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
-      </View>}
+      </View> : reserveHero ? <HeroPlaceholder/> : null}
       <ContinueWatchingHeader render={renderContinueWatching} />
     </View>
-  ), [hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
+  ), [reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5880,7 +5887,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <OnyxHeaderBrand revealed={!isCatalogCovered} />
           </FocusableButton>
 
-          <View style={styles.homeHeaderActions}>
+          <HomeRevealSurface style={styles.homeHeaderActions}>
             <FocusableButton focusId="hdr_search" catalog glowBorderRadius={20} isHeaderControl accessibilityLabel="Search catalog"
               accessibilityState={{expanded: searchOpen}} style={styles.headerIconBtn}
               hitSlop={{top: 8, bottom: 8, left: 8, right: 8}} onPress={() => {
@@ -5914,9 +5921,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             }}>
               <Icon name={{grid2: 'grid-view', grid3: 'grid-on', list: 'view-list'}[viewMode]} size={22} color="white" />
             </FocusableButton>
-          </View>
+          </HomeRevealSurface>
         </View>
-        <View pointerEvents="none" style={styles.homeHeaderDivider} />
+        <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />
 
         {searchOpen && <View style={styles.searchRow}>
           <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
@@ -5932,7 +5939,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
         </View>}
 
-        <View style={{ flex: 1, position: 'relative' }}>
+        <HomeRevealSurface style={{ flex: 1, position: 'relative' }}>
           {/* Home Catalog FlatList stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
@@ -5940,9 +5947,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             style={{ flex: 1 }}
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
             pointerEvents={isInsideFolder ? 'none' : 'auto'}>
-            {loading && !home.files.length && !continueWatchingItems.length ? (
-              <ShimmerCardGrid columns={numColumns} count={6} />
-            ) : (
               <FlatList
                 focusable={false}
                 key={`home-catalog-${viewMode}-${numColumns}`}
@@ -5957,7 +5961,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
                 ListHeaderComponent={homeHeader}
-                ListEmptyComponent={(homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
+                ListEmptyComponent={loading && !home.files.length && !continueWatchingItems.length
+                  ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
                   ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined}
                 onLayout={measureList}
                 getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}
@@ -5966,7 +5971,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 keyExtractor={catalogItemKey}
                 renderItem={renderHomeItem}
               />
-            )}
           </View>
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
@@ -6018,7 +6022,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </AnimationActiveProvider>
             </FocusLayerContext.Provider>
           )}
-        </View>
+        </HomeRevealSurface>
       </SafeAreaListener>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
@@ -6087,13 +6091,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
   concealedCatalog: {opacity: 0},
-  catalogViewport: { flex: 1, paddingTop: IS_TV ? 16 : (StatusBar.currentHeight || 30) + 6 },
+  catalogViewport: { flex: 1, paddingTop: homeHeaderTop },
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
   securityAlertScreen: { flex: 1, backgroundColor: '#0B0C10', alignItems: 'center', justifyContent: 'center', padding: 32 },
   securityAlertTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 14 },
   securityAlertSub: { color: '#99A3B3', fontSize: 13, textAlign: 'center', lineHeight: 20, marginTop: 8 },
   homeHeaderDivider: {height: StyleSheet.hairlineWidth, backgroundColor: '#25232B', marginTop: -4, marginBottom: 8},
-  topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: 16, marginBottom: 12 },
+  topHeaderBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 6, paddingHorizontal: homeHeaderInset, marginBottom: 12 },
   homeHeaderActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', maxWidth: '100%', gap: 8 },
   headerTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', letterSpacing: 0.4 },
   headerIconBtn: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.055)' },

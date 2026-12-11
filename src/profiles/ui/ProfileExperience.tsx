@@ -17,12 +17,11 @@ import { nativeMotion, useReducedMotion } from '../../components/OnyxGlass';
 import { onyxHaptics } from '../../utils/onyxHaptics';
 import { useProfiles } from '../ProfileContext';
 import type { Profile } from '../profileModel';
-import { PickerWordmark, ProfilePicker } from './ProfilePicker';
+import { ProfilePicker } from './ProfilePicker';
 import { ProfileEditor, type ProfileInput } from './ProfileEditor';
 import { ProfilePinPad } from './ProfilePinPad';
 import { ProfileOverlay } from './ProfileOverlay';
-import {HomeLogoFlight, type LogoRect} from '../../components/HomeLogoFlight';
-import {HomeLogoDestination} from '../../components/OnyxHeaderBrand';
+import {homeBrandHeight, homeHeaderInset, homeHeaderTop, HomeLogoDestination, OnyxHeaderBrand} from '../../components/OnyxHeaderBrand';
 import { Action, s } from './ProfileControls';
 
 type Page = 'home' | 'first' | 'picker' | 'manage' | 'add' | 'edit';
@@ -59,9 +58,8 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const [deleting, setDeleting] = useState(false);
   const [handoff, setHandoff] = useState(false);
   const outer = useContext(HomeLogoDestination);
-  const beforePin = useRef<LogoRect | undefined>(undefined);
   const localTarget = useRef<React.ComponentRef<typeof View>>(null);
-  const source = useRef<React.ComponentRef<typeof View>>(null);
+  const entrance = useRef(new Animated.Value(0)).current;
   const [error, setError] = useState('');
   const [retrying, setRetrying] = useState(false);
   const previous = useRef<'manage' | 'picker'>('picker');
@@ -116,9 +114,19 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     setPage('home');
   }, []);
 
+  const pickerOpen = !profilesUnavailable && (screen === 'picker' || screen === 'manage');
+  const showPicker = visible && pickerOpen;
+  React.useLayoutEffect(() => {
+    if (!showPicker || reduced || Platform.isTV) { entrance.setValue(1); return; }
+    entrance.setValue(0);
+    const enter = Animated.timing(entrance, {...nativeMotion, toValue: 1, duration: 240});
+    enter.start();
+    return () => enter.stop();
+  }, [showPicker, entrance, reduced]);
+
   useEffect(() => {
-    if (!Platform.isTV || !handoff) return;
-    const exit = Animated.timing(fade, {...nativeMotion, toValue: 1, duration: 160});
+    if (!handoff) return;
+    const exit = Animated.timing(fade, {...nativeMotion, toValue: 1, duration: 240});
     let running = true;
     exit.start(({finished}) => { if (running && finished) finish(); });
     return () => { running = false; exit.stop(); };
@@ -134,7 +142,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     clearEditor();
     fade.setValue(0);
     setStarted(true);
-    if (reduced || editorOpen) finish();
+    if (reduced || Platform.isTV || editorOpen) finish();
     else setHandoff(true);
   }
   async function activate(p: Profile, pin?: string) {
@@ -178,12 +186,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     if (busy.current) return;
     clearEditor();
     setTarget(p.id);
-    beforePin.current = undefined;
     if (p.pinHash) {
-      // Capture the scrolling picker's mark before the phone keyboard resizes the activity.
-      source.current?.measureInWindow((x, y, width, height) => {
-        if (live.current && width > 0 && height > 0) beforePin.current = {x, y, width, height};
-      });
       setChallenge(screen === 'manage' ? 'edit' : 'switch');
       return;
     }
@@ -250,17 +253,18 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   }
   const homeMounted = started || screen === 'home';
   return (
-    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden || handoff}}>
-      {homeMounted && <Animated.View style={{flex: 1, opacity: handoff ? fade.interpolate({
-        inputRange: [0, 0.10, 0.84], outputRange: [0, 0, 1], extrapolate: 'clamp',
-      }) : 1}} pointerEvents={covered ? 'none' : 'auto'} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
+    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden,
+      contentOpacity: handoff ? fade : covered ? 0 : outer?.contentOpacity}}>
+      {!homeMounted && <View pointerEvents="none" style={styles.dockedHeader}>
+        <OnyxHeaderBrand revealed={false}/>
+      </View>}
+      {homeMounted && <View style={{flex: 1}} pointerEvents={covered ? 'none' : 'auto'}
+        importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
         {children({ covered, revealingHome: handoff, openProfiles })}
-      </Animated.View>}
+      </View>}
       {visible && covered && (
         <ProfileOverlay underSystemBars close={back}>
-          <HomeLogoFlight active={handoff && !Platform.isTV} source={source} sourceRect={beforePin.current} sourceScale={1.17}
-            sourceMark={<View style={{flexDirection: 'row', gap: 3, alignItems: 'center'}}><PickerWordmark/></View>} progress={fade} finished={finish}>
-          {flying => <SafeAreaProvider
+          <SafeAreaProvider
             style={{ flex: 1 }}
             initialMetrics={
               initialWindowMetrics ?? {
@@ -273,11 +277,11 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
               pointerEvents={handoff ? 'none' : 'auto'}
               importantForAccessibility={handoff || challenge ? 'no-hide-descendants' : 'auto'}
               style={[
-                s.page,
-                { opacity: handoff ? fade.interpolate({ inputRange: [0, 0.42], outputRange: [1, 0], extrapolate: 'clamp' }) : 1 },
+                s.page, pickerOpen && {marginTop: homeHeaderTop + homeBrandHeight},
+                { opacity: handoff ? fade.interpolate({inputRange: [0, 1], outputRange: [1, 0]}) : 1 },
               ]}
             >
-              <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : undefined}>
+              <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : pickerOpen ? ['bottom', 'left', 'right'] : undefined}>
                 <View pointerEvents="none" style={s.aura} />
                 {profilesUnavailable ? (
                   <View style={styles.spotlight}>
@@ -305,7 +309,9 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
                     remove={() => setDeleting(true)}
                   />
                 ) : (
-                  <ProfilePicker brandRef={source} hideBrand={flying}
+                  <Animated.View testID="profile-picker-overlay" style={{flex: 1, opacity: entrance,
+                    transform: [{translateY: entrance.interpolate({inputRange: [0, 1], outputRange: [10, 0]})}]}}>
+                  <ProfilePicker
                     profiles={profiles}
                     reduced={reduced}
                     manage={screen === 'manage'}
@@ -320,6 +326,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
                     }}
                     cancel={canReturn.current && activeProfile ? back : undefined}
                   />
+                  </Animated.View>
                 )}
                 {!!error && (
                   <Text accessibilityLiveRegion="polite" style={s.error}>
@@ -328,8 +335,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
                 )}
               </SafeAreaView>
             </Animated.View>
-          </SafeAreaProvider>}
-          </HomeLogoFlight>
+          </SafeAreaProvider>
           {item && challenge && (
             <ProfilePinPad
               key={item.id}
@@ -372,6 +378,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   );
 }
 const styles = StyleSheet.create({
+  dockedHeader: {paddingTop: homeHeaderTop, paddingHorizontal: homeHeaderInset, alignItems: 'flex-start'},
   spotlight: { flex: 1, padding: 24, justifyContent: 'center', alignItems: 'center', gap: 16 },
   scrim: { flex: 1, backgroundColor: 'rgba(2,2,5,.78)' },
   confirmCenter: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },

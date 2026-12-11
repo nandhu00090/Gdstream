@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import { AccessibilityInfo, Animated, AppState, NativeModules, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, NativeModules, Platform, StyleSheet, Text, View } from 'react-native';
 import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill';
 import {LaunchLockup} from '../src/components/OnyxLogo';
 import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
@@ -19,7 +19,7 @@ const fresh = () => ({uid: 'uid', username: 'user', idToken: 'verified', refresh
 let tree: Renderer.ReactTestRenderer;
 let onState: (s: 'active' | 'background') => void;
 let logout: () => void;
-let markHomeReady: (uid: string) => void;
+let markHomeReady: (uid: string, route?: 'home' | 'profiles') => void;
 const stages = new Map<number, () => void>();
 async function finishStage(duration: number) {
   const finish = stages.get(duration);
@@ -28,9 +28,9 @@ async function finishStage(duration: number) {
 }
 const entered = jest.fn();
 function Home() { React.useEffect(entered, []); return <OnyxHeaderBrand/>; }
-async function mount() {
+async function mount(picker = false) {
   await act(async () => {
-    tree = Renderer.create(<LoginGate>{(_session, leave, ready) => { logout = leave; markHomeReady = ready; return <Home/>; }}</LoginGate>);
+    tree = Renderer.create(<LoginGate>{(_session, leave, ready, visible) => { logout = leave; markHomeReady = ready; return <><Home/>{picker && visible && <Text>Who's Watching?</Text>}</>; }}</LoginGate>);
   });
 }
 beforeEach(() => {
@@ -42,7 +42,7 @@ beforeEach(() => {
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
     const duration = config.duration ?? 0;
-    if (![1050, 200, 460].includes(duration) || config.isInteraction !== false) return animation;
+    if (![800, 200, 500].includes(duration) || config.isInteraction !== false) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => {
       stages.set(duration, () => { stages.delete(duration); callback?.({finished: true}); });
@@ -65,12 +65,12 @@ test('the splash finishes if the sound preference is slow, and drops the late cu
   verify.mockResolvedValueOnce(null);
   await mount();
   await act(async () => { jest.advanceTimersByTime(120); });
-  await finishStage(1050);
+  await finishStage(800);
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(revealing()).toBe(false);
   await act(async () => finishRead());
-  expect(stages.has(1050)).toBe(false);
+  expect(stages.has(800)).toBe(false);
 });
 
 test('the library never mounts while verifying, after rejection, or while signed out', async () => {
@@ -80,7 +80,7 @@ test('the library never mounts while verifying, after rejection, or while signed
   expect(tree.root.findByProps({accessibilityLabel: 'Verifying session'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
   await act(async () => finish(null));
-  await finishStage(1050);
+  await finishStage(800);
   await finishStage(200);
   expect(tree.root.findByProps({accessibilityLabel: 'Username'})).toBeDefined();
   expect(entered).not.toHaveBeenCalled();
@@ -172,7 +172,7 @@ test('reduced motion masks pasted input immediately and completes verified feedb
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(true);
   verify.mockResolvedValueOnce(null);
   await mount();
-  await finishStage(1050);
+  expect(stages.has(800)).toBe(false);
   await finishStage(200);
   const password = () => tree.root.findByProps({accessibilityLabel: 'Password'});
   await act(async () => password().props.onChangeText('a long pasted phrase!'));
@@ -189,11 +189,11 @@ test('reduced motion masks pasted input immediately and completes verified feedb
 test('refresh keeps playback mounted, background suspends the timer, overdue resume checks the device', async () => {
   verify.mockImplementation(async () => fresh());
   await mount();
-  await finishStage(1050);
+  await finishStage(800);
   await act(async () => markHomeReady('uid'));
-  await act(async () => jest.advanceTimersByTime(400));
+  await act(async () => jest.advanceTimersByTime(325));
   await act(async () => jest.advanceTimersByTime(100));
-  await finishStage(460);
+  await finishStage(500);
   await act(async () => onState('active'));
   await act(async () => { jest.advanceTimersByTime(45 * 60_000); });
   expect(verify).toHaveBeenCalledTimes(2);
@@ -208,14 +208,14 @@ test('refresh keeps playback mounted, background suspends the timer, overdue res
   expect(tree.root.findByProps({accessibilityLiveRegion: 'polite'}).props.children).toContain('disabled');
 });
 
-test('auto-entry holds the finished mark until Home is ready, then swaps it for the header in one commit', async () => {
+test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian before revealing %s', async route => {
   verify.mockResolvedValueOnce(fresh());
-  await mount();
-  await finishStage(1050);
+  await mount(route === 'profiles');
+  await finishStage(800);
   const header = () => tree.root.findByProps({testID: 'home-header-logo'});
   expect(header().props.style.opacity).toBe(0);
-  expect(stages.has(460)).toBe(false);
-  await act(async () => markHomeReady('uid'));
+  expect(stages.has(500)).toBe(false);
+  await act(async () => markHomeReady('uid', route));
   const rects: Record<string, number[]> = {
     'logo-flight-stage': [4, 24, 400, 700], 'launch-logo-source': [114, 330, 180, 90], 'home-header-logo': [22, 67, 90, 40],
   };
@@ -225,7 +225,7 @@ test('auto-entry holds the finished mark until Home is ready, then swaps it for 
       callback(...rects[this.props.testID]);
     });
   }
-  await act(async () => jest.advanceTimersByTime(399));
+  await act(async () => jest.advanceTimersByTime(324));
   expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
   await act(async () => jest.advanceTimersByTime(1));
   await act(async () => jest.advanceTimersByTime(100));
@@ -234,9 +234,30 @@ test('auto-entry holds the finished mark until Home is ready, then swaps it for 
   expect(StyleSheet.flatten(flight.props.style).transform[2].scale.__getValue()).toBe(2);
   expect(header().props.style.opacity).toBe(0);
   expect(tree.root.findAllByProps({children: 'WELCOME BACK'})).toHaveLength(0);
-  await finishStage(460);
+  expect(tree.root.findAllByProps({children: "Who's Watching?"})).toHaveLength(0);
+  expect(StyleSheet.flatten(tree.root.findByProps({testID: 'launch-obsidian'}).props.style)).toMatchObject({backgroundColor: '#05060A', opacity: 1});
+  await finishStage(500);
+  expect(tree.root.findAllByProps({children: "Who's Watching?"}).length > 0).toBe(route === 'profiles');
   expect(header().props.style.opacity).toBe(1);
   expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
   expect(tree.root.findAllByType(LaunchLockup)).toHaveLength(0);
   expect(entered).toHaveBeenCalledTimes(1);
+});
+
+test.each(['TV', 'reduced motion'])('%s reveals the picker without a flight or hold timer', async mode => {
+  const tv = Platform.isTV;
+  try {
+    Object.defineProperty(Platform, 'isTV', {configurable: true, value: mode === 'TV'});
+    jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(mode === 'reduced motion');
+    verify.mockResolvedValueOnce(fresh());
+    await mount(true);
+    await act(async () => markHomeReady('uid', 'profiles'));
+    expect(stages.has(800)).toBe(false);
+    await finishStage(200);
+    expect(tree.root.findAllByProps({testID: 'logo-flight-stage'})).toHaveLength(0);
+    expect(tree.root.findAllByProps({children: "Who's Watching?"}).length).toBeGreaterThan(0);
+    expect(stages.has(500)).toBe(false);
+  } finally {
+    Object.defineProperty(Platform, 'isTV', {configurable: true, value: tv});
+  }
 });

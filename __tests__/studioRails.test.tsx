@@ -2,7 +2,7 @@ import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
-import {HeroCarousel, heroPosition} from '../src/components/StudioRails';
+import {HeroCarousel, HeroPlaceholder, heroPosition} from '../src/components/StudioRails';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {HeroTextCache, matchesBakedTitle} from '../src/components/heroTextDetection';
@@ -483,4 +483,24 @@ test('Fire TV keeps the same Details target while Right changes the title opened
     expect(cards[0].details).not.toHaveBeenCalled();
     expect(cards[1].details).toHaveBeenCalledTimes(1);
   } finally { await act(async () => tree?.unmount()); tv.mockRestore(); jest.useRealTimers(); }
+});
+
+test('loading and populated Hero slots reserve identical banner, metadata and pagination space', async () => {
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<HeroPlaceholder/>); });
+    const placeholder = tree.root.findAllByType(View)[0];
+    const [banner, strip, dots] = placeholder.findAllByType(View).filter(node => node !== placeholder);
+    const style = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
+    const reserved = [style(placeholder).marginBottom, style(placeholder).marginHorizontal,
+      style(banner).aspectRatio, style(strip).height, style(dots).height];
+    expect(reserved).toEqual([12, 5, 16 / 9, expect.any(Number), 14]);
+    await act(async () => tree.update(<HeroCarousel cards={[{key: 'one', title: 'One', details: jest.fn()}]}
+      active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}/>));
+    const section = tree.root.findAllByType(View)[0];
+    expect([style(section).marginBottom, style(section).marginHorizontal,
+      style(tree.root.findByProps({focusId: 'featured_details'})).aspectRatio,
+      style(tree.root.findByProps({testID: 'hero-metadata-strip'})).height,
+      style(tree.root.findByProps({accessibilityLabel: 'Featured title 1 of 1'})).height]).toEqual(reserved);
+  } finally { await act(async () => tree?.unmount()); }
 });

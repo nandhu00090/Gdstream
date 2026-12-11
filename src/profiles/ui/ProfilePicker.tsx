@@ -14,7 +14,6 @@ import type { Profile } from '../profileModel';
 import { MAX_PROFILES } from '../profileModel';
 import { profileAvatar } from '../../utils/profileAvatars';
 import { nativeMotion } from '../../components/OnyxGlass';
-import { Gemstone } from '../../components/OnyxLogo';
 import { Action, Portrait, s, theme } from './ProfileControls';
 
 function Tile({
@@ -34,7 +33,6 @@ function Tile({
 }) {
   const [focus, setFocus] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const entrance = useRef(new Animated.Value(reduced ? 1 : 0)).current;
   const scale = useRef(new Animated.Value(1)).current;
   const edit = useRef(new Animated.Value(manage ? 1 : 0)).current;
   useEffect(() => {
@@ -46,23 +44,6 @@ function Tile({
     animation.start();
     return () => animation.stop();
   }, [edit, manage, reduced]);
-  useEffect(() => {
-    if (reduced) {
-      entrance.setValue(1);
-      return;
-    }
-    entrance.setValue(0);
-    const run = Animated.spring(entrance, {
-      ...nativeMotion,
-      toValue: 1,
-      delay: index * 55,
-      damping: 20,
-      stiffness: 185,
-      mass: 0.82,
-    });
-    run.start();
-    return () => run.stop();
-  }, [entrance, index, reduced]);
   useEffect(() => {
     if (reduced) {
       scale.setValue(1);
@@ -80,16 +61,7 @@ function Tile({
   const label = profile?.name ?? 'Add Profile';
   const halo = profileAvatar(profile?.avatarId).glowColor;
   return (
-    <Animated.View
-      style={{
-        width: size + 20,
-        opacity: entrance,
-        transform: [
-          { translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) },
-          { scale: entrance.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) },
-        ],
-      }}
-    >
+    <View style={{width: size + 20}}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={manage && profile ? 'Edit ' + label : label}
@@ -155,18 +127,10 @@ function Tile({
           {label}
         </Text>
       </Pressable>
-    </Animated.View>
+    </View>
   );
 }
-export function PickerWordmark() {
-  return <>
-    <Gemstone size={29}/>
-    <Text style={styles.word}>NYX</Text>
-  </>;
-}
-
 export function ProfilePicker({
-  brandRef, hideBrand,
   profiles,
   manage,
   reduced,
@@ -175,8 +139,6 @@ export function ProfilePicker({
   add,
   cancel,
 }: {
-  brandRef: React.RefObject<React.ComponentRef<typeof View> | null>;
-  hideBrand: boolean;
   profiles: Profile[];
   manage: boolean;
   reduced: boolean;
@@ -195,9 +157,6 @@ export function ProfilePicker({
         <Action compact label={manage ? 'Done' : 'Manage'} icon={manage ? 'check' : 'edit'} press={toggle} />
       </View>
       <ScrollView contentContainerStyle={styles.content}>
-        <View ref={brandRef} collapsable={false} style={[styles.brand, hideBrand && {opacity: 0}]} accessible accessibilityRole="image" accessibilityLabel="ONYX">
-          <PickerWordmark/>
-        </View>
         <Text accessibilityRole="header" style={s.heading}>
           {manage ? 'Manage profiles' : "Who's Watching?"}
         </Text>
@@ -230,16 +189,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 40,
     paddingTop: 16,
-  },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 3, marginBottom: 12 },
-  word: {
-    fontFamily: theme.bold,
-    fontSize: 25,
-    lineHeight: 29,
-    color: theme.silver,
-    letterSpacing: 4,
-    includeFontPadding: false,
-    textAlignVertical: 'center',
   },
   tiles: {
     marginTop: 30,

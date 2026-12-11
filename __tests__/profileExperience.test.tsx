@@ -219,23 +219,8 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   const ids = await seed(5, true);
   await mount();
   expect(labels()).toContain("Who's Watching?");
-  const mark = tree.root.findByProps({ accessibilityLabel: 'ONYX' });
-  expect(mark.findByType(Gemstone).props.size).toBe(29);
-  expect(StyleSheet.flatten(mark.props.style)).toMatchObject({
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  });
-  const letters = mark.findByType(Text);
-  expect(letters.props.children).toBe('NYX');
-  expect(StyleSheet.flatten(letters.props.style)).toMatchObject({
-    fontSize: 25,
-    lineHeight: 29,
-    letterSpacing: 4,
-    fontFamily: 'PlusJakartaSans-Bold',
-    includeFontPadding: false,
-    textAlignVertical: 'center',
-  });
+  expect(tree.root.findByProps({testID: 'home-header-logo'}).findByType(Gemstone).props.size).toBe(28);
+  expect(tree.root.findByProps({testID: 'profile-picker-overlay'}).findAllByType(Gemstone)).toHaveLength(0);
   expect(button('Add Profile')).toBeUndefined();
   expect(tree.root.findByProps({ testID: 'lock-' + ids[1] })).toBeTruthy();
   await press('Viewer 2');
@@ -586,20 +571,22 @@ test('a failed initial profile read shows Retry and creates a first profile only
 });
 
 
-test.each([false, true])('picker hands off the measured header once after profile selection (PIN %s)', async locked => {
+test.each([false, true])('picker fades out below the docked header after selection (PIN %s)', async locked => {
   const motion = jest.mocked(useReducedMotion);
   motion.mockReturnValue(false);
   let finish: (() => void) | undefined;
+  let callbackPending = false;
   const originalTiming = Animated.timing;
   const timing = jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = originalTiming(value, config);
-    if (config.duration !== 460) return animation;
+    if (config.duration !== 240 || config.toValue !== 1 || !callbackPending) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => { finish = () => callback?.({finished: true}); }};
   });
   try {
     await seed(2, locked);
     await mount();
+    callbackPending = true;
     const select = jest.spyOn(store, 'switchActiveProfile');
     const tap = button('Viewer 2').props.onPress;
     await act(async () => { tap(); tap(); });
@@ -614,8 +601,9 @@ test.each([false, true])('picker hands off the measured header once after profil
     await waitFor(() => !!finish);
     expect(select).toHaveBeenCalledTimes(1);
     expect(labels()).not.toContain('WELCOME BACK');
-    expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
-    expect(tree.root.findByProps({testID: 'home-logo-flight'})).toBeDefined();
+    expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(1);
+    expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
+    expect(tree.root.findByProps({testID: 'profile-picker-overlay'})).toBeDefined();
     await act(async () => finish!());
     expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
     expect(labels()).not.toContain("Who's Watching?");

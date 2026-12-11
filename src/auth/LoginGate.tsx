@@ -1,6 +1,7 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, NativeModules, Platform, View} from 'react-native';
 import {stopIntroSound} from '../startupSound';
+import {nativeMotion, useReducedMotion} from '../components/OnyxGlass';
 import {HomeLogoDestination} from '../components/OnyxHeaderBrand';
 import {CinemaSplash, LoginScreen} from '../components/AuthScreens';
 import { Session, signInWithUsernamePassword, signOut, verifyAndRefreshSession } from './firebaseAuth';
@@ -17,6 +18,15 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   const finishIntro = useCallback(() => setColdIntro(false), []);
   const target = useRef<React.ComponentRef<typeof View>>(null);
   const progress = useRef(new Animated.Value(0)).current;
+  const contentOpacity = useRef(new Animated.Value(0)).current;
+  const simple = useReducedMotion() || Platform.isTV;
+  useEffect(() => {
+    if (coldIntro) return;
+    if (simple) { contentOpacity.setValue(1); return; }
+    const reveal = Animated.timing(contentOpacity, {...nativeMotion, toValue: 1, duration: 280});
+    reveal.start();
+    return () => reveal.stop();
+  }, [coldIntro, contentOpacity, simple]);
   const [destination, setDestination] = useState<{uid: string; route: 'home' | 'profiles'} | null>(null);
   const ready = useCallback((uid: string, route: 'home' | 'profiles' = 'home') =>
     setDestination(prev => prev?.uid === uid && prev.route === route ? prev : {uid, route}), []);
@@ -126,11 +136,11 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     onRetry={gate.status === 'login' && gate.retry ? verify : undefined} />;
   const route = gate.status === 'login' ? 'login' : gate.status === 'authenticated' && destination?.uid === gate.session.uid
     ? destination.route : undefined;
-  return <HomeLogoDestination.Provider value={{target, hidden: coldIntro}}>
-    <View style={{flex: 1, backgroundColor: '#090A0E'}}>
+  return <HomeLogoDestination.Provider value={{target, hidden: coldIntro, contentOpacity}}>
+    <View style={{flex: 1, backgroundColor: '#05060A'}}>
       {gate.status === 'authenticated' && <Animated.View pointerEvents={coldIntro ? 'none' : 'auto'}
         importantForAccessibility={coldIntro ? 'no-hide-descendants' : 'auto'}
-        style={{flex: 1, opacity: coldIntro ? progress.interpolate({inputRange: [0, 0.12, 0.86], outputRange: [0, 0, 1], extrapolate: 'clamp'}) : 1}}>
+        style={{flex: 1, opacity: coldIntro ? 0 : 1}}>
         {children(gate.session, logout, ready, !coldIntro)}
       </Animated.View>}
       {!coldIntro && gate.status === 'checking' && <ActivityIndicator accessibilityLabel="Verifying session" color="#FFFFFF" style={{flex: 1}}/>}

@@ -10,17 +10,27 @@ afterEach(async () => { await act(async () => tree?.unmount()); jest.restoreAllM
 
 test('the cold gemstone strikes, rings out and settles into the spaced lockup', async () => {
   const clock = new Animated.Value(0);
-  await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock} dissolve={new Animated.Value(0)} />); });
+  await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock} />); });
   const read = (id: string) => StyleSheet.flatten(tree.root.findByProps({testID: id}).props.style);
   const value = (v: any) => typeof v === 'number' ? v : v.__getValue();
   const scale = (id: string) => value(read(id).transform.find((t: any) => t.scale !== undefined).scale);
-  expect(scale('impact-stone')).toBeCloseTo(1.35);
-  await act(async () => clock.setValue(270));
-  expect(scale('impact-stone')).toBeCloseTo(0.96);
-  expect(value(read('impact-ring').opacity)).toBeCloseTo(0.7);
-  await act(async () => clock.setValue(1050));
-  expect(scale('impact-stone')).toBe(1);
-  expect(scale('impact-ring')).toBeCloseTo(2.1);
+  expect(scale('impact-stone')).toBeCloseTo(0.45);
+  expect(value(read('impact-stone').opacity)).toBe(0);
+  await act(async () => clock.setValue(220));
+  expect(scale('impact-stone')).toBeCloseTo(1.08);
+  expect(value(read('impact-ring').opacity)).toBeGreaterThan(0);
+  expect(value(read('launch-letter-N').opacity)).toBe(0);
+  await act(async () => clock.setValue(394));
+  expect(value(read('launch-letter-N').opacity)).toBeGreaterThan(0);
+  expect(value(read('launch-letter-Y').opacity)).toBe(0);
+  await act(async () => clock.setValue(469));
+  expect(value(read('launch-letter-Y').opacity)).toBeGreaterThan(0);
+  expect(value(read('launch-letter-X').opacity)).toBe(0);
+  await act(async () => clock.setValue(800));
+  for (const id of ['impact-stone', 'launch-letter-N', 'launch-letter-Y', 'launch-letter-X']) {
+    expect(scale(id)).toBe(1);
+    expect(value(read(id).opacity)).toBe(1);
+  }
   expect(value(read('impact-ring').opacity)).toBe(0);
   expect(StyleSheet.flatten(tree.root.findByProps({accessibilityLabel: 'Onyx'}).props.style).gap).toBe(15);
 }, 20000);

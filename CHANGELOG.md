@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.77]
+
+- The ruby ring assembles into ONYX on obsidian and docks before profiles or Home appear. The Hero reserves its space while loading to keep Continue Watching steady.
+
 ## [1.9.76]
 
 - The startup and profile-picker logos now glide into the Home header as the catalog fades in. Returning viewers go straight to Home after profile selection or PIN unlock.

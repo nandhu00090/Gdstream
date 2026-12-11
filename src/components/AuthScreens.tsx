@@ -1,10 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {playColdStartIntro} from '../startupSound';
-import {Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
-import {LaunchLockup, tween} from './OnyxLogo';
-import {CinemaSpectrumBackdrop} from './CinemaSpectrumBackdrop';
+import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
+import {LaunchLockup} from './OnyxLogo';
 import {HomeLogoFlight} from './HomeLogoFlight';
-import {useReducedMotion} from './OnyxGlass';
 export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
 
 export function CinemaSplash({verificationComplete, route, onIntroDone, progress}: {
@@ -14,16 +12,32 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
   const source = useRef<React.ComponentRef<typeof View>>(null);
   const [formed, setFormed] = useState(false);
   const [held, setHeld] = useState(false);
-  const reduced = useReducedMotion();
-  const fly = route === 'home' && !reduced && !Platform.isTV;
+  const [simple, setSimple] = useState<boolean | null>(Platform.isTV ? true : null);
   useEffect(() => {
-    const motion = Animated.timing(formation, {toValue: 1050, duration: 1050, easing: Easing.linear,
-      useNativeDriver: true, isInteraction: false});
+    if (Platform.isTV) return;
+    let pending = true;
+    const resolve = (value: boolean) => { if (pending) { pending = false; setSimple(value); } };
+    const deadline = setTimeout(() => resolve(true), 120);
+    AccessibilityInfo.isReduceMotionEnabled().then(resolve, () => resolve(true));
+    return () => { pending = false; clearTimeout(deadline); };
+  }, []);
+  const fly = (route === 'home' || route === 'profiles') && simple === false;
+  useEffect(() => {
+    if (simple === null) return;
+    let motion: Animated.CompositeAnimation | undefined;
     let revealing = true;
     let started = false;
     const startFormation = () => {
       if (!revealing || started) return;
       started = true;
+      if (simple) {
+        formation.setValue(800);
+        revealing = false;
+        setFormed(true);
+        return;
+      }
+      motion = Animated.timing(formation, {toValue: 800, duration: 800, easing: Easing.linear,
+        useNativeDriver: true, isInteraction: false});
       motion.start(({finished}) => {
         if (finished) { revealing = false; setFormed(true); }
       });
@@ -35,13 +49,13 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
       clearTimeout(deadline);
       startFormation();
     });
-    return () => { revealing = false; clearTimeout(deadline); motion.stop(); };
-  }, [formation]);
+    return () => { revealing = false; clearTimeout(deadline); motion?.stop(); };
+  }, [formation, simple]);
   useEffect(() => {
-    if (!formed || !fly) return;
-    const hold = setTimeout(() => setHeld(true), 400);
+    if (!formed || simple) return;
+    const hold = setTimeout(() => setHeld(true), 325);
     return () => clearTimeout(hold);
-  }, [formed, fly]);
+  }, [formed, simple]);
   useEffect(() => {
     if (!formed || !route || fly) return;
     const exit = Animated.timing(progress, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
@@ -51,16 +65,13 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
   }, [formed, route, fly, progress, onIntroDone]);
 
   return <HomeLogoFlight active={fly && held} progress={progress} source={source} sourceScale={2.25}
-    sourceMark={<LaunchLockup clock={formation} dissolve={progress}/>} finished={onIntroDone}>
-    {flying => <View style={styles.center} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
+    sourceMark={<LaunchLockup clock={formation}/>} finished={onIntroDone}>
+    {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: fly ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
       <StatusBar barStyle="light-content"/>
-      <Animated.View style={[StyleSheet.absoluteFill, {opacity: tween(progress, [0, 0.78], [1, 0])}]}>
-        <CinemaSpectrumBackdrop formation={formation}/>
-      </Animated.View>
       <View testID="launch-logo-source" ref={source} collapsable={false} style={{opacity: flying ? 0 : 1}}>
-        <LaunchLockup clock={formation} dissolve={progress}/>
+        <LaunchLockup clock={formation}/>
       </View>
-    </View>}
+    </Animated.View>}
   </HomeLogoFlight>;
 }
-const styles = StyleSheet.create({center: {flex: 1, justifyContent: 'center', alignItems: 'center'}});
+const styles = StyleSheet.create({center: {flex: 1, backgroundColor: '#05060A', justifyContent: 'center', alignItems: 'center'}});

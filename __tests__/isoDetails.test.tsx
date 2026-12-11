@@ -1584,6 +1584,21 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
   } finally { hydrate(); resolve.mockRestore(); }
 }, 30000);
 
+test('a cold Home keeps its catalog list and replaces only the reserved Hero slot when Drive responds', async () => {
+  let reply!: (value: string) => void;
+  NativeModules.SecurityVault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { reply = resolve; }));
+  await mount();
+  const list = renderer.root.findByType(FlatList);
+  expect(list.props.ListHeaderComponent).toBeDefined();
+  expect(renderer.root.findByProps({testID: 'hero-placeholder'})).toBeDefined();
+  await Renderer.act(async () => reply(JSON.stringify({data: {files: [
+    {name: 'Example.2009.iso', size: '50000000000', id: 'outer', mimeType: 'application/octet-stream'},
+  ]}})));
+  expect(renderer.root.findAllByType(FlatList)).toContain(list);
+  expect(renderer.root.findAllByProps({testID: 'hero-placeholder'})).toHaveLength(0);
+  expect(renderer.root.findByProps({testID: 'home-hero-viewport'})).toBeDefined();
+});
+
 test('only an explicit refresh bypasses the library edge cache', async () => {
   const list = NativeModules.SecurityVault.securePostDirectory;
   await mount();
