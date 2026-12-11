@@ -25,7 +25,7 @@ async function finishIntro() {
   const player = tree.root.findByProps({testID: 'onyx-burst'});
   expect(player.props).toMatchObject({autoPlay: true, loop: false, renderMode: 'AUTOMATIC', source: {fr: 60, op: 34}});
   expect(player.props.onAnimationFinish).toBeUndefined();
-  await finishStage(1170);
+  await finishStage(1220);
 }
 async function finishStage(duration: number) {
   const finish = stages.get(duration);
@@ -48,7 +48,7 @@ beforeEach(() => {
   jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = timing(value, config);
     const duration = config.duration ?? 0;
-    if (![1170, 200, 500].includes(duration) || config.isInteraction !== false) return animation;
+    if (![1220, 200, 500].includes(duration) || config.isInteraction !== false) return animation;
     expect(config.useNativeDriver).toBe(true);
     return {...animation, start: callback => {
       stages.set(duration, () => { stages.delete(duration); callback?.({finished: true}); });
@@ -248,11 +248,27 @@ test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian bef
   expect(entered).toHaveBeenCalledTimes(1);
 });
 
+test('slow profile routing cannot hold the logo at center after the X glint', async () => {
+  verify.mockResolvedValueOnce(fresh());
+  await mount(true);
+  await finishIntro();
+  // Neither a measured native target nor the destination route has arrived.
+  await act(async () => jest.advanceTimersByTime(100));
+  expect(stages.has(500)).toBe(true);
+  await finishStage(500);
+  expect(tree.root.findByProps({testID: 'home-logo-flight'})).toBeDefined();
+  expect(tree.root.findAllByProps({children: "Who's Watching?"})).toHaveLength(0);
+  await act(async () => markHomeReady('uid', 'profiles'));
+  expect(tree.root.findAllByProps({children: "Who's Watching?"}).length).toBeGreaterThan(0);
+  expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
+  expect(stages.has(500)).toBe(false);
+});
+
 test('the safety timer settles an interrupted motion clock without waiting for the burst', async () => {
   verify.mockResolvedValueOnce(fresh());
   await mount();
   await act(async () => markHomeReady('uid'));
-  await act(async () => jest.advanceTimersByTime(1289));
+  await act(async () => jest.advanceTimersByTime(1249));
   expect(stages.has(500)).toBe(false);
   await act(async () => jest.advanceTimersByTime(1));
   await act(async () => jest.advanceTimersByTime(100));

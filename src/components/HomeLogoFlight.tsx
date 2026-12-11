@@ -1,18 +1,19 @@
 import React, {useContext, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, StatusBar, StyleSheet, View, useWindowDimensions} from 'react-native';
-import {initialWindowMetrics} from 'react-native-safe-area-context';
-import {OnyxWordmark, HomeLogoDestination, type LogoRef} from './OnyxHeaderBrand';
+import {Animated, Easing, StyleSheet, View, useWindowDimensions} from 'react-native';
+import {OnyxWordmark, HomeLogoDestination, homeBrandHeight, homeHeaderInset, homeHeaderTop, type LogoRef} from './OnyxHeaderBrand';
+import {launchSize} from './OnyxLogo';
 import {nativeMotion} from './OnyxGlass';
 
 export type LogoRect = {x: number; y: number; width: number; height: number};
 
-export function HomeLogoFlight({active, source, sourceRect, sourceScale, progress, finished, sourceMark, children}: {
-  active: boolean; source: LogoRef; sourceRect?: LogoRect; sourceScale: number; progress: Animated.Value; finished: () => void;
+export function HomeLogoFlight({active, source, sourceRect, progress, finished, sourceMark, children}: {
+  active: boolean; source: LogoRef; sourceRect?: LogoRect; progress: Animated.Value; finished: () => void;
   sourceMark: React.ReactNode;
   children: (flying: boolean) => React.ReactNode;
 }) {
   const destination = useContext(HomeLogoDestination);
   const host = useRef<React.ComponentRef<typeof View>>(null);
+  const fallbackWidth = useRef(88);
   const {width, height} = useWindowDimensions();
   const [frames, setFrames] = useState<{host: LogoRect; from: LogoRect; to: LogoRect} | null>(null);
   useLayoutEffect(() => {
@@ -24,10 +25,10 @@ export function HomeLogoFlight({active, source, sourceRect, sourceScale, progres
       if (!live || settled) return;
       settled = true;
       const root = measured.host ?? {x: 0, y: 0, width, height};
-      const to = measured.to ?? {x: root.x + 16, y: root.y + (initialWindowMetrics?.insets.top || StatusBar.currentHeight || 30) + 6,
-        width: 88, height: 40};
-      const from = measured.from ?? {x: root.x + (root.width - to.width * sourceScale) / 2,
-        y: root.y + (root.height - to.height * sourceScale) / 2, width: to.width * sourceScale, height: to.height * sourceScale};
+      const to = measured.to ?? {x: root.x + homeHeaderInset, y: root.y + homeHeaderTop,
+        width: fallbackWidth.current, height: homeBrandHeight};
+      const from = measured.from ?? {x: root.x + (root.width - launchSize.width) / 2,
+        y: root.y + (root.height - launchSize.height) / 2, ...launchSize};
       setFrames({host: root, from, to});
     }
     // Native layout may still be attaching on the first Home commit.
@@ -47,7 +48,7 @@ export function HomeLogoFlight({active, source, sourceRect, sourceScale, progres
     };
     frame = requestAnimationFrame(measure);
     return () => { live = false; clearTimeout(deadline); cancelAnimationFrame(frame); };
-  }, [active, destination?.target, source, sourceRect, sourceScale, width, height]);
+  }, [active, destination?.target, source, sourceRect, width, height]);
 
   const prepared = frames !== null;
   useLayoutEffect(() => {
@@ -62,6 +63,12 @@ export function HomeLogoFlight({active, source, sourceRect, sourceScale, progres
   const lerp = (start: number, end: number) => progress.interpolate({inputRange: [0, 1], outputRange: [start, end]});
   return <View testID="logo-flight-stage" ref={host} collapsable={false} style={StyleSheet.absoluteFill}>
     {children(flying)}
+    {/* The destination may still be hydrating. Measure its actual typography in advance. */}
+    <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessible={false}
+      style={{position: 'absolute', left: homeHeaderInset, top: homeHeaderTop, opacity: 0}}
+      onLayout={({nativeEvent: {layout}}) => { if (layout.width > 0) fallbackWidth.current = layout.width; }}>
+      <OnyxWordmark/>
+    </View>
     {flying && frames && <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
       testID="home-logo-flight" style={{position: 'absolute', alignItems: 'center', justifyContent: 'center',
         width: frames.to.width, height: frames.to.height, left: frames.to.x - frames.host.x, top: frames.to.y - frames.host.y,

@@ -26,54 +26,71 @@ export function OnyxLogo({size, wordmark = true}: {size: number; wordmark?: bool
 }
 
 const letters = ['N', 'Y', 'X'];
-const origins = [73.2, 124.6, 175.8];
+const origins = [75, 124.6, 175.8];
+
+const maskLeft = 74; // The settled gem ends at 66dp. Keep the same gutter throughout the whip.
+export const launchSize = {width: 216, height: 84};
+
+function StarGlint({clock, start, duration, size, corner = false, left, top}: {
+  clock: Animated.Value; start: number; duration: number; size: number; corner?: boolean; left?: number; top: number;
+}) {
+  const pulse = (outputRange: number[]) => clock.interpolate({
+    inputRange: [start, start + duration * .32, start + duration], outputRange, extrapolate: 'clamp',
+  });
+  return <Animated.View pointerEvents="none" testID={corner ? 'launch-x-glint' : undefined}
+    style={{position: 'absolute', left, right: corner ? -size / 2 : undefined, top, width: size, height: size,
+      opacity: pulse([0, 1, 0]), transform: [{scale: pulse([0, 1.2, 0])},
+        {rotate: clock.interpolate({inputRange: [start, start + duration], outputRange: ['0deg', '45deg'], extrapolate: 'clamp'})}]}}>
+    <Text allowFontScaling={false} style={{color: '#FFFFFF', fontSize: size * .85, lineHeight: size, textAlign: 'center',
+      includeFontPadding: false, textShadowColor: '#FF4D6D', textShadowRadius: 3, textShadowOffset: {width: 0, height: 0}}}>✦</Text>
+  </Animated.View>;
+}
 
 export function LaunchLockup({clock, burst}: {clock?: Animated.Value; burst?: React.ReactNode}) {
   const phase = (inputRange: number[], outputRange: number[]) => clock
     ? clock.interpolate({inputRange, outputRange, extrapolate: 'clamp'})
     : outputRange[outputRange.length - 1];
   const whip = phase([320, 385, 465, 535, 605], [72, 48, 12, -2, 0]);
-  const pop = [0, 150, 250, 322, 360];
-  const sweep = phase([780, 1100], [-42, 238]);
+  const pop = [0, 145, 275, 308, 360];
+  // Track the stretched outer edge too, including the charge just before liftoff.
+  const gate = clock ? Animated.add(whip, phase(pop, [0, 4, 8, 8, 0])) : 0;
 
   return <View accessible accessibilityLabel="Onyx" accessibilityRole="image" style={s.lockup}>
     {burst}
     <Animated.View testID="launch-gem" style={{position: 'absolute', left: 6, top: 12,
       opacity: phase([0, 105], [0, 1]), transform: [{translateX: whip},
-        {rotate: clock ? clock.interpolate({inputRange: pop, outputRange: ['-32deg','6deg','-3deg','1deg','0deg'], extrapolate: 'clamp'}) : '0deg'},
-        {scaleX: phase(pop, [.42, .86, 1.18, .98, 1])}, {scaleY: phase(pop, [.42, 1.22, .84, 1.03, 1])}]}}>
+        {rotate: clock ? clock.interpolate({inputRange: pop, outputRange: ['-32deg','6deg','-3deg','-3deg','0deg'], extrapolate: 'clamp'}) : '0deg'},
+        {scaleX: phase(pop, [.4, 1.12, 1.24, 1.24, 1])}, {scaleY: phase(pop, [.4, 1.18, .72, .72, 1])}]}}>
       <Gemstone size={60}/>
     </Animated.View>
-    <Animated.View style={{position: 'absolute', top: 0, left: 67, width: 149, height: 84,
-      overflow: 'hidden', transform: [{translateX: whip}]}}>
-      <Animated.View style={{flex: 1, transform: [{translateX: clock ? Animated.multiply(whip, -1) : 0}]}}>
+    <Animated.View testID="launch-letter-mask" style={{position: 'absolute', top: 0, left: maskLeft, width: 166, height: 84,
+      overflow: 'hidden', transform: [{translateX: gate}]}}>
+      <Animated.View style={{flex: 1, transform: [{translateX: clock ? Animated.multiply(gate, -1) : 0}]}}>
         {letters.map((letter, i) => {
           const start = 320 + i * 60;
           const hop = [start, start + 140, start + 255, start + 340];
-          return <Animated.Text key={letter} testID={'launch-letter-' + letter} allowFontScaling={false}
-            style={[s.letter, brandType.bold, {left: origins[i] - 67, opacity: phase([start, start + 120], [0, 1]),
+          const blush = 680 + i * 75;
+          const color = clock ? clock.interpolate({inputRange: [blush, blush + 55, blush + 150],
+            outputRange: ['#FF2A55', '#FF4D6D', '#FFFFFF'], extrapolate: 'clamp'}) : '#FFFFFF';
+          return <Animated.View key={letter} testID={'launch-letter-' + letter}
+            style={{position: 'absolute', top: 0, left: origins[i] - maskLeft, opacity: phase([start, start + 120], [0, 1]),
               transform: [{translateX: phase(hop, [-18, 2, 0, 0])}, {translateY: phase(hop, [14, -7, 2, 0])},
-                {scaleY: phase(hop, [.8, 1.12, .96, 1])}]}]}>{letter}</Animated.Text>;
+                {scaleY: phase(hop, [.8, 1.12, .96, 1])}]}}>
+            <Animated.Text allowFontScaling={false} style={[s.letter, brandType.bold, {color}]}>{letter}</Animated.Text>
+            {clock && letter === 'X' && <StarGlint clock={clock} start={960} duration={260} size={26} top={9} corner/>}
+          </Animated.View>;
         })}
       </Animated.View>
     </Animated.View>
-    {clock && <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants"
-      style={{position: 'absolute', top: 0, width: 18, height: 84, overflow: 'hidden',
-        opacity: phase([780, 805, 1075, 1100], [0, .68, .68, 0]),
-        transform: [{translateX: sweep}, {skewX: '-17deg'}]}}>
-      {/* Undo the aperture transform so only a diagonal slice of the stationary artwork lights up. */}
-      <Animated.View style={[s.lockup, {width: 18, transform: [{skewX: '17deg'}, {translateX: Animated.multiply(sweep, -1)}]}]}>
-        <View style={{position: 'absolute', left: 6, top: 12}}><Gemstone size={60} tintColor="#FFE3EB"/></View>
-        {letters.map((letter, i) => <Text key={letter} allowFontScaling={false}
-          style={[s.letter, brandType.bold, {left: origins[i], color: '#FFC5D5'}]}>{letter}</Text>)}
-      </Animated.View>
-    </Animated.View>}
+    {clock && <>
+      <StarGlint clock={clock} start={820} duration={160} size={13} left={70} top={58}/>
+      <StarGlint clock={clock} start={895} duration={175} size={16} left={139} top={9}/>
+    </>}
   </View>;
 }
-
 const s = StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', gap: 8},
   word: {letterSpacing: -0.7, includeFontPadding: false, color: '#FAF7F8'},
-  lockup: {width: 216, height: 84, direction: 'ltr'},
-  letter: {position: 'absolute', top: 0, height: 84, textAlignVertical: 'center', fontSize: 52, includeFontPadding: false, color: '#FFFFFF'},
+  lockup: {...launchSize, direction: 'ltr'},
+  letter: {height: 84, textAlignVertical: 'center', fontSize: 52, includeFontPadding: false, color: '#FFFFFF'},
 });

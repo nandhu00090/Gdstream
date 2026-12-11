@@ -17,38 +17,64 @@ test('the real gem stretches, squashes and settles as the letters hop in sequenc
   const transform = (node: Renderer.ReactTestInstance, key: string) =>
     read(node).transform.find((entry: any) => entry[key] !== undefined)[key].__getValue();
   expect(transform(gem, 'translateX')).toBe(72);
-  for (const [ms, x, y] of [[0, .42, .42], [150, .86, 1.22], [250, 1.18, .84], [360, 1, 1]]) {
-    clock.setValue(ms);
+  for (const [ms, x, y] of [[0, .4, .4], [145, 1.12, 1.18], [275, 1.24, .72], [308, 1.24, .72], [360, 1, 1]]) {
+    act(() => clock.setValue(ms));
     expect(transform(gem, 'scaleX')).toBeCloseTo(x);
     expect(transform(gem, 'scaleY')).toBeCloseTo(y);
   }
   for (const [i, letter] of ['N','Y','X'].entries()) {
     const node = tree.root.findByProps({testID: 'launch-letter-' + letter});
     const start = 320 + i * 60;
-    clock.setValue(start);
+    act(() => clock.setValue(start));
     expect(transform(node, 'translateY')).toBe(14);
-    clock.setValue(start + 140);
+    act(() => clock.setValue(start + 140));
     expect(transform(node, 'translateY')).toBe(-7);
-    clock.setValue(start + 340);
+    act(() => clock.setValue(start + 340));
     expect(transform(node, 'translateY')).toBe(0);
   }
   expect(transform(gem, 'translateX')).toBe(0);
 });
 
-test('the 60fps impact composition contains only circular shockwaves, long sparks and the radial flare', () => {
+test('the mask clears the moving gem and the staggered rose wave finishes with a glint on X', async () => {
+  const clock = new Animated.Value(0);
+  await act(async () => { tree = Renderer.create(<LaunchLockup clock={clock}/>); });
+  const style = (id: string) => StyleSheet.flatten(tree.root.findByProps({testID: id}).props.style);
+  const gem = style('launch-gem');
+  const mask = style('launch-letter-mask');
+  expect(mask.overflow).toBe('hidden');
+  for (let ms = 320; ms <= 780; ms += 8) {
+    act(() => clock.setValue(ms));
+    const edge = gem.left + gem.transform[0].translateX.__getValue() + 30 + 30 * gem.transform[2].scaleX.__getValue();
+    expect(mask.left + mask.transform[0].translateX.__getValue() - edge).toBeGreaterThanOrEqual(7);
+  }
+  for (const [i, letter] of ['N','Y','X'].entries()) {
+    const node = tree.root.findByProps({testID: 'launch-letter-' + letter});
+    const glyph = node.findByType(Animated.Text);
+    const color = StyleSheet.flatten(glyph.props.style).color;
+    act(() => clock.setValue(680 + i * 75));
+    expect(color.__getValue()).toBe('rgba(255, 42, 85, 1)');
+    act(() => clock.setValue(830 + i * 75));
+    expect(color.__getValue()).toBe('rgba(255, 255, 255, 1)');
+  }
+  const x = tree.root.findByProps({testID: 'launch-letter-X'});
+  const glint = StyleSheet.flatten(x.findByProps({testID: 'launch-x-glint'}).props.style);
+  expect(glint.right).toBe(-glint.width / 2);
+  for (const [time, opacity] of [[960, 0], [960 + 260 * .32, 1], [1220, 0]]) {
+    act(() => clock.setValue(time));
+    expect(glint.opacity.__getValue()).toBeCloseTo(opacity);
+  }
+});
+
+test('the 60fps splash uses tapered radial streaks, short crescents and four-point sparks', () => {
   const intro = require('../assets/onyx_burst_fx.json');
   expect(intro).toMatchObject({fr: 60, ip: 0, op: 34, assets: []});
   const layers: any[] = intro.layers;
-  expect(layers).toHaveLength(13);
-  expect(layers.filter(layer => layer.nm.startsWith('Spark '))).toHaveLength(10);
-  const rings = layers.filter(layer => layer.nm.startsWith('Shockwave '));
-  expect(rings).toHaveLength(2);
-  for (const ring of rings) {
-    expect(ring.shapes.map((shape: any) => shape.ty)).toEqual(['el','st']);
-    expect(ring.ks.s.k[0].s).toEqual([65,65]);
-    expect(ring.ks.s.k.at(-1).s).toEqual([235,235]);
-  }
-  expect(layers.at(-1).shapes[1]).toMatchObject({ty: 'gf', t: 2});
+  expect(layers.filter(layer => layer.nm.startsWith('Energy streak '))).toHaveLength(9);
+  expect(layers.filter(layer => layer.nm.startsWith('Crescent '))).toHaveLength(3);
+  const sparks = layers.filter(layer => layer.nm.startsWith('Four-point spark '));
+  expect(sparks).toHaveLength(4);
+  for (const spark of sparks) expect(spark.shapes[0].ks.k.v).toHaveLength(8);
+  for (const layer of layers) expect(layer.shapes.map((shape: any) => shape.ty)).toEqual(['sh', 'fl']);
   function validate(node: any) {
     expect(node).not.toBeNull();
     if (typeof node === 'number') expect(Number.isFinite(node)).toBe(true);

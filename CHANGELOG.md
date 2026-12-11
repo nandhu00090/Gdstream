@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.80]
+
+- Onyx opens on obsidian with a ruby charge, rose-to-white lettering, and a star glint on the X. The logo now glides into the header while profile loading finishes.
+
 ## [1.9.79]
 
 - The real ruby gem springs into view with crimson shockwaves and staggered lettering. The Home glide now follows the shimmer directly, independently of the burst animation.
