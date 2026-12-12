@@ -23,9 +23,13 @@ import java.util.regex.Pattern;
 
 /** One cancellable attempt. Only the byte cursors in State survive pause or process death. */
 final class DownloadTransfer {
-    static final int WORKERS = 4;
-    static final long PARALLEL_MIN = 10L * 1024 * 1024;
-    static final int BUFFER = 256 * 1024;
+    static final int BUFFER = 1024 * 1024;
+
+    static int workerCount(long size) {
+        if (size < 10L * 1024 * 1024) return 1;
+        return size < 100L * 1024 * 1024 ? 4 : 8;
+    }
+
     static final int TICK_MS = 400;
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+|\\*)", Pattern.CASE_INSENSITIVE);
 
@@ -55,7 +59,29 @@ final class DownloadTransfer {
         final AtomicLong bytes = new AtomicLong();
         final List<Chunk> chunks = new ArrayList<>();
 
-        // Legacy eight-part checkpoints can be drained by four workers without repartitioning.
+        // On an older checkpoint, split only unwritten bytes. Keep each saved
+        // prefix with its original cursor and avoid opening sockets for tiny tails.
+        void expandRanges(int count) {
+            while (chunks.size() < count) {
+                int at = -1;
+                long longest = 2L * BUFFER - 1;
+                for (int i = 0; i < chunks.size(); i++) {
+                    Chunk c = chunks.get(i);
+                    long remaining = c.end - c.current + 1;
+                    if (remaining > longest) {
+                        at = i;
+                        longest = remaining;
+                    }
+                }
+                if (at < 0) break;
+                Chunk c = chunks.get(at);
+                long mid = c.current + longest / 2;
+                chunks.set(at, new Chunk(c.index, c.start, c.current, mid - 1));
+                chunks.add(at + 1, new Chunk(chunks.size(), mid, mid, c.end));
+            }
+        }
+
+        // A checkpoint's layout can differ from the current concurrency limit.
         boolean resumable(long size, String tag, long fileSize) {
             if (size <= 0 || total != size || fileSize > size || chunks.isEmpty()) return false;
             if (etag != null && !etag.equals(tag)) return false;
@@ -103,6 +129,10 @@ final class DownloadTransfer {
         }
     }
 
+    private static final class RateLimited extends IOException {
+        RateLimited() { super("Download HTTP 429"); }
+    }
+
     private final Source source;
     private final State state;
     private volatile boolean stopped;
@@ -135,7 +165,8 @@ final class DownloadTransfer {
         if (r.code == 200 || r.code == 206) return r;
         try (Reply ignored = r) {
             String message = "Download HTTP " + r.code;
-            if (r.code == 401 || r.code == 403 || r.code == 408 || r.code == 429 || r.code >= 500)
+            if (r.code == 429) throw new RateLimited();
+            if (r.code == 401 || r.code == 403 || r.code == 408 || r.code >= 500)
                 throw new IOException(message);
             throw new InvalidResponse(message);
         }
@@ -147,6 +178,7 @@ final class DownloadTransfer {
         RandomAccessFile file = new RandomAccessFile(target, "rw");
         try {
             synchronized (state) {
+                int count = ranged && !offline ? workerCount(size) : 1;
                 boolean resume = ranged && state.resumable(size, tag, file.length());
                 if (!resume) {
                     file.setLength(0);
@@ -158,7 +190,6 @@ final class DownloadTransfer {
                             if (file.length() != 0) throw unsupported;
                         }
                     }
-                    int count = ranged && !offline && size >= PARALLEL_MIN ? WORKERS : 1;
                     state.chunks.clear();
                     for (int i = 0; i < count; i++) {
                         long start = size / count * i;
@@ -166,8 +197,10 @@ final class DownloadTransfer {
                                 (i == count - 1 ? size : size / count * (i + 1)) - 1;
                         state.chunks.add(new Chunk(i, start, start, end));
                     }
+                } else {
+                    state.expandRanges(count);
                 }
-                state.workers = size >= PARALLEL_MIN && !offline ? Math.min(WORKERS, state.chunks.size()) : 1;
+                state.workers = Math.min(count, state.chunks.size());
                 state.total = size;
                 state.etag = tag;
                 long done = 0;
@@ -238,7 +271,8 @@ final class DownloadTransfer {
     private boolean parallel(FileChannel file, ExecutorService pool) throws Exception {
         AtomicInteger next = new AtomicInteger();
         List<Future<?>> writers = new ArrayList<>();
-        for (int i = 0; i < state.workers; i++) {
+        int initialWorkers = state.workers;
+        for (int i = 0; i < initialWorkers; i++) {
             writers.add(pool.submit(() -> {
                 try {
                     int index;
@@ -269,6 +303,32 @@ final class DownloadTransfer {
         return success;
     }
 
+    // Limit new requests after a 429 without aborting healthy in-flight ranges.
+    // This monitor is separate from the retry timer and never covers disk or socket I/O.
+    private final Object slots = new Object();
+    private int inFlight;
+
+    private int acquireSlot() throws InterruptedException, InterruptedIOException {
+        synchronized (slots) {
+            while (inFlight >= state.workers) {
+                checkActive();
+                slots.wait();
+            }
+            checkActive();
+            inFlight++;
+            return state.workers;
+        }
+    }
+
+    private void releaseSlot(int limit, boolean throttled) {
+        synchronized (slots) {
+            // A simultaneous burst of rejections should halve the limit just once.
+            if (throttled && state.workers == limit) state.workers = Math.max(1, limit / 2);
+            inFlight--;
+            slots.notifyAll();
+        }
+    }
+
     private void copy(FileChannel file, Chunk c, boolean ranged, boolean offline) throws Exception {
         if (c.current > c.end) return;
         byte[] buffer = new byte[BUFFER];
@@ -276,6 +336,8 @@ final class DownloadTransfer {
         for (;;) {
             long start = c.current;
             String range = ranged ? "bytes=" + start + "-" + c.end : null;
+            int limit = acquireSlot();
+            IOException failure = null;
             try (Reply r = open(range, state.etag)) {
                 if (state.etag != null && r.etag != null && !state.etag.equals(r.etag))
                     throw new InvalidResponse("Download source changed");
@@ -304,8 +366,11 @@ final class DownloadTransfer {
             } catch (IOException e) {
                 if (ranged && c.current > start) failures = 0;
                 if (c.current > c.end) return;
-                retry(failures++, e);
+                failure = e;
+            } finally {
+                releaseSlot(limit, failure instanceof RateLimited);
             }
+            retry(failures++, failure);
         }
     }
 
@@ -315,19 +380,24 @@ final class DownloadTransfer {
             checkActive();
             int limit = c.end == Long.MAX_VALUE ? BUFFER : (int) Math.min(BUFFER, c.end - c.current + 1);
             int n = 0;
-            while (n < limit) {
-                int read = input.read(buffer, n, limit - n);
-                if (read < 0) break;
-                n += read;
-            }
-            checkActive();
-            block.clear();
-            block.limit(n);
-            while (block.hasRemaining()) {
-                int written = file.write(block, c.current);
-                if (written == 0) throw new IOException("Download storage stalled");
-                c.current += written;
-                state.bytes.addAndGet(written);
+            try {
+                while (n < limit) {
+                    checkActive();
+                    int read = input.read(buffer, n, limit - n);
+                    if (read < 0) break;
+                    n += read;
+                }
+            } finally {
+                // Even if pause closes the socket mid-block, retain the bytes already
+                // received. Each worker owns its cursor and never moves the channel position.
+                block.clear();
+                block.limit(n);
+                while (block.hasRemaining()) {
+                    int written = file.write(block, c.current);
+                    if (written == 0) throw new IOException("Download storage stalled");
+                    c.current += written;
+                    state.bytes.addAndGet(written);
+                }
             }
             if (n < limit) {
                 if (c.end == Long.MAX_VALUE) return;

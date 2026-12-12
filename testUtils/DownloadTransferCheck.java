@@ -95,6 +95,133 @@ public final class DownloadTransferCheck {
         }
     }
 
+    private static void large() throws Exception {
+        int mib = 1024 * 1024;
+        assert DownloadTransfer.BUFFER == mib;
+        assert DownloadTransfer.workerCount(10L * mib - 1) == 1;
+        assert DownloadTransfer.workerCount(10L * mib) == 4;
+        assert DownloadTransfer.workerCount(100L * mib - 1) == 4;
+        assert DownloadTransfer.workerCount(100L * mib) == 8;
+        assert DownloadTransfer.workerCount(50L * 1024 * mib) == 8;
+        int size = 100 * mib + 7;
+        int part = size / 8;
+        CountDownLatch concurrent = new CountDownLatch(8);
+        Server server = new Server(size) {
+            @Override DownloadTransfer.Reply partial(int start, int end, int count) {
+                if (end == 0) return super.partial(start, end, count);
+                concurrent.countDown();
+                try {
+                    assert concurrent.await(5, TimeUnit.SECONDS) : "Not eight parallel requests";
+                } catch (InterruptedException e) { throw new AssertionError(e); }
+                if (start != 0) return super.partial(start, end, count);
+                InputStream stalled = new FilterInputStream(new ByteArrayInputStream(data)) {
+                    int reads;
+                    @Override public int read(byte[] b, int off, int len) throws IOException {
+                        if (reads++ > 0) throw new java.net.SocketTimeoutException();
+                        assert len == mib;
+                        return super.read(b, off, len);
+                    }
+                };
+                return new DownloadTransfer.Reply(206, count, "bytes 0-" + end + "/" + size,
+                        "\"same\"", stalled, stalled);
+            }
+        };
+        assert download(server).workers == 8;
+        assert server.requests.size() == 10 : server.requests;
+        assert server.requests.contains("bytes=" + mib + "-" + (part - 1));
+        for (int i = 0; i < 8; i++) {
+            int end = i == 7 ? size - 1 : part * (i + 1) - 1;
+            assert Collections.frequency(server.requests, "bytes=" + (i * part) + "-" + end) == 1;
+        }
+
+        // Resume four partially written ranges from the previous app version.
+        server.requests.clear();
+        DownloadTransfer.State previous = new DownloadTransfer.State();
+        previous.total = size;
+        try (RandomAccessFile target = new RandomAccessFile(file, "rw")) {
+            target.setLength(0);
+            target.setLength(size);
+            for (int i = 0; i < 4; i++) {
+                int start = i * (size / 4);
+                int end = i == 3 ? size - 1 : start + size / 4 - 1;
+                target.seek(start);
+                target.write(server.data, start, 12345);
+                previous.chunks.add(new DownloadTransfer.Chunk(i, start, start + 12345, end));
+            }
+        }
+        new DownloadTransfer(server, previous).run(file, false, pool);
+        server.verify(previous);
+        assert previous.workers == 8 && server.requests.size() == 9 : server.requests;
+        assert previous.resumable(size, previous.etag, file.length());
+        for (int i = 0; i < 4; i++) {
+            String prefix = "bytes=" + (i * (size / 4) + 12345) + "-";
+            assert server.requests.stream().anyMatch(r -> r.startsWith(prefix));
+        }
+    }
+
+    private static void rateLimit() throws Exception {
+        CountDownLatch firstWave = new CountDownLatch(4);
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+        CountDownLatch pair = new CountDownLatch(2);
+        Server server = new Server(SIZE) {
+            @Override DownloadTransfer.Reply partial(int start, int end, int count) {
+                if (end == 0) return super.partial(start, end, count);
+                try {
+                    if (attempts.incrementAndGet() <= 4) {
+                        firstWave.countDown();
+                        assert firstWave.await(5, TimeUnit.SECONDS);
+                        return reply(429, 0, null, 0, 0);
+                    }
+                    peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                    pair.countDown();
+                    assert pair.await(5, TimeUnit.SECONDS);
+                    active.decrementAndGet();
+                    return super.partial(start, end, count);
+                } catch (InterruptedException e) { throw new AssertionError(e); }
+            }
+        };
+        assert download(server).workers == 2;
+        assert peak.get() == 2 && attempts.get() == 8;
+    }
+
+    private static void pauseTail() throws Exception {
+        CountDownLatch buffered = new CountDownLatch(1);
+        Server server = new Server(SIZE) {
+            @Override DownloadTransfer.Reply partial(int start, int end, int count) {
+                if (start != 0 || end == 0) return super.partial(start, end, count);
+                InputStream blocked = new FilterInputStream(new ByteArrayInputStream(data)) {
+                    int reads;
+                    @Override public int read(byte[] b, int off, int len) throws IOException {
+                        if (reads++ == 0) return super.read(b, off, 12345);
+                        buffered.countDown();
+                        try { assert cancelled.await(5, TimeUnit.SECONDS); }
+                        catch (InterruptedException e) { throw new IOException(e); }
+                        throw new InterruptedIOException("paused");
+                    }
+                };
+                return new DownloadTransfer.Reply(206, count, "bytes 0-" + end + "/" + SIZE,
+                        "\"same\"", blocked, blocked);
+            }
+        };
+        DownloadTransfer.State state = new DownloadTransfer.State();
+        DownloadTransfer run = new DownloadTransfer(server, state);
+        Future<?> result = pool.submit(() -> { run.run(file, false, pool); return null; });
+        assert buffered.await(5, TimeUnit.SECONDS);
+        run.cancel();
+        try {
+            result.get(2, TimeUnit.SECONDS);
+            throw new AssertionError("Paused transfer completed");
+        } catch (ExecutionException expected) {
+            assert state.chunks.get(0).current == 12345;
+        }
+        Server resumed = new Server(SIZE);
+        new DownloadTransfer(resumed, state).run(file, false, pool);
+        resumed.verify(state);
+        assert resumed.requests.contains("bytes=12345-" + (SIZE / 4 - 1));
+    }
+
     private static void fallback() throws Exception {
         assert download(new Server(10 * 1024 * 1024 - 1)).workers == 1;
         assert download(new Server(10 * 1024 * 1024)).workers == 4;
@@ -208,6 +335,9 @@ public final class DownloadTransferCheck {
         try {
             switch (args[0]) {
                 case "ranges": ranges(); break;
+                case "large": large(); break;
+                case "rateLimit": rateLimit(); break;
+                case "pauseTail": pauseTail(); break;
                 case "fallback": fallback(); break;
                 case "cancel": cancelResume(); break;
                 case "legacy": legacyResume(); break;

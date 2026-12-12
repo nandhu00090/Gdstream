@@ -21,16 +21,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.function.BooleanSupplier
+import javax.net.SocketFactory
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 
 class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
@@ -60,9 +64,32 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         var run: DownloadTransfer? = null
     }
 
+    private class DownloadSockets(private val delegate: SocketFactory = SocketFactory.getDefault()) : SocketFactory() {
+        // OkHttp connects this socket after creation. Request the larger receive window
+        // before the handshake, leaving larger platform defaults and OEM limits intact.
+        override fun createSocket(): Socket = delegate.createSocket().apply {
+            try {
+                if (receiveBufferSize < 1024 * 1024) receiveBufferSize = 1024 * 1024
+            } catch (_: IOException) {
+                // The platform can still connect with its default buffer.
+            } catch (_: SecurityException) {
+                // Some devices restrict socket options.
+            }
+        }
+
+        override fun createSocket(host: String, port: Int) = delegate.createSocket(host, port)
+        override fun createSocket(host: InetAddress, port: Int) = delegate.createSocket(host, port)
+        override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) =
+            delegate.createSocket(host, port, local, localPort)
+        override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) =
+            delegate.createSocket(host, port, local, localPort)
+    }
+
     private val client = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .socketFactory(DownloadSockets())
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
         .addNetworkInterceptor(WorkerAccess.interceptor)
@@ -480,6 +507,9 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 // Preserve the last written cursors for Resume.
             } finally {
                 control.execute finish@{
+                    // Pausing publishes immediately. Checkpoint again after the final
+                    // partial buffers drain, unless a newer transfer owns the task.
+                    if (task.run == null && task.status == "paused" && tasks[task.id] === task) persistTasks()
                     if (task.run !== transfer) return@finish
                     task.run = null
                     task.speedBytesPerSec = 0
