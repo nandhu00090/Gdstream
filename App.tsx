@@ -3,9 +3,9 @@ import {listenForTrailerRequests} from './src/trailers/trailerBridge';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, NativeModules, Keyboard, ScrollView, BackHandler, Animated,
+  Alert, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
   Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
-  LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, AppState, Share, requireNativeComponent, type ViewProps,
+  LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
 import {SafeAreaInsetsContext, SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
@@ -132,7 +132,9 @@ const MobileCatalog = Animated.createAnimatedComponent(FlashList<any>);
 const catalogViewability = {minimumViewTime: 0, itemVisiblePercentThreshold: 0};
 const explicitCatalogAnchor = {disabled: true};
 const historyCardKey = (item: {id: string}) => item.id;
-const HistoryGap = () => <View style={{width: 10}}/>;
+const historyGap = 10;
+const historyInset = 6;
+const HistoryGap = () => <View style={{width: historyGap}}/>;
 const DISABLED_TRACK = { type: 'disabled' } as const;
 const CW_STORAGE_KEY = 'gdstream_cw_history_v2';
 
@@ -360,7 +362,11 @@ function HomeExitPrompt({bottom, reduced}: {bottom: number; reduced: boolean}) {
       if (now < expires) {
         expires = 0;
         setVisible(false);
-        BackHandler.exitApp();
+        if (Platform.OS === 'android' && typeof NativeModules.IntroSoundModule?.exitAppCompletely === 'function') {
+          NativeModules.IntroSoundModule.exitAppCompletely();
+        } else {
+          BackHandler.exitApp();
+        }
         return true;
       }
       expires = now + EXIT_WINDOW_MS;
@@ -819,6 +825,57 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     </FocusableButton>
   </CatalogCardFrame>;
 });
+
+type HistoryList = Pick<FlatList, 'scrollToOffset'>;
+
+function ContinueWatchingRail<T extends {id: string}>({data, renderItem, reduced}: {
+  data: T[];
+  renderItem: (info: {item: T; index: number}) => React.ReactElement;
+  reduced: boolean;
+}) {
+  const list = useRef<HistoryList | null>(null);
+  const attach = useCallback((node: HistoryList | null) => { list.current = node; }, []);
+  const bounds = useRef({x: 0, viewport: 0, content: 0, count: data.length});
+  const clamp = useCallback(() => {
+    const {x, viewport, content} = bounds.current;
+    if (!list.current || viewport <= 0 || content <= 0) return;
+    const maxOffset = Math.max(0, content - viewport);
+    if (x <= maxOffset) return;
+    bounds.current.x = maxOffset;
+    list.current.scrollToOffset({offset: maxOffset, animated: !reduced && !Platform.isTV});
+  }, [reduced]);
+
+  React.useLayoutEffect(() => {
+    const previous = bounds.current.count;
+    bounds.current.count = data.length;
+    if (data.length >= previous) return;
+    // FlashList can deliver the new content size after the data commit. The
+    // cards have fixed widths, so we can correct the old offset on that frame.
+    bounds.current.content = 2 * historyInset + data.length * styles.cwCard.width + (data.length - 1) * historyGap;
+    clamp();
+  }, [data.length, clamp]);
+
+  const railProps = {
+    ref: attach, horizontal: true, focusable: false, showsHorizontalScrollIndicator: false,
+    data, keyExtractor: historyCardKey, ItemSeparatorComponent: HistoryGap,
+    contentContainerStyle: {paddingHorizontal: historyInset}, renderItem, scrollEventThrottle: 16,
+    onScroll: ({nativeEvent}: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const x = nativeEvent.contentOffset.x;
+      bounds.current.x = I18nManager.isRTL ? nativeEvent.contentSize.width - nativeEvent.layoutMeasurement.width - x : x;
+    },
+    onLayout: ({nativeEvent}: LayoutChangeEvent) => {
+      bounds.current.viewport = nativeEvent.layout.width;
+      clamp();
+    },
+    onContentSizeChange: (width: number) => {
+      bounds.current.content = width;
+      clamp();
+    },
+  };
+  return Platform.isTV
+    ? <FlatList {...railProps} removeClippedSubviews={false} initialNumToRender={4} maxToRenderPerBatch={4} windowSize={5}/>
+    : <FlashList {...railProps} drawDistance={440} maintainVisibleContentPosition={explicitCatalogAnchor}/>;
+}
 
 const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
   id, idx, title, subtitle, target, still, showBackdrop, parentBackdrop, historyBackdrop, detailBackdrops,
@@ -5951,17 +6008,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!rootHistoryVisible || !home.hasHistory) return null;
     // If the last entry disappears above the viewport, retain only its measured space.
     if (continueWatchingItems.length === 0) return <View style={[styles.cwSection, {height: historyRailHeight.current}]} />;
-    const railProps = {horizontal: true, focusable: false, showsHorizontalScrollIndicator: false,
-      data: continueWatchingItems, keyExtractor: historyCardKey, ItemSeparatorComponent: HistoryGap,
-      contentContainerStyle: {paddingHorizontal: 6}, renderItem: renderHistoryCard};
     return (
       <View style={styles.cwSection} onLayout={e => { historyRailHeight.current = e.nativeEvent.layout.height; }}>
         <Text style={styles.cwSectionTitle}>Continue Watching</Text>
-        {Platform.isTV ? <FlatList {...railProps} removeClippedSubviews={false} initialNumToRender={4} maxToRenderPerBatch={4} windowSize={5}/>
-          : <FlashList {...railProps} drawDistance={440} maintainVisibleContentPosition={explicitCatalogAnchor}/>}
+        <ContinueWatchingRail data={continueWatchingItems} renderItem={renderHistoryCard} reduced={reduceChromeMotion}/>
       </View>
     );
-  }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, renderHistoryCard]);
+  }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, renderHistoryCard, reduceChromeMotion]);
 
   const heroActive = currentActiveLayer === 'home' && appInForeground && homeVisible !== false && !searchOpen && !diagnostics;
   const awaitingHeroFolders = !library.length && vaultReady && inspectedHeroFolders !== homeFiles &&

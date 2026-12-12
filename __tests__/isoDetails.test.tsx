@@ -1160,13 +1160,71 @@ test('Android Back closes overlays and returns to Home before starting the two-s
     expect(prompt()).toBeUndefined();
     await back(); // close Search
     await back(); // arm a fresh window
+    const intro = NativeModules.IntroSoundModule;
+    const complete = intro.exitAppCompletely;
+    expect(complete).not.toHaveBeenCalled();
     expect(exit).not.toHaveBeenCalled();
     await advance(1999);
     await back();
-    expect(exit).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(exit).not.toHaveBeenCalled();
     expect(prompt()).toBeUndefined();
-    expect(NativeModules.IntroSoundModule.exitAppCompletely).not.toHaveBeenCalled();
+
+    try {
+      delete intro.exitAppCompletely;
+      await back();
+      expect(renderedText(prompt())).toContain('Press back again to exit');
+      expect(exit).not.toHaveBeenCalled();
+      await back();
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(prompt()).toBeUndefined();
+    } finally { intro.exitAppCompletely = complete; }
   } finally { sub.mockRestore(); exit.mockRestore(); }
+}, 20000);
+
+test('Removing the last card clamps a scrolled Continue Watching rail without moving an in-bounds offset', async () => {
+  const files = ['North.2024.mkv', 'South.2023.mkv', 'East.2022.mkv', 'West.2021.mkv']
+    .map((name, i) => ({name, id: 'movie' + i, mimeType: 'video/x-matroska'}));
+  await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({
+    times: Object.fromEntries(files.map(f => [f.name, 80])),
+    durations: Object.fromEntries(files.map(f => [f.name, 800])),
+  }));
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const initial = list.getMockImplementation();
+  list.mockResolvedValue(JSON.stringify({data: {files}}));
+  const rail = () => renderer.root.findAllByType(FlashList).find(node => node.props.horizontal)!;
+  const scrollTo = (x: number) => rail().props.onScroll({nativeEvent: {contentOffset: {x}}});
+  const removeLast = async () => {
+    const buttons = rail().findAll(node => node.props.onPress && node.props.accessibilityLabel?.endsWith('from Continue Watching'));
+    await Renderer.act(async () => buttons[buttons.length - 1].props.onPress());
+  };
+  try {
+    await mount();
+    expect(rail().props.data).toHaveLength(4);
+    const scroll = jest.spyOn(rail().findByType(FlatList).instance, 'scrollToOffset').mockImplementation(() => {});
+    rail().props.onLayout({nativeEvent: {layout: {width: 390}}});
+    rail().props.onContentSizeChange(882, 140);
+    scrollTo(492);
+    await removeLast();
+    expect(rail().props.data).toHaveLength(3);
+    expect(scroll).toHaveBeenLastCalledWith({offset: 662 - 390, animated: true});
+    rail().props.onContentSizeChange(662, 140);
+    expect(scroll).toHaveBeenCalledTimes(1);
+
+    // A smaller measured width also corrects the offset without a count change.
+    rail().props.onContentSizeChange(650, 140);
+    expect(scroll).toHaveBeenLastCalledWith({offset: 650 - 390, animated: true});
+    scroll.mockClear();
+    scrollTo(30);
+    await removeLast();
+    rail().props.onContentSizeChange(442, 140);
+    expect(scroll).not.toHaveBeenCalled();
+
+    scrollTo(52);
+    await removeLast();
+    expect(rail().props.data).toHaveLength(1);
+    expect(scroll).toHaveBeenCalledWith({offset: 0, animated: true});
+  } finally { list.mockImplementation(initial); }
 }, 20000);
 
 test('Continue Watching appears only on Home and returns after leaving a series folder', async () => {

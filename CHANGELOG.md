@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.95]
+
+- Continue Watching slides back into bounds when you remove cards near the end.
+- Double-Back now closes the Android task and process so Onyx starts fresh when reopened.
+
 ## [1.9.94]
 
 - Press Back twice within two seconds on Home to exit. Hold the profile avatar to switch viewers directly.
