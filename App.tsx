@@ -1087,7 +1087,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const windowBounds = useRef({width, height});
   windowBounds.current = {width, height};
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
-  const [activeTab, setActiveTab] = useState<'catalog' | 'downloads'>('catalog');
+  const [activeTab, setActiveTab] = useState<'catalog' | 'downloads' | {fromDetail: object}>('catalog');
 
   const isInsideFolder = pathStack.length > 1;
   const folderFromSearch = useRef<string | null>(null);
@@ -1188,8 +1188,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [playMode, setPlayMode] = useState<string | null>(null);
   const appInForeground = useIsAppActive();
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground);
-  const downloadView: string | true | null = !appInForeground || playMode ? null : selectedFile ? selectedFile.innerName || selectedFile.name :
-    activeTab === 'downloads' ? true : null;
+  // Keep the originating Detail mounted. Play in App opens a different, local file above Downloads.
+  const downloadsOverDetail = typeof activeTab === 'object' && activeTab.fromDetail === selectedFile;
+  const downloadsOnTop = activeTab !== 'catalog' && (!selectedFile || downloadsOverDetail);
+  const downloadView: string | true | null = !appInForeground || playMode ? null : downloadsOnTop ? true :
+    selectedFile ? selectedFile.innerName || selectedFile.name : null;
   const downloadViewRef = useRef(downloadView);
   React.useLayoutEffect(() => {
     downloadViewRef.current = downloadView;
@@ -2191,11 +2194,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (activeMenu) { dismissPanel(); return true; }
         closeInternalPlayer();
         return true;
+      } else if (downloadsOnTop) {
+        setActiveTab('catalog');
+        return true;
       } else if (selectedFile) {
         closeDetails();
-        return true;
-      } else if (activeTab === 'downloads') {
-        setActiveTab('catalog');
         return true;
       } else if (searchOpen && pathStack.length === 1) {
         closeSearch();
@@ -2208,7 +2211,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [hubOpen, profileNavigation.covered, profileNavigation.revealingHome, playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [hubOpen, profileNavigation.covered, profileNavigation.revealingHome, playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, downloadsOnTop, closeInternalPlayer, searchOpen, closeSearch]);
 
   // Native modals receive Back via onRequestClose. Register the exit handler only
   // while the authenticated root catalog is visible; nested screens own their Back.
@@ -3215,10 +3218,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
     : playMode === 'internal' || playMode === 'resuming'
     ? (isLocked ? 'playerLock' : activeMenu ? 'playerMenu' : 'player')
+    : downloadsOnTop
+    ? 'downloads'
     : selectedFile
     ? 'detail'
-    : activeTab === 'downloads'
-    ? 'downloads'
     : filterSheet.visible ? 'catalogFilters' : inSeries ? 'series' : inCollection ? 'collection'
     : isInsideFolder
     ? 'folder'
@@ -3344,6 +3347,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const screenKey = `detail:${selectedFile._detailEntryKey || selectedFile._parentPath || ''}:${selectedFile.name}:${detailFocusId}`;
       if (lastFocusedScreenKeyRef.current === screenKey) return;
       const target = lastFocusedScreenKeyRef.current === 'quality' && selectedVersionIndex >= 0 ? 'detail_quality_btn'
+        : lastFocusedScreenKeyRef.current === 'savedDownloads' ? 'detail_dl_btn'
         : lastFocusedScreenKeyRef.current === 'specs' ? 'detail_specs_btn' : detailFocusId;
       lastFocusedScreenKeyRef.current = screenKey;
 
@@ -3355,7 +3359,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
 
     if (currentActiveLayer === 'downloads') {
-      const screenKey = 'downloads';
+      const screenKey = downloadsOverDetail ? 'savedDownloads' : 'downloads';
       if (lastFocusedScreenKeyRef.current === screenKey) return;
       lastFocusedScreenKeyRef.current = screenKey;
 
@@ -5184,7 +5188,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
       <CatalogArtMotion active={detailActive}>
-      <View style={styles.detailScreen}>
+      <View style={styles.detailScreen} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
+        importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Animated.ScrollView
           key={selectedFile._detailEntryKey || 'library-details'}
           focusable={false}
@@ -5278,7 +5283,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               <OnyxDownloadButton key={'download:' + (selectedFile.innerName || selectedFile.name)} Button={FocusableButton} buttonId="detail_dl_btn"
                 task={dlTask} disabled={!dlTask && !!selectedFile.isoPending} onPress={() => {
                   if (!dlTask) handleStartDownload(selectedFile);
-                  else if (dlTask.status === 'completed') handleOpenDownloadFolder();
+                  else if (dlTask.status === 'completed') setActiveTab({fromDetail: selectedFile});
                   else { closeDetails(); setActiveTab('downloads'); }
                 }}/>
               <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
@@ -5481,13 +5486,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // 🔥 3. DOWNLOADS TAB OVERLAY 🔥
   const renderDownloadsOverlay = () => {
-    if (activeTab !== 'downloads') return null;
+    if (activeTab === 'catalog') return null;
     return (
       <FocusLayerContext.Provider value="downloads">
-      <View style={styles.downloadsOverlayScreen}>
+      <View style={[styles.downloadsOverlayScreen, downloadsOverDetail && {zIndex: 51}]}>
         <View style={styles.topHeaderBar}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <FocusableButton catalog accessibilityLabel="Back to catalog" focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
+            <FocusableButton catalog accessibilityLabel={downloadsOverDetail ? 'Back to details' : 'Back to catalog'} focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
               <Icon name="arrow-back" size={22} color="white" />
             </FocusableButton>
             <Text style={styles.headerTitle}>Downloads</Text>

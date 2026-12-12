@@ -55,7 +55,7 @@ class DownloadForegroundService : Service() {
 
     private fun acquireLocks() {
         try {
-            if (wakeLock == null) {
+            if (wakeLock?.isHeld != true) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
@@ -65,15 +65,13 @@ class DownloadForegroundService : Service() {
                     acquire(6 * 60 * 60 * 1000L) // Up to 6 hours continuous download lock
                 }
             }
-            if (wifiLock == null) {
+        } catch (_: Exception) {}
+        try {
+            if (wifiLock?.isHeld != true) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wm.createWifiLock(lockMode, "GDStream::TurboWifiLock").apply {
+                // Low latency mode only takes effect with the screen on and the app visible.
+                @Suppress("DEPRECATION")
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "GDStream::TurboWifiLock").apply {
                     setReferenceCounted(false)
                     acquire()
                 }
@@ -147,12 +145,16 @@ class DownloadForegroundService : Service() {
             }
         } catch (_: Exception) {}
 
-        return START_STICKY
+        // A restarted service would have no in-process workers to release its locks.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        releaseLocks()
-        super.onDestroy()
+        try {
+            super.onDestroy()
+        } finally {
+            releaseLocks()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

@@ -718,6 +718,7 @@ test('episode Details follows real download events and preserves active and comp
   const impact = jest.spyOn(onyxHaptics, 'impact');
   const confirm = jest.spyOn(onyxHaptics, 'confirm');
   const engine = NativeModules.DownloadEngine;
+  const back = jest.spyOn(BackHandler, 'addEventListener');
   const fileName = 'Nightfall.S01E01.1080p.mkv';
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
     {id: 'ep1', name: fileName, mimeType: 'video/x-matroska', size: 1000},
@@ -754,10 +755,24 @@ test('episode Details follows real download events and preserves active and comp
     expect(renderedText(tile())).toContain('Saved');
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(tile().findAllByProps({testID: 'download-orbit'})).toHaveLength(0);
+    const saved = tile();
+    expect(saved.props.accessibilityHint).toBe('Open Downloads');
     await pressControl('detail_dl_btn');
-    expect(engine.openDownloadFolder).toHaveBeenCalledTimes(1);
-  } finally { impact.mockRestore(); confirm.mockRestore(); delete engine.startDownload; }
-});
+    expect(engine.openDownloadFolder).not.toHaveBeenCalled();
+    expect(renderer.root.findByProps({focusId: 'dl_back_btn'}).props.accessibilityLabel).toBe('Back to details');
+    expect(renderer.root.findAllByProps({nativeID: 'dl_item_0'}).length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByProps({nativeID: 'detail_dl_btn'})).toHaveLength(0);
+    await pressControl('dl_back_btn');
+    expect(tile()).toBe(saved);
+    await pressControl('detail_dl_btn');
+    const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+    await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
+    expect(tile()).toBe(saved);
+    expect(renderer.root.findAllByProps({focusId: 'dl_back_btn'})).toHaveLength(0);
+    expect(engine.startDownload).toHaveBeenCalledTimes(1);
+    expect(engine.openDownloadFolder).not.toHaveBeenCalled();
+  } finally { back.mockRestore(); impact.mockRestore(); confirm.mockRestore(); delete engine.startDownload; }
+}, 20000);
 
 test('downloads render a clean episode caption and route glass controls to the native task', async () => {
   const engine = NativeModules.DownloadEngine;

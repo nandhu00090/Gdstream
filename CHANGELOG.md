@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.97]
+
+- Tap Saved to open Downloads and go Back to the same title and quality.
+- Large downloads use four verified ranges with independent retries, larger writes and a smoother speed readout.
+
 ## [1.9.96]
 
 - Trailers get translucent controls, softer edge shading, a responsive scrubber and a rounded Quality and Language panel.

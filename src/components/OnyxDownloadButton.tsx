@@ -81,7 +81,7 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
   return <Animated.View style={[glass.slot, {opacity: disabled ? .45 : 1, transform: [{scale: feedback.scale}]}]}>
     <Button catalog Component={GlassPressable} focusId={buttonId} style={glass.tile} focusedStyle={glass.focus}
       accessibilityRole="button" accessibilityLabel={active ? 'Downloading, ' + percent + '%' : label}
-      accessibilityHint={saved ? 'Open download folder' : task ? 'Open Downloads' : undefined}
+      accessibilityHint={task ? 'Open Downloads' : undefined}
       disabled={disabled} onPressIn={feedback.press} onPressOut={feedback.release} onPress={() => {
         lastPress.current = Date.now();
         onyxHaptics.tick();

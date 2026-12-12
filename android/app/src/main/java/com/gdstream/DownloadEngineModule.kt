@@ -6,6 +6,8 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.os.StrictMode
+import android.os.SystemClock
+import android.util.AtomicFile
 import android.provider.DocumentsContract
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -18,15 +20,18 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.function.BooleanSupplier
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -37,38 +42,41 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         var activeDownloadCount: Int = 0
     }
 
-    data class ChunkRange(
-        val index: Int,
-        val start: Long,
-        @Volatile var current: Long,
-        val end: Long
-    )
-
-    class DownloadTask(
+    private class DownloadTask(
         val id: String,
         val fileName: String,
         val title: String,
         val poster: String,
-        val url: String,
+        var url: String,
         val filePath: String,
-        @Volatile var totalBytes: Long,
-        val downloadedBytes: AtomicLong,
-        @Volatile var speedBytesPerSec: Long,
-        @Volatile var status: String,
-        @Volatile var threadsCount: Int,
-        val chunks: MutableList<ChunkRange>
+        var status: String,
+        val state: DownloadTransfer.State = DownloadTransfer.State()
     ) {
-        val stopRequested = AtomicBoolean(false)
-        val futures = java.util.concurrent.CopyOnWriteArrayList<Future<*>>()
+        val totalBytes get() = state.total
+        val downloadedBytes get() = state.bytes
+        val threadsCount get() = state.workers
+        var speedBytesPerSec = 0L
+        var speed = DownloadTransfer.Speed()
+        var run: DownloadTransfer? = null
     }
 
-    private val tasks = ConcurrentHashMap<String, DownloadTask>()
+    private val client = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .addNetworkInterceptor(WorkerAccess.interceptor)
+        .build()
+
+    // Only the control queue mutates task membership/status or publishes snapshots.
+    private val tasks = linkedMapOf<String, DownloadTask>()
+    private val control = Executors.newSingleThreadScheduledExecutor()
     private val workerPool = Executors.newCachedThreadPool()
-    private val stateFile: File
-        get() = File(reactContext.filesDir, "gdstream_downloads_v1.json")
+    private var ticker: ScheduledFuture<*>? = null
+    private val stateFile by lazy { AtomicFile(File(reactContext.filesDir, "gdstream_downloads_v1.json")) }
 
     init {
-        loadSavedTasks()
+        control.execute { loadSavedTasks() }
     }
 
     override fun getName(): String = "DownloadEngine"
@@ -202,7 +210,6 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {}
     }
 
-    @Synchronized
     private fun persistTasks() {
         try {
             val arr = JSONArray()
@@ -214,51 +221,53 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                     put("poster", task.poster)
                     put("url", task.url)
                     put("filePath", task.filePath)
-                    put("totalBytes", task.totalBytes)
-                    put("downloadedBytes", task.downloadedBytes.get())
-                    put(
-                        "status",
-                        if (task.status == "downloading") "paused" else task.status
-                    )
-                    put("threadsCount", task.threadsCount)
-                    val chunkArr = JSONArray()
-                    synchronized(task.chunks) {
-                        for (c in task.chunks) {
-                            chunkArr.put(
-                                JSONObject().apply {
-                                    put("index", c.index)
-                                    put("start", c.start)
-                                    put("current", c.current)
-                                    put("end", c.end)
-                                }
-                            )
+                    put("status", if (task.status == "downloading") "paused" else task.status)
+                    synchronized(task.state) {
+                        put("totalBytes", task.totalBytes)
+                        put("etag", task.state.etag)
+                        put("downloadedBytes", task.downloadedBytes.get())
+                        put("threadsCount", task.threadsCount)
+                        val chunks = JSONArray()
+                        for (c in task.state.chunks) {
+                            chunks.put(JSONObject().apply {
+                                put("index", c.index)
+                                put("start", c.start)
+                                put("current", c.current)
+                                put("end", c.end)
+                            })
                         }
+                        put("chunks", chunks)
                     }
-                    put("chunks", chunkArr)
                 }
                 arr.put(obj)
             }
-            stateFile.writeText(arr.toString())
+            val stream = stateFile.startWrite()
+            try {
+                stream.write(arr.toString().toByteArray())
+                stateFile.finishWrite(stream)
+            } catch (e: Exception) {
+                stateFile.failWrite(stream)
+                throw e
+            }
         } catch (_: Exception) {}
     }
 
     private fun loadSavedTasks() {
         try {
-            if (!stateFile.exists()) return
-            val arr = JSONArray(stateFile.readText())
+            val arr = JSONArray(String(stateFile.readFully(), Charsets.UTF_8))
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val id = obj.optString("id")
                 val filePath = obj.optString("filePath")
                 if (id.isEmpty()) continue
 
-                val chunks = mutableListOf<ChunkRange>()
+                val state = DownloadTransfer.State()
                 val chunkArr = obj.optJSONArray("chunks")
                 if (chunkArr != null) {
                     for (j in 0 until chunkArr.length()) {
                         val cObj = chunkArr.getJSONObject(j)
-                        chunks.add(
-                            ChunkRange(
+                        state.chunks.add(
+                            DownloadTransfer.Chunk(
                                 cObj.optInt("index", j),
                                 cObj.optLong("start", 0L),
                                 cObj.optLong("current", 0L),
@@ -281,12 +290,13 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                     poster = obj.optString("poster", ""),
                     url = obj.optString("url", ""),
                     filePath = filePath,
-                    totalBytes = obj.optLong("totalBytes", 0L),
-                    downloadedBytes = AtomicLong(obj.optLong("downloadedBytes", 0L)),
-                    speedBytesPerSec = 0L,
                     status = status,
-                    threadsCount = obj.optInt("threadsCount", 8),
-                    chunks = chunks
+                    state = state.apply {
+                        total = obj.optLong("totalBytes", 0L)
+                        etag = obj.optString("etag").takeIf { it.isNotEmpty() }
+                        bytes.set(obj.optLong("downloadedBytes", 0L))
+                        workers = obj.optInt("threadsCount", 1)
+                    }
                 )
                 tasks[id] = task
             }
@@ -331,386 +341,191 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {}
     }
 
-    @ReactMethod
-    fun getDownloads(promise: Promise) {
-        promise.resolve(buildAllTasksArray())
-    }
-
-    @ReactMethod
-    fun startDownload(
-        url: String,
-        fileName: String,
-        title: String,
-        poster: String?,
-        promise: Promise
-    ) {
-        val safeName = sanitizeFileName(fileName)
-        val existing = tasks[safeName]
-        if (existing != null && existing.status == "downloading") {
-            promise.resolve(taskToMap(existing))
-            return
-        }
-
-        val targetDir = getPublicDownloadDir()
-        val targetFile = File(targetDir, safeName)
-
-        val task = existing?.apply {
-            this.status = "downloading"
-            this.stopRequested.set(false)
-            this.speedBytesPerSec = 0L
-        } ?: DownloadTask(
-            id = safeName,
-            fileName = safeName,
-            title = title.ifEmpty { safeName },
-            poster = poster ?: "",
-            url = url,
-            filePath = targetFile.absolutePath,
-            totalBytes = 0L,
-            downloadedBytes = AtomicLong(0L),
-            speedBytesPerSec = 0L,
-            status = "downloading",
-            threadsCount = 8,
-            chunks = mutableListOf()
-        )
-
-        tasks[safeName] = task
+    private fun publish() {
         syncForegroundService()
         emitUpdate()
-        promise.resolve(taskToMap(task))
+    }
 
-        workerPool.submit {
-            executeSegmentedDownload(task)
+    private fun changed() {
+        if (tasks.values.none { it.status == "downloading" }) {
+            ticker?.cancel(false)
+            ticker = null
+        } else if (ticker == null) {
+            // One clock for the entire bridge and notification, independent of worker count.
+            val period = DownloadTransfer.TICK_MS.toLong()
+            var lastSave = SystemClock.elapsedRealtime()
+            ticker = control.scheduleWithFixedDelay({
+                val now = SystemClock.elapsedRealtime()
+                for (task in tasks.values) {
+                    if (task.status == "downloading") {
+                        task.speedBytesPerSec = task.speed.sample(now, task.downloadedBytes.get())
+                    }
+                }
+                publish()
+                if (now - lastSave >= 3000) {
+                    persistTasks()
+                    lastSave = now
+                }
+            }, period, period, TimeUnit.MILLISECONDS)
+        }
+        publish()
+        persistTasks()
+    }
+
+    private fun dispatch(promise: Promise, action: () -> Any?) {
+        control.execute {
+            try {
+                promise.resolve(action())
+            } catch (e: Exception) {
+                promise.reject("DOWNLOAD_ERROR", e.message, e)
+            }
         }
     }
 
+    @ReactMethod
+    fun getDownloads(promise: Promise) = dispatch(promise) { buildAllTasksArray() }
+
+    @ReactMethod
+    fun startDownload(url: String, fileName: String, title: String, poster: String?, promise: Promise) =
+        dispatch(promise) {
+            val safeName = sanitizeFileName(fileName)
+            val task = tasks.getOrPut(safeName) {
+                DownloadTask(safeName, safeName, title.ifEmpty { safeName }, poster ?: "", url,
+                    File(getPublicDownloadDir(), safeName).absolutePath, "paused")
+            }
+            if (task.status != "downloading") {
+                task.url = url
+                launch(task)
+            }
+            taskToMap(task)
+        }
+
     private fun pause(task: DownloadTask) {
-        task.stopRequested.set(true)
+        task.run?.cancel()
+        task.run = null
         task.status = "paused"
         task.speedBytesPerSec = 0L
-        task.futures.forEach { it.cancel(true) }
     }
 
     internal fun pauseForSignOut() {
-        val active = tasks.values.filter { it.status == "downloading" }
-        if (active.isEmpty()) return
-        active.forEach(::pause)
-        persistTasks()
-        syncForegroundService()
-        emitUpdate()
+        control.execute {
+            val active = tasks.values.filter { it.status == "downloading" }
+            if (active.isNotEmpty()) {
+                active.forEach(::pause)
+                changed()
+            }
+        }
     }
 
     @ReactMethod
-    fun pauseDownload(id: String, promise: Promise) {
-        val task = tasks[id]
-        if (task != null) {
-            pause(task)
-            persistTasks()
-            syncForegroundService()
-            emitUpdate()
-            promise.resolve(taskToMap(task))
-        } else {
-            promise.resolve(null)
+    fun pauseDownload(id: String, promise: Promise) = dispatch(promise) {
+        tasks[id]?.let {
+            if (it.status == "downloading") {
+                pause(it)
+                changed()
+            }
+            taskToMap(it)
         }
     }
 
     @ReactMethod
     fun resumeDownload(id: String, promise: Promise) {
-        val task = tasks[id]
-        if (task == null) {
-            promise.reject("NOT_FOUND", "Download task not found")
-            return
-        }
-        if (task.status == "downloading") {
-            promise.resolve(taskToMap(task))
-            return
-        }
-        task.stopRequested.set(false)
-        task.status = "downloading"
-        task.speedBytesPerSec = 0L
-        syncForegroundService()
-        emitUpdate()
-        promise.resolve(taskToMap(task))
-
-        workerPool.submit {
-            executeSegmentedDownload(task)
+        control.execute {
+            val task = tasks[id]
+            if (task == null) {
+                promise.reject("NOT_FOUND", "Download task not found")
+            } else {
+                if (task.status == "paused" || task.status == "error") launch(task)
+                promise.resolve(taskToMap(task))
+            }
         }
     }
 
     @ReactMethod
-    fun deleteDownload(id: String, promise: Promise) {
-        val task = tasks.remove(id)
-        if (task != null) {
-            task.stopRequested.set(true)
-            for (f in task.futures) {
-                f.cancel(true)
-            }
+    fun deleteDownload(id: String, promise: Promise) = dispatch(promise) {
+        tasks.remove(id)?.let { task ->
+            task.run?.cancel()
+            task.run = null
             try {
-                val f = File(task.filePath)
-                if (f.exists()) f.delete()
+                File(task.filePath).delete()
                 scanMediaFile(task.filePath, task.fileName)
-            } catch (_: Exception) {}
-            persistTasks()
-            syncForegroundService()
-            emitUpdate()
-        }
-        promise.resolve(true)
-    }
-
-    private fun openConnection(urlStr: String, rangeHeader: String?): HttpURLConnection {
-        var currentUrl = urlStr
-        var redirects = 0
-        while (redirects < 6) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20000
-                readTimeout = 30000
-                instanceFollowRedirects = false
-                WorkerAccess.authorize(this)
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
-                setRequestProperty("Accept-Encoding", "identity")
-                setRequestProperty("Connection", "keep-alive")
-                if (rangeHeader != null) {
-                    setRequestProperty("Range", rangeHeader)
-                }
-            }
-            val code = conn.responseCode
-            if (code in 301..308) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrEmpty()) break
-                currentUrl = URL(URL(currentUrl), loc).toString()
-                redirects++
-            } else {
-                return conn
-            }
-        }
-        throw Exception("Too many redirects")
-    }
-
-    private fun probeRemoteFile(urlStr: String): Pair<Long, Boolean> {
-        var conn: HttpURLConnection? = null
-        try {
-            conn = openConnection(urlStr, "bytes=0-0")
-            val code = conn.responseCode
-            if (code == HttpURLConnection.HTTP_PARTIAL) {
-                val contentRange = conn.getHeaderField("Content-Range")
-                if (!contentRange.isNullOrEmpty() && contentRange.contains("/")) {
-                    val totalStr = contentRange.substringAfter("/").trim()
-                    val total = totalStr.toLongOrNull() ?: -1L
-                    if (total > 0) return Pair(total, true)
-                }
-            }
-            val len = conn.contentLengthLong
-            return Pair(if (len > 0) len else -1L, code == HttpURLConnection.HTTP_PARTIAL)
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    private fun executeSegmentedDownload(task: DownloadTask) {
-        try {
-            val source = SecurityVaultModule.downloadUrl(task.url)
-            val targetFile = File(task.filePath)
-            targetFile.parentFile?.mkdirs()
-
-            if (task.totalBytes <= 0L || task.chunks.isEmpty()) {
-                val (probedSize, supportsRange) = probeRemoteFile(source)
-                task.totalBytes = probedSize
-
-                synchronized(task.chunks) {
-                    task.chunks.clear()
-                    if (supportsRange && probedSize > 4 * 1024 * 1024L) {
-                        // The ISO proxy already pipelines upstream reads. One writer keeps memory bounded.
-                        val numParts = if (source.endsWith("?offline=m2ts")) 1 else 8
-                        task.threadsCount = numParts
-                        RandomAccessFile(targetFile, "rw").use { raf ->
-                            raf.setLength(probedSize)
-                        }
-                        val partSize = probedSize / numParts
-                        for (i in 0 until numParts) {
-                            val start = i * partSize
-                            val end = if (i == numParts - 1) probedSize - 1 else (start + partSize - 1)
-                            task.chunks.add(ChunkRange(i, start, start, end))
-                        }
-                    } else {
-                        task.threadsCount = 1
-                        val end = if (probedSize > 0) probedSize - 1 else Long.MAX_VALUE
-                        task.chunks.add(ChunkRange(0, 0L, 0L, end))
-                    }
-                }
-                task.downloadedBytes.set(0L)
-                persistTasks()
-                syncForegroundService()
-                emitUpdate()
-            } else {
-                var sum = 0L
-                synchronized(task.chunks) {
-                    for (c in task.chunks) {
-                        sum += (c.current - c.start).coerceAtLeast(0L)
-                    }
-                }
-                task.downloadedBytes.set(sum)
-                syncForegroundService()
-            }
-
-            task.futures.clear()
-
-            val speedThread = workerPool.submit {
-                var lastBytes = task.downloadedBytes.get()
-                var lastTime = System.currentTimeMillis()
-                var tick = 0
-                while (!task.stopRequested.get() && task.status == "downloading") {
-                    try {
-                        Thread.sleep(500)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                    val now = System.currentTimeMillis()
-                    val curBytes = task.downloadedBytes.get()
-                    val elapsedMs = (now - lastTime).coerceAtLeast(1L)
-                    val instantSpeed = ((curBytes - lastBytes) * 1000L) / elapsedMs
-                    task.speedBytesPerSec =
-                        if (task.speedBytesPerSec == 0L) instantSpeed
-                        else ((task.speedBytesPerSec * 3 + instantSpeed * 2) / 5)
-                    lastBytes = curBytes
-                    lastTime = now
-                    emitUpdate()
-                    tick++
-                    if (tick % 2 == 0) {
-                        syncForegroundService()
-                    }
-                    if (tick % 6 == 0) {
-                        persistTasks()
-                    }
-                }
-            }
-
-            val chunkFutures = mutableListOf<Future<Boolean>>()
-            for (chunk in task.chunks) {
-                if (chunk.current > chunk.end) continue
-                val f = workerPool.submit<Boolean> {
-                    downloadSingleChunk(task, source, chunk, task.threadsCount > 1 || source.endsWith("?offline=m2ts"))
-                }
-                chunkFutures.add(f)
-                task.futures.add(f)
-            }
-
-            var allSucceeded = true
-            for (f in chunkFutures) {
-                try {
-                    val ok = f.get()
-                    if (!ok) allSucceeded = false
-                } catch (_: Exception) {
-                    allSucceeded = false
-                }
-            }
-
-            task.stopRequested.set(true)
-            speedThread.cancel(true)
-            task.speedBytesPerSec = 0L
-
-            if (task.status == "paused") {
-                persistTasks()
-                syncForegroundService()
-                emitUpdate()
-                return
-            }
-
-            if (allSucceeded) {
-                if (task.totalBytes <= 0L) {
-                    task.totalBytes = targetFile.length()
-                }
-                task.downloadedBytes.set(task.totalBytes)
-                task.status = "completed"
-                persistTasks()
-                scanMediaFile(task.filePath, task.fileName)
-                syncForegroundService()
-                emitUpdate()
-            } else if (task.status != "paused") {
-                task.status = "error"
-                persistTasks()
-                syncForegroundService()
-                emitUpdate()
-            }
-        } catch (e: Exception) {
-            if (task.status != "paused") {
-                task.status = "error"
-                task.speedBytesPerSec = 0L
-                persistTasks()
-                syncForegroundService()
-                emitUpdate()
-            }
-        }
-    }
-
-    private fun downloadSingleChunk(
-        task: DownloadTask,
-        source: String,
-        chunk: ChunkRange,
-        useRange: Boolean
-    ): Boolean {
-        var attempts = 0
-        while (attempts < 30 && !task.stopRequested.get()) {
-            var conn: HttpURLConnection? = null
-            try {
-                if (chunk.current > chunk.end) return true
-                val rangeHeader = if (useRange) "bytes=${chunk.current}-${chunk.end}" else null
-                conn = openConnection(source, rangeHeader)
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    attempts++
-                    Thread.sleep(minOf(5000L, 700L * attempts))
-                    continue
-                }
-
-                if (source.endsWith("?offline=m2ts")) {
-                    require(code == 206 && conn.getHeaderField("Content-Range") ==
-                        "bytes ${chunk.current}-${chunk.end}/${task.totalBytes}") { "Movie download range changed" }
-                }
-                var madeProgressInAttempt = false
-                conn.inputStream.use { input ->
-                    RandomAccessFile(File(task.filePath), "rw").use { raf ->
-                        raf.seek(chunk.current)
-                        val buffer = ByteArray(64 * 1024)
-                        var bytesRead = 0
-                        while (!task.stopRequested.get()) {
-                            bytesRead = input.read(buffer)
-                            if (bytesRead == -1) break
-                            val remaining = if (chunk.end != Long.MAX_VALUE) {
-                                (chunk.end - chunk.current + 1).coerceAtLeast(0L)
-                            } else {
-                                bytesRead.toLong()
-                            }
-                            val toWrite = minOf(bytesRead.toLong(), remaining).toInt()
-                            if (toWrite <= 0) break
-                            raf.write(buffer, 0, toWrite)
-                            chunk.current += toWrite
-                            task.downloadedBytes.addAndGet(toWrite.toLong())
-                            madeProgressInAttempt = true
-                            if (chunk.end != Long.MAX_VALUE && chunk.current > chunk.end) break
-                        }
-                    }
-                }
-
-                if (madeProgressInAttempt) {
-                    attempts = 0
-                }
-
-                if (task.stopRequested.get()) return false
-                if (chunk.end == Long.MAX_VALUE || chunk.current > chunk.end) {
-                    return true
-                }
-            } catch (_: Exception) {
-                if (task.stopRequested.get()) return false
-                attempts++
-                try {
-                    Thread.sleep(minOf(5000L, 700L * attempts))
-                } catch (_: InterruptedException) {
-                    return false
-                }
             } finally {
-                conn?.disconnect()
+                changed()
             }
         }
-        return false
+        true
+    }
+
+    private fun launch(task: DownloadTask) {
+        val transfer = DownloadTransfer(HttpSource(task.url), task.state)
+        task.run = transfer
+        task.status = "downloading"
+        task.speedBytesPerSec = 0
+        task.speed = DownloadTransfer.Speed().apply {
+            sample(SystemClock.elapsedRealtime(), task.downloadedBytes.get())
+        }
+        changed()
+        workerPool.execute {
+            val target = File(task.filePath)
+            var completed = false
+            try {
+                // Wait for any cancelled writers to drain before a rapid resume.
+                synchronized(task) {
+                    target.parentFile?.mkdirs()
+                    val offline = task.url.substringBefore('#').endsWith("?offline=m2ts")
+                    transfer.run(target, offline, workerPool)
+                }
+                completed = true
+            } catch (_: Exception) {
+                // Preserve the last written cursors for Resume.
+            } finally {
+                control.execute finish@{
+                    if (task.run !== transfer) return@finish
+                    task.run = null
+                    task.speedBytesPerSec = 0
+                    task.status = if (completed) "completed" else "error"
+                    changed()
+                    if (completed) scanMediaFile(task.filePath, task.fileName)
+                }
+            }
+        }
+    }
+
+    private inner class HttpSource(private val originalUrl: String) : DownloadTransfer.Source {
+        private val calls = ConcurrentHashMap.newKeySet<Call>()
+
+        override fun open(range: String?, ifMatch: String?, cancelled: BooleanSupplier): DownloadTransfer.Reply {
+            // Resolve from the original URL each time. Never retain a signed redirect.
+            val request = Request.Builder().url(SecurityVaultModule.downloadUrl(originalUrl))
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
+                .header("Accept-Encoding", "identity")
+                .apply {
+                    if (range != null) header("Range", range)
+                    if (ifMatch != null) header("If-Match", ifMatch)
+                }.build()
+            val call = client.newCall(request)
+            calls.add(call)
+            try {
+                // Pause can race a slow URL resolution before the call was registered.
+                if (cancelled.asBoolean) throw IOException("Download stopped")
+                val response = call.execute()
+                val body = response.body ?: run {
+                    response.close()
+                    throw IOException("Missing download body")
+                }
+                return DownloadTransfer.Reply(response.code, body.contentLength(),
+                    response.header("Content-Range"), response.header("ETag"), body.byteStream()) {
+                    calls.remove(call)
+                    response.close()
+                }
+            } catch (e: Exception) {
+                calls.remove(call)
+                throw e
+            }
+        }
+
+        override fun cancel() {
+            calls.forEach { it.cancel() }
+        }
     }
 }
