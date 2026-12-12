@@ -317,12 +317,76 @@ const copyTextSafely = (value: string) => {
   return false;
 };
 
-function exitOnyx() {
-  if (Platform.OS === 'android' && typeof NativeModules.IntroSoundModule?.exitAppCompletely === 'function') {
-    NativeModules.IntroSoundModule.exitAppCompletely();
-  } else {
-    BackHandler.exitApp();
-  }
+const PROFILE_HOLD_MS = 350;
+
+// TV Select reports down/up separately from the native click. Listen only
+// while the avatar owns focus, leaving directional navigation to Android.
+function useAvatarSelect(active: boolean, switchProfile: () => void) {
+  const [focused, setFocused] = useState(false);
+  const held = useRef(false);
+  const open = useRef(switchProfile);
+  open.current = switchProfile;
+  useEffect(() => {
+    if (!Platform.isTV || !active || !focused) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sub = DeviceEventEmitter.addListener('onHWKeyEvent', ({eventType, eventKeyAction}) => {
+      if (eventType !== 'select') return;
+      if (eventKeyAction === 0 && timer === undefined) {
+        held.current = false;
+        timer = setTimeout(() => { held.current = true; open.current(); }, PROFILE_HOLD_MS);
+      } else if (eventKeyAction === 1) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    });
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [active, focused]);
+  return {held, focusProps: Platform.isTV ? {onFocus: () => setFocused(true), onBlur: () => setFocused(false)} : {}};
+}
+
+const EXIT_WINDOW_MS = 2000;
+
+// Mounted exclusively at root Home. Leaving Home discards the first press,
+// including when a modal or Android Recents temporarily covers the catalog.
+function HomeExitPrompt({bottom, reduced}: {bottom: number; reduced: boolean}) {
+  const [visible, setVisible] = useState(false);
+  const opacity = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    let expires = 0;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const now = Date.now();
+      clearTimeout(timeout);
+      if (now < expires) {
+        expires = 0;
+        setVisible(false);
+        BackHandler.exitApp();
+        return true;
+      }
+      expires = now + EXIT_WINDOW_MS;
+      navigationHaptics.selection();
+      setVisible(true);
+      timeout = setTimeout(() => {
+        expires = 0;
+        setVisible(false);
+      }, EXIT_WINDOW_MS);
+      return true;
+    });
+    return () => { sub.remove(); clearTimeout(timeout); };
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    opacity.setValue(1);
+    if (reduced) return;
+    const fade = Animated.timing(opacity, {toValue: 0, delay: EXIT_WINDOW_MS - 160,
+      duration: 160, useNativeDriver: true, isInteraction: false});
+    fade.start();
+    return () => { fade.stop(); opacity.setValue(1); };
+  }, [visible, reduced, opacity]);
+  return visible ? <Animated.View testID="home-exit-prompt" pointerEvents="none"
+    style={[styles.exitPrompt, {bottom: bottom + dockClearance + 10, opacity}]}>
+    <Text accessibilityLiveRegion="polite" style={styles.exitPromptText}>Press back again to exit</Text>
+  </Animated.View> : null;
 }
 
 const parseSeasonFolderSpecs = (folderName: string): string[] => {
@@ -504,7 +568,8 @@ function DetailSynopsis({text}: {text: string}) {
       <Text style={styles.detailOverview} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
     </View>
     <Text style={styles.detailOverview} numberOfLines={expanded ? undefined : 3}>{text}</Text>
-    {long && <FocusableButton catalog focusId="detail_synopsis" accessibilityRole="button"
+    {long && <FocusableButton catalog touchScaleOnly focusId="detail_synopsis" accessibilityRole="button"
+      {...(!IS_TV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
       accessibilityState={{expanded}} style={styles.synopsisToggle} onPress={() => {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
         setExpanded(value => !value);
@@ -2093,14 +2158,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const canExitHome = Platform.OS === 'android' && updateHome && !profileNavigation.revealingHome && appInForeground && homeVisible !== false &&
     !securityCompromised && !updateModalOpen && !filterSheet.visible && !qualityPicker.visible && !specsPicker.visible && !showHdrChoiceModal;
   useEffect(() => {
-    if (!canExitHome) return;
+    if (!canExitHome || (!updateBannerVisible && activeCategory === 'all')) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (updateBannerVisible) updates.dismiss();
-      else openStudio('exit');
+      else selectCategory('all');
       return true;
     });
     return () => sub.remove();
-  }, [canExitHome, updateBannerVisible, updates.dismiss, openStudio]);
+  }, [canExitHome, updateBannerVisible, updates.dismiss, activeCategory, selectCategory]);
 
   const propagateShowMetadataToParent = useCallback((showMeta: MediaMetadata, showTitle: string) => {
     if (!showMeta.poster) return;
@@ -5923,6 +5988,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     onRefresh={handleRefresh} tintColor="#E50914" colors={['#E50914']} progressBackgroundColor="#181C24" />
     : undefined, [refreshing, isInsideFolder, handleRefresh]);
 
+  const switchFromAvatar = () => {
+    Keyboard.dismiss();
+    navigationHaptics.selection();
+    profileNavigation.openProfiles(false);
+  };
+  const avatarSelect = useAvatarSelect(catalogActive && headerFocusUnlocked &&
+    (currentActiveLayer === 'home' || currentActiveLayer === 'folder'), switchFromAvatar);
+
   if (securityCompromised) {
     return (
       <View style={styles.securityAlertScreen}>
@@ -6013,7 +6086,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </FocusableButton>
         <FocusableButton focusId="hdr_profile" catalog {...actionFeedback} glowBorderRadius={20}
           accessibilityRole="button" accessibilityLabel="Profile & Settings" isHeaderControl style={styles.headerIconBtn}
-          onPress={() => { Keyboard.dismiss(); navigationHaptics.selection(); setHubOpen(true); }}>
+          accessibilityHint="Hold to switch profiles" delayLongPress={PROFILE_HOLD_MS}
+          {...avatarSelect.focusProps} onLongPress={switchFromAvatar}
+          onPress={() => {
+            if (avatarSelect.held.current) { avatarSelect.held.current = false; return; }
+            Keyboard.dismiss();
+            navigationHaptics.selection();
+            setHubOpen(true);
+          }}>
           <View testID="header-avatar" ref={profileNavigation.avatarTarget} collapsable={false} style={styles.avatarSlot}>
             <Animated.View style={{opacity: profileNavigation.avatarOpacity}}>
               <Portrait id={activeProfile?.avatarId} size={34}/>
@@ -6150,6 +6230,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </AnimationActiveProvider>
       </ActiveLayerContext.Provider>
       </CatalogSurface>
+      {canExitHome && !updateBannerVisible && activeCategory === 'all' &&
+        <HomeExitPrompt key={activeProfile?.id} bottom={dockInsets.bottom} reduced={reduceChromeMotion}/>}
 
       {filterSheet.visible && <FocusLayerContext.Provider value="catalogFilters">
         <HomeFilterSheet instant={reduceChromeMotion} control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInsets.bottom} Button={FocusableButton}/>
@@ -6169,7 +6251,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         directLogout={studioRoot.current === 'logout'}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
         check={updates.supported ? () => closeStudioThen(() => { if (hubOpen) closeHub(); updates.check(); }) : undefined}
-        confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : exitOnyx)} />}
+        confirm={() => closeStudioThen(onLogout)} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
           visible={true}
@@ -6213,6 +6295,9 @@ const styles = StyleSheet.create({
   headerIconBtn: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.055)' },
   dlBadgeDot: { position: 'absolute', top: -4, right: -4, backgroundColor: '#E50914', minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   dlBadgeDotText: { color: 'white', fontSize: 9, fontWeight: '900' },
+  exitPrompt: {position: 'absolute', alignSelf: 'center', maxWidth: '90%', paddingVertical: 10, paddingHorizontal: 18,
+    backgroundColor: '#12131AF5', borderRadius: 24, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)'},
+  exitPromptText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 14, color: '#FFFFFF', textAlign: 'center'},
   avatarSlot: {width: 34, height: 34, borderRadius: 17, overflow: 'hidden'},
   avatarRim: {...StyleSheet.absoluteFill, borderRadius: 17, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)'},
   searchRow: {flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, borderRadius: 14,
@@ -6297,7 +6382,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(235,227,241,0.2)', backgroundColor: '#191820'},
   synopsis: {marginTop: 19},
   synopsisMeasure: {position: 'absolute', left: 0, right: 0, opacity: 0},
-  synopsisToggle: {minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
+  synopsisToggle: {...(!IS_TV && {borderWidth: 0, borderColor: 'transparent'}), minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
   miSubPrimary: {backgroundColor: 'rgba(99,40,53,0.23)', borderColor: 'rgba(226,122,145,0.42)'},
   primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},

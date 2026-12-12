@@ -213,6 +213,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
             </View>
             <Text style={s.synopsis} numberOfLines={expandedText ? undefined : 2}>{overview}</Text>
             {longSynopsis && <Button catalog touchScaleOnly focusId="series_overview" focusedStyle={s.focus} style={s.more}
+              {...(!Platform.isTV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
               accessibilityRole="button" accessibilityState={{expanded: expandedText}} onPress={() => {
                 LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                 setExpandedText(value => !value);
@@ -283,7 +284,7 @@ const s = StyleSheet.create({
   measure: {position: 'absolute', left: 0, right: 0, opacity: 0},
   synopsis: {color: '#D4D4DC', fontFamily: medium, fontSize: 14, lineHeight: 21},
   body: {flex: 1, color: '#CDC8CD', fontFamily: medium, fontSize: 13, lineHeight: 19},
-  more: {alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
+  more: {...(!Platform.isTV && {borderWidth: 0, borderColor: 'transparent'}), alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
   moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
   controls: {paddingVertical: 8, gap: 12},
   actions: {flexDirection: 'row', alignItems: 'center', gap: 8},

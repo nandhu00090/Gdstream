@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.94]
+
+- Press Back twice within two seconds on Home to exit. Hold the profile avatar to switch viewers directly.
+- Synopsis toggles on phones now use subtle press feedback without a focus border.
+
 ## [1.9.93]
 
 - The ONYX logo stays in place when Who’s Watching opens at launch. The in-app switcher keeps the Home header hidden.

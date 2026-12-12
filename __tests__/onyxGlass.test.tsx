@@ -153,23 +153,21 @@ test('the spotlight glides to a new tab on the native driver and realigns immedi
 test('Fire TV confirmations and filters keep focusable controls without a drag surface', async () => {
   jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};
-  for (const page of ['exit', 'logout'] as const) {
-    await tap(() => { tree = Renderer.create(<StudioDiagnostics page={page} control={control} show={jest.fn()}
-      confirm={jest.fn()} caps={null} version="test" instant/>); });
-    expect(tree.root.findByType(GlassSurface)).toBeTruthy();
-    expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
-    const cancel = tree.root.findByProps({nativeID: 'studio_cancel'});
-    expect(cancel.props).toMatchObject({focusable: true, hasTVPreferredFocus: true});
-    await tap(cancel.props.onPress);
-    await tap(() => tree.unmount());
-  }
-  expect(control.close).toHaveBeenCalledTimes(2);
+  await tap(() => { tree = Renderer.create(<StudioDiagnostics page="logout" control={control} show={jest.fn()}
+    confirm={jest.fn()} caps={null} version="test" instant/>); });
+  expect(tree.root.findByType(GlassSurface)).toBeTruthy();
+  expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
+  const cancel = tree.root.findByProps({nativeID: 'studio_cancel'});
+  expect(cancel.props).toMatchObject({focusable: true, hasTVPreferredFocus: true});
+  await tap(cancel.props.onPress);
+  await tap(() => tree.unmount());
+  expect(control.close).toHaveBeenCalledTimes(1);
   await tap(() => { tree = Renderer.create(<HomeFilterSheet control={control} Button={View} change={jest.fn()}
     value={defaultFilters} inset={0} instant/>); });
   expect(tree.root.findByType(GlassSurface)).toBeTruthy();
   expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
   await tap(tree.root.findByProps({focusId: 'filter_close'}).props.onPress);
-  expect(control.close).toHaveBeenCalledTimes(3);
+  expect(control.close).toHaveBeenCalledTimes(2);
 });
 
 test('holding Fire TV Select while the heart has focus opens reactions without toggling membership', async () => {
@@ -324,7 +322,7 @@ test('selecting a mobile dock tab springs to its slot and ticks once', async () 
   expect(tick).toHaveBeenCalledTimes(1);
 });
 
-test.each(['quality', 'media', 'logs', 'specs', 'exit', 'logout', 'filter'] as const)(
+test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(
   '%s keeps its last action clear as navigation changes from gestures to three buttons',
   async page => {
     const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};

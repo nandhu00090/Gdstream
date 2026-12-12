@@ -225,10 +225,17 @@ test('the Details action row preserves My List, expandable synopsis and source f
     expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
     const measure = renderer.root.findAllByType(Text).find(n => n.props.children === 'Card overview' && n.props.onTextLayout)!;
     await Renderer.act(async () => measure.props.onTextLayout({nativeEvent: {lines: [{}, {}, {}, {}]}}));
-    await Renderer.act(async () => control('detail_synopsis').props.onPress());
-    expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(true);
-    await Renderer.act(async () => control('detail_synopsis').props.onPress());
-    expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(false);
+    const toggle = () => control('detail_synopsis');
+    for (const expanded of [false, true]) {
+      expect(toggle().props.accessibilityState.expanded).toBe(expanded);
+      const button = toggle().findByProps({nativeID: 'detail_synopsis'});
+      expect(button.props).toMatchObject({focusable: false, scaleOnly: true});
+      await Renderer.act(async () => button.props.onFocus({}));
+      expect(button.props.highlighted).toBe(false);
+      expect(StyleSheet.flatten(button.props.style)).toMatchObject({borderWidth: 0, borderColor: 'transparent'});
+      await tapPoster('detail_synopsis');
+    }
+    expect(toggle().props.accessibilityState.expanded).toBe(false);
     const header = renderer.root.findByType(DetailHeaderGlass);
     const backdrop = header.findByProps({testID: 'detail-header-glass'});
     expect(backdrop.findByType(GlassSurface)).toBeTruthy();
@@ -250,7 +257,7 @@ test('the Details action row preserves My List, expandable synopsis and source f
     expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
     expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
   } finally { NativeModules.Clipboard = oldClipboard; }
-});
+}, 20000);
 
 test('inspection completion enables playback and failures keep details with retry', async () => {
   const trace = Array.from({length: 15}, (_, i) =>
@@ -1102,7 +1109,7 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
   expect(logout).toHaveBeenCalledTimes(1);
 });
 
-test('Android Back unwinds diagnostics and Search before offering Stay or Exit at root Home', async () => {
+test('Android Back closes overlays and returns to Home before starting the two-second exit window', async () => {
   type Listener = Parameters<typeof BackHandler.addEventListener>[1];
   const listeners = new Set<Listener>();
   const sub = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
@@ -1110,6 +1117,7 @@ test('Android Back unwinds diagnostics and Search before offering Stay or Exit a
     return {remove: () => listeners.delete(handler)};
   });
   const exit = jest.spyOn(BackHandler, 'exitApp').mockImplementation(() => {});
+  const advance = (ms: number) => Renderer.act(async () => { jest.advanceTimersByTime(ms); });
   const back = async () => {
     await Renderer.act(async () => {
       const [dialog] = renderer.root.findAllByType(Modal);
@@ -1117,45 +1125,47 @@ test('Android Back unwinds diagnostics and Search before offering Stay or Exit a
       else expect(Array.from(listeners).reverse().some(handle =>
         handle({type: 'hardwareBackPress', timeStamp: Date.now()}))).toBe(true);
     });
-    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
   };
+  const prompt = () => renderer.root.findAllByProps({testID: 'home-exit-prompt'})[0];
   try {
     await mount();
     await pressControl('hdr_search');
     await openLogsShortcut();
     expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
     await back();
+    await advance(1500);
     expect(renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded).toBe(true);
     await back();
     expect(renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded).toBe(false);
-    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
-    await back();
-    expect(renderer.root.findByType(Modal).findAllByType(Text).map(text => text.props.children))
-      .toEqual(['Exit Onyx?', 'Stay', 'Exit']);
-    expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
-    await pressControl('studio_cancel');
-    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
-    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
-    await back();
-    await back();
-    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
-    const intro = NativeModules.IntroSoundModule;
-    expect(intro.exitAppCompletely).not.toHaveBeenCalled();
-    await back();
-    await pressControl('studio_confirm');
-    await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
-    expect(intro.exitAppCompletely).toHaveBeenCalledTimes(1);
-    expect(exit).not.toHaveBeenCalled();
-
-    // Older native builds still support a confirmed exit through BackHandler.
-    const original = intro.exitAppCompletely;
-    try {
-      delete intro.exitAppCompletely;
+    expect(prompt()).toBeUndefined();
+    for (const id of ['movies', 'series', 'watchlist']) {
+      await pressControl('dock_' + id);
       await back();
-      await pressControl('studio_confirm');
-      await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
-      expect(exit).toHaveBeenCalledTimes(1);
-    } finally { intro.exitAppCompletely = original; }
+      expect(renderer.root.findByProps({focusId: 'dock_all'}).props.accessibilityState.selected).toBe(true);
+      expect(prompt()).toBeUndefined();
+    }
+
+    NativeModules.OnyxHaptics.tick.mockClear();
+    await back();
+    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+    expect(renderedText(renderer.toJSON())).not.toContain('Exit Onyx?');
+    expect(renderedText(prompt())).toContain('Press back again to exit');
+    expect(prompt().props.pointerEvents).toBe('none');
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
+    await advance(2000);
+    expect(prompt()).toBeUndefined();
+    await back();
+    expect(prompt()).toBeDefined();
+    await pressControl('hdr_search');
+    expect(prompt()).toBeUndefined();
+    await back(); // close Search
+    await back(); // arm a fresh window
+    expect(exit).not.toHaveBeenCalled();
+    await advance(1999);
+    await back();
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(prompt()).toBeUndefined();
+    expect(NativeModules.IntroSoundModule.exitAppCompletely).not.toHaveBeenCalled();
   } finally { sub.mockRestore(); exit.mockRestore(); }
 }, 20000);
 
@@ -3445,6 +3455,28 @@ test('launch picker keeps the measured inert brand after docking alongside Manag
   } finally { gate.mockRestore(); }
 });
 
+test('holding Select on the focused TV avatar switches directly and consumes the release click', async () => {
+  const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
+  const openProfiles = jest.fn();
+  const gate = jest.spyOn(require('../src/profiles/ui/ProfileExperience'), 'ProfileExperience')
+    .mockImplementation((props: any) => props.children({covered: false, openProfiles}));
+  try {
+    await mount();
+    const avatar = () => renderer.root.findByProps({focusId: 'hdr_profile'});
+    const key = (eventKeyAction: number) => DeviceEventEmitter.emit('onHWKeyEvent', {eventType: 'select', eventKeyAction});
+    await Renderer.act(async () => avatar().props.onFocus());
+    await Renderer.act(async () => { key(0); jest.advanceTimersByTime(150); key(0); jest.advanceTimersByTime(200); key(1); });
+    expect(openProfiles).toHaveBeenCalledWith(false);
+    expect(openProfiles).toHaveBeenCalledTimes(1);
+    await pressControl('hdr_profile');
+    expect(renderer.root.findAllByProps({testID: 'profile-hub'})).toHaveLength(0);
+    await Renderer.act(async () => { key(0); key(1); jest.advanceTimersByTime(400); });
+    await pressControl('hdr_profile');
+    expect(renderer.root.findByProps({testID: 'profile-hub'})).toBeDefined();
+    expect(openProfiles).toHaveBeenCalledTimes(1);
+  } finally { gate.mockRestore(); tv.mockRestore(); }
+}, 20000);
+
 test('Profile Hub switches profiles through the live picker and directly without remounting the bottom bar or reloading Drive', async () => {
   const moduleName = '../src/profiles/ui/ProfileExperience';
   const real = jest.requireActual<typeof import('../src/profiles/ui/ProfileExperience')>(moduleName);
@@ -3460,7 +3492,25 @@ test('Profile Hub switches profiles through the live picker and directly without
     await mount();
     const dock = renderer.root.findByProps({testID:'liquid-bottom-bar'});
     const driveReads = NativeModules.SecurityVault.securePostDirectory.mock.calls.length;
-    await pressControl('hdr_profile');
+    const avatar = renderer.root.findByProps({testID: 'header-avatar'});
+    const host = renderer.root.findByProps({focusId: 'hdr_profile'})
+      .find(node => typeof node.type === 'string' && !!node.props.onResponderGrant);
+    const event = {persist: () => {}, currentTarget: {measure: jest.fn()}, nativeEvent: {pageX: 12, pageY: 25}};
+    NativeModules.OnyxHaptics.tick.mockClear();
+    await Renderer.act(async () => { host.props.onResponderGrant(event); jest.advanceTimersByTime(349); });
+    expect(renderer.root.findAllByProps({testID: 'profile-picker-overlay'})).toHaveLength(0);
+    await Renderer.act(async () => jest.advanceTimersByTime(1));
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
+    const picker = renderer.root.findByProps({testID: 'profile-picker-overlay'});
+    expect(renderedText(picker)).toContain("Who's Watching?");
+    expect(picker.findByProps({accessibilityLabel: 'Manage'})).toBeDefined();
+    expect(renderer.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
+    await Renderer.act(async () => host.props.onResponderRelease(event));
+    expect(renderer.root.findAllByProps({testID: 'profile-hub'})).toHaveLength(0);
+    await Renderer.act(async () => picker.findByProps({accessibilityLabel: 'Back'}).props.onPress());
+    expect(renderer.root.findByProps({testID: 'header-avatar'})).toBe(avatar);
+    await tapPoster('hdr_profile');
+    expect(renderer.root.findByProps({testID: 'profile-hub'})).toBeDefined();
     expect(renderer.root.findByProps({accessibilityLabel: 'Jules'}).props.accessibilityState.selected).toBe(true);
     await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Manage'}).props.onPress());
     await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Done'}).props.onPress());

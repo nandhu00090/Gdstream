@@ -5,28 +5,26 @@ import type {DeviceHdrCaps} from '../../hdrRouting';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
 
-export type StudioPage = 'logs' | 'specs' | 'logout' | 'exit';
+export type StudioPage = 'logs' | 'specs' | 'logout';
 
 const border = 'rgba(255,255,255,0.08)';
 const emerald = '#83DDB1';
 
 type ActionProps = {
   focusId: string; label: string; onPress: () => void; icon?: string; text?: string;
-  tone?: 'destructive' | 'destructivePrimary' | 'primary' | 'success'; preferred?: boolean; pill?: boolean;
+  tone?: 'destructive' | 'destructivePrimary' | 'success'; preferred?: boolean;
 };
 
-function Action({focusId, label, onPress, icon, text, tone, preferred, pill}: ActionProps) {
+function Action({focusId, label, onPress, icon, text, tone, preferred}: ActionProps) {
   const [focused, setFocused] = useState(false);
-  const color = tone === 'success' ? emerald : tone === 'destructive' ? '#FFACB5' : tone === 'primary' ? (pill ? '#08080B' : '#101218') : '#F0F1F5';
+  const color = tone === 'success' ? emerald : tone === 'destructive' ? '#FFACB5' : '#F0F1F5';
   return <Pressable nativeID={focusId} accessibilityRole="button" accessibilityLabel={label}
     focusable hasTVPreferredFocus={Platform.isTV && preferred}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPress={onPress}
     style={({pressed}) => [styles.action, tone === 'destructive' && styles.destructive, tone === 'destructivePrimary' && styles.destructivePrimary,
-      tone === 'primary' && styles.primary,
-      pill && styles.exitButton, pill && tone === 'primary' && styles.exitPrimary,
-      focused && (pill ? styles.pillFocus : styles.focus), pressed && styles.dimmed]}>
+      focused && styles.focus, pressed && styles.dimmed]}>
     {icon && <Icon name={icon} size={19} color={color} />}
-    {text && <Text accessibilityLiveRegion={tone === 'success' ? 'polite' : 'none'} style={[styles.actionText, pill && styles.exitButtonText, {color}]}>{text}</Text>}
+    {text && <Text accessibilityLiveRegion={tone === 'success' ? 'polite' : 'none'} style={[styles.actionText, {color}]}>{text}</Text>}
   </Pressable>;
 }
 
@@ -137,26 +135,22 @@ function Specs({caps, version, check, logout, control, instant}: Pick<Props, 'ca
   </ChoiceModal>;
 }
 
-function StudioConfirmation({logout, control, confirm, instant, directLogout}: Pick<Props, 'control' | 'confirm' | 'instant' | 'directLogout'> & {logout: boolean}) {
+function LogoutConfirmation({control, confirm, instant, directLogout}: Pick<Props, 'control' | 'confirm' | 'instant' | 'directLogout'>) {
   // Cancelling logout returns to Device Specs. Finish sliding away before changing that page.
   const [returning, setReturning] = useState(false);
   const cancel = React.useCallback(() => setReturning(true), []);
-  const dismiss = logout && !directLogout && !Platform.isTV ? cancel : control.close;
+  const dismiss = !directLogout && !Platform.isTV ? cancel : control.close;
   const content = <>
-    <Text accessibilityRole="header" style={[styles.heading, !logout && styles.exitTitle]}>
-      {logout ? 'Log out of Onyx?' : 'Exit Onyx?'}
-    </Text>
-    {logout && <Text style={styles.bodyText}>You can sign in again on this device.</Text>}
-    <View style={logout ? styles.confirmActions : styles.exitActions}>
-      <Action focusId="studio_cancel" pill={!logout} label={logout ? 'Cancel' : 'Stay'} text={logout ? 'Cancel' : 'Stay'}
-        preferred onPress={dismiss}/>
-      <Action focusId="studio_confirm" pill={!logout} label={logout ? 'Log Out' : 'Exit'} text={logout ? 'Log Out' : 'Exit'}
-        tone={logout ? 'destructivePrimary' : 'primary'} onPress={confirm}/>
+    <Text accessibilityRole="header" style={styles.heading}>Log out of Onyx?</Text>
+    <Text style={styles.bodyText}>You can sign in again on this device.</Text>
+    <View style={styles.confirmActions}>
+      <Action focusId="studio_cancel" label="Cancel" text="Cancel" preferred onPress={dismiss}/>
+      <Action focusId="studio_confirm" label="Log Out" text="Log Out" tone="destructivePrimary" onPress={confirm}/>
     </View>
   </>;
   return <ChoiceModal compact instant={instant} staticContent cardStyle={styles.confirmSize}
     control={{...control, close: dismiss, closing: returning || control.closing, onClosed: returning ? control.close : control.onClosed}}
-    backdropColor={logout ? undefined : 'rgba(0,0,0,0.74)'} dragHeader={<View style={styles.handle}/>}>
+    dragHeader={<View style={styles.handle}/>}>
     {Platform.isTV ? <ScrollView style={styles.scroll} contentContainerStyle={styles.confirmBody}>{content}</ScrollView>
       : <View style={styles.confirmBody}>{content}</View>}
   </ChoiceModal>;
@@ -168,8 +162,8 @@ type Props = {
   caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; confirm: () => void;
 };
 export function StudioDiagnostics({page, show, control, caps, version, check, confirm, directLogout, instant}: Props) {
-  if (page === 'exit' || page === 'logout') {
-    return <StudioConfirmation logout={page === 'logout'} control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
+  if (page === 'logout') {
+    return <LogoutConfirmation control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
   }
   return page === 'logs'
     ? <Logs control={control} instant={instant}/>
@@ -181,17 +175,12 @@ const styles = StyleSheet.create({
   logBody: {marginHorizontal: 16, marginBottom: Platform.isTV ? 22 : 0},
   confirmSize: {maxWidth: 420},
   handle: {alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#FFFFFF50'},
-  exitTitle: {textAlign: 'center', fontSize: 22},
-  exitActions: {flexDirection: 'row', gap: 12, paddingTop: 12, paddingBottom: 4},
-  exitButton: {flex: 1, minHeight: 46, borderRadius: 24, backgroundColor: '#1C1C24'},
-  exitPrimary: {backgroundColor: '#FFFFFF'}, exitButtonText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 14},
-  pillFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
   header: {paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14},
   heading: {flexShrink: 1, flexGrow: 1, color: '#FFFFFF', fontFamily: 'PlusJakartaSans-Bold', fontSize: 20},
   action: {minHeight: 44, minWidth: 44, paddingHorizontal: 10, flexDirection: 'row', gap: 5, alignItems: 'center',
     justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: border, borderRadius: 12},
   actionText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
-  destructive: {backgroundColor: '#331B23', borderColor: '#59303C'}, primary: {backgroundColor: '#F3F4F6'},
+  destructive: {backgroundColor: '#331B23', borderColor: '#59303C'},
   destructivePrimary: {backgroundColor: '#752B3A', borderColor: '#8C394B'},
   focus: {borderWidth: 2, borderColor: '#FFFFFF'}, dimmed: {opacity: 0.6},
   scroll: {flexShrink: 1}, sections: {gap: 12}, console: {padding: 12, gap: 5},
