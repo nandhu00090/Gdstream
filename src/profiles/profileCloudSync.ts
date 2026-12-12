@@ -1,4 +1,4 @@
-import { NativeModules } from 'react-native';
+import { writeDebugLog } from '../utils/debugMode';
 import { firestoreDocuments as documents } from '../auth/cloudSync';
 import {
   applyMutation,
@@ -64,9 +64,7 @@ function isConflict(error: unknown) {
 }
 export function logProfileSyncError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
-  if (NativeModules.SecurityVault?.writeDebugLog)
-    NativeModules.SecurityVault.writeDebugLog('PROFILE_SYNC', message);
-  else console.warn('[PROFILE_SYNC]', message);
+  writeDebugLog('PROFILE_SYNC', message);
 }
 
 export class ProfileCloudSync {

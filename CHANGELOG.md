@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.91]
+
+- Profile & Settings now puts profiles, preferences and library actions in a compact list with the installed version and build.
+- Debug Logs and Downloads logging are off by default and require explicit activation each session.
+
 ## [1.9.90]
 
 - Home keeps its ambient glow as Search opens and fades it gently behind results.

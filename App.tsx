@@ -24,6 +24,7 @@ import {Portrait} from './src/profiles/ui/ProfileControls';
 import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/ProfileContext';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
+import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
 import {CatalogSearchInput} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
@@ -1017,18 +1018,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setHubOpen(false);
     if (IS_TV) requestInitialScreenFocus('hdr_profile');
   }, []);
+  const debugMode = useDebugMode();
   const studioRoot = useRef<StudioPage>('logs');
   const studio = useChoiceModal();
   const [studioPage, setStudioPage] = useState<StudioPage>('logs');
-  const diagnostics = studio.visible ? studioPage : null;
+  const diagnostics = studio.visible && (studioPage !== 'logs' || debugMode.enabled) ? studioPage : null;
   const afterStudioClose = useRef<(() => void) | null>(null);
   const studioReturnFocus = useRef('');
   const openStudio = useCallback((page: StudioPage) => {
+    if (page === 'logs' && !debugMode.enabled) return;
     studioRoot.current = page;
     studioReturnFocus.current = page === 'logs' ? 'hdr_brand' : currentFocusedId;
     setStudioPage(page);
     studio.show();
-  }, [studio.show]);
+  }, [studio.show, debugMode.enabled]);
   const finishStudio = useCallback(() => {
     studio.onClosed();
     const action = afterStudioClose.current;
@@ -1592,7 +1595,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const queueHistoryWrite = useCallback((write: () => Promise<void>) => {
     const pending = historyWriteRef.current.then(write);
     historyWriteRef.current = pending.catch(error => {
-      SecurityVault?.writeDebugLog?.('WATCH_HISTORY_ERR', String(error));
+      writeDebugLog('WATCH_HISTORY_ERR', String(error));
     });
     return pending;
   }, []);
@@ -2807,7 +2810,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (requestId !== archiveOpenRequestRef.current) return;
       if (editions.length > 1 || /\.iso$/i.test(zipItem.name)) {
         setIsoInspectionError(true);
-        SecurityVault?.writeDebugLog?.('APP_ARCHIVE_ERR', `${zipItem.name}: ${e?.message || e}`);
+        writeDebugLog('APP_ARCHIVE_ERR', `${zipItem.name}: ${e?.message || e}`);
         return;
       }
       zipParentBackupRef.current = null;
@@ -2818,7 +2821,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setSeriesParentTitle(prevBackup.seriesParentTitle);
       setSeasonFolders(prevBackup.seasonFolders);
       setActiveSeason(prevBackup.activeSeason);
-      SecurityVault?.writeDebugLog?.('APP_ARCHIVE_ERR', `${zipItem?.name || ''}: ${e?.message || e}`);
+      writeDebugLog('APP_ARCHIVE_ERR', `${zipItem?.name || ''}: ${e?.message || e}`);
       Alert.alert('Archive Error', String(e?.message || 'Indha archive file-a open panna mudiyala.'));
     } finally {
       if (requestId === archiveOpenRequestRef.current) setOpeningIso(false);
@@ -4864,7 +4867,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           onEnd={handleVideoEnd}
           onError={(err: any) => {
             const errDetail = JSON.stringify(err?.error || err || 'Unknown playback error');
-            SecurityVault?.writeDebugLog?.('EXO_PLAY_ERR', `${selectedFile?.name || ''}: ${errDetail}`);
+            writeDebugLog('EXO_PLAY_ERR', `${selectedFile?.name || ''}: ${errDetail}`);
             if (isIsoPlayback) {
               failIsoPlayback(playbackErrorMessage(err, 'The disc could not be played. Reopen it to retry, or check that its audio and video formats are supported.'));
             } else {
@@ -5945,7 +5948,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
     <GlassSurface radius={14}/>
     <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
-    <CatalogSearchInput key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
+    <CatalogSearchInput onDebugCommand={debugMode.toggleFromSearch} key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
       focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
       onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
       placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
@@ -5965,8 +5968,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <GlassSurface active={liveGlass && headerScrolled}/>
     </Animated.View>}
     <View style={styles.topHeaderBar}>
-      <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} accessibilityLabel="Onyx, scroll to top" accessibilityHint="Hold for Debug Logs"
-        style={{flexDirection: 'row', alignItems: 'center'}} onLongPress={() => { navigationHaptics.selection(); openStudio('logs'); }}
+      <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} accessibilityLabel="Onyx, scroll to top" accessibilityHint={debugMode.enabled ? "Hold for Debug Logs" : undefined}
+        style={{flexDirection: 'row', alignItems: 'center'}} onLongPress={debugMode.enabled ? () => { navigationHaptics.selection(); openStudio('logs'); } : undefined}
         onPress={() => {
           navigationHaptics.selection();
           if (isInsideFolder) folderViewport.reset();
@@ -6159,7 +6162,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </FocusLayerContext.Provider>}
       {renderPlayerOverlay()}
       {renderHdrChoiceModal()}
-      {hubOpen && <ProfileHub uid={uid} idToken={idToken} nav={profileNavigation} version={updates.model.current}
+      {hubOpen && <ProfileHub debugModeEnabled={debugMode.enabled} disableDebug={debugMode.disable} nav={profileNavigation} version={updates.model.current}
         close={closeHub} show={openStudio} refresh={() => { closeHub(); handleRefresh(); }}
         check={updates.supported ? () => { closeHub(); updates.check(); } : undefined}/>}
       {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics} show={setStudioPage}

@@ -1,10 +1,11 @@
 import {FlashList} from '@shopify/flash-list';
 import {catalogRowMetrics} from '../src/components/catalogLayout';
+import {writeDebugLog} from '../src/utils/debugMode';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -95,9 +96,23 @@ async function pressLabel(label: string) {
 
 async function refreshFromHub() {
   await pressControl('hdr_profile');
-  await pressLabel('Sync / Refresh Catalog');
+  await pressLabel('Sync Catalog');
+}
+async function submitSearch(text: string) {
+  const field = renderer.root.findByType(TextInput);
+  await Renderer.act(async () => {
+    field.props.onChangeText(text);
+    field.props.onSubmitEditing({nativeEvent: {text}});
+  });
+}
+async function enableDebugMode() {
+  const wasOpen = renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded;
+  if (!wasOpen) await pressControl('hdr_search');
+  await submitSearch('/settings/');
+  if (!wasOpen) await pressControl('search_close');
 }
 async function openLogsShortcut() {
+  await enableDebugMode();
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress());
 }
 async function pressControl(focusId: string) {
@@ -147,6 +162,8 @@ async function mount(onRender?: React.ProfilerOnRenderCallback, onLogout = jest.
 const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   jest.useFakeTimers();
+  jest.spyOn(ToastAndroid, 'show').mockImplementation(() => {});
+  NativeModules.DebugClipboard = {setDebugModeEnabled: jest.fn(async (enabled: boolean) => enabled)};
   await AsyncStorage.clear();
   await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename('Example.2009.iso')), JSON.stringify({ title: 'TMDB Movie Title', year: '2009', rating: '7.8', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' }));
   jest.clearAllMocks();
@@ -155,6 +172,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await Renderer.act(async () => renderer?.unmount());
   globalThis.fetch = originalFetch;
+  delete NativeModules.DebugClipboard;
+  jest.mocked(ToastAndroid.show).mockRestore();
   jest.useRealTimers();
 });
 
@@ -232,6 +251,7 @@ test('inspection completion enables playback and failures keep details with retr
     { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', videoCodec: 'HEVC @ 27.8 Mbps', audioSpecs: [], subtitleSpecs: [], languages: [] } },
   ]));
   await mount();
+  await enableDebugMode();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
   const screen = renderedText(renderer.toJSON());
   expect(screen).toContain('Retry disc inspection');
@@ -806,7 +826,7 @@ test('Copy All requests the full live buffer and shows temporary success only af
   const manager = NativeModules.VideoPlayerManager;
   manager.getRecentDebugLog = jest.fn().mockResolvedValue('[2026-12-07 00:00:00.001] [PCM_BOOST] preview');
   const copyAll = jest.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('Clipboard unavailable'));
-  NativeModules.DebugClipboard = {copyAll};
+  NativeModules.DebugClipboard.copyAll = copyAll;
   try {
     await mount();
     await openLogsShortcut();
@@ -821,37 +841,104 @@ test('Copy All requests the full live buffer and shows temporary success only af
   } finally { delete NativeModules.DebugClipboard; }
 });
 
-test('the header avatar opens the hub with startup sound, refresh, diagnostics, updates and logout', async () => {
-  await mount();
-  const list = renderer.root.findAllByType(FlatList)[0];
-  const scroll = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
-  await pressControl('hdr_brand');
-  expect(scroll).toHaveBeenCalledWith({offset: 0, animated: true});
-  expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
-  expect(renderer.root.findAllByProps({focusId: 'hdr_refresh'})).toHaveLength(0);
-  const avatar = renderer.root.findByProps({testID: 'header-avatar'});
-  expect(avatar.props.collapsable).toBe(false);
-  expect(avatar.instance.measureInWindow).toBeDefined();
-  await pressControl('hdr_profile');
-  const hub = renderer.root.findByProps({testID: 'profile-hub'});
-  for (const label of ['Profiles','Manage','App & Experience','Sync / Refresh Catalog','System & Diagnostics',
-    'Device & Display Specs','Debug Logs','Check for Updates','Session','Log Out']) {
-    expect(renderedText(hub)).toContain(label);
+test('the minimal hub shows the installed version and leaves sound and diagnostics out by default', async () => {
+  const oldUpdater = NativeModules.AppUpdater;
+  NativeModules.AppUpdater = {getInstalledVersion: jest.fn(async () => ({versionName: '2.5.7', versionCode: 442}))};
+  try {
+    await mount();
+    const list = renderer.root.findAllByType(FlatList)[0];
+    const scroll = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
+    await pressControl('hdr_brand');
+    expect(scroll).toHaveBeenCalledWith({offset: 0, animated: true});
+    expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+    expect(renderer.root.findAllByProps({focusId: 'hdr_refresh'})).toHaveLength(0);
+    const brand = renderer.root.findByProps({focusId: 'hdr_brand'});
+    expect(brand.props.onLongPress).toBeUndefined();
+    expect(brand.props.accessibilityHint).toBeUndefined();
+    const avatar = renderer.root.findByProps({testID: 'header-avatar'});
+    expect(avatar.props.collapsable).toBe(false);
+    expect(avatar.instance.measureInWindow).toBeDefined();
+    await pressControl('hdr_profile');
+    const hub = renderer.root.findByProps({testID: 'profile-hub'});
+    const text = renderedText(hub);
+    for (const label of ['Profiles', 'Manage', 'Preferences', 'Remember last profile on launch',
+      'Skip profile picker when opening Onyx', 'Library & System', 'Sync Catalog', 'Refresh movies & series from Drive',
+      'Device & Display Specs', 'Check for Updates', 'Log Out', 'Version: 2.5.7 (442)']) expect(text).toContain(label);
+    for (const label of ['Active Profile', 'Switch Profile', 'Devices:', 'Startup Sound', 'Preview',
+      'Developer', 'Debug Logs', 'Disable Debug Mode']) expect(text).not.toContain(label);
+    expect(NativeModules.DebugClipboard.setDebugModeEnabled).not.toHaveBeenCalled();
+    const remember = () => hub.findByProps({accessibilityLabel: 'Remember last profile on launch'});
+    await Renderer.act(async () => remember().props.onPress());
+    expect(remember().props.accessibilityState.checked).toBe(true);
+    await pressLabel('Device & Display Specs');
+    expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeDefined();
+    await pressControl('diagnostics_close');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(renderer.root.findAllByProps({focusId: 'logs_copy'})).toHaveLength(0);
+  } finally { NativeModules.AppUpdater = oldUpdater; }
+});
+
+test('only an exact submitted command toggles the native writer, shortcut and developer rows together', async () => {
+  const setMode = NativeModules.DebugClipboard.setDebugModeEnabled;
+  const toast = ToastAndroid.show;
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  const brand = () => renderer.root.findByProps({focusId: 'hdr_brand'}).props;
+  const input = () => renderer.root.findByType(TextInput);
+  try {
+    await mount();
+    await pressControl('hdr_search');
+    writeDebugLog('TEST', 'default off');
+    expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalled();
+    await submitSearch('/settings/film');
+    expect(input().props.value).toBe('/settings/film');
+    await Renderer.act(async () => input().props.onChangeText('/settings/'));
+    await Renderer.act(async () => jest.advanceTimersByTime(250));
+    expect(setMode).not.toHaveBeenCalled();
+    dismiss.mockClear();
+    await submitSearch('  /SeTTings/  ');
+    expect(dismiss).toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('Debug Mode Enabled', ToastAndroid.SHORT);
+    expect(brand().onLongPress).toBeDefined();
+    writeDebugLog('TEST', 'enabled');
+    expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TEST', 'enabled');
+    await Renderer.act(async () => jest.advanceTimersByTime(300));
+    expect(input().props.value).toBe('');
+    await pressControl('hdr_profile');
+    const hub = renderer.root.findByProps({testID: 'profile-hub'});
+    expect(renderedText(hub)).toContain('Developer');
+    expect(renderedText(hub)).toContain('Debug Logs');
+    await pressLabel('Disable Debug Mode');
+    expect(renderedText(hub)).not.toContain('Debug Logs');
+    writeDebugLog('TEST', 'after disable');
+    expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalledWith('TEST', 'after disable');
+    await Renderer.act(async () => hub.findByProps({accessibilityLabel: 'Back'}).props.onPress());
+    expect(brand().onLongPress).toBeUndefined();
+    await submitSearch('/settings/');
+    await submitSearch('/settings/');
+    expect(toast).toHaveBeenCalledWith('Debug Mode Disabled', ToastAndroid.SHORT);
+    expect(setMode.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(brand().onLongPress).toBeUndefined();
+    expect(input().props.value).toBe('');
+    setMode.mockRejectedValueOnce(new Error('bridge unavailable'));
+    await submitSearch('/settings/');
+    expect(brand().onLongPress).toBeUndefined();
+  } finally {
+    dismiss.mockRestore();
   }
-  const toggle = () => renderer.root.findByProps({accessibilityLabel: 'Startup Sound'});
-  expect(toggle().props.accessibilityState.checked).toBe(true);
-  await Renderer.act(async () => toggle().props.onPress());
-  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('false');
-  await pressLabel('Device & Display Specs');
-  expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeDefined();
-  await pressControl('diagnostics_close');
-  await Renderer.act(async () => { jest.advanceTimersByTime(350); });
-  expect(toggle().props.accessibilityState.checked).toBe(false);
-  await pressControl('sound_preview');
-  expect(NativeModules.IntroSoundModule.playIntroSound).toHaveBeenCalledTimes(1);
-  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('false');
-  await Renderer.act(async () => toggle().props.onPress());
-  expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('true');
+});
+
+test('ending a session revokes even a pending opt-in before any later JS logs can be written', async () => {
+  const setMode = NativeModules.DebugClipboard.setDebugModeEnabled;
+  let acknowledge!: (enabled: boolean) => void;
+  setMode.mockReturnValueOnce(new Promise<boolean>(resolve => { acknowledge = resolve; }));
+  await mount();
+  await enableDebugMode();
+  writeDebugLog('TEST', 'pending');
+  await Renderer.act(async () => renderer.unmount());
+  expect(setMode.mock.calls).toEqual([[true], [false]]);
+  await Renderer.act(async () => acknowledge(true));
+  writeDebugLog('TEST', 'ended');
+  expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalled();
 });
 
 test('Details silences the intro before handing a verified trailer to Android', async () => {
@@ -2720,6 +2807,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     const paths = (n: Renderer.ReactTestInstance) => n.findAll(image => image.props.source?.uri)
       .map(image => String(image.props.source.uri).split('/').pop());
     expect(paths(hero())).toContain(poster.slice(1));
+    await enableDebugMode();
     uploaded = true;
     api.mockClear();
     await refreshFromHub();
@@ -3239,8 +3327,9 @@ test('Profile Hub switches profiles through the live picker and directly without
     const dock = renderer.root.findByProps({testID:'liquid-bottom-bar'});
     const driveReads = NativeModules.SecurityVault.securePostDirectory.mock.calls.length;
     await pressControl('hdr_profile');
-    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Jules');
-    await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Switch Profile'}).props.onPress());
+    expect(renderer.root.findByProps({accessibilityLabel: 'Jules'}).props.accessibilityState.selected).toBe(true);
+    await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Manage'}).props.onPress());
+    await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Done'}).props.onPress());
     await Renderer.act(async()=>jest.advanceTimersByTime(1500));
     expect(renderer.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
     await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Kai'}).props.onPress());
@@ -3250,7 +3339,7 @@ test('Profile Hub switches profiles through the live picker and directly without
     await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('missing title'));
     await Renderer.act(async () => jest.advanceTimersByTime(200));
     await pressControl('hdr_profile');
-    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Kai');
+    expect(renderer.root.findByProps({accessibilityLabel: 'Kai'}).props.accessibilityState.selected).toBe(true);
     await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Jules'}).props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(1200));
     expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
@@ -3259,7 +3348,7 @@ test('Profile Hub switches profiles through the live picker and directly without
     expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
     await pressControl('detail_back_btn');
     await pressControl('hdr_profile');
-    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Jules');
+    expect(renderer.root.findByProps({accessibilityLabel: 'Jules'}).props.accessibilityState.selected).toBe(true);
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(driveReads);
   } finally {initial.close();gate.mockRestore();}
 });

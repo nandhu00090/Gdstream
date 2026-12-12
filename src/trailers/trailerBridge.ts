@@ -1,4 +1,5 @@
 import {DeviceEventEmitter, NativeModules} from 'react-native';
+import {writeDebugLog} from '../utils/debugMode';
 import {resolveTrailerLanguage} from './trailerPipeline';
 
 export function listenForTrailerRequests() {
@@ -13,7 +14,7 @@ export function listenForTrailerRequests() {
     const vault = NativeModules.SecurityVault;
     try {
       vault.acknowledgeTrailerRequest(event.id);
-      const result = await resolveTrailerLanguage(event, (tag, msg) => vault.writeDebugLog(tag, msg), controller.signal);
+      const result = await resolveTrailerLanguage(event, writeDebugLog, controller.signal);
       if (!controller.signal.aborted) vault.completeTrailerRequest(event.id, JSON.stringify(result));
     } catch {
       if (!controller.signal.aborted) {

@@ -2,7 +2,7 @@ import {flushTmdbRecords, stageTmdbRecord} from './tmdbDiskWrites';
 import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import {createContext, useCallback, useContext, useEffect, useSyncExternalStore} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {NativeModules} from 'react-native';
+import {writeDebugLog} from '../utils/debugMode';
 import {catalogJson} from '../../catalogRequests';
 import {distinctBackdrop, imageFilename, imageLanguage, isLandscape, metadataBackdrop, selectSeriesBackdrops} from './tmdbBackdrops';
 import {episodeMetadata} from './episodeMetadata';
@@ -204,7 +204,7 @@ export class TitleArtworkCache {
     const report: RepairReport = {language: fields[4]};
     const log = (art: TitleArtwork | null, failed = false) => {
       if (!repair) return;
-      NativeModules.SecurityVault?.writeDebugLog?.('TMDB_BACKDROP_REPAIR',
+      writeDebugLog('TMDB_BACKDROP_REPAIR',
         'title=' + fields[2].replace(/[\r\n]/g, ' ').slice(0, 100) + ' reason=' + repair.reason +
         ' original_language=' + (report.language || 'unknown') + ' backdrops=' + (report.backdrops ?? 'unavailable') +
         ' chosen=' + (imageFilename(landscapeUrl(art)) || 'none') + ' source=' + (report.source || 'unavailable') +

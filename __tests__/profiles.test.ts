@@ -1,11 +1,13 @@
 const { performance } = require('node:perf_hooks');
 const { pbkdf2Sync, webcrypto } = require('crypto');
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { writeDebugLog } from '../src/utils/debugMode';
 import { NativeModules } from 'react-native';
 import { ProfileStore, PROFILE_AVATARS, hashProfilePin, verifyProfilePin } from '../src/profiles/profileStorage';
 import { profileFirestore } from '../testUtils/profileFirestore';
 import type { WatchEntry } from '../src/auth/cloudSync';
 
+jest.mock('../src/utils/debugMode', () => ({writeDebugLog: jest.fn()}));
 jest.mock('@react-native-async-storage/async-storage', () => {
   const disk = new Map<string, string>();
   return {
@@ -71,7 +73,6 @@ beforeEach(async () => {
   docs.clear();
   commits.length = 0;
   offline = false;
-  NativeModules.SecurityVault = { writeDebugLog: jest.fn() };
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
   NativeModules.VideoPlayerManager = { getAllWatchProgress: async () => ({ times: { 'old.mkv': 12 } }) };
   globalThis.fetch = jest.fn(async (input, opts) => {
@@ -450,7 +451,7 @@ test('logs the Firestore rejection, keeps the failed save on disk, and retries a
       : original(input, opts);
   const id = await s.createProfile('Still local');
   await s.flush();
-  expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith(
+  expect(writeDebugLog).toHaveBeenCalledWith(
     'PROFILE_SYNC',
     expect.stringContaining('403 PERMISSION_DENIED: Profile write rejected by policy'),
   );

@@ -1,21 +1,20 @@
-import React, {useRef, useState} from 'react';
-import {Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {homeHeaderTop} from '../../components/OnyxHeaderBrand';
 import {DetailHeaderGlass} from '../../components/DetailHeaderGlass';
-import {StartupSound, type StudioPage} from '../../components/StudioDiagnostics';
+import type {StudioPage} from '../../components/StudioDiagnostics';
 import {navigationHaptics} from '../../utils/navigationHaptics';
 import {MAX_PROFILES, type Profile} from '../profileModel';
 import {useProfiles} from '../ProfileContext';
-import {ActiveProfileCard} from './ActiveProfileCard';
-import {Action, Portrait, theme} from './ProfileControls';
+import {Portrait, theme} from './ProfileControls';
 import type {ProfileNavigation} from './ProfileExperience';
 import {ProfileOverlay} from './ProfileOverlay';
 import type {AvatarRef} from './ProfileSwitchTransition';
 
 type Props = {
-  uid: string; idToken?: string; nav: ProfileNavigation; version: string;
+  debugModeEnabled: boolean; disableDebug: () => void; nav: ProfileNavigation; version: string;
   close: () => void; refresh: () => void; check?: () => void; show: (page: StudioPage) => void;
 };
 
@@ -41,35 +40,58 @@ function Medal({profile, active, hidden, press}: {
   </Pressable>;
 }
 
-function Row({label, icon, press, badge, danger}: {
-  label: string; icon: string; press?: () => void; badge?: string; danger?: boolean;
-}) {
+function HeaderAction({back, press}: {back?: boolean; press: () => void}) {
   const [focused, setFocused] = useState(false);
-  const color = danger ? '#FFABBB' : '#F5F6FA';
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!press} focusable={!!press}
+  return <Pressable accessibilityLabel={back ? 'Back' : 'Manage'} accessibilityRole="button"
+    focusable hasTVPreferredFocus={!!back && Platform.isTV}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-    onPress={() => { navigationHaptics.selection(); press?.(); }}
-    style={({pressed}) => [s.row, focused && s.focused, (pressed || !press) && {opacity: .65}]}>
-    <Icon name={icon} color={color} size={20}/>
-    <Text style={[s.text, {color}]}>{label}</Text>
-    {!!badge && <Text style={s.version}>{badge}</Text>}
-    <Icon name="chevron-right" color="#989BAA" size={19}/>
+    onPress={() => { navigationHaptics.selection(); press(); }}
+    style={({pressed}) => [s.headerAction, focused && s.focused, pressed && s.pressed]}>
+    {back ? <Icon name="arrow-back" size={23} color="#FFFFFF"/> : <Text style={s.manage}>Manage</Text>}
   </Pressable>;
 }
 
-export function ProfileHub({uid, idToken, nav, version, close, show, check, refresh}: Props) {
-  const {profiles, activeProfile} = useProfiles();
+function Row({label, subtitle, icon, press, checked}: {
+  label: string; subtitle: string; icon: string; press?: () => void; checked?: boolean;
+}) {
+  const [focused, setFocused] = useState(false);
+  const toggle = checked !== undefined;
+  return <Pressable accessibilityRole={toggle ? 'switch' : 'button'} accessibilityLabel={label}
+    accessibilityHint={subtitle} accessibilityState={{checked, disabled: !press}} disabled={!press} focusable={!!press}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+    onPress={() => { navigationHaptics.selection(); press?.(); }}
+    style={({pressed}) => [s.row, focused && s.focused, pressed && s.pressed, !press && {opacity: .65}]}>
+    <Icon name={icon} color={focused ? '#FFFFFF' : '#C9CBD5'} size={22}/>
+    <View style={s.copy}>
+      <Text style={s.text}>{label}</Text>
+      <Text style={s.subtitle}>{subtitle}</Text>
+    </View>
+    {toggle ? <View style={[s.track, checked && s.on]}><View style={[s.knob, checked && s.checked]}/></View>
+      : <Icon name="chevron-right" color={focused ? '#FFFFFF' : '#888C9C'} size={21}/>}
+  </Pressable>;
+}
+
+export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close, show, check, refresh}: Props) {
+  const {profiles, activeProfile, rememberLastProfile, store} = useProfiles();
   const {bottom} = useSafeAreaInsets();
   const scroll = useRef(new Animated.Value(0)).current;
-  const open = (manage: boolean) => { close(); nav.openProfiles(manage); };
+  const [logoutFocused, setLogoutFocused] = useState(false);
+  const [error, setError] = useState(false);
+  const [installed, setInstalled] = useState('');
+  useEffect(() => {
+    let live = true;
+    NativeModules.AppUpdater?.getInstalledVersion?.().then(({versionName, versionCode}: {
+      versionName: string; versionCode: number;
+    }) => {
+      if (live && versionName && versionCode) setInstalled(versionName + ' (' + versionCode + ')');
+    }).catch(() => {}); // Retain the version already available to the updater.
+    return () => { live = false; };
+  }, []);
   return <ProfileOverlay close={close} underSystemBars>
     <View testID="profile-hub" style={s.page}>
       <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
         onScroll={Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true})}>
-        <View style={s.headingRow}>
-          <Text style={s.heading} accessibilityRole="header">Profiles</Text>
-          <Action label="Manage" compact icon="edit" press={() => { navigationHaptics.selection(); open(true); }}/>
-        </View>
+        <Text style={s.section} accessibilityRole="header">Profiles</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.profiles}>
           {profiles.map(p => <Medal key={p.id} profile={p} active={p.id === activeProfile?.id}
             hidden={nav.isolatedId === p.id} press={source => {
@@ -78,36 +100,59 @@ export function ProfileHub({uid, idToken, nav, version, close, show, check, refr
             }}/>)}
           {profiles.length < MAX_PROFILES && <Medal press={() => { navigationHaptics.selection(); close(); nav.addProfile(); }}/>}
         </ScrollView>
-        <ActiveProfileCard uid={uid} idToken={idToken} open={open} compact/>
-        <Text style={s.section} accessibilityRole="header">App &amp; Experience</Text>
-        <StartupSound/>
-        <Row icon="sync" label="Sync / Refresh Catalog" press={refresh}/>
-        <Text style={s.section} accessibilityRole="header">System &amp; Diagnostics</Text>
-        <Row icon="devices" label="Device & Display Specs" press={() => show('specs')}/>
-        <Row icon="terminal" label="Debug Logs" press={() => show('logs')}/>
-        <Row icon="system-update" label="Check for Updates" badge={version && 'v' + version} press={check}/>
-        <Text style={s.section} accessibilityRole="header">Session</Text>
-        <Row icon="logout" label="Log Out" danger press={() => show('logout')}/>
+        <View style={s.group}>
+          <Text style={s.section} accessibilityRole="header">Preferences</Text>
+          <Row icon="person-outline" label="Remember last profile on launch" subtitle="Skip profile picker when opening Onyx"
+            checked={rememberLastProfile} press={() => {
+              setError(false);
+              void store.setRememberLastProfile(!rememberLastProfile).catch(() => setError(true));
+            }}/>
+          {error && <Text accessibilityLiveRegion="polite" style={s.subtitle}>Couldn’t save this setting.</Text>}
+        </View>
+        <View style={s.group}>
+          <Text style={s.section} accessibilityRole="header">Library &amp; System</Text>
+          <Row icon="sync" label="Sync Catalog" subtitle="Refresh movies &amp; series from Drive" press={refresh}/>
+          <Row icon="devices" label="Device &amp; Display Specs" subtitle="Dolby Vision, HDR10 &amp; hardware decoders"
+            press={() => show('specs')}/>
+          <Row icon="system-update" label="Check for Updates" subtitle="Check for the latest Onyx release" press={check}/>
+        </View>
+        {debugModeEnabled && <View style={s.group}>
+          <Text style={s.section} accessibilityRole="header">Developer</Text>
+          <Row icon="terminal" label="Debug Logs" subtitle="View, copy &amp; save logs to Download/Gdstream" press={() => show('logs')}/>
+          <Row icon="bug-report" label="Disable Debug Mode" subtitle="Stop saving logs and hide developer tools" press={disableDebug}/>
+        </View>}
+        <View style={s.footer}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Log Out" focusable
+            onFocus={() => setLogoutFocused(true)} onBlur={() => setLogoutFocused(false)}
+            onPress={() => { navigationHaptics.selection(); show('logout'); }}
+            style={({pressed}) => [s.logout, logoutFocused && s.focused, pressed && s.pressed]}>
+            <Icon name="logout" color="#F6F6FA" size={21}/><Text style={s.text}>Log Out</Text>
+          </Pressable>
+          <Text style={s.version}>{'Version: ' + (installed || version || '—')}</Text>
+        </View>
       </Animated.ScrollView>
       <View style={s.header}>
         <DetailHeaderGlass scrollY={scroll} active/>
-        <Action label="Back" preferred compact icon="arrow-back" press={close}/>
+        <HeaderAction back press={close}/>
         <Text style={s.heading} numberOfLines={1} adjustsFontSizeToFit>Profile &amp; Settings</Text>
+        <HeaderAction press={() => { close(); nav.openProfiles(true); }}/>
       </View>
     </View>
   </ProfileOverlay>;
 }
 
 const s = StyleSheet.create({
-  page: {flex: 1, backgroundColor: '#07080C', backgroundImage: 'radial-gradient(ellipse at 40% 0%, rgba(155,33,61,0.19), transparent 44%)'},
-  header: {position: 'absolute', top: 0, left: 0, right: 0, paddingTop: homeHeaderTop, paddingHorizontal: 18,
-    paddingBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 14},
-  body: {width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: homeHeaderTop + 66,
-    paddingBottom: Platform.isTV ? 32 : 72, gap: 8},
-  headingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  heading: {color: '#FFFFFF', fontFamily: theme.bold, fontSize: 20, flexShrink: 1},
-  section: {color: '#D9DBE5', fontFamily: theme.bold, fontSize: 15, marginTop: 16, marginBottom: 3},
-  profiles: {gap: 8, paddingVertical: 8},
+  page: {flex: 1, backgroundColor: '#07080C'},
+  header: {position: 'absolute', top: 0, left: 0, right: 0, paddingTop: homeHeaderTop, paddingHorizontal: 10,
+    paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 6},
+  headerAction: {height: 44, minWidth: 44, paddingHorizontal: 9, alignItems: 'center', justifyContent: 'center', borderRadius: 22},
+  manage: {fontFamily: theme.bold, fontSize: 14, color: '#FFFFFF'},
+  body: {width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: homeHeaderTop + 72,
+    paddingBottom: 32, flexGrow: 1},
+  heading: {color: '#FFFFFF', fontFamily: theme.bold, fontSize: 20, flex: 1},
+  section: {color: '#9498AA', fontFamily: theme.bold, fontSize: 13, letterSpacing: .4, marginBottom: 7},
+  group: {borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: 21, paddingBottom: 15},
+  profiles: {gap: 10, paddingTop: 7, paddingBottom: 24},
   medal: {width: 86, alignItems: 'center', gap: 8},
   name: {fontSize: 13, fontFamily: theme.font, color: theme.silver},
   circle: {width: 76, height: 76, borderRadius: 38, borderWidth: 1, borderColor: '#FFFFFF32', alignItems: 'center', justifyContent: 'center'},
@@ -115,10 +160,18 @@ const s = StyleSheet.create({
   badge: {position: 'absolute', bottom: 1, right: 0, borderRadius: 12, backgroundColor: '#232530', width: 23, height: 23,
     alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#FFFFFF90'},
   active: {backgroundColor: '#BB1741'},
-  row: {backgroundColor: '#FFFFFF0C', borderRadius: 16, borderWidth: 1, borderColor: '#FFFFFF18',
-    paddingHorizontal: 15, paddingVertical: 15, flexDirection: 'row', alignItems: 'center', gap: 12},
-  text: {flex: 1, fontSize: 14, fontFamily: theme.font},
-  version: {color: '#CFD2DF', fontFamily: theme.font, backgroundColor: '#FFFFFF12', borderRadius: 9, fontSize: 12,
-    fontVariant: ['tabular-nums'], paddingVertical: 4, paddingHorizontal: 9},
-  focused: {borderColor: '#FFFFFF', backgroundColor: '#FFFFFF19'},
+  row: {flexDirection: 'row', alignItems: 'center', minHeight: 70, gap: 15, paddingVertical: 13, paddingHorizontal: 5, borderRadius: 12},
+  copy: {flex: 1, gap: 4},
+  text: {color: '#FFFFFF', fontSize: 15, fontFamily: theme.bold},
+  subtitle: {fontSize: 12.5, lineHeight: 18, color: '#9EA1B0', fontFamily: theme.font},
+  track: {width: 40, height: 23, borderRadius: 12, padding: 3, backgroundColor: '#383A47'},
+  on: {backgroundColor: '#FFFFFF', alignItems: 'flex-end'},
+  knob: {width: 17, height: 17, borderRadius: 9, backgroundColor: '#E5E6EF'},
+  checked: {backgroundColor: '#12141B'},
+  footer: {marginTop: 'auto', paddingTop: 13, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},
+  logout: {flexDirection: 'row', alignItems: 'center', minHeight: 46, paddingHorizontal: 5, gap: 11, borderRadius: 12},
+  version: {color: '#9295A4', fontFamily: theme.font, fontSize: 12, textAlign: 'right', flexShrink: 1, fontVariant: ['tabular-nums']},
+  pressed: {opacity: .7, backgroundColor: '#FFFFFF0D', transform: [{scale: .98}]},
+  focused: {outlineColor: '#FFFFFF', outlineWidth: 2, backgroundColor: '#FFFFFF15'},
 });

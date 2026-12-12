@@ -14,6 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /** A bounded current-session log; APP_BOOT invalidates the export append cursor. */
@@ -70,10 +71,16 @@ internal object DebugLogger {
     private var exportedStore: DebugLogStore? = null
     private var exportedGeneration = -1L
     private var exportedChars = 0
-    private var scheduled = false
+    // A non-null store is the session authorization. Boot and service restarts
+    // only register the application context, never an active log or export.
+    private var application: Context? = null
+    private val exportGate = Any()
+    private var scheduled: ScheduledFuture<*>? = null
     private var revision = 0L
 
     @Synchronized fun attach(logStore: DebugLogStore, mirror: (String, Boolean) -> Unit = { _, _ -> }) {
+        scheduled?.cancel(false)
+        scheduled = null
         store = logStore
         export = mirror
         exportedStore = null
@@ -81,10 +88,34 @@ internal object DebugLogger {
     }
 
     @Synchronized fun initialize(context: Context) {
-        if (store != null) return
+        if (application == null) application = context.applicationContext ?: context
+    }
+
+    // Keep provider I/O off the logger monitor. Disabling acknowledges only
+    // after an in-flight write has closed. A queued task cannot cross sessions.
+    fun setEnabled(enabled: Boolean) {
+        synchronized(exportGate) {
+            synchronized(this) {
+                if (enabled == (store != null)) return
+                if (enabled) {
+                    openSession(checkNotNull(application))
+                    log("APP_BOOT", "Debug Mode Enabled")
+                } else {
+                    scheduled?.cancel(false)
+                    scheduled = null
+                    store = null
+                    crashMarker = null
+                    export = null
+                    exportedStore = null
+                }
+            }
+        }
+    }
+
+    private fun openSession(context: Context) {
         // The private log survives a denied/unavailable Downloads provider. MediaStore I/O never
         // runs on a proxy worker or while it owns an upstream semaphore permit.
-        val directory = context.filesDir ?: return // Also permits plain JVM bridge mocks.
+        val directory = checkNotNull(context.filesDir)
         crashMarker = File(directory, "last_player_crash.txt")
         var target: Uri? = null
         attach(DebugLogStore(File(directory, "gdstream_debug.log.txt"))) { text, append ->
@@ -122,6 +153,7 @@ internal object DebugLogger {
     fun snapshot(): String = synchronized(this) { store }?.snapshot().orEmpty()
 
     fun crash(thread: Thread, error: Throwable) {
+        val active = synchronized(this) { store } ?: return
         val detail = try {
             buildString {
                 append(System.currentTimeMillis()).append(" thread=").append(thread.name)
@@ -136,7 +168,7 @@ internal object DebugLogger {
                 out.fd.sync()
             }
         } finally {
-            synchronized(this) { store }?.appendCrash(detail)
+            active.appendCrash(detail)
         }
     }
 
@@ -150,46 +182,51 @@ internal object DebugLogger {
                 it.delete()
             }
             revision++
-            if (!scheduled) scheduleExport()
+            if (scheduled == null) scheduleExport()
         } catch (error: Exception) {
             android.util.Log.e("GDStreamDebugLogger", "Cannot persist $tag", error)
         }
     }
 
     private fun scheduleExport(delayMs: Long = 500) {
-        scheduled = true
-        exporter.schedule({ flushExport() }, delayMs, TimeUnit.MILLISECONDS)
+        val session = store ?: return
+        scheduled = exporter.schedule({ flushExport(session) }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun flushExport() {
-        val snapshot = synchronized(this) { Triple(store, export, revision) }
+    private fun flushExport(session: DebugLogStore) {
+        val start = synchronized(this) {
+            if (store !== session) return
+            revision
+        }
         var failed = false
         try {
-            snapshot.first?.let { active ->
-                val data = active.capture()
-                val offset = synchronized(this) {
-                    if (exportedStore === active && exportedGeneration == data.generation && exportedChars <= data.text.length)
-                        exportedChars else 0
+            val data = session.capture()
+            synchronized(exportGate) {
+                val writer = synchronized(this) {
+                    if (store !== session) return
+                    export ?: return
                 }
-                // Append only new lines. Rewriting a multi-MB log every progress update can itself
-                // stall storage during playback; truncate only on initial export or log rotation.
-                snapshot.second?.invoke(data.text.substring(offset), offset > 0)
-                synchronized(this) {
-                    if (store === active) {
-                        exportedStore = active
-                        exportedGeneration = data.generation
-                        exportedChars = data.text.length
-                    }
-                }
+                val offset = if (exportedStore === session && exportedGeneration == data.generation &&
+                    exportedChars <= data.text.length) exportedChars else 0
+                writer(data.text.substring(offset), offset > 0)
+                exportedStore = session
+                exportedGeneration = data.generation
+                exportedChars = data.text.length
             }
         } catch (error: Exception) {
             failed = true
-            synchronized(this) { exportedStore = null }
-            try { snapshot.first?.append("DEBUG_EXPORT_ERR", isoFailureDetails(error)) } catch (_: Exception) { }
+            synchronized(this) {
+                if (store === session) {
+                    exportedStore = null
+                    try { session.append("DEBUG_EXPORT_ERR", isoFailureDetails(error)) } catch (_: Exception) { }
+                }
+            }
         } finally {
             synchronized(this) {
-                scheduled = false
-                if (failed) scheduleExport(30_000) else if (revision != snapshot.third) scheduleExport()
+                if (store === session) {
+                    scheduled = null
+                    if (failed) scheduleExport(30_000) else if (revision != start) scheduleExport()
+                }
             }
         }
     }

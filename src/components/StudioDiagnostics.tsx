@@ -1,8 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Easing, FlatList, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {FlatList, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import type {DeviceHdrCaps} from '../../hdrRouting';
-import {previewIntroSound, readStartupSoundEnabled, setStartupSoundEnabled} from '../startupSound';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
 
@@ -38,72 +37,6 @@ function LogLine({line}: {line: string}) {
   const color = /ERR|FAIL|CRASH/i.test(tag) ? '#F1A5AE' : /WARN/i.test(tag) ? '#E0C18E' : '#9FC5D8';
   return <Text selectable style={styles.line}>{stamp && <Text style={styles.timestamp}>{stamp}</Text>}
     <Text style={{color}}>{tag}</Text>{message ? ' ' + message : ''}</Text>;
-}
-
-export function StartupSound() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [focused, setFocused] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
-  const mounted = useRef(false);
-  const writing = useRef(false);
-  const thumb = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    mounted.current = true;
-    void readStartupSoundEnabled().then(value => {
-      if (mounted.current) {
-        thumb.setValue(value ? 1 : 0);
-        setEnabled(value);
-      }
-    });
-    return () => { mounted.current = false; thumb.stopAnimation(); };
-  }, [thumb]);
-
-  async function toggle() {
-    if (enabled === null || writing.current) return;
-    navigationHaptics.selection();
-    const next = !enabled;
-    writing.current = true;
-    setSaveFailed(false);
-    setEnabled(next);
-    Animated.timing(thumb, {toValue: next ? 1 : 0, duration: 150, useNativeDriver: true}).start();
-    try {
-      await setStartupSoundEnabled(next);
-    } catch {
-      if (mounted.current) {
-        thumb.setValue(enabled ? 1 : 0);
-        setEnabled(enabled);
-        setSaveFailed(true);
-      }
-    } finally {
-      writing.current = false;
-    }
-  }
-
-  return <View style={[styles.inset, styles.soundCard]}>
-    <View style={styles.soundRow}>
-      <Pressable accessibilityLabel="Startup Sound" accessibilityHint="Play Onyx intro on fresh launch"
-        accessibilityRole="switch" accessibilityState={{checked: enabled === true, disabled: enabled === null}}
-        focusable disabled={enabled === null} onPress={toggle}
-        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-        style={[styles.soundControl, focused && styles.focus]}>
-        <View style={styles.soundText}>
-          <Text style={styles.model}>Startup Sound</Text>
-          <Text style={styles.note}>Play Onyx intro on fresh launch</Text>
-        </View>
-        <View style={[styles.switchTrack, enabled && styles.switchOn]}>
-          <Animated.View style={[styles.switchThumb, {transform: [{translateX: thumb.interpolate({
-            inputRange: [0, 1], outputRange: [0, 16],
-          })}]}]} />
-        </View>
-      </Pressable>
-      <Action focusId="sound_preview" label="Startup Sound Preview" text="Preview" icon="play-arrow" onPress={() => {
-        navigationHaptics.selection();
-        previewIntroSound();
-      }} />
-    </View>
-    {saveFailed && <Text accessibilityLiveRegion="polite" style={styles.note}>Couldn’t save the change. Try again.</Text>}
-  </View>;
 }
 
 function Logs({openSpecs, control, instant}: Pick<Props, 'control' | 'instant'> & {openSpecs: () => void}) {
@@ -267,14 +200,6 @@ const styles = StyleSheet.create({
   scroll: {flexShrink: 1}, sections: {gap: 12}, console: {padding: 12, gap: 5},
   inset: {backgroundColor: '#06070A', borderWidth: 1, borderColor: border, borderRadius: 14},
   line: {fontFamily: 'monospace', fontSize: 12, lineHeight: 18, color: '#DBDEE6'}, timestamp: {color: '#8990A0'},
-  soundCard: {padding: 6, marginBottom: 10},
-  soundRow: {flexDirection: 'row', alignItems: 'center', gap: 6},
-  soundControl: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44,
-    padding: 4, borderWidth: 2, borderColor: 'transparent', borderRadius: 9},
-  soundText: {flex: 1, gap: 2},
-  switchTrack: {width: 38, height: 22, padding: 3, borderRadius: 11, backgroundColor: '#34353E'},
-  switchOn: {backgroundColor: '#904152'},
-  switchThumb: {width: 16, height: 16, borderRadius: 8, backgroundColor: '#FFFFFF'},
   summary: {padding: 14, gap: 5}, summaryHead: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between'},
   appName: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 16, color: '#FFF'},
   model: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 14, color: '#ECEEF2'},

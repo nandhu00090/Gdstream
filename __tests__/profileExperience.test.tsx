@@ -19,14 +19,12 @@ import { ProfileProvider, useProfiles } from '../src/profiles/ProfileContext';
 import { ProfileStore } from '../src/profiles/profileStorage';
 import { PROFILE_AVATARS, profileAvatar } from '../src/utils/profileAvatars';
 import { ProfileExperience, type ProfileNavigation } from '../src/profiles/ui/ProfileExperience';
-import { ActiveProfileCard } from '../src/profiles/ui/ActiveProfileCard';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import { ProfilePinPad } from '../src/profiles/ui/ProfilePinPad';
 import type { Profile } from '../src/profiles/profileModel';
 import {useReducedMotion} from '../src/components/OnyxGlass';
 import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
 import { Gemstone } from '../src/components/OnyxLogo';
-import { getDeviceUsage } from '../src/auth/firebaseAuth';
 
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('react-native-safe-area-context', () => ({
@@ -76,7 +74,6 @@ function Home({ navigation }: { navigation: ProfileNavigation }) {
       <OnyxHeaderBrand/>
       <View ref={navigation.avatarTarget} collapsable={false} testID="header-avatar"/>
       <Text testID="home-profile">{activeProfile?.name}</Text>
-      <ActiveProfileCard uid="viewer" idToken="token" open={navigation.openProfiles} />
     </View>
   );
 }
@@ -255,20 +252,17 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await waitFor(() => mounts === 1);
   expect(feedback.tick).not.toHaveBeenCalled();
   expect(feedback.confirm).toHaveBeenCalledTimes(1);
-  expect(labels()).toContain('Devices: 1 / 2');
-  expect(getDeviceUsage).toHaveBeenCalledWith({ uid: 'viewer', idToken: 'token' });
-  const card = tree.root.findByProps({ testID: 'active-profile-card' });
-  expect(card.findByType(Image).props.source).toEqual(profileAvatar('avatar_02').source);
-  await press('Remember last profile on launch');
+  expect(store.getSnapshot().activeProfile?.avatarId).toBe('avatar_02');
+  await act(async () => store.setRememberLastProfile(true));
   expect(store.getSnapshot().rememberLastProfile).toBe(true);
-  await press('Switch Profile');
+  await act(async () => nav.openProfiles(false));
   await press('Viewer 1');
   expect(tree.root.findByProps({ testID: 'home-profile' }).props.children).toBe('Viewer 1');
   expect(mounts).toBe(1);
   expect(tree.root.findAllByProps({testID: 'profile-switch-transition'})).toHaveLength(0);
   await act(async () => store.hydrateLocal());
   expect(nav.covered).toBe(false);
-  await press('Manage Profiles');
+  await act(async () => nav.openProfiles(true));
   await press('Edit Viewer 2');
   await digits('0246');
   await waitFor(() => labels().includes('Edit profile'));
@@ -279,7 +273,7 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await press('Save');
   expect(await store.verifyProfilePin(ids[1], '4321')).toBe(true);
   expect(store.getSnapshot().activeProfile?.name).toBe('Taylor');
-  await press('Manage Profiles');
+  await act(async () => nav.openProfiles(true));
   await press('Edit Taylor');
   await digits('4321');
   await waitFor(() => labels().includes('Edit profile'));
@@ -292,14 +286,14 @@ test('adding, cancelling a deletion, and deleting a locked profile require the a
   await seed(1);
   await mount();
   expect(mounts).toBe(1);
-  await press('Manage Profiles');
+  await act(async () => nav.openProfiles(true));
   await press('Add Profile');
   await input('Your Name', 'Guest');
   await press('Lock with 4-digit PIN');
   await input('Create PIN', '1234');
   await input('Confirm PIN', '1234');
   await press('Continue');
-  await press('Manage Profiles');
+  await act(async () => nav.openProfiles(true));
   await press('Edit Guest');
   await digits('1234');
   await waitFor(() => !!button('Delete profile'));
@@ -336,7 +330,7 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     expect(NativeModules.OnyxHaptics.tick).not.toHaveBeenCalled();
     await waitFor(() => mounts === 1);
     expect(tree.root.findAllByProps({testID: 'profile-switch-transition'})).toHaveLength(0);
-    await press('Manage Profiles');
+    await act(async () => nav.openProfiles(true));
     await press('Add Profile');
     await press('Lock with 4-digit PIN');
     expect(pad().findAllByType(TextInput)).toHaveLength(0);
