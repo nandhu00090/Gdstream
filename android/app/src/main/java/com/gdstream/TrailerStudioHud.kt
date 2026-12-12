@@ -1,23 +1,25 @@
 package com.gdstream
 
-import android.animation.StateListAnimator
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.animation.StateListAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
-import android.text.SpannableString
-import android.text.TextPaint
-import android.text.style.ForegroundColorSpan
-import android.text.style.MetricAffectingSpan
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import kotlin.math.roundToInt
 
@@ -36,6 +38,22 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         cornerRadius = dp(radius).toFloat()
         if (stroke != 0) setStroke(dp(1), stroke)
     }
+    // A translucent material for the native dialog. Never sample or blur the video surface itself.
+    private fun glassSurface(radius: Int, panel: Boolean = false, focused: Boolean = false) =
+        GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            if (panel) intArrayOf(0xF01B1D26.toInt(), 0xEE0F1017.toInt(), 0xF307080C.toInt())
+            else intArrayOf(0xBB262831.toInt(), 0xA8101119.toInt(), 0xB007080C.toInt())
+        ).apply {
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), if (focused) Color.WHITE else 0x24FFFFFF)
+        }
+
+    private val television = (context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+        Configuration.UI_MODE_TYPE_TELEVISION
+    private fun tick(view: View) {
+        if (!television) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
     private fun text(label: String, size: Int = 14, face: Typeface = medium) = TextView(context).apply {
         text = label
         textSize = size.toFloat()
@@ -45,33 +63,49 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         isSingleLine = true
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private fun button(view: TextView, fill: Int = Color.TRANSPARENT, stroke: Int = 0): TextView = view.apply {
+    private fun button(view: TextView, fill: Int = Color.TRANSPARENT, stroke: Int = 0, glass: Boolean = false): TextView = view.apply {
         isFocusable = true
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), box(0x55282A32, 40, Color.WHITE))
-            addState(intArrayOf(), box(fill, 40, stroke))
+            addState(intArrayOf(android.R.attr.state_focused),
+                if (glass) glassSurface(40, focused = true) else box(0x55282A32, 40, Color.WHITE))
+            addState(intArrayOf(), if (glass) glassSurface(40) else box(fill, 40, stroke))
         }
         fun pressScale(value: Float) = AnimatorSet().apply {
             playTogether(ObjectAnimator.ofFloat(view, View.SCALE_X, value), ObjectAnimator.ofFloat(view, View.SCALE_Y, value))
             duration = 125
         }
         stateListAnimator = StateListAnimator().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), pressScale(0.95f))
+            addState(intArrayOf(android.R.attr.state_pressed), pressScale(0.94f))
             addState(intArrayOf(), pressScale(1f))
         }
     }
-    private fun icon(glyph: Char, name: String, size: Int = 23, diameter: Int = 42, glass: Boolean = false) =
-        button(text(glyph.toString(), size, icons), if (glass) 0xAD0F0F14.toInt() else 0, if (glass) 0x29FFFFFF else 0).apply {
+    private fun icon(glyph: Char, name: String, size: Int = 23, diameter: Int = 44) =
+        button(object : TextView(context) {
+            override fun performClick(): Boolean {
+                tick(this)
+                return super.performClick()
+            }
+        }, glass = true).apply {
+            text = glyph.toString()
+            typeface = icons
+            textSize = size.toFloat()
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
             contentDescription = name
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(dp(diameter), dp(diameter))
         }
+    fun gesturePill() = glassSurface(30)
     private fun row() = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
     private fun column() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private fun weighted() = LinearLayout.LayoutParams(0, -2, 1f)
     private fun frame(width: Int, height: Int, gravity: Int) = FrameLayout.LayoutParams(width, height, gravity)
     val controls = FrameLayout(context).apply {
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xDB000000.toInt(), 0x00000000, 0x00000000, 0xE6000000.toInt()))
+        // A background drawable cannot intercept picture taps. Leave the center completely clear.
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(
+            0xC007080C.toInt(), 0x7307080C, 0x2407080C, 0x0007080C,
+            0x0007080C, 0x0007080C, 0x3007080C, 0x8407080C.toInt(), 0xD607080C.toInt()
+        ))
     }
     private val top = row()
     private val timeline = row()
@@ -79,29 +113,76 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     val gear = icon('\ue8b8', "Settings")
     val fit = icon('\ue85b', "Fit")
     val rewind = icon('\ue059', "Back 10 seconds", 31, 52)
-    val play = icon('\ue034', "Pause", 40, 68, true)
+    val play = icon('\ue034', "Pause", 40, 72)
     val forward = icon('\ue056', "Forward 10 seconds", 31, 52)
     val qualityBadge = text("Auto", 11, semibold).apply {
         background = box(0xBD161720.toInt(), 6)
         setPadding(dp(6), dp(2), dp(6), dp(2))
     }
     val languageLabel = text("", 12).apply { setTextColor(silver) }
-    val elapsed = text("00:00", 12)
-    val remaining = text("-00:00", 12)
+    private fun timestamp(label: String) = text(label, 13, semibold).apply {
+        fontFeatureSettings = "tnum"
+        minWidth = paint.measureText(label).roundToInt()
+        gravity = Gravity.CENTER
+    }
+    val elapsed = timestamp("00:00")
+    val remaining = timestamp("-00:00")
+
+    private var scrubbing = false
+    private val handle = object : GradientDrawable() {
+        var sizeFactor = 0.65f
+        override fun draw(canvas: Canvas) {
+            val save = canvas.save()
+            canvas.scale(sizeFactor, sizeFactor, bounds.exactCenterX(), bounds.exactCenterY())
+            super.draw(canvas)
+            canvas.restoreToCount(save)
+        }
+    }.apply {
+        shape = GradientDrawable.OVAL
+        setSize(dp(20), dp(20))
+        setColor(Color.WHITE)
+        setStroke(dp(2), ruby)
+    }
+    private val growHandle = ValueAnimator().apply {
+        duration = 145
+        interpolator = DecelerateInterpolator()
+        addUpdateListener {
+            handle.sizeFactor = it.animatedValue as Float
+            handle.invalidateSelf()
+        }
+    }
+    private fun scrub(active: Boolean) {
+        if (scrubbing == active) return
+        scrubbing = active
+        tick(seek)
+        growHandle.cancel()
+        growHandle.setFloatValues(handle.sizeFactor, if (active) 1f else 0.65f)
+        growHandle.start()
+    }
     val seek = SeekBar(context).apply {
         max = 1000
         val progress = ClipDrawable(box(ruby, 2), Gravity.LEFT, ClipDrawable.HORIZONTAL)
-        progressDrawable = LayerDrawable(arrayOf(box(0x47FFFFFF, 2), progress)).apply {
+        progressDrawable = LayerDrawable(arrayOf(box(0xCD11131C.toInt(), 2, 0x33FFFFFF), progress)).apply {
             setId(0, android.R.id.background)
             setId(1, android.R.id.progress)
             for (index in 0..1) {
-                setLayerHeight(index, dp(3))
+                setLayerHeight(index, dp(4))
                 setLayerGravity(index, Gravity.CENTER_VERTICAL or Gravity.FILL_HORIZONTAL)
             }
         }
         progressTintList = ColorStateList.valueOf(ruby)
-        thumb = box(Color.WHITE, 6, 0xFFEF8198.toInt()).apply { setSize(dp(12), dp(12)) }
+        progressBackgroundTintList = null
         thumbTintList = null
+        thumb = handle
+        splitTrack = false
+        // Observe scrubs without replacing the active engine's SeekBar listener.
+        setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> scrub(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scrub(false)
+            }
+            false
+        }
     }
     private val arc = OnyxStudioArc(context)
     private val caption = text("", 12).apply {
@@ -118,23 +199,37 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     private val toast = text("", 13, semibold).apply {
         visibility = View.GONE
         setPadding(dp(15), dp(7), dp(15), dp(7))
-        background = box(0xEE0C0D13.toInt(), 24, 0x44444850)
+        background = glassSurface(24)
     }
     private val hideToast = Runnable { toast.animate().alpha(0f).setDuration(140).withEndAction { toast.visibility = View.GONE }.start() }
-    val settings = column().apply {
+    val settings = FrameLayout(context).apply {
         visibility = View.GONE
-        setBackgroundColor(0xF008090D.toInt())
+        setBackgroundColor(0x4207080C)
+        setOnClickListener { closeSettings() }
+        isFocusable = false
+    }
+    private val panel = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val available = MeasureSpec.getSize(widthMeasureSpec)
+            super.onMeasure(MeasureSpec.makeMeasureSpec(minOf(available, dp(408)), MeasureSpec.EXACTLY), heightMeasureSpec)
+        }
+    }.apply {
+        orientation = LinearLayout.VERTICAL
+        background = glassSurface(24, panel = true)
+        setPadding(dp(12), dp(10), dp(12), dp(12))
         isClickable = true
+        isFocusable = false
     }
     private val qualityTab = button(text("Quality", 14, semibold))
     private val languageTab = button(text("Language", 14, semibold))
-    private val underline = View(context).apply { setBackgroundColor(Color.WHITE) }
     private val options = column()
+    var controlsShown = true
+        private set
     var settingsOpen = false
         private set
     var onQuality: () -> Unit = {}
     var onLanguage: () -> Unit = {}
-    var onClose: () -> Unit = {}
+    var onInteraction: () -> Unit = {}
     private var opener: View = gear
     private var playing = true
     private var busy: String? = null
@@ -143,51 +238,57 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     init {
         applySafeInsets(0, 0, 0, 0)
         top.addView(back)
-        val titles = column().apply { setPadding(dp(12), 0, dp(12), 0) }
-        titles.addView(text(title, 17, bold))
-        titles.addView(row().apply {
-            addView(text("Official Trailer  •  ", 12).apply { setTextColor(silver) })
-            addView(qualityBadge)
-            addView(languageLabel)
-        })
-        top.addView(titles, weighted())
+        val titles = column().apply {
+            background = glassSurface(18)
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+            addView(text(title, 16, bold))
+            addView(row().apply {
+                addView(text("Official Trailer  •  ", 12).apply { setTextColor(silver) })
+                addView(qualityBadge)
+                addView(languageLabel)
+            })
+        }
+        top.addView(FrameLayout(context).apply {
+            setPadding(dp(10), 0, dp(10), 0)
+            addView(titles, frame(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
+        }, weighted())
         top.addView(gear)
-        top.addView(fit)
+        top.addView(fit, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
         controls.addView(top, frame(-1, -2, Gravity.TOP))
         val center = row().apply {
             gravity = Gravity.CENTER
             addView(rewind)
-            addView(play, LinearLayout.LayoutParams(dp(68), dp(68)).apply { setMargins(dp(54), 0, dp(54), 0) })
+            addView(play, LinearLayout.LayoutParams(dp(72), dp(72)).apply { setMargins(dp(54), 0, dp(54), 0) })
             addView(forward)
         }
         // The transport and the independently visible buffering arc share the viewport center.
         controls.addView(center, frame(-1, -2, Gravity.CENTER))
-        elapsed.fontFeatureSettings = "tnum"
-        remaining.fontFeatureSettings = "tnum"
         timeline.addView(elapsed)
-        timeline.addView(seek, weighted())
+        timeline.addView(seek, LinearLayout.LayoutParams(0, dp(44), 1f))
         timeline.addView(remaining)
         controls.addView(timeline, frame(-1, -2, Gravity.BOTTOM))
         controls.addView(toast, frame(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {topMargin = dp(62)})
-        val tabs = row()
-        for (tab in listOf(qualityTab, languageTab)) {
-            tab.gravity = Gravity.CENTER
-            tabs.addView(tab, LinearLayout.LayoutParams(dp(112), dp(44)))
-        }
-        val bar = FrameLayout(context)
-        bar.addView(tabs)
-        bar.addView(underline, frame(dp(112), dp(2), Gravity.BOTTOM or Gravity.START))
         val close = icon('\ue5cd', "Close settings")
         close.setOnClickListener { closeSettings() }
-        settings.addView(row().apply {
-            addView(bar, weighted())
-            addView(close)
+        panel.addView(row().apply {
+            for (tab in listOf(qualityTab, languageTab)) {
+                tab.gravity = Gravity.CENTER
+                tab.background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_focused), glassSurface(22, focused = true))
+                    addState(intArrayOf(android.R.attr.state_selected), box(0x19FFFFFF, 22, 0x24FFFFFF))
+                    addState(intArrayOf(), box(Color.TRANSPARENT, 22))
+                }
+                addView(tab, LinearLayout.LayoutParams(0, dp(44), 1f))
+            }
+            addView(close, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
         })
-        settings.addView(View(context).apply { setBackgroundColor(0x14FFFFFF) }, LinearLayout.LayoutParams(-1, dp(1)))
-        settings.addView(ScrollView(context).apply {
+        panel.addView(View(context).apply { setBackgroundColor(0x18FFFFFF) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(10), 0, dp(6)) })
+        panel.addView(ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             addView(options)
         })
+        settings.addView(panel, frame(-2, -2, Gravity.CENTER))
         gear.setOnClickListener {openSettings(!restricted, gear)}
         qualityTab.setOnClickListener {openSettings(true, opener)}
         languageTab.setOnClickListener {openSettings(false, opener)}
@@ -244,6 +345,8 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         if (playing == value) return
         playing = value
         refreshTransport()
+        if (!playing) showControls(true)
+        else if (controlsShown) onInteraction()
     }
     private fun refreshTransport() {
         play.text = if (busy != null) "" else if (playing) "\ue034" else "\ue037"
@@ -270,18 +373,20 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         toast.postDelayed(hideToast, 960)
     }
     fun showControls(show: Boolean) {
+        if (!show && (!playing || scrubbing || settingsOpen || restricted)) return
+        if (controlsShown == show) return
+        controlsShown = show
         controls.animate().cancel()
         if (show) controls.visibility = View.VISIBLE
-        val slide = if (show) 0f else dp(6).toFloat()
-        top.animate().translationY(-slide).setDuration(150).start()
-        timeline.animate().translationY(slide).setDuration(150).start()
         controls.animate().alpha(if (show) 1f else 0f)
-            .setDuration(150).withEndAction {if (!show) controls.visibility = View.GONE}.start()
+            .setDuration(220).setInterpolator(DecelerateInterpolator())
+            .withEndAction { if (!controlsShown) controls.visibility = View.GONE }.start()
     }
     fun openSettings(forQuality: Boolean, source: View) {
         opener = source
         qualityActive = forQuality
         if (!settingsOpen) {
+            showControls(true)
             settings.animate().cancel()
             settings.visibility = View.VISIBLE
             settings.alpha = 0f
@@ -294,7 +399,6 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         languageTab.isSelected = !forQuality
         qualityTab.setTextColor(if (forQuality) Color.WHITE else 0x85FFFFFF.toInt())
         languageTab.setTextColor(if (forQuality) 0x85FFFFFF.toInt() else Color.WHITE)
-        underline.animate().translationX(if (forQuality) 0f else dp(112).toFloat()).setDuration(160).start()
         (if (forQuality) qualityTab else languageTab).requestFocus()
         options.removeAllViews()
         if (forQuality) onQuality() else onLanguage()
@@ -302,14 +406,19 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun showingQuality() = settingsOpen && qualityActive
     fun clearRows() = options.removeAllViews()
     fun option(label: String, selected: Boolean = false, action: (() -> Unit)? = null) {
-        val row = text(if (selected) "✓    $label" else "      $label", 14, if (selected) semibold else medium)
-        if (selected) row.text = SpannableString(row.text).apply {
-            setSpan(ForegroundColorSpan(Color.WHITE), 0, 1, 0)
-        }
-        row.setTextColor(if (selected) Color.WHITE else 0xB8FFFFFF.toInt())
+        val row = text(label, 14, if (selected) semibold else medium)
+        row.isSelected = selected
+        row.setTextColor(if (selected) Color.WHITE else 0xC9FFFFFF.toInt())
         row.setPadding(dp(16), dp(13), dp(16), dp(13))
+        row.minHeight = dp(48)
+        if (selected) {
+            val accent = box(ruby, 2).apply { setBounds(0, 0, dp(3), dp(18)) }
+            row.compoundDrawablePadding = dp(10)
+            row.setCompoundDrawablesRelative(accent, null, null, null)
+            row.text = "✓   $label"
+        }
         if (action != null) {
-            button(row, if (selected) 0x17FFFFFF else 0)
+            button(row, if (selected) 0x17FFFFFF else 0, if (selected) 0x24FFFFFF else 0)
             row.setOnClickListener { action() }
         }
         options.addView(row)
@@ -321,7 +430,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
             settings.visibility = View.GONE
             controls.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             opener.requestFocus()
-            onClose()
+            onInteraction()
         }.start()
     }
 }

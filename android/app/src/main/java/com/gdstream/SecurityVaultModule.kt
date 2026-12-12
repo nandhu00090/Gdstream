@@ -3111,7 +3111,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             val uiHandler = Handler(Looper.getMainLooper())
-            var controlsVisible = true
             var isZoomed = false
             var activeQualityLabel = "Auto"
             var activeLangLabel = info.activeLangName.ifEmpty { "Original" }
@@ -3178,7 +3177,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 gravity = Gravity.CENTER
                 visibility = View.GONE
                 setPadding(dp(10), dp(14), dp(10), dp(14))
-                background = makeCinemaPillBg("#E00F1117", "#26FFFFFF", 30)
+                background = hud.gesturePill()
                 layoutParams = FrameLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START).apply {
                     marginStart = dp(38)
                     marginEnd = dp(38)
@@ -3221,21 +3220,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 hud.applySafeInsets(safe.left, safe.top, safe.right, safe.bottom)
                 androidx.core.view.WindowInsetsCompat.CONSUMED
             }
-            val hideControlsRunnable = Runnable {
-                if (!hud.settingsOpen && !hud.restricted) {
-                    controlsVisible = false
-                    hud.showControls(false)
-                }
-            }
+            val hideControlsRunnable = Runnable { hud.showControls(false) }
             fun resetAutoHideTimer() {
                 uiHandler.removeCallbacks(hideControlsRunnable)
                 uiHandler.postDelayed(hideControlsRunnable, 5000L)
             }
-            hud.onClose = ::resetAutoHideTimer
+            hud.onInteraction = ::resetAutoHideTimer
             fun setControlsShown(show: Boolean) {
-                if (!show && hud.restricted) return
-                controlsVisible = show
                 hud.showControls(show)
+                if (show != hud.controlsShown) return
                 if (show) {
                     resetAutoHideTimer()
                     hud.play.requestFocus()
@@ -3324,7 +3317,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         resetAutoHideTimer()
                         return true
                     }
-                    setControlsShown(!controlsVisible)
+                    setControlsShown(!hud.controlsShown)
                     return true
                 }
 
@@ -3443,7 +3436,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         return@setOnKeyListener true
                     }
                     if (hud.settingsOpen) return@setOnKeyListener false
-                    if (!controlsVisible) {
+                    if (!hud.controlsShown) {
                         if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
                             onSeekDelta?.invoke(-10)
                             showAnimatedSeekBubble(-10)
@@ -4000,7 +3993,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                 "native" -> openNative(result.optJSONArray("streams") ?: JSONArray())
                                 "restricted" -> {
                                     appendDebugLog("TRAILER_RESTRICTED", "videoId=$currentVideoId language=${opt.langName}")
-                                    controlsVisible = true
                                     hud.restriction {
                                         val url = android.net.Uri.parse("https://www.youtube.com/watch?v=$currentVideoId")
                                         try {

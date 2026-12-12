@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.96]
+
+- Trailers get translucent controls, softer edge shading, a responsive scrubber and a rounded Quality and Language panel.
+- Trailer controls stay visible while paused, scrubbing or choosing settings.
+
 ## [1.9.95]
 
 - Continue Watching slides back into bounds when you remove cards near the end.

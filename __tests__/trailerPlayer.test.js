@@ -277,6 +277,76 @@ test('trailer fits the physical window before show, consumes cutout insets at th
   expect(embed().head.appendChild.mock.calls[0][0].textContent).toContain('video::-webkit-media-controls');
 });
 
+// The Android trailer dialog owns the controls. Check the native wiring alongside
+// the live embed bridge so these tests never depend on the main player HUD.
+describe('native trailer studio controls', () => {
+  const dir = path.join(__dirname, '../android/app/src/main/java/com/gdstream');
+  const hud = fs.readFileSync(path.join(dir, 'TrailerStudioHud.kt'), 'utf8');
+  const dialog = fs.readFileSync(path.join(dir, 'SecurityVaultModule.kt'), 'utf8')
+    .split('fun playYoutubeTrailer(')[1].split('dialog.setOnDismissListener')[0];
+
+  test('glass transport floats over a transparent center with tactile, tabular scrubbing', () => {
+    const scrim = hud.split('val controls = FrameLayout')[1].split('private val top')[0];
+    expect(scrim).toContain('Orientation.TOP_BOTTOM');
+    expect(scrim.match(/0x0007080C/g)).toHaveLength(3);
+    expect(hud).toContain('if (focused) Color.WHITE else 0x24FFFFFF');
+    expect(hud).toContain('pressScale(0.94f)');
+    expect(hud).toMatch(/private fun icon\([\s\S]*?tick\(this\)[\s\S]*?glass = true/);
+    for (const button of ['back', 'gear', 'fit', 'rewind', 'play', 'forward']) {
+      expect(hud).toContain('val ' + button + ' = icon(');
+    }
+    expect(hud).toContain('if (!television) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)');
+    expect(hud).toContain('fontFeatureSettings = "tnum"');
+    expect(hud).toMatch(/val elapsed = timestamp\("00:00"\)\s+val remaining = timestamp\("-00:00"\)/);
+    expect(hud).toContain('progressTintList = ColorStateList.valueOf(ruby)');
+    expect(hud).toContain('tick(seek)');
+    expect(hud).toContain('growHandle.setFloatValues(handle.sizeFactor, if (active) 1f else 0.65f)');
+    expect(hud).toMatch(/ACTION_DOWN -> scrub\(true\)\s+MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scrub\(false\)\s+}\s+false/);
+    expect(hud).not.toContain('setOnSeekBarChangeListener');
+    expect(dialog.match(/hud\.seek\.setOnSeekBarChangeListener\(object/g)).toHaveLength(3);
+  });
+
+  test('tap and auto-hide share one interruptible fade that stays visible on pause, scrubs and settings', () => {
+    const {api, player} = embed();
+    api.toggle();
+    player.getPlayerState = () => 2;
+    expect(api.status().playing).toBe(false);
+    expect(dialog).toContain('hud.playing(state.optBoolean("playing"))');
+    expect(dialog).toContain('setControlsShown(!hud.controlsShown)');
+    expect(dialog).toContain('hideControlsRunnable = Runnable { hud.showControls(false) }');
+    expect(hud).toContain('if (!playing) showControls(true)');
+    expect(hud).toContain('if (!show && (!playing || scrubbing || settingsOpen || restricted)) return');
+    expect(hud).toMatch(/controls\.animate\(\)\.cancel\(\)\s+if \(show\) controls.visibility = View.VISIBLE/);
+    expect(hud).toMatch(/controls\.animate\(\)\.alpha\(if \(show\) 1f else 0f\)\s+\.setDuration\(220\)/);
+    expect(hud).toContain('if (!controlsShown) controls.visibility = View.GONE');
+    expect(dialog).toContain('hud.onInteraction = ::resetAutoHideTimer');
+  });
+
+  test('inset glass settings keep the selected row, close control and both track callbacks', () => {
+    expect(hud).toContain('settings.setPadding(dp(20) + left, dp(12) + topInset, dp(20) + right, dp(12) + bottom)');
+    expect(hud).toContain('background = glassSurface(24, panel = true)');
+    expect(hud).toContain('panel.addView(ScrollView(context)');
+    expect(hud).toContain('close.setOnClickListener { closeSettings() }');
+    expect(hud).toContain('row.isSelected = selected');
+    expect(hud).toMatch(/if \(selected\) \{\s+val accent = box\(ruby,[^}]+}[\s\S]*?row.text = "✓/);
+    expect(hud).toContain('if (forQuality) onQuality() else onLanguage()');
+    expect(hud).toContain('row.setOnClickListener { action() }');
+    expect(hud).toContain('opener.requestFocus()');
+    expect(dialog).toContain('hud.option(opt.label, opt.langName == activeLangLabel)');
+    expect(dialog).toContain('selectLanguage(opt)');
+    expect(dialog).toContain('key == menu.optString("requested")');
+    const first = embed();
+    expect(first.api.choose(english, 'hd2160')).toBe(true);
+    expect(first.api.qualities().requested).toBe('hd2160');
+    expect(first.player.seekTo).not.toHaveBeenCalled();
+    const next = embed(tamil);
+    expect(next.api.qualities().videoId).toBe(tamil);
+    expect(next.api.choose(english, 'hd2160')).toBe(false);
+    expect(next.api.choose(tamil, 'hd2160')).toBe(true);
+    expect(next.player.setPlaybackQualityRange).toHaveBeenCalledWith('hd2160', 'hd2160');
+  });
+});
+
 test('transport button, buffering arc and caption use the same unpadded viewport center', () => {
   const hud = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/TrailerStudioHud.kt'), 'utf8');
   const insets = hud.split('fun applySafeInsets(')[1].split('\n    }')[0];
