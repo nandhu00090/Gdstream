@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ActivityIndicator, Animated, Easing, Image, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {CachedPosterImage} from './CachedPosterImage';
 import {MicroPill} from './CatalogArt';
 import {catalogWindow} from './catalogLayout';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
@@ -10,15 +11,15 @@ import type {CollectionArt} from './collectionMetadata';
 
 type ButtonType = React.ComponentType<any>;
 
-export const CollectionPoster = React.memo(function CollectionPoster({poster, tiles, name}: {
-  poster?: string; tiles: string[]; name: string;
+export const CollectionPoster = React.memo(function CollectionPoster({poster, tiles, name, cached}: {
+  poster?: string; tiles: string[]; name: string; cached?: boolean;
 }) {
   const [failed, setFailed] = useState<string>();
   const uri = displayArtwork(poster, 'poster');
-  if (uri && failed !== uri) return <Image source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
+  if (uri && failed !== uri) return cached ? <CachedPosterImage uri={uri} onError={() => setFailed(uri)}/> : <Image source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
   if (!tiles.length) return <View style={s.monogram}><Text style={s.initial}>{name[0]}</Text></View>;
   const row = (images: string[]) => <View style={s.collageRow}>{images.map(image =>
-    <Image key={image} resizeMode="cover" source={{uri: image}} style={s.tile} fadeDuration={150} />)}</View>;
+    cached ? <View key={image} style={s.tile}><CachedPosterImage uri={image}/></View> : <Image key={image} resizeMode="cover" source={{uri: image}} style={s.tile} fadeDuration={150} />)}</View>;
   return <View testID="collection-collage" style={s.collage}>{row(tiles.slice(0, 2))}{tiles.length > 2 && row(tiles.slice(2, 4))}</View>;
 });
 

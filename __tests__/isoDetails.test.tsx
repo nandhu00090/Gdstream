@@ -1,8 +1,10 @@
+import {FlashList} from '@shopify/flash-list';
+import {catalogRowMetrics} from '../src/components/catalogLayout';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, AppState, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, AppState, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -1494,7 +1496,10 @@ test('scrolling beneath the fixed header fades in the glass and preserves the me
     const logo = () => renderer.root.findByProps({testID: 'home-header-logo'});
     const target = logo();
     expect(target.props.collapsable).toBe(false);
-    const list = renderer.root.findAllByType(FlatList)[0];
+    const recycler = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    expect(recycler.props.scrollEventThrottle).toBe(16);
+    expect(StyleSheet.flatten(recycler.props.contentContainerStyle).paddingBottom).toBeGreaterThan(48);
+    const list = recycler.findByType(FlatList);
     const opacity = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'catalog-header-frost'}).props.style).opacity.__getValue();
     const scroll = (y: number) => Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {x: 0, y}}}));
     expect(opacity()).toBe(0);
@@ -1539,6 +1544,17 @@ test('the Home carousel stops beyond its own measured height and restarts on ret
   } finally { foreground.mockRestore(); }
 }, 20000);
 
+test('Fire TV retains the catalog FlatList and its focusable poster cells', async () => {
+  const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
+  try {
+    await mount();
+    expect(renderer.root.findAllByType(FlashList)).toHaveLength(0);
+    const list = renderer.root.findAllByType(FlatList)[0];
+    expect(list.props.windowSize).toBe(5);
+    expect(renderer.root.findByProps({focusId: 'card_0'}).props.onFocus).toEqual(expect.any(Function));
+  } finally { tv.mockRestore(); }
+});
+
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',
@@ -1563,8 +1579,10 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     const keys = () => list.props.data.map(list.props.keyExtractor);
     expect(originalData).toHaveLength(224);
     expect(new Set(keys()).size).toBe(224);
-    expect(list.props).toMatchObject({initialNumToRender: 8, maxToRenderPerBatch: 6,
-      windowSize: 5, updateCellsBatchingPeriod: 50, removeClippedSubviews: true});
+    const recycler = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    expect(recycler.props.drawDistance).toBeGreaterThan(0);
+    expect(recycler.props.maintainVisibleContentPosition).toEqual({disabled: true});
+    expect(recycler.props.getItemType(originalData[0])).toBe('title');
     const header = renderer.root.findByProps({focusId: 'featured_details'});
     await Renderer.act(async () => {
       list.props.onLayout({nativeEvent: {layout: {width: 390}}});
@@ -1573,12 +1591,11 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     const anchorIndex = 150;
     const anchor = keys()[anchorIndex];
     const row = Math.floor(anchorIndex / list.props.numColumns);
-    const frame = list.props.getItemLayout(originalData, row);
-    expect(frame.offset).toBeCloseTo(230 + frame.length * row);
+    const offset = 230 + catalogRowMetrics(390, list.props.numColumns, 1).row * row;
     await Renderer.act(async () => {
       list.props.onScrollBeginDrag();
-      list.props.onScroll({nativeEvent: {contentOffset: {y: frame.offset}}});
-      list.props.onScrollEndDrag({nativeEvent: {contentOffset: {y: frame.offset}}});
+      list.props.onScroll({nativeEvent: {contentOffset: {y: offset}}});
+      list.props.onScrollEndDrag({nativeEvent: {contentOffset: {y: offset}}});
     });
     const untouchedChildren = card(3).props.children;
     await Renderer.act(async () => hydrate());
@@ -1587,7 +1604,6 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     expect(renderer.root.findByProps({focusId: 'featured_details'}) === header).toBe(true);
     expect(list.props.data).toBe(originalData);
     expect(keys()[anchorIndex]).toBe(anchor);
-    expect(list.props.getItemLayout(list.props.data, row)).toEqual(frame);
     expect(scroll).not.toHaveBeenCalled();
 
     await pressControl('dock_movies');
@@ -2477,6 +2493,7 @@ test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thum
       ? {episodes: {2: {stillUrl: cdn + 'w780/episode.jpg'}}} : undefined);
   try {
     await mount();
+    expect(renderer.root.findAllByType(FlashList).some(node => node.props.horizontal)).toBe(true);
     const image = () => renderer.root.findByProps({focusId: 'cw_play_0'}).findByProps({testID: 'cw-thumbnail'});
     expect(image().props.source.uri).toBe(cdn + 'w500/episode.jpg');
     await Renderer.act(async () => {

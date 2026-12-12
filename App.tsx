@@ -42,6 +42,9 @@ import {collectionMovies, collectionPosters, collectionProgressLookup, type Coll
 import {displayArtwork} from './src/components/imageSizing';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
+import {FlashList} from '@shopify/flash-list';
+import {CachedPosterImage} from './src/components/CachedPosterImage';
+import {CatalogArtMotion} from './src/components/ObsidianShimmer';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
@@ -81,7 +84,6 @@ import {
   TactileSpringPressable,
   StaggeredSection,
   SlideUpSheet,
-  WaveCascadeCard,
   SeekBurstOverlay,
   DownloadPulseBadge,
   BitrateMeterBar,
@@ -123,6 +125,11 @@ const {
 } = NativeModules;
 
 const IS_TV = Platform.isTV;
+const MobileCatalog = Animated.createAnimatedComponent(FlashList<any>);
+const catalogViewability = {minimumViewTime: 0, itemVisiblePercentThreshold: 0};
+const explicitCatalogAnchor = {disabled: true};
+const historyCardKey = (item: {id: string}) => item.id;
+const HistoryGap = () => <View style={{width: 10}}/>;
 const DISABLED_TRACK = { type: 'disabled' } as const;
 const CW_STORAGE_KEY = 'gdstream_cw_history_v2';
 
@@ -653,7 +660,7 @@ interface CatalogCardItemProps {
   id: string; index: number; isFolderCard: boolean; numColumns: number;
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
-  fallbackIcon: string; canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
+  canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
   seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
   onSelect: (id: string, folder: boolean, play: boolean) => void;
@@ -662,7 +669,7 @@ interface CatalogCardItemProps {
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
   id, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
-  progress, footer, listDetail, fallbackIcon, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
+  progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget, ''); // The viewport schedules artwork requests for these cells.
@@ -680,10 +687,6 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     onSelect(id, isFolderCard, canPlay);
   }, [handleFocus, id, isFolderCard, canPlay]);
 
-  const [decodedUri, setDecodedUri] = useState<string>();
-  const didLoad = useCallback(() => setDecodedUri(imageUri), [imageUri]);
-  const didFail = useCallback(() => setDecodedUri(undefined), []);
-  const showFallback = !imageUri || decodedUri !== imageUri;
   const [awaitImage, setAwaitImage] = useState(episodePending);
   React.useLayoutEffect(() => {
     if (episodePending) setAwaitImage(true);
@@ -698,14 +701,14 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
+  const poster = <CachedPosterImage uri={imageUri} onLoadEnd={imageReady}/>;
   const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View style={styles.listPosterFallback}>{collection && <CollectionPoster name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
-          {!collection && showFallback && <Icon name={fallbackIcon} size={20} color="#AA92A1" />}
-          {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} />}
+        <View style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+          {!collection && poster}
         </View>
         <View style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
@@ -725,14 +728,14 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   }
 
   return <CatalogCardFrame {...frameProps}
-    style={[styles.posterGridSlot, {width: `${100 / numColumns - 2.4}%`}]}>
+    style={[styles.posterGridSlot, isFolderCard || IS_TV ? {width: `${100 / numColumns - 2.4}%`}
+      : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
     <FocusableButton catalog activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
       <View style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
-          <CollectionPoster name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
-        {!collection && showFallback && <View style={styles.posterFallback}><Icon name={fallbackIcon} size={26} color="#967C8D" /></View>}
-        {!!imageUri && <Image fadeDuration={fadeDuration} source={{uri: imageUri}} onLoad={didLoad} onError={didFail} onLoadEnd={imageReady} style={styles.fillArt} resizeMode="cover" />}
+          <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
+        {!collection && poster}
         <ArtShade subtle />
         <View style={styles.posterTopBadges}>{badges}</View>
         <View style={styles.posterBottomRow}>
@@ -762,7 +765,7 @@ const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
   const resumeCard = useCallback(() => resume(id), [resume, id]);
   const removeCard = useCallback(() => remove(id), [remove, id]);
   return (
-    <WaveCascadeCard index={idx} transitionKey={id} style={styles.cwCard}>
+    <View style={styles.cwCard}>
       {IS_TV && (
         <FocusableButton
           focusId={`cw_remove_${idx}`}
@@ -804,7 +807,7 @@ const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
           <View style={styles.resumeBarBg}><View style={[styles.resumeBarFill, {width: `${cwPct}%`}]}/></View>
         </View>
       </FocusableButton>
-    </WaveCascadeCard>
+    </View>
   );
 });
 
@@ -5688,7 +5691,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
-      listDetail={remaining || versions} fallbackIcon={item.mimeType?.includes('folder') && !item._movieFolder && classified?.kind !== 'movie' ? 'folder-open' : 'local-movies'}
+      listDetail={remaining || versions}
       artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
       canPlay={canPlayFromCatalog(item)} imageUri={collection ? undefined : imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
       seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
@@ -5697,6 +5700,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, selectedFile, playMode,
     vaultReady, finishedPlan, planKey, selectCard, onRecordCatalogFocus]);
+  const homeItemType = useCallback((item: any) => {
+    if (!item.mimeType?.includes('folder')) return 'title';
+    return collectionCards.has((item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/') ? 'collection' : 'folder';
+  }, [collectionCards]);
   const renderHomeItem = useCallback(({item, index}: {item: any; index: number}) =>
     renderCatalogCard(item, index, false), [renderCatalogCard]);
   const renderFolderItem = useCallback(({item, index}: {item: any; index: number}) =>
@@ -5844,13 +5851,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!rootHistoryVisible || !home.hasHistory) return null;
     // If the last entry disappears above the viewport, retain only its measured space.
     if (continueWatchingItems.length === 0) return <View style={[styles.cwSection, {height: historyRailHeight.current}]} />;
+    const railProps = {horizontal: true, focusable: false, showsHorizontalScrollIndicator: false,
+      data: continueWatchingItems, keyExtractor: historyCardKey, ItemSeparatorComponent: HistoryGap,
+      contentContainerStyle: {paddingHorizontal: 6}, renderItem: renderHistoryCard};
     return (
       <View style={styles.cwSection} onLayout={e => { historyRailHeight.current = e.nativeEvent.layout.height; }}>
         <Text style={styles.cwSectionTitle}>Continue Watching</Text>
-        <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false}
-          data={continueWatchingItems} removeClippedSubviews={false} keyExtractor={item => item.id} initialNumToRender={4} maxToRenderPerBatch={4}
-          windowSize={5} contentContainerStyle={{gap: 10, paddingHorizontal: 6}}
-          renderItem={renderHistoryCard} />
+        {Platform.isTV ? <FlatList {...railProps} removeClippedSubviews={false} initialNumToRender={4} maxToRenderPerBatch={4} windowSize={5}/>
+          : <FlashList {...railProps} drawDistance={440} maintainVisibleContentPosition={explicitCatalogAnchor}/>}
       </View>
     );
   }, [rootHistoryVisible, home.hasHistory, continueWatchingItems, renderHistoryCard]);
@@ -5954,6 +5962,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     {!scrollUnderHeader && <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />}
   </View>;
 
+  const homeListKey = `home-catalog-${viewMode}-${numColumns}`;
+  const homeListProps = {
+    ref: homeViewport.attachList, focusable: false, data: homeDisplayedFiles, numColumns,
+    keyExtractor: catalogItemKey, renderItem: renderHomeItem, onViewableItemsChanged: onHomePosterView,
+    onLayout: measureList, onScrollBeginDrag: homeViewport.hold, onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
+    scrollEventThrottle: 16, keyboardShouldPersistTaps: 'handled' as const, refreshControl: homeRefresh,
+    ListHeaderComponent: homeHeader, ListHeaderComponentStyle: hasFeatured ? {marginHorizontal: -10} : undefined,
+    ListEmptyComponent: loading && !home.files.length && !continueWatchingItems.length
+      ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
+        ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined,
+    contentContainerStyle: [styles.catalogContent, !searchOpen && {paddingBottom: dockInsets.bottom + dockClearance}],
+  };
   return (
     <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
@@ -5986,39 +6006,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </View>}
 
         <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !searchOpen ? chromeHeight : 0 }}>
-          {/* Home Catalog FlatList stays permanently mounted so scroll position & card focus ref NEVER reset! */}
+          {/* Home catalog list stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
+          <CatalogArtMotion active={!isCatalogCovered && !isInsideFolder && !profileNavigation.covered}>
           <View
             style={{ flex: 1 }}
             importantForAccessibility={isInsideFolder ? 'no-hide-descendants' : 'auto'}
             pointerEvents={isInsideFolder ? 'none' : 'auto'}>
-              <Animated.FlatList
-                focusable={false}
-                key={`home-catalog-${viewMode}-${numColumns}`}
-                data={homeDisplayedFiles}
-                onViewableItemsChanged={onHomePosterView}
-                numColumns={numColumns}
-                {...catalogWindow}
-                ref={homeViewport.list}
-                onScrollBeginDrag={homeViewport.hold}
-                onScroll={catalogScroll}
-                onScrollEndDrag={homeViewport.onScroll}
-                scrollEventThrottle={16}
-                keyboardShouldPersistTaps="handled"
-                ListHeaderComponentStyle={hasFeatured ? {marginHorizontal: -10} : undefined}
-                ListHeaderComponent={homeHeader}
-                ListEmptyComponent={loading && !home.files.length && !continueWatchingItems.length
-                  ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
-                  ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined}
-                onLayout={measureList}
-                getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}
-                refreshControl={homeRefresh}
-                contentContainerStyle={[styles.catalogContent, !searchOpen && {paddingBottom: dockInsets.bottom + dockClearance}]}
-                keyExtractor={catalogItemKey}
-                renderItem={renderHomeItem}
-              />
+              {Platform.isTV ? <Animated.FlatList key={homeListKey} {...homeListProps} {...catalogWindow}
+                getItemLayout={listWidth > 0 && headerHeight !== undefined ? homeRowLayout : undefined}/>
+                : <MobileCatalog key={homeListKey} {...homeListProps} drawDistance={Math.max(height * 0.8, rowMetrics.row * 2)}
+                    viewabilityConfig={catalogViewability} getItemType={homeItemType} maintainVisibleContentPosition={explicitCatalogAnchor}/>}
           </View>
+          </CatalogArtMotion>
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
 
@@ -6053,7 +6054,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   numColumns={numColumns}
                   {...catalogWindow}
                   getItemLayout={listWidth > 0 && (numColumns === 1 || episodeGrid) ? folderRowLayout : undefined}
-                  ref={folderViewport.list}
+                  ref={folderViewport.attachList}
                   onScrollBeginDrag={folderViewport.hold}
                   onScroll={folderViewport.onScroll}
                   onScrollEndDrag={folderViewport.onScroll}
@@ -6183,7 +6184,6 @@ const styles = StyleSheet.create({
   catalogContent: {paddingHorizontal: 10, paddingBottom: 30},
   posterGridSlot: {marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
   posterCard: {borderRadius: 10}, posterImageContainer: {width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191820', borderRadius: 10, overflow: 'hidden'},
-  posterFallback: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1C1E27', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.08)', borderRadius: 10},
   posterTopBadges: {position: 'absolute', left: 5, right: 5, top: 5, flexDirection: 'row', flexWrap: 'wrap', gap: 3},
   posterBottomRow: {position: 'absolute', bottom: 6, left: 6, right: 6, alignItems: 'center', justifyContent: 'space-between', flexDirection: 'row'},
   posterCardFooter: {paddingHorizontal: 2, paddingTop: 6, gap: 3},

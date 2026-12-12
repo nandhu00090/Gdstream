@@ -389,9 +389,17 @@ test('the native scroll binding drives both layers and dots through a fractional
     const scale = (i: number) => numeric(style(dots()[i]).transform[0].scaleX);
     expect(layers().filter(layer => !layer.props.accessibilityElementsHidden)).toHaveLength(1);
     expect(opacity(layers()[1])).toBe(1);
-    await swipe(1.5);
-    expect(opacity(layers()[1])).toBeCloseTo(1 / 6);
-    expect(opacity(layers()[2])).toBeCloseTo(1 / 6);
+    await swipe(1.2);
+    expect(opacity(layers()[1])).toBeGreaterThan(0);
+    expect(opacity(layers()[2])).toBe(0);
+    await swipe(1.8);
+    expect(opacity(layers()[1])).toBe(0);
+    expect(opacity(layers()[2])).toBeGreaterThan(0);
+    for (const position of [1.35, 1.65, 1.5]) {
+      await swipe(position);
+      expect(opacity(layers()[1])).toBeCloseTo(0);
+      expect(opacity(layers()[2])).toBeCloseTo(0);
+    }
     expect(lift(1)).toBeCloseTo(-2);
     expect(lift(2)).toBeCloseTo(3);
     for (const i of [0, 1]) {
@@ -498,7 +506,9 @@ test('loading and populated Hero slots reserve identical banner, metadata and pa
   try {
     await act(async () => { tree = Renderer.create(<HeroPlaceholder/>); });
     const placeholder = tree.root.findAllByType(View)[0];
-    const [banner, strip, dots] = placeholder.findAllByType(View).filter(node => node !== placeholder);
+    const [banner, strip, dots] = ['art', 'metadata', 'dots'].map(part =>
+      placeholder.findByProps({testID: 'hero-placeholder-' + part}));
+    expect(banner.findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
     const style = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
     const reserved = [style(placeholder).marginBottom, style(placeholder).marginHorizontal,
       style(banner).aspectRatio, style(strip).height, style(dots).height];

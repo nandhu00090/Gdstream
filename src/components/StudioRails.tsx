@@ -1,4 +1,5 @@
 import {heroAmbientColor, heroImageLoaded, markHeroImageLoaded, prefetchHeroImage} from './heroAmbient';
+import {ObsidianShimmer} from './ObsidianShimmer';
 import {HeroAmbientSource} from './HeroAmbientFrame';
 import {useReducedMotion} from './OnyxGlass';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -96,6 +97,9 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   const logoWidth = Math.min(width * 0.70, 50 * ratio);
   return <View style={{width, aspectRatio: 16/9, overflow: 'hidden'}}>
     <Pressable testID={'hero-slide-' + slot} accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={open}>
+      {warm && !seen && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+        opacity: reveal.interpolate({inputRange: [0,1], outputRange: [1,0]}),
+      }]}><ObsidianShimmer hero sweep={!ready}/></Animated.View>}
       <Animated.View testID={'hero-reveal-' + slot} style={[StyleSheet.absoluteFill, {opacity: reveal}]}>
         {!!image && <Animated.View testID={'hero-art-plane-' + slot} style={[StyleSheet.absoluteFill, motion?.back]}>
           <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
@@ -150,7 +154,7 @@ function footerMotion(scrollX: Animated.Value, width: number, count: number, par
   // The scroll view has a copy of the last title at slot zero and the first after the real titles.
   const offsets = Array.from({length: count + 2}, (_, i) => i * width);
   const rows = offsets.map(x => ({
-    opacity: scrollX.interpolate({inputRange: [x - 0.6 * width, x, x + 0.6 * width], outputRange: [0, 1, 0], extrapolate: 'clamp'}),
+    opacity: scrollX.interpolate({inputRange: [x - 0.35 * width, x, x + 0.35 * width], outputRange: [0, 1, 0], extrapolate: 'clamp'}),
     transform: parallax ? [
       {translateY: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [6, 0, -4], extrapolate: 'clamp'})},
       {translateX: scrollX.interpolate({inputRange: [x - width, x, x + width], outputRange: [12, 0, -12], extrapolate: 'clamp'})},
@@ -174,9 +178,9 @@ export function HeroPlaceholder() {
   const {fontScale} = useWindowDimensions();
   return <View testID="hero-placeholder" style={s.section} pointerEvents="none"
     importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-    <View style={[s.hero, s.placeholder]}/>
-    <View style={{height: metadataHeight(fontScale)}}/>
-    <View style={s.dots}/>
+    <View testID="hero-placeholder-art" style={s.hero}><ObsidianShimmer hero/></View>
+    <View testID="hero-placeholder-metadata" style={{height: metadataHeight(fontScale)}}/>
+    <View testID="hero-placeholder-dots" style={s.dots}/>
   </View>;
 }
 
@@ -312,7 +316,6 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
 
 const s = StyleSheet.create({
   section: {marginHorizontal: 5, marginBottom: 12},
-  placeholder: {backgroundColor: '#101118'},
   hero: {aspectRatio: 16 / 9, borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C'},
   content: {position: 'absolute', left: 16, bottom: 12},
   vignette: {...StyleSheet.absoluteFill,

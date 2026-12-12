@@ -4,7 +4,8 @@ import type {FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEven
 // Keep the same rows (and header footprint) under the reader until they return
 // to the top. Card artwork and progress can still update in their existing slots.
 export function useCatalogViewport<T>(inputs: T, scope: string, trackHero = false) {
-  const list = useRef<FlatList<any>>(null);
+  const list = useRef<Pick<FlatList<any>, 'scrollToOffset'> | null>(null);
+  const attachList = useCallback((node: typeof list.current) => { list.current = node; }, []);
   const [held, setHeld] = useState<{scope: string; inputs: T} | null>(null);
   const current = useRef({scope, inputs});
   const away = useRef(false);
@@ -53,5 +54,5 @@ export function useCatalogViewport<T>(inputs: T, scope: string, trackHero = fals
     release();
     updateHero(0);
   }, [release, updateHero]);
-  return {inputs: held?.scope === scope ? held.inputs : inputs, list, hold, onScroll, reset, heroVisible, measureHero};
+  return {inputs: held?.scope === scope ? held.inputs : inputs, attachList, hold, onScroll, reset, heroVisible, measureHero};
 }

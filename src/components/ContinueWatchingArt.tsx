@@ -1,6 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {StyleSheet, View} from 'react-native';
-import {FadeInPoster} from '../../LoadingAnimations';
+import {CachedPosterImage} from './CachedPosterImage';
 import {displayArtwork} from './imageSizing';
 import {useTitleArtwork} from './tmdbArtwork';
 
@@ -24,15 +23,14 @@ function Thumbnail({uri, fail}: {uri: string; fail: () => void}) {
     if (!settled.current) timer.current = setTimeout(() => end(true), 7000);
     return () => { clearTimeout(timer.current); };
   }, []);
-  return <FadeInPoster testID="cw-thumbnail" source={{uri}} style={StyleSheet.absoluteFill} resizeMode="cover"
-    fadeDuration={0} durationMs={150} onLoad={() => end(false)} onError={() => end(true)} />;
+  return <CachedPosterImage imageTestID="cw-thumbnail" uri={uri} onLoad={() => end(false)} onError={() => end(true)} />;
 }
 
 function ThumbnailChain({uris}: {uris: string[]}) {
   const [failed, setFailed] = useState<string[]>([]);
   const uri = uris.find(candidate => !failed.includes(candidate));
   return uri ? <Thumbnail key={uri} uri={uri} fail={() => setFailed(prev => [...prev, uri])} />
-    : <View style={[StyleSheet.absoluteFill, {backgroundImage: 'linear-gradient(120deg, #3A2237, #252438)'}]} />;
+    : <CachedPosterImage/>;
 }
 
 export function ContinueWatchingArt({itemKey, target, still, landscapes, posters}: {

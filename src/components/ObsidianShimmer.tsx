@@ -1,0 +1,50 @@
+import React, {createContext, useContext, useEffect, useMemo, useState} from 'react';
+import {Animated, Easing, Platform, StyleSheet, View} from 'react-native';
+import {useReducedMotion} from './OnyxGlass';
+
+function shimmerClock() {
+  const phase = new Animated.Value(0);
+  let users = 0;
+  let loop: Animated.CompositeAnimation;
+  return {phase, subscribe() {
+    if (++users === 1) {
+      phase.setValue(0);
+      loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 1600,
+        easing: Easing.linear, isInteraction: false, useNativeDriver: true}));
+      loop.start();
+    }
+    return () => { if (--users === 0) loop.stop(); };
+  }};
+}
+
+const Motion = createContext<ReturnType<typeof shimmerClock> | null>(null);
+export const useCatalogMotion = () => useContext(Motion) !== null;
+
+export function CatalogArtMotion({active, children}: React.PropsWithChildren<{active: boolean}>) {
+  const reduced = useReducedMotion();
+  const clock = useMemo(shimmerClock, []);
+  return <Motion.Provider value={active && !reduced && !Platform.isTV ? clock : null}>{children}</Motion.Provider>;
+}
+
+export const ObsidianShimmer = React.memo(function ObsidianShimmer({hero = false, sweep = true}: {hero?: boolean; sweep?: boolean}) {
+  const clock = useContext(Motion);
+  const [width, setWidth] = useState(0);
+  const travel = useMemo(() => clock && width > 0 && sweep ? clock.phase.interpolate({
+    inputRange: [0, 1], outputRange: [-width, width],
+  }) : null, [clock, width, sweep]);
+  useEffect(() => { if (travel) return clock?.subscribe(); }, [travel, clock]);
+  return <View testID="obsidian-shimmer" pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
+    onLayout={clock && sweep ? e => setWidth(e.nativeEvent.layout.width) : undefined} style={s.surface}>
+    {travel && <Animated.View testID="obsidian-sweep" style={[s.sheen, {transform: [{translateX: travel}]}]}/>}
+    {hero && <View style={s.copy}><View style={s.title}/><View style={s.pill}/></View>}
+  </View>;
+});
+
+const s = StyleSheet.create({
+  surface: {...StyleSheet.absoluteFill, overflow: 'hidden', backgroundColor: '#0D1018',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.05)'},
+  sheen: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(105deg, transparent 18%, rgba(255,255,255,0.075) 50%, transparent 82%)'},
+  copy: {position: 'absolute', left: 16, right: 16, bottom: 12, gap: 8},
+  title: {width: '37%', height: 13, borderRadius: 7, backgroundColor: '#202330'},
+  pill: {width: 56, height: 8, borderRadius: 4, backgroundColor: '#191C27'},
+});

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.86]
+
+- Mobile catalogs recycle poster cells and reuse loaded artwork. An obsidian shimmer fills loading frames, and Hero metadata clears between slides.
+
 ## [1.9.85]
 
 - Home picks up the featured artwork’s color behind the header. Backdrops and approved title logos reveal together, with subtle depth as you swipe.
