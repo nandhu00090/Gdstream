@@ -30,6 +30,22 @@ export function catalogItemKey(item: any): string {
   return 'path:' + (item._parentPath || '/0:/') + encodeLibraryName(item.name);
 }
 
+// A scroll anchor can still show the cached row while Drive supplies IDs or TMDB
+// combines editions. Match its source, even when the group's primary file changed.
+export function resolveCatalogCard(rendered: any, current: readonly any[], parent: string) {
+  const sources = [rendered, ...(rendered._versions || [])];
+  const keys = new Set(sources.map(catalogItemKey));
+  const byKey = (file: any) => keys.has(catalogItemKey(file));
+  const exact = current.find(file => byKey(file) || file._versions?.some(byKey));
+  if (exact) return exact;
+
+  const sourcePath = (file: any) => file.isZipEntry ? catalogItemKey(file)
+    : file._folderPath?.replace(/\/$/, '') || (file._parentPath || parent) + encodeLibraryName(file.name);
+  const paths = new Set(sources.map(sourcePath));
+  const byPath = (file: any) => paths.has(sourcePath(file));
+  return current.find(file => byPath(file) || file._versions?.some(byPath)) ?? rendered;
+}
+
 type Identity = {tmdbId?: number; mediaType?: 'movie' | 'tv'};
 export function catalogIdentities(metadata: Record<string, Identity>, previous: Record<string, Identity>) {
   const next: Record<string, Identity> = {};

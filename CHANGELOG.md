@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.87]
+
+- Home poster taps open the displayed title even while the catalog refreshes or combines editions.
+
 ## [1.9.86]
 
 - Mobile catalogs recycle poster cells and reuse loaded artwork. An obsidian shimmer fills loading frames, and Hero metadata clears between slides.

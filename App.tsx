@@ -12,7 +12,7 @@ import {SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-con
 import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
-import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
+import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, resolveCatalogCard, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
 import {GlassSurface} from './src/components/GlassSurface';
 import {useReducedMotion} from './src/components/OnyxGlass';
@@ -654,21 +654,20 @@ function CatalogCardFrame({episode, pending, list, style, children}: React.Compo
     : <View style={style}>{children}</View>;
 }
 
-// Keep cell props scalar so React.memo's shallow comparison tracks exactly what
-// the cell displays. Actions resolve the current file/edition from its source key.
+// Keep the displayed source attached to its press handler across cell recycling.
 interface CatalogCardItemProps {
-  id: string; index: number; isFolderCard: boolean; numColumns: number;
+  item: any; index: number; isFolderCard: boolean; numColumns: number;
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
   seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
-  onSelect: (id: string, folder: boolean, play: boolean) => void;
+  onSelect: (item: any, folder: boolean, play: boolean) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
 }
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
-  id, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
+  item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
   progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
@@ -680,12 +679,12 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     [onRecordFocus, isFolderCard, cardFocusId]);
   const handlePressCard = useCallback(() => {
     handleFocus();
-    onSelect(id, isFolderCard, false);
-  }, [handleFocus, id, isFolderCard, onSelect]);
+    onSelect(item, isFolderCard, false);
+  }, [handleFocus, item, isFolderCard, onSelect]);
   const handlePlay = useCallback(() => {
     handleFocus();
-    onSelect(id, isFolderCard, canPlay);
-  }, [handleFocus, id, isFolderCard, canPlay]);
+    onSelect(item, isFolderCard, canPlay);
+  }, [handleFocus, item, isFolderCard, canPlay, onSelect]);
 
   const [awaitImage, setAwaitImage] = useState(episodePending);
   React.useLayoutEffect(() => {
@@ -707,10 +706,10 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+        <View pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
         </View>
-        <View style={styles.listCardBody}>
+        <View pointerEvents="none" style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
           <View style={styles.listCardMetaRow}>{!!year && <Text style={styles.cardSubText}>{year}</Text>}{badges}</View>
           {!!listDetail && <Text style={styles.posterYear} numberOfLines={1}>{listDetail}</Text>}
@@ -732,7 +731,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
     <FocusableButton catalog activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
-      <View style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
+      <View pointerEvents="none" style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
           <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
         {!collection && poster}
@@ -745,7 +744,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
         {progress > 0 && <View style={styles.resumeBarBg}>
           <View style={[styles.resumeBarFill, {width: `${progress}%`}]} /></View>}
       </View>
-      <View style={[styles.posterCardFooter, {height: footerHeight}]}>
+      <View pointerEvents="none" style={[styles.posterCardFooter, {height: footerHeight}]}>
         <Text style={[styles.posterTitle, numColumns === 2 && styles.spaciousPosterTitle]} numberOfLines={2}>{title}</Text>
         <Text style={styles.posterYear} numberOfLines={1}>{footer}</Text>
       </View>
@@ -2352,8 +2351,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     sortBy: 'newest'}), [rootCatalog]);
   // The grid holds its rows while scrolling. Hero selection always sees the latest Drive listing.
   const gridIsCurrent = home.files === homeFiles && home.folderClassifications === folderClassifications && home.metadataMap === identities;
-  const library = useMemo(() => studioLibrary(gridIsCurrent ? allHome : allRootItems(homeFiles, folderClassifications, identities),
-    folderClassifications, identities), [gridIsCurrent, allHome, homeFiles, folderClassifications, identities]);
+  const currentHomeItems = useMemo(() => gridIsCurrent ? allHome : allRootItems(homeFiles, folderClassifications, identities),
+    [gridIsCurrent, allHome, homeFiles, folderClassifications, identities]);
+  const library = useMemo(() => studioLibrary(currentHomeItems, folderClassifications, identities),
+    [currentHomeItems, folderClassifications, identities]);
   const filteredCollections = useMemo(() => {
     if (!homeFilters.collections) return undefined;
     return new Set<string>(rootCatalog.filter(({item, classified}) => isCollectionCard(item, classified,
@@ -5480,28 +5481,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const folderRowLayout = useCallback((_: ArrayLike<any> | null | undefined, index: number) => ({
     length: rowMetrics.episodeRow, offset: index * rowMetrics.episodeRow, index,
   }), [rowMetrics.episodeRow]);
-  const homeCards = useMemo(() => new Map(homeDisplayedFiles.map(item => [catalogItemKey(item), item])), [homeDisplayedFiles]);
-  const folderCards = useMemo(() => new Map(folderDisplayedFiles.map(item => [catalogItemKey(item), item])), [folderDisplayedFiles]);
-  const selectCurrentCard = (id: string, inFolder: boolean, play: boolean) => {
-    const snapshot = inFolder ? folder : home;
-    const files = inFolder ? folderFiles : homeFiles;
-    let item = (inFolder ? folderCards : homeCards).get(id);
-    // A tap can arrive after a folder was promoted or two editions merged
-    // above the scroll anchor. Resolve against the latest listing on demand.
-    if (snapshot.files !== files || snapshot.folderClassifications !== folderClassifications || snapshot.metadataMap !== identities) {
-      const candidates = processCatalogItems({rawList: files, folderClassifications, metadataMap: identities,
-        isEpFolder: inFolder && (seasonFolders.length > 0 || (files.length > 1 && files.every(f => parseMediaFilename(f.name).episodeNum > 0))),
-        searchQuery: '', activeCategory: 'all', sortBy: 'newest',
-        getFolderPath: inFolder ? folderPathForItem : rootPath});
-      item = candidates.find(file => catalogItemKey(file) === id ||
-        file._versions?.some((edition: any) => catalogItemKey(edition) === id));
+  const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean) => {
+    let item = rendered;
+    if (!inFolder && !gridIsCurrent) {
+      item = resolveCatalogCard(rendered, currentHomeItems, '/0:/');
+    } else if (inFolder && (folder.files !== folderFiles || folder.folderClassifications !== folderClassifications || folder.metadataMap !== identities)) {
+      const current = processCatalogItems({rawList: folderFiles, folderClassifications, metadataMap: identities,
+        isEpFolder: seasonFolders.length > 0 || (folderFiles.length > 1 && folderFiles.every(f => parseMediaFilename(f.name).episodeNum > 0)),
+        searchQuery: '', activeCategory: 'all', sortBy: 'newest', getFolderPath: folderPathForItem});
+      item = resolveCatalogCard(rendered, current, currentPath);
     }
-    if (item) (play ? onPlayCatalogCard : onCatalogCardPress)(item);
+    (play ? onPlayCatalogCard : onCatalogCardPress)(item);
   };
   const currentSelection = useRef(selectCurrentCard);
   React.useLayoutEffect(() => { currentSelection.current = selectCurrentCard; });
-  const selectCard = useCallback((id: string, inFolder: boolean, play: boolean) =>
-    currentSelection.current(id, inFolder, play), []);
+  const selectCard = useCallback((rendered: any, inFolder: boolean, play: boolean) =>
+    currentSelection.current(rendered, inFolder, play), []);
 
   const episodeForFile = (file: any) => {
     const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
@@ -5687,7 +5682,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const remaining = progress ? formatRemainingLabel(savedSec, totalDur) : '';
     const versions = versionCount > 1 ? versionCount + ' versions' : '';
     const language = realMi?.languages?.[0] || rawInfo.badges[0] || item._folderLangName || classified?.langName;
-    return <CatalogCardItem id={catalogItemKey(item)} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
+    return <CatalogCardItem item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
       collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}

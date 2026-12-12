@@ -1,5 +1,5 @@
 import {catalogBatch} from '../src/components/catalogBatch';
-import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, nextCatalogView, restoreCatalogView} from '../src/components/catalogLayout';
+import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, resolveCatalogCard, nextCatalogView, restoreCatalogView} from '../src/components/catalogLayout';
 
 test('cycles from the spacious grid through the dense grid and list, then back', () => {
   const start = restoreCatalogView(null);
@@ -28,6 +28,12 @@ test('poster and rating edits preserve grouping inputs, source keys survive fold
   expect(catalogItemKey({id: 'folder', name: 'Film'})).toBe(catalogItemKey({_folderId: 'folder', id: 'edition'}));
   expect(catalogItemKey({name: 'Film%20One'})).toBe(catalogItemKey({_folderPath: '/0:/Film%20One/', id: 'edition'}));
   expect(catalogItemKey({name: 'Clip.mkv', _parentPath: '/0:/A/'})).not.toBe(catalogItemKey({name: 'Clip.mkv', _parentPath: '/0:/B/'}));
+});
+
+test('a held poster keeps its displayed source when only a namesake survives in another folder', () => {
+  const rendered = {name: 'Signal.mkv', _parentPath: '/0:/Tamil/'};
+  const other = {...rendered, id: 'another-file', _parentPath: '/0:/French/'};
+  expect(resolveCatalogCard(rendered, [other], '/0:/')).toBe(rendered);
 });
 
 test('two and three column row lengths include artwork, footer and gaps', () => {

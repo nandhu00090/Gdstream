@@ -95,6 +95,18 @@ async function pressLabel(label: string) {
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
+// Exercise Pressability's actual enabled state and responder dispatch on the mounted cell.
+async function tapPoster(id: string, root = renderer.root) {
+  const button = root.findByProps({focusId: id});
+  const host = button.find(node => typeof node.type === 'string' && !!node.props.onResponderGrant);
+  const event = {persist: () => {}, currentTarget: {measure: jest.fn()}, nativeEvent: {pageX: 12, pageY: 25}};
+  expect(host.props.onStartShouldSetResponder(event)).toBe(true);
+  await Renderer.act(async () => {
+    host.props.onResponderGrant(event);
+    host.props.onResponderRelease(event);
+  });
+}
+
 async function openDockFilters() {
   const track = renderer.root.findByProps({testID: 'dock-tabs'});
   if (renderer.root.findByProps({testID: 'dock-filter-slot'}).props.pointerEvents === 'none') {
@@ -1626,6 +1638,52 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
   } finally { hydrate(); resolve.mockRestore(); }
 }, 30000);
 
+test('the first poster tap opens the current editions when a held cached row gains a Drive ID', async () => {
+  const name = 'Signal.2026.1080p.mkv';
+  const cached = {name, mimeType: 'video/x-matroska'};
+  await AsyncStorage.setItem(JSON.stringify(['directory_v1', 'https://library', '', '/0:/']),
+    JSON.stringify({files: [cached], displayPath: '/0:/'}));
+  let listDrive!: (response: string) => void;
+  NativeModules.SecurityVault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { listDrive = resolve; }));
+  await mount();
+  const grid = renderer.root.findAllByType(FlatList)[0];
+  expect(grid.props.keyExtractor(grid.props.data[0])).toContain('path:');
+  await Renderer.act(async () => {
+    grid.props.onScrollBeginDrag();
+    grid.props.onScrollEndDrag({nativeEvent: {contentOffset: {y: 45}}});
+  });
+  await Renderer.act(async () => listDrive(JSON.stringify({data: {files: [
+    {...cached, id: '1080'}, {...cached, name: 'Signal.2026.2160p.mkv', id: '2160'},
+  ]}})));
+  expect(grid.props.keyExtractor(grid.props.data[0])).toContain('path:');
+  await tapPoster('card_0');
+  expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+  expect(renderer.root.findByProps({focusId: 'detail_quality_btn'})).toBeTruthy();
+});
+
+test('a recycled poster responder opens its new title while the artwork is loading', async () => {
+  const files = ['Signal', 'Spider-Man'].map(title => ({id: title, name: title + '.2026.mkv', mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  // Reuse one cell at the same index, as FlashList does on the phone.
+  const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+  const row = (item: typeof files[number]) => grid.props.renderItem({item, index: 0, target: 'Cell'});
+  let cell!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { cell = Renderer.create(row(files[0])); });
+    const host = () => cell.root.find(node => typeof node.type === 'string' && !!node.props.onResponderGrant);
+    const original = host();
+    await Renderer.act(async () => cell.update(row(files[1])));
+    expect(host()).toBe(original);
+    const skeleton = cell.root.findByProps({testID: 'obsidian-shimmer'});
+    expect(skeleton.props.pointerEvents).toBe('none');
+    await tapPoster('card_0', cell.root);
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+    const titles = renderer.root.findAllByType(Text).filter(node => node.props.accessibilityRole === 'header');
+    expect(titles.map(renderedText)).toEqual(expect.arrayContaining([expect.stringMatching(/Spider[- ]Man/i)]));
+  } finally { await Renderer.act(async () => cell?.unmount()); }
+});
+
 test('a cold Home keeps its catalog list and replaces only the reserved Hero slot when Drive responds', async () => {
   let reply!: (value: string) => void;
   NativeModules.SecurityVault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { reply = resolve; }));
@@ -3104,6 +3162,9 @@ test('Onyx menu switches profiles through the live picker without remounting the
     await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Kai'}).props.onPress());
     await Renderer.act(async()=>jest.advanceTimersByTime(1000));
     expect(renderer.root.findByProps({testID:'liquid-bottom-bar'})).toBe(dock);
+    await tapPoster('card_0');
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+    await pressControl('detail_back_btn');
     await pressControl('hdr_brand');
     expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Kai');
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(driveReads);

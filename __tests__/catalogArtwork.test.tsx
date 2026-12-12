@@ -29,6 +29,7 @@ test('Fresco posters fade over obsidian once, then appear immediately on URI rev
   await act(async () => { tree = Renderer.create(poster(uri)); });
   expect(art().props.source).toEqual({uri, cache: 'force-cache'});
   expect(art().props.fadeDuration).toBe(0);
+  expect(art().props.pointerEvents).toBe('none');
   expect(placeholder()).toHaveLength(1);
   expect(opacity()).toBe(0);
   await act(async () => { art().props.onLoad(); art().props.onLoadEnd(); });

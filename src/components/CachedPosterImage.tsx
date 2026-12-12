@@ -33,7 +33,7 @@ function PosterRequest({uri, imageTestID, onLoad, onError, onLoadEnd}: Props & {
   }, [status, visible, motion, opacity, warm]);
   return <>
     {!visible && <ObsidianShimmer sweep={status !== 'failed'}/>}
-    <Animated.Image testID={imageTestID} accessible={false} resizeMode="cover" fadeDuration={0}
+    <Animated.Image pointerEvents="none" testID={imageTestID} accessible={false} resizeMode="cover" fadeDuration={0}
       source={{uri, cache: 'force-cache'}} style={[StyleSheet.absoluteFill, {opacity: visible ? 1 : opacity}]}
       onLoad={() => { success.current = true; onLoad?.(); }}
       onError={() => { success.current = false; loaded.delete(uri); opacity.setValue(0); setVisible(false); setStatus('failed'); onError?.(); }}
