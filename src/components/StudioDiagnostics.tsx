@@ -1,8 +1,9 @@
-import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Easing, FlatList, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import type {DeviceHdrCaps} from '../../hdrRouting';
 import {previewIntroSound, readStartupSoundEnabled, setStartupSoundEnabled} from '../startupSound';
+import {navigationHaptics} from '../utils/navigationHaptics';
 import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
 
 export type StudioPage = 'logs' | 'specs' | 'logout' | 'exit';
@@ -39,7 +40,7 @@ function LogLine({line}: {line: string}) {
     <Text style={{color}}>{tag}</Text>{message ? ' ' + message : ''}</Text>;
 }
 
-function StartupSound() {
+export function StartupSound() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [focused, setFocused] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -60,6 +61,7 @@ function StartupSound() {
 
   async function toggle() {
     if (enabled === null || writing.current) return;
+    navigationHaptics.selection();
     const next = !enabled;
     writing.current = true;
     setSaveFailed(false);
@@ -95,13 +97,16 @@ function StartupSound() {
           })}]}]} />
         </View>
       </Pressable>
-      <Action focusId="sound_preview" label="Preview startup sound" text="Preview" icon="play-arrow" onPress={previewIntroSound} />
+      <Action focusId="sound_preview" label="Startup Sound Preview" text="Preview" icon="play-arrow" onPress={() => {
+        navigationHaptics.selection();
+        previewIntroSound();
+      }} />
     </View>
     {saveFailed && <Text accessibilityLiveRegion="polite" style={styles.note}>Couldn’t save the change. Try again.</Text>}
   </View>;
 }
 
-function Logs({openSpecs, close, profileCard}: {openSpecs: () => void; close: () => void; profileCard?: React.ReactNode}) {
+function Logs({openSpecs, control, instant}: Pick<Props, 'control' | 'instant'> & {openSpecs: () => void}) {
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState('Loading…');
   const [feedback, setFeedback] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -124,6 +129,7 @@ function Logs({openSpecs, close, profileCard}: {openSpecs: () => void; close: ()
   }, []);
   const copy = async () => {
     if (copying.current) return;
+    navigationHaptics.selection();
     copying.current = true;
     let copied = false;
     try { copied = await NativeModules.DebugClipboard.copyAll(); } catch { /* Report inline. */ }
@@ -133,47 +139,49 @@ function Logs({openSpecs, close, profileCard}: {openSpecs: () => void; close: ()
     setFeedback(copied ? 'copied' : 'error');
     timer.current = setTimeout(() => setFeedback('idle'), 1500);
   };
-  return <>
-    <View style={styles.header}>
-      <Text accessibilityRole="header" style={styles.heading}>Debug Logs</Text>
-      <Action focusId="diagnostics_close" label="Close" icon="close" preferred onPress={close} />
-    </View>
-    <FlatList focusable={Platform.isTV} style={[styles.inset, styles.scroll]} contentContainerStyle={styles.console}
-      ListHeaderComponent={<View style={{gap: 10, paddingBottom: 10}}>
-        {profileCard}
-        <View style={styles.tools}>
-          <Action focusId="logs_copy" label={feedback === 'copied' ? 'Copied' : 'Copy All'} onPress={copy}
-            icon={feedback === 'copied' ? 'check' : 'content-copy'}
-            text={feedback === 'copied' ? 'Copied' : 'Copy All'} tone={feedback === 'copied' ? 'success' : undefined} />
-          <Action focusId="logs_device" label="Device and display specs" icon="devices" text="Device specs" onPress={openSpecs} />
-        </View>
-        <StartupSound />
+  return <ChoiceModal control={control} instant={instant} diagnostic virtualizedBody cardStyle={styles.surface}
+    dragHeader={<>
+      {!Platform.isTV && <View style={styles.handle}/>}
+      <View style={styles.header}>
+        <Text accessibilityRole="header" style={styles.heading}>Debug Logs</Text>
+        <Action focusId="logs_copy" label={feedback === 'copied' ? 'Copied' : 'Copy All'} onPress={copy}
+          icon={feedback === 'copied' ? 'check' : 'content-copy'}
+          text={feedback === 'copied' ? 'Copied' : 'Copy All'} tone={feedback === 'copied' ? 'success' : undefined}/>
+        <Action focusId="diagnostics_close" label="Close" icon="close" preferred onPress={control.close}/>
+      </View>
+    </>}>
+    <FlatList focusable={Platform.isTV} style={[styles.inset, styles.scroll, styles.logBody]} contentContainerStyle={styles.console}
+      ListHeaderComponent={<View style={styles.tools}>
+        <Action focusId="logs_device" label="Device and display specs" icon="devices" text="Device specs" onPress={openSpecs}/>
         {feedback === 'error' && <Text accessibilityLiveRegion="polite" style={styles.note}>Could not copy the debug log.</Text>}
       </View>}
       data={lines} initialNumToRender={16} maxToRenderPerBatch={12} windowSize={5}
       keyExtractor={(_, index) => String(index)} renderItem={({item}) => <LogLine line={item} />}
       ListEmptyComponent={<Text style={styles.note}>{status}</Text>} />
-  </>;
+  </ChoiceModal>;
 }
 
-function Specs({caps, version, check, logout, close}: {
-  caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; logout: () => void; close: () => void;
+function Specs({caps, version, check, logout, control, instant}: Pick<Props, 'caps' | 'version' | 'check' | 'control' | 'instant'> & {
+  logout: () => void;
 }) {
   const model = [caps?.manufacturer, caps?.model].filter(Boolean).join(' ');
   const android = [caps?.androidVersion && 'Android ' + caps.androidVersion, caps?.sdkInt && 'SDK ' + caps.sdkInt].filter(Boolean).join(' • ');
   const capabilities = caps && [
     ['Dolby Vision', caps.dv], ['HDR10', caps.hdr10], ['HDR10+', caps.hdr10Plus], ['HLG', caps.hlg],
   ] as const;
-  return <>
-    <View style={styles.header}>
-      <Text accessibilityRole="header" style={styles.heading}>Device &amp; Display Specs</Text>
-      <Action focusId="account_logout" label="Logout" text="Logout" tone="destructive" onPress={logout} />
-      <Action focusId="diagnostics_close" label="Back to logs" icon="arrow-back" preferred onPress={close} />
-    </View>
-    <ScrollView focusable={Platform.isTV} style={styles.scroll} contentContainerStyle={styles.sections}>
+  return <ChoiceModal control={control} instant={instant} diagnostic staticContent cardStyle={styles.surface}
+    dragHeader={<>
+      {!Platform.isTV && <View style={styles.handle}/>}
+      <View style={styles.header}>
+        <Text accessibilityRole="header" style={styles.heading}>Device &amp; Display Specs</Text>
+        <Action focusId="account_logout" label="Logout" text="Logout" tone="destructive" onPress={logout}/>
+        <Action focusId="diagnostics_close" label="Back" icon="arrow-back" preferred onPress={control.close}/>
+      </View>
+    </>}>
+    <View style={styles.sections}>
       <View style={[styles.inset, styles.summary]}>
         <View style={styles.summaryHead}><Text style={styles.appName}>{version ? 'Onyx v' + version : 'Onyx'}</Text>
-          {check && <Action focusId="diagnostics_update" label="Check for Updates" text="Check for Updates" onPress={check} />}
+          {check && <Action focusId="diagnostics_update" label="Check for Updates" text="Check for Updates" onPress={() => { navigationHaptics.selection(); check(); }} />}
         </View>
         {!!model && <Text selectable style={styles.model}>{model}</Text>}
         {!!android && <Text style={styles.note}>{android}</Text>}
@@ -194,15 +202,15 @@ function Specs({caps, version, check, logout, close}: {
           <Text selectable style={styles.line}>{caps.hardwareDecoders?.join('\n') || 'None reported'}</Text>
         </View>
       </>}
-    </ScrollView>
-  </>;
+    </View>
+  </ChoiceModal>;
 }
 
-function StudioConfirmation({logout, control, confirm, instant}: Pick<Props, 'control' | 'confirm' | 'instant'> & {logout: boolean}) {
+function StudioConfirmation({logout, control, confirm, instant, directLogout}: Pick<Props, 'control' | 'confirm' | 'instant' | 'directLogout'> & {logout: boolean}) {
   // Cancelling logout returns to Device Specs. Finish sliding away before changing that page.
   const [returning, setReturning] = useState(false);
   const cancel = React.useCallback(() => setReturning(true), []);
-  const dismiss = logout && !Platform.isTV ? cancel : control.close;
+  const dismiss = logout && !directLogout && !Platform.isTV ? cancel : control.close;
   const content = <>
     <Text accessibilityRole="header" style={[styles.heading, !logout && styles.exitTitle]}>
       {logout ? 'Log out of Onyx?' : 'Exit Onyx?'}
@@ -224,37 +232,22 @@ function StudioConfirmation({logout, control, confirm, instant}: Pick<Props, 'co
 }
 
 type Props = {
-  instant?: boolean; profileCard?: React.ReactNode;
+  instant?: boolean; directLogout?: boolean;
   page: StudioPage; show: (page: StudioPage) => void; control: ReturnType<typeof useChoiceModal>;
   caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; confirm: () => void;
 };
-export function StudioDiagnostics({page, show, control, caps, version, check, confirm, profileCard, instant}: Props) {
-  const previousPage = useRef(page);
-  const reveal = useRef(new Animated.Value(1)).current;
-  useLayoutEffect(() => {
-    if (previousPage.current === page) return;
-    previousPage.current = page;
-    if (instant || page === 'exit' || page === 'logout') { reveal.setValue(1); return; }
-    reveal.setValue(0);
-    const motion = Animated.timing(reveal, {toValue: 1, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true});
-    motion.start();
-    return () => motion.stop();
-  }, [page, reveal, instant]);
+export function StudioDiagnostics({page, show, control, caps, version, check, confirm, directLogout, instant}: Props) {
   if (page === 'exit' || page === 'logout') {
-    return <StudioConfirmation logout={page === 'logout'} control={control} confirm={confirm} instant={instant}/>;
+    return <StudioConfirmation logout={page === 'logout'} control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
   }
-  return <ChoiceModal control={control} cardStyle={styles.surface}>
-    <Animated.View style={[styles.scroll, {opacity: reveal, transform: [{scale: reveal.interpolate({
-      inputRange: [0, 1], outputRange: [0.98, 1],
-    })}]}]}>
-      {page === 'logs' ? <Logs profileCard={profileCard} openSpecs={() => show('specs')} close={control.close} /> :
-        <Specs caps={caps} version={version} check={check} logout={() => show('logout')} close={control.close}/>}
-    </Animated.View>
-  </ChoiceModal>;
+  return page === 'logs'
+    ? <Logs openSpecs={() => show('specs')} control={control} instant={instant}/>
+    : <Specs caps={caps} version={version} check={check} logout={() => show('logout')} control={control} instant={instant}/>;
 }
 
 const styles = StyleSheet.create({
-  surface: {maxWidth: 560, maxHeight: '90%', padding: 16, backgroundColor: '#0B0D12', borderColor: border},
+  surface: {maxWidth: 560, maxHeight: '90%'},
+  logBody: {marginHorizontal: 16, marginBottom: 22},
   confirmSize: {maxWidth: 420},
   handle: {alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#FFFFFF50'},
   exitTitle: {textAlign: 'center', fontSize: 22},
@@ -262,7 +255,7 @@ const styles = StyleSheet.create({
   exitButton: {flex: 1, minHeight: 46, borderRadius: 24, backgroundColor: '#1C1C24'},
   exitPrimary: {backgroundColor: '#FFFFFF'}, exitButtonText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 14},
   pillFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
-  header: {flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14},
+  header: {paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14},
   tools: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10},
   heading: {flexShrink: 1, flexGrow: 1, color: '#FFFFFF', fontFamily: 'PlusJakartaSans-Bold', fontSize: 20},
   action: {minHeight: 44, minWidth: 44, paddingHorizontal: 10, flexDirection: 'row', gap: 5, alignItems: 'center',

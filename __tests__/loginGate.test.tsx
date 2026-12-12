@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import { AccessibilityInfo, Animated, AppState, NativeModules, Platform, StyleSheet, Text, View } from 'react-native';
+import {GlassSurface} from '../src/components/GlassSurface';
 import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill';
 import {LaunchLockup} from '../src/components/OnyxLogo';
 import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
@@ -95,6 +96,8 @@ test('the library never mounts while verifying, after rejection, or while signed
   const layout = (id: string, x: number, y: number, width: number, height: number) =>
     node(id).props.onLayout({nativeEvent: {layout: {x, y, width, height}}});
   await act(async () => {
+    expect(node('login-aura').props.pointerEvents).toBe('none');
+    expect(node('login-card').findByType(GlassSurface)).toBeDefined();
     layout('login-card', 20, 18, 336, 366);
     layout('password-well', 24, 186, 288, 48);
     layout('login-submit', 24, 260, 288, 48);

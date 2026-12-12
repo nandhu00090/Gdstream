@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.89]
+
+- Switch profiles from the new header avatar and find catalog refresh, startup sound, updates and diagnostics in Profile & Settings.
+- Tap ONYX to scroll to the top or hold it to open Debug Logs. Search clears on profile changes and dismisses the keyboard when you open a result.
+
 ## [1.9.88]
 
 - Frosted Detail headers and sheets now complement smoother artwork loading, tactile controls, and a ruby burst when saving to My List.

@@ -14,6 +14,7 @@ import type { Profile } from '../profileModel';
 import { MAX_PROFILES } from '../profileModel';
 import { profileAvatar } from '../../utils/profileAvatars';
 import { nativeMotion } from '../../components/OnyxGlass';
+import type {AvatarRef} from './ProfileSwitchTransition';
 import { Action, Portrait, s, theme } from './ProfileControls';
 
 function Tile({
@@ -22,15 +23,17 @@ function Tile({
   manage,
   reduced,
   choose,
-  size,
+  size, hidden,
 }: {
   profile?: Profile;
   index: number;
   manage: boolean;
   reduced: boolean;
-  choose: () => void;
+  choose: (source: AvatarRef) => void;
+  hidden?: boolean;
   size: number;
 }) {
+  const source = useRef<React.ComponentRef<typeof View>>(null);
   const [focus, setFocus] = useState(false);
   const [pressed, setPressed] = useState(false);
   const scale = useRef(new Animated.Value(1)).current;
@@ -51,7 +54,7 @@ function Tile({
     }
     const run = Animated.spring(scale, {
       ...nativeMotion,
-      toValue: pressed ? 0.96 : focus ? 1.06 : 1,
+      toValue: pressed ? 0.95 : focus ? 1.06 : 1,
       damping: 19,
       stiffness: 270,
     });
@@ -66,7 +69,7 @@ function Tile({
         accessibilityRole="button"
         accessibilityLabel={manage && profile ? 'Edit ' + label : label}
         accessibilityHint={profile?.pinHash ? 'PIN protected' : undefined}
-        onPress={choose}
+        onPress={() => choose(source)}
         focusable
         hasTVPreferredFocus={Platform.isTV && index === 0}
         onFocus={() => setFocus(true)}
@@ -77,7 +80,7 @@ function Tile({
       >
         <Animated.View
           style={[
-            styles.medal,
+            styles.medal, hidden && {opacity: 0},
             {
               width: size,
               height: size,
@@ -90,7 +93,9 @@ function Tile({
           ]}
         >
           {profile ? (
-            <Portrait id={profile.avatarId} size={size - 8} />
+            <View ref={source} collapsable={false} testID={'picker-avatar-' + profile.id}>
+              <Portrait id={profile.avatarId} size={size - 8} />
+            </View>
           ) : (
             <Icon name="add" size={34} color="#DCD8E1" />
           )}
@@ -131,7 +136,7 @@ function Tile({
   );
 }
 export function ProfilePicker({
-  profiles,
+  profiles, hiddenId,
   manage,
   reduced,
   toggle,
@@ -143,7 +148,8 @@ export function ProfilePicker({
   manage: boolean;
   reduced: boolean;
   toggle: () => void;
-  choose: (p: Profile) => void;
+  hiddenId?: string;
+  choose: (p: Profile, source: AvatarRef) => void;
   add: () => void;
   cancel?: () => void;
 }) {
@@ -169,7 +175,8 @@ export function ProfilePicker({
               manage={manage}
               size={size}
               reduced={reduced}
-              choose={() => choose(p)}
+              hidden={p.id === hiddenId}
+              choose={source => choose(p, source)}
             />
           ))}
           {profiles.length < MAX_PROFILES && (

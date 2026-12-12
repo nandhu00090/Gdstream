@@ -4,13 +4,12 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, AppState, BackHandler, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Vibration } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {HeroCarousel} from '../src/components/StudioRails';
-import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
 import {GlassSurface} from '../src/components/GlassSurface';
 import {DetailHeaderGlass} from '../src/components/DetailHeaderGlass';
 import {ChoiceModal} from '../src/components/ChoiceModal';
@@ -94,6 +93,13 @@ async function pressLabel(label: string) {
   await Renderer.act(async () => node.props.onPress());
 }
 
+async function refreshFromHub() {
+  await pressControl('hdr_profile');
+  await pressLabel('Sync / Refresh Catalog');
+}
+async function openLogsShortcut() {
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress());
+}
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
@@ -775,7 +781,7 @@ test('tapping outside the format card exits without selecting an engine, then HD
   } finally { motion.mockRestore(); }
 }, 20000);
 
-test('Home exposes logs through its existing title and device specs inside Logs', async () => {
+test('long-pressing the wordmark opens frosted logs and device sheets', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
     androidVersion: '15', dv: true, hdr10: true, hdr10Plus: false, hlg: false, displayHdrTypes: [1], hardwareDecoders: ['c2.qti.hevc.decoder']});
@@ -785,9 +791,12 @@ test('Home exposes logs through its existing title and device specs inside Logs'
   expect(renderer.root.findAllByProps({focusId: 'hdr_device'})).toHaveLength(0);
   expect(renderer.root.findAllByProps({focusId: 'hdr_logs'})).toHaveLength(0);
   const press = async (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
-  await press('hdr_brand');
+  await openLogsShortcut();
+  expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
+  expect(renderer.root.findByProps({testID: 'sheet-drag-header'}).findByProps({focusId: 'logs_copy'})).toBeTruthy();
   expect(renderedText(renderer.toJSON())).toMatch(/\[DEVICE_HDR_CAPS\]\s+dv=true/);
   await press('logs_device');
+  expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
   expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
   await press('diagnostics_close');
   expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
@@ -800,7 +809,7 @@ test('Copy All requests the full live buffer and shows temporary success only af
   NativeModules.DebugClipboard = {copyAll};
   try {
     await mount();
-    await pressControl('hdr_brand');
+    await openLogsShortcut();
     await pressControl('logs_copy');
     expect(copyAll).toHaveBeenCalledWith();
     expect(renderedText(renderer.toJSON())).toContain('Copied');
@@ -812,15 +821,31 @@ test('Copy All requests the full live buffer and shows temporary success only af
   } finally { delete NativeModules.DebugClipboard; }
 });
 
-test('Onyx logo opens Startup Sound; Preview auditions the cue even with cold starts disabled', async () => {
+test('the header avatar opens the hub with startup sound, refresh, diagnostics, updates and logout', async () => {
   await mount();
+  const list = renderer.root.findAllByType(FlatList)[0];
+  const scroll = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
   await pressControl('hdr_brand');
+  expect(scroll).toHaveBeenCalledWith({offset: 0, animated: true});
+  expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
+  expect(renderer.root.findAllByProps({focusId: 'hdr_refresh'})).toHaveLength(0);
+  const avatar = renderer.root.findByProps({testID: 'header-avatar'});
+  expect(avatar.props.collapsable).toBe(false);
+  expect(avatar.instance.measureInWindow).toBeDefined();
+  await pressControl('hdr_profile');
+  const hub = renderer.root.findByProps({testID: 'profile-hub'});
+  for (const label of ['Profiles','Manage','App & Experience','Sync / Refresh Catalog','System & Diagnostics',
+    'Device & Display Specs','Debug Logs','Check for Updates','Session','Log Out']) {
+    expect(renderedText(hub)).toContain(label);
+  }
   const toggle = () => renderer.root.findByProps({accessibilityLabel: 'Startup Sound'});
   expect(toggle().props.accessibilityState.checked).toBe(true);
   await Renderer.act(async () => toggle().props.onPress());
   expect(await AsyncStorage.getItem('startupSoundEnabled')).toBe('false');
-  await pressControl('logs_device');
+  await pressLabel('Device & Display Specs');
+  expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeDefined();
   await pressControl('diagnostics_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(350); });
   expect(toggle().props.accessibilityState.checked).toBe(false);
   await pressControl('sound_preview');
   expect(NativeModules.IntroSoundModule.playIntroSound).toHaveBeenCalledTimes(1);
@@ -856,7 +881,7 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
     hardwareDecoders: ['vendor.hardware.hevc'], dv: true, hdr10: true, hdr10Plus: false, hlg: false,
   });
   await mount(undefined, logout);
-  await pressControl('hdr_brand');
+  await openLogsShortcut();
   await pressControl('logs_device');
   const read = () => renderedText(renderer.toJSON());
   for (const text of ['Acme Panel', 'Android 15 • SDK 35', 'Dolby Vision', 'HDR10+', 'HLG', 'Not Supported',
@@ -913,7 +938,7 @@ test('Android Back unwinds diagnostics and Search before offering Stay or Exit a
   try {
     await mount();
     await pressControl('hdr_search');
-    await pressControl('hdr_brand');
+    await openLogsShortcut();
     await pressControl('logs_device');
     await back();
     expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
@@ -1353,6 +1378,22 @@ test('external DVD chooser gets the virtual VOB after ISO resolution', async () 
   expect(NativeModules.SecurityVault.dvdPlaybackUrl).not.toHaveBeenCalled();
 });
 
+test('frosted Search dismisses the keyboard on a result tap', async () => {
+  await mount();
+  await pressControl('hdr_search');
+  const input = renderer.root.findByType(TextInput);
+  await Renderer.act(async () => input.props.onFocus());
+  const row = renderer.root.findByProps({testID: 'search-glass'});
+  expect(row.findByType(GlassSurface)).toBeDefined();
+  expect(StyleSheet.flatten(row.props.style).borderColor).toBe('#FFFFFF80');
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  try {
+    await tapPoster('card_0');
+    expect(dismiss).toHaveBeenCalled();
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+  } finally { dismiss.mockRestore(); }
+});
+
 test('header Search opens a focused field and either close control clears the catalog filter', async () => {
   await mount();
   const control = (focusId: string) => renderer.root.findByProps({focusId});
@@ -1516,7 +1557,7 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
     const grid = renderer.root.findAllByType(FlatList)[0];
     const cards = () => renderer.root.findByType(require('../src/components/StudioRails').HeroCarousel).props.cards as {title: string}[];
     expect(cards().map(c => c.title)).toEqual(rivals.slice(0, 7).map(f => details(Number(f.id)).title));
-    await pressControl('hdr_refresh');
+    await refreshFromHub();
     // A returning network response can land after the reader has scrolled away from the header.
     if (type === 3) await Renderer.act(async () => { grid.props.onScrollBeginDrag(); });
     const fresh = {...summer, createdTime: '2026-12-06T10:00:00Z', modifiedTime: '2026-12-06T11:00:00Z'};
@@ -1667,7 +1708,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('Movie17'));
     await Renderer.act(async () => { jest.advanceTimersByTime(175); });
     expect(scroll).toHaveBeenCalledTimes(3);
-    await pressControl('hdr_refresh');
+    await refreshFromHub();
     expect(scroll).toHaveBeenCalledTimes(4);
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(2);
   } finally { hydrate(); resolve.mockRestore(); }
@@ -1740,12 +1781,12 @@ test('only an explicit refresh bypasses the library edge cache', async () => {
   expect(list.mock.calls.map(([path]: [string]) => path)).toEqual(['/0:/']);
   let finish!: (value: string) => void;
   list.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
-  await Renderer.act(async () => { renderer.root.findByProps({ focusId: 'hdr_refresh' }).props.onPress(); });
-  expect(renderer.root.findByType(SpinningIcon).props.active).toBe(true);
+  await refreshFromHub();
+  expect(renderer.root.findByProps({focusId: 'hdr_brand'}).props.accessibilityState.busy).toBe(true);
   const pull = renderer.root.findByType(FlatList).props.refreshControl;
   expect(pull.props.colors).toEqual(['transparent']);
   await Renderer.act(async () => finish(JSON.stringify({data: {files: []}})));
-  expect(renderer.root.findByType(SpinningIcon).props.active).toBe(false);
+  expect(renderer.root.findByProps({focusId: 'hdr_brand'}).props.accessibilityState.busy).toBe(false);
   expect(list.mock.calls.map(([path]: [string]) => path)).toEqual(['/0:/', expect.stringMatching(/^\/0:\/\?_t=\d+$/)]);
 });
 
@@ -2681,7 +2722,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     expect(paths(hero())).toContain(poster.slice(1));
     uploaded = true;
     api.mockClear();
-    await pressControl('hdr_refresh');
+    await refreshFromHub();
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
     expect(api).toHaveBeenCalledWith(expect.stringContaining('/movie/' + id + '/images?api_key=test'), 'reload');
     expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR',
@@ -2692,7 +2733,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     await boot.hydrate();
     expect(boot.snapshot(target).heroBackdropUrl).toBe(TMDB_IMAGES + '/w1280' + landscape);
     api.mockClear();
-    await pressControl('hdr_refresh');
+    await refreshFromHub();
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
     expect(api.mock.calls.some(([, mode]) => mode === 'reload')).toBe(false);
     await Renderer.act(async () => hero().props.onPress());
@@ -2868,7 +2909,7 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
     live = true;
     api.mockClear();
     if (action === 'Details') await open();
-    else await pressControl('hdr_refresh');
+    else await refreshFromHub();
     await Renderer.act(async () => { jest.advanceTimersByTime(600); });
     expect(api.mock.calls.filter(([url]) => String(url).includes('/movie/' + id + '?') && String(url).includes('append_to_response=credits'))).toHaveLength(1);
     const healed = JSON.parse((await AsyncStorage.getItem(key))!);
@@ -3106,7 +3147,7 @@ test('Refresh retains a complete poster and retries the missing title; the match
     expect(sources()).toContain(TMDB_IMAGES + '/w342/orchid.jpg');
     live = true;
     api.mockClear();
-    await pressControl('hdr_refresh');
+    await refreshFromHub();
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(110); });
     expect(sources()).toEqual(expect.arrayContaining([TMDB_IMAGES + '/w342/orchid.jpg', TMDB_IMAGES + '/w342/juniper.jpg']));
     expect(warm).toHaveBeenCalledWith(TMDB_IMAGES + '/w342/juniper.jpg');
@@ -3182,7 +3223,7 @@ test('switching profiles swaps the visible Home history and My List without reop
   } finally { hook.mockRestore(); }
 });
 
-test('Onyx menu switches profiles through the live picker without remounting the bottom bar or reloading Drive', async () => {
+test('Profile Hub switches profiles through the live picker and directly without remounting the bottom bar or reloading Drive', async () => {
   const moduleName = '../src/profiles/ui/ProfileExperience';
   const real = jest.requireActual<typeof import('../src/profiles/ui/ProfileExperience')>(moduleName);
   const gate = jest.spyOn(require('../src/profiles/ui/ProfileExperience'), 'ProfileExperience').mockImplementation(real.ProfileExperience as any);
@@ -3197,18 +3238,28 @@ test('Onyx menu switches profiles through the live picker without remounting the
     await mount();
     const dock = renderer.root.findByProps({testID:'liquid-bottom-bar'});
     const driveReads = NativeModules.SecurityVault.securePostDirectory.mock.calls.length;
-    await pressControl('hdr_brand');
+    await pressControl('hdr_profile');
     expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Jules');
     await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Switch Profile'}).props.onPress());
     await Renderer.act(async()=>jest.advanceTimersByTime(1500));
+    expect(renderer.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
     await Renderer.act(async()=>renderer.root.findByProps({accessibilityLabel:'Kai'}).props.onPress());
     await Renderer.act(async()=>jest.advanceTimersByTime(1000));
     expect(renderer.root.findByProps({testID:'liquid-bottom-bar'})).toBe(dock);
+    await pressControl('hdr_search');
+    await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText('missing title'));
+    await Renderer.act(async () => jest.advanceTimersByTime(200));
+    await pressControl('hdr_profile');
+    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Kai');
+    await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Jules'}).props.onPress());
+    await Renderer.act(async () => jest.advanceTimersByTime(1200));
+    expect(renderer.root.findAllByType(TextInput)).toHaveLength(0);
+    expect(renderer.root.findByProps({focusId:'hdr_search'}).props.accessibilityState.expanded).toBe(false);
     await tapPoster('card_0');
     expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
     await pressControl('detail_back_btn');
-    await pressControl('hdr_brand');
-    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Kai');
+    await pressControl('hdr_profile');
+    expect(renderedText(renderer.root.findByProps({testID:'active-profile-card'}))).toContain('Jules');
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(driveReads);
   } finally {initial.close();gate.mockRestore();}
 });

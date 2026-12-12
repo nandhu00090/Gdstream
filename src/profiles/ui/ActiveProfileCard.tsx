@@ -8,10 +8,10 @@ import { Action, Portrait, Toggle, s, theme } from './ProfileControls';
 export function ActiveProfileCard({
   uid,
   idToken,
-  open,
+  open, compact,
 }: {
   uid: string;
-  idToken?: string;
+  idToken?: string; compact?: boolean;
   open: (manage: boolean) => void;
 }) {
   const { activeProfile, store, rememberLastProfile } = useProfiles();
@@ -36,7 +36,7 @@ export function ActiveProfileCard({
   return (
     <View testID="active-profile-card" style={styles.card}>
       <View style={styles.row}>
-        <Portrait id={activeProfile.avatarId} size={46} />
+        {!compact && <Portrait id={activeProfile.avatarId} size={46} />}
         <View style={{ flex: 1 }}>
           <Text style={s.label}>Active Profile</Text>
           <Text style={styles.name} numberOfLines={1}>
@@ -47,14 +47,14 @@ export function ActiveProfileCard({
       </View>
       <View style={styles.buttons}>
         <Action label="Switch Profile" compact press={() => open(false)} />
-        <Action
+        {!compact && <Action
           label="Manage Profiles"
           compact
           press={() => {
             onyxHaptics.impact();
             open(true);
           }}
-        />
+        />}
       </View>
       <Toggle
         label="Remember last profile on launch"

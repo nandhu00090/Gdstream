@@ -14,14 +14,15 @@ export function useChoiceModal() {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
-  if (Platform.isTV && (props.floating || props.compact)) {
+  if (Platform.isTV && (props.floating || props.compact || props.diagnostic)) {
     return <ChoiceDialog {...props} cardStyle={[styles.tvCard, props.cardStyle]}>
       <GlassSurface radius={22}/>
-      {props.floating ? <ScrollView focusable={false} style={styles.body}>
-        {props.dragHeader}
+      {props.diagnostic && props.dragHeader}
+      {props.floating || (props.diagnostic && !props.virtualizedBody) ? <ScrollView focusable={false} style={styles.body}>
+        {props.floating && props.dragHeader}
         {props.children}
       </ScrollView> : props.children}
     </ChoiceDialog>;
@@ -57,7 +58,7 @@ function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor
 // below the pan handlers too, before the native Modal claims it in the bubble phase.
 const claimStaticTouch = () => true;
 
-function DraggableSheet({control, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
+function DraggableSheet({control, virtualizedBody, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
   const [extent, setExtent] = useState(0);
   const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed, instant, !!(floating || compact));
   // One pulse per transition also covers Full Specs and version selection,
@@ -89,7 +90,8 @@ function DraggableSheet({control, compact, instant, sheet, backdropColor, dragHe
             ? <View collapsable={false} onStartShouldSetResponder={claimStaticTouch}>{dragHeader}</View>
             : dragHeader}
         </View>
-        <ScrollView ref={scroll} style={[styles.body, scrollProps?.style]} focusable={false}
+        {/* The log console owns its virtualized scroll. Keep the sheet handle and actions fixed. */}
+        {virtualizedBody ? children : <ScrollView ref={scroll} style={[styles.body, scrollProps?.style]} focusable={false}
           bounces={false} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
           onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}>
           <View collapsable={false} testID="sheet-drag-body" style={staticContent ? undefined : styles.scrollContent}
@@ -98,7 +100,7 @@ function DraggableSheet({control, compact, instant, sheet, backdropColor, dragHe
               onStartShouldSetResponder={staticContent ? claimStaticTouch : undefined}
               style={[staticContent && styles.scrollContent, scrollProps?.contentContainerStyle]}>{children}</View>
           </View>
-        </ScrollView>
+        </ScrollView>}
       </Animated.View>
     </View>
   </Modal>;

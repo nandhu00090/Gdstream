@@ -74,6 +74,7 @@ function Home({ navigation }: { navigation: ProfileNavigation }) {
   return (
     <View>
       <OnyxHeaderBrand/>
+      <View ref={navigation.avatarTarget} collapsable={false} testID="header-avatar"/>
       <Text testID="home-profile">{activeProfile?.name}</Text>
       <ActiveProfileCard uid="viewer" idToken="token" open={navigation.openProfiles} />
     </View>
@@ -220,6 +221,7 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   const ids = await seed(5, true);
   await mount();
   expect(labels()).toContain("Who's Watching?");
+  expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
   expect(tree.root.findByProps({testID: 'home-header-logo'}).findByType(Gemstone).props.size).toBe(28);
   expect(tree.root.findByProps({testID: 'profile-picker-overlay'}).findAllByType(Gemstone)).toHaveLength(0);
   expect(button('Add Profile')).toBeUndefined();
@@ -263,6 +265,7 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await press('Viewer 1');
   expect(tree.root.findByProps({ testID: 'home-profile' }).props.children).toBe('Viewer 1');
   expect(mounts).toBe(1);
+  expect(tree.root.findAllByProps({testID: 'profile-switch-transition'})).toHaveLength(0);
   await act(async () => store.hydrateLocal());
   expect(nav.covered).toBe(false);
   await press('Manage Profiles');
@@ -317,6 +320,7 @@ test('adding, cancelling a deletion, and deleting a locked profile require the a
 test('TV PIN setup and unlock keep focusable numeric keys and never open a numeric TextInput', async () => {
   const old = Object.getOwnPropertyDescriptor(Platform, 'isTV');
   Object.defineProperty(Platform, 'isTV', { configurable: true, value: true });
+  jest.mocked(useReducedMotion).mockReturnValue(false);
   const keyFeedback = jest.spyOn(onyxHaptics, 'tick');
   try {
     await seed(2, true);
@@ -331,6 +335,7 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     expect(keyFeedback).toHaveBeenCalledTimes(6);
     expect(NativeModules.OnyxHaptics.tick).not.toHaveBeenCalled();
     await waitFor(() => mounts === 1);
+    expect(tree.root.findAllByProps({testID: 'profile-switch-transition'})).toHaveLength(0);
     await press('Manage Profiles');
     await press('Add Profile');
     await press('Lock with 4-digit PIN');
@@ -341,6 +346,7 @@ test('TV PIN setup and unlock keep focusable numeric keys and never open a numer
     expect(labels()).toContain('Create profile');
     expect(button('Lock with 4-digit PIN').props.accessibilityState.checked).toBe(false);
   } finally {
+    jest.mocked(useReducedMotion).mockReturnValue(true);
     keyFeedback.mockRestore();
     if (old) Object.defineProperty(Platform, 'isTV', old);
     else Reflect.deleteProperty(Platform, 'isTV');
@@ -576,46 +582,84 @@ test('a failed initial profile read shows Retry and creates a first profile only
 });
 
 
-test.each([false, true])('picker fades out below the docked header after selection (PIN %s)', async locked => {
+test.each([false, true])('picker lifts the measured avatar, holds for Home and docks once (PIN %s)', async locked => {
   const motion = jest.mocked(useReducedMotion);
   motion.mockReturnValue(false);
-  let finish: (() => void) | undefined;
-  let callbackPending = false;
+  const stages = new Map<number, () => void>();
   const originalTiming = Animated.timing;
   const timing = jest.spyOn(Animated, 'timing').mockImplementation((value, config) => {
     const animation = originalTiming(value, config);
-    if (config.duration !== 240 || config.toValue !== 1 || !callbackPending) return animation;
+    const ms = config.duration;
+    if (ms !== 280 && ms !== 410) return animation;
     expect(config.useNativeDriver).toBe(true);
-    return {...animation, start: callback => { finish = () => callback?.({finished: true}); }};
+    return {...animation, start: callback => { stages.set(ms, () => {
+      (value as Animated.Value).setValue(1);
+      callback?.({finished: true});
+    }); }};
   });
   try {
-    await seed(2, locked);
+    const ids = await seed(2, locked);
     await mount();
-    callbackPending = true;
     const select = jest.spyOn(store, 'switchActiveProfile');
     const tap = button('Viewer 2').props.onPress;
-    await act(async () => { tap(); tap(); });
+    const node = (id: string) => tree.root.findAllByType(View).find(n => n.props.testID === id)!;
+    const source = node('picker-avatar-' + ids[1]);
+    const rects: Record<string, number[]> = {
+      ['picker-avatar-' + ids[1]]: [71, 320, 80, 80],
+      'profile-switch-transition': [4, 24, 400, 700],
+      'header-avatar': [344, 59, 34, 34],
+    };
+    function measure(this: Renderer.ReactTestInstance, callback: (...args: number[]) => void) {
+      callback(...rects[this.props.testID]);
+    }
+    source.instance.measureInWindow.mockImplementation(measure);
     if (locked) {
-      expect(mounts).toBe(0);
+      await press('Viewer 2');
       await digits('1111');
       await waitFor(() => labels().includes('Incorrect PIN'));
       expect(mounts).toBe(0);
+      expect(node('profile-switch-transition')).toBeUndefined();
       select.mockClear();
-      await digits('0246');
     }
-    await waitFor(() => !!finish);
+    jest.useFakeTimers();
+    if (locked) await digits('0246');
+    else await act(async () => { tap(); tap(); });
+    const host = node('profile-switch-transition');
+    host.instance.measureInWindow.mockImplementation(measure);
+    await act(async () => { jest.advanceTimersByTime(50); });
+    const transform = () => StyleSheet.flatten(tree.root.findByProps({testID: 'profile-flight-avatar'}).props.style).transform;
+    expect(transform()[0].translateX.__getValue()).toBe(111);
+    expect(transform()[1].translateY.__getValue()).toBe(360);
+    expect(labels()).toContain("Who's Watching?");
+    expect(mounts).toBe(0);
+    await act(async () => stages.get(280)!());
     expect(select).toHaveBeenCalledTimes(1);
-    expect(labels()).not.toContain('WELCOME BACK');
-    expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(1);
-    expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
-    expect(tree.root.findByProps({testID: 'profile-picker-overlay'})).toBeDefined();
-    await act(async () => finish!());
+    expect(transform()[0].translateX.__getValue()).toBe(204);
+    expect(transform()[1].translateY.__getValue()).toBe(192);
+    expect(transform()[2].scale.__getValue()).toBeCloseTo(1.45);
+    expect(tree.root.findByProps({testID: 'home-profile'}).props.children).toBe('Viewer 2');
+    const target = node('header-avatar');
+    target.instance.measureInWindow.mockImplementation(measure);
+    await act(async () => { jest.advanceTimersByTime(339); });
+    expect(stages.has(410)).toBe(false);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(target.instance.measureInWindow).toHaveBeenCalled();
+    expect(stages.has(410)).toBe(true);
+    expect((nav.avatarOpacity as any).__getValue()).toBe(0);
+    const path = transform();
+    await act(async () => stages.get(410)!());
+    expect(path[0].translateX.__getValue()).toBe(361);
+    expect(path[1].translateY.__getValue()).toBe(76);
+    expect(path[2].scale.__getValue()).toBeCloseTo(34 / 80);
+    expect(nav.avatarOpacity).toBe(1);
+    expect(node('profile-switch-transition')).toBeUndefined();
     expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
     expect(labels()).not.toContain("Who's Watching?");
     expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(1);
     expect(nav.covered).toBe(false);
     expect(mounts).toBe(1);
   } finally {
+    jest.useRealTimers();
     timing.mockRestore();
     motion.mockReturnValue(true);
   }

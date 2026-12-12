@@ -19,7 +19,8 @@ import {useReducedMotion} from './src/components/OnyxGlass';
 import {navigationHaptics} from './src/utils/navigationHaptics';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
 import {ProfileExperience, type ProfileNavigation} from './src/profiles/ui/ProfileExperience';
-import {ActiveProfileCard} from './src/profiles/ui/ActiveProfileCard';
+import {ProfileHub} from './src/profiles/ui/ProfileHub';
+import {Portrait} from './src/profiles/ui/ProfileControls';
 import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/ProfileContext';
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
@@ -64,7 +65,7 @@ import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
-import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand, SpinningIcon} from './src/components/OnyxHeaderBrand';
+import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
@@ -1010,12 +1011,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     });
     return () => { mounted = false; };
   }, []);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const closeHub = useCallback(() => {
+    setHubOpen(false);
+    if (IS_TV) requestInitialScreenFocus('hdr_profile');
+  }, []);
+  const studioRoot = useRef<StudioPage>('logs');
   const studio = useChoiceModal();
   const [studioPage, setStudioPage] = useState<StudioPage>('logs');
   const diagnostics = studio.visible ? studioPage : null;
   const afterStudioClose = useRef<(() => void) | null>(null);
   const studioReturnFocus = useRef('');
-  const openStudio = useCallback((page: 'logs' | 'exit') => {
+  const openStudio = useCallback((page: StudioPage) => {
+    studioRoot.current = page;
     studioReturnFocus.current = page === 'logs' ? 'hdr_brand' : currentFocusedId;
     setStudioPage(page);
     studio.show();
@@ -1025,11 +1034,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const action = afterStudioClose.current;
     afterStudioClose.current = null;
     if (action) action();
-    else if (IS_TV && studioReturnFocus.current) requestInitialScreenFocus(studioReturnFocus.current);
-  }, [studio.onClosed]);
+    else if (IS_TV && !hubOpen && studioReturnFocus.current) requestInitialScreenFocus(studioReturnFocus.current);
+  }, [studio.onClosed, hubOpen]);
   const closeStudio = useCallback(() => {
     if (studio.closing || afterStudioClose.current) return;
-    if (studioPage === 'logout') setStudioPage('specs');
+    if (studioPage === studioRoot.current) studio.close();
+    else if (studioPage === 'logout') setStudioPage('specs');
     else if (studioPage === 'specs') setStudioPage('logs');
     else studio.close();
   }, [studioPage, studio.close, studio.closing]);
@@ -1061,7 +1071,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (downloadView) setDownloads(latestDownloads.current);
   }, [downloadView]);
   const onCatalogRoute = !selectedFile && !playMode && activeTab === 'catalog';
-  const catalogVisible = onCatalogRoute && !diagnostics && homeVisible !== false;
+  const catalogVisible = onCatalogRoute && !hubOpen && !diagnostics && homeVisible !== false;
   const catalogActive = catalogVisible && appInForeground;
 
   
@@ -1114,6 +1124,30 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const continueWatchingItems = useMemo(() => historyRows.filter(isContinuable)
     .map(row => ({name: row.fileName, id: row.mediaKey, _history: row})), [historyRows]);
   const homeViewport = useCatalogViewport({...structural, files: homeFiles, hasHistory: continueWatchingItems.length > 0}, viewMode + numColumns, true);
+  const homeScrollRef = useRef<Parameters<typeof homeViewport.attachList>[0]>(null);
+  const attachHome = useCallback((node: typeof homeScrollRef.current) => {
+    homeScrollRef.current = node;
+    homeViewport.attachList(node);
+  }, [homeViewport.attachList]);
+  const previousProfileId = useRef(profileId);
+  React.useLayoutEffect(() => {
+    if (previousProfileId.current === profileId) return;
+    previousProfileId.current = profileId;
+    Keyboard.dismiss();
+    folderFromSearch.current = null;
+    setSearchFocused(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+    resetSearchInput();
+    setActiveCategory('all');
+    if (isInsideFolder) {
+      setPathStack(['/0:/']);
+      setCurrentPath('/0:/');
+      setFolderFiles([]);
+    }
+    homeViewport.reset();
+    lastHomeCardIdRef.current = 'featured_details';
+  }, [profileId, homeViewport.reset, isInsideFolder]);
   const homeScrollY = useRef(new Animated.Value(0)).current;
   const reduceChromeMotion = useReducedMotion();
   const headerOpacity = useMemo(() => homeScrollY.interpolate({
@@ -1162,6 +1196,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     Keyboard.dismiss();
     if (searchQuery) resetCatalog();
+    setSearchFocused(false);
     setSearchOpen(false);
     setSearchQuery('');
     if (IS_TV) requestAnimationFrame(() => focusById('hdr_search'));
@@ -1316,7 +1351,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [versionGroup, setVersionGroup] = useState<any[]>([]);
   const resumePosition = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
-  const updateHome = !profileNavigation.covered && navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
+  const updateHome = !hubOpen && !profileNavigation.covered && navigationReady && !selectedFile && !playMode && !diagnostics && !searchOpen &&
     activeTab === 'catalog' && !isInsideFolder;
   const updates = useAppUpdates(vaultReady && !securityCompromised, updateHome);
   const updateModalOpen = updates.model.modal;
@@ -2010,6 +2045,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [isIsoPlayback, playMode, isPaused, playerInstanceKey, failIsoPlayback]);
 
   useEffect(() => {
+    if (hubOpen || profileNavigation.covered || profileNavigation.revealingHome) return;
     const backAction = () => {
       if (playMode === 'resuming') {
         preparingFile.current = null;
@@ -2045,11 +2081,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [hubOpen, profileNavigation.covered, profileNavigation.revealingHome, playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, activeTab, closeInternalPlayer, searchOpen, closeSearch]);
 
   // Native modals receive Back via onRequestClose. Register the exit handler only
   // while the authenticated root catalog is visible; nested screens own their Back.
-  const canExitHome = Platform.OS === 'android' && updateHome && appInForeground && homeVisible !== false &&
+  const canExitHome = Platform.OS === 'android' && updateHome && !profileNavigation.revealingHome && appInForeground && homeVisible !== false &&
     !securityCompromised && !updateModalOpen && !filterSheet.visible && !qualityPicker.visible && !specsPicker.visible && !showHdrChoiceModal;
   useEffect(() => {
     if (!canExitHome) return;
@@ -3047,7 +3083,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     });
   }, [selectedFile, selectedVersionIndex, versionGroup, mediaInfoMap]);
 
-  const currentActiveLayer = profileNavigation.covered ? 'profiles' : qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics ? 'diagnostics' : showHdrChoiceModal
+  const currentActiveLayer = profileNavigation.covered ? 'profiles' : qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics || hubOpen ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
 
     : playMode === 'internal' || playMode === 'resuming'
@@ -5480,6 +5516,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     length: rowMetrics.episodeRow, offset: index * rowMetrics.episodeRow, index,
   }), [rowMetrics.episodeRow]);
   const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean) => {
+    if (searchOpen) Keyboard.dismiss();
     let item = rendered;
     if (!inFolder && !gridIsCurrent) {
       item = resolveCatalogCard(rendered, currentHomeItems, '/0:/');
@@ -5902,15 +5939,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
   const liveGlass = !isCatalogCovered && !profileNavigation.covered;
-  const catalogHeader = <View pointerEvents="box-none" onLayout={measureChrome} style={styles.fixedCatalogHeader}>
+  const catalogHeader = <View pointerEvents="box-none" onLayout={measureChrome}
+    style={[styles.fixedCatalogHeader, profileNavigation.covered && {opacity: 0}]}>
     {scrollUnderHeader && <View pointerEvents="none" style={styles.headerScrim}/>}
     {scrollUnderHeader && <Animated.View testID="catalog-header-frost" pointerEvents="none"
       style={[StyleSheet.absoluteFill, {opacity: headerOpacity}]}>
       <GlassSurface active={liveGlass && headerScrolled}/>
     </Animated.View>}
     <View style={styles.topHeaderBar}>
-      <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} disabled={Platform.OS !== 'android'} accessibilityLabel="Onyx, open debug logs"
-        style={{flexDirection: 'row', alignItems: 'center'}} onPress={() => { navigationHaptics.selection(); openStudio('logs'); }}>
+      <FocusableButton touchScaleOnly focusId="hdr_brand" catalog isHeaderControl accessibilityState={{busy: headerLoading}} accessibilityLabel="Onyx, scroll to top" accessibilityHint="Hold for Debug Logs"
+        style={{flexDirection: 'row', alignItems: 'center'}} onLongPress={() => { navigationHaptics.selection(); openStudio('logs'); }}
+        onPress={() => {
+          navigationHaptics.selection();
+          if (isInsideFolder) folderViewport.reset();
+          else homeScrollRef.current?.scrollToOffset({offset: 0, animated: !reduceChromeMotion});
+        }}>
         <OnyxHeaderBrand revealed={!isCatalogCovered} />
       </FocusableButton>
 
@@ -5936,9 +5979,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             )}
           </DownloadPulseBadge>
         </FocusableButton>
-        <FocusableButton focusId="hdr_refresh" catalog {...actionFeedback} glowBorderRadius={20} accessibilityLabel="Refresh Library" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={[styles.headerIconBtn, refreshing && {borderColor: '#E11D48', borderWidth: 1}]} onPress={() => { navigationHaptics.selection(); handleRefresh(); }}>
-          <SpinningIcon active={!isCatalogCovered && refreshing}><Icon name="refresh" size={21} color="white" /></SpinningIcon>
-        </FocusableButton>
         <FocusableButton focusId="hdr_view" catalog {...actionFeedback} glowBorderRadius={20}
           accessibilityLabel={`Switch catalog view, currently ${numColumns === 1 ? 'list' : numColumns + '-column grid'}`}
           isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => {
@@ -5950,6 +5990,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         }}>
           <Icon name={{grid2: 'grid-view', grid3: 'grid-on', list: 'view-list'}[viewMode]} size={22} color="white" />
         </FocusableButton>
+        <FocusableButton focusId="hdr_profile" catalog {...actionFeedback} glowBorderRadius={20}
+          accessibilityRole="button" accessibilityLabel="Profile & Settings" isHeaderControl style={styles.headerIconBtn}
+          onPress={() => { Keyboard.dismiss(); navigationHaptics.selection(); setHubOpen(true); }}>
+          <View testID="header-avatar" ref={profileNavigation.avatarTarget} collapsable={false} style={styles.avatarSlot}>
+            <Animated.View style={{opacity: profileNavigation.avatarOpacity}}>
+              <Portrait id={activeProfile?.avatarId} size={34}/>
+              <View pointerEvents="none" style={styles.avatarRim}/>
+            </Animated.View>
+          </View>
+        </FocusableButton>
       </HomeRevealSurface>
     </View>
     {!scrollUnderHeader && <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />}
@@ -5957,7 +6007,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const homeListKey = `home-catalog-${viewMode}-${numColumns}`;
   const homeListProps = {
-    ref: homeViewport.attachList, focusable: false, data: homeDisplayedFiles, numColumns,
+    ref: attachHome, focusable: false, data: homeDisplayedFiles, numColumns,
     keyExtractor: catalogItemKey, renderItem: renderHomeItem, onViewableItemsChanged: onHomePosterView,
     onLayout: measureList, onScrollBeginDrag: homeViewport.hold, onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
     scrollEventThrottle: 16, keyboardShouldPersistTaps: 'handled' as const, refreshControl: homeRefresh,
@@ -5984,16 +6034,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
         {IS_TV && catalogHeader}
 
-        {searchOpen && <View style={[styles.searchRow, {marginTop: chromeHeight}]}>
+        {searchOpen && <View testID="search-glass" style={[styles.searchRow, {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
+          <GlassSurface radius={14}/>
           <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
           <CatalogSearchInput key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
             focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
+            onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
             placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
             autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
               if (IS_TV) requestAnimationFrame(() => focusById(searchResultsCount.current ? 'card_0' : 'search_close'));
             }} />
           <FocusableButton focusId="search_close" catalog isHeaderControl accessibilityLabel="Close search and clear filter"
-            style={styles.headerIconBtn} onPress={closeSearch}>
+            style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); closeSearch(); }}>
             <Icon name="close" size={20} color="white" />
           </FocusableButton>
         </View>}
@@ -6100,10 +6152,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </FocusLayerContext.Provider>}
       {renderPlayerOverlay()}
       {renderHdrChoiceModal()}
+      {hubOpen && <ProfileHub uid={uid} idToken={idToken} nav={profileNavigation} version={updates.model.current}
+        close={closeHub} show={openStudio} refresh={() => { closeHub(); handleRefresh(); }}
+        check={updates.supported ? () => { closeHub(); updates.check(); } : undefined}/>}
       {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics} show={setStudioPage}
-        profileCard={<ActiveProfileCard uid={uid} idToken={idToken} open={manage => closeStudioThen(() => profileNavigation.openProfiles(manage))}/>}
+        directLogout={studioRoot.current === 'logout'}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
-        check={updates.supported ? () => closeStudioThen(updates.check) : undefined}
+        check={updates.supported ? () => closeStudioThen(() => { if (hubOpen) closeHub(); updates.check(); }) : undefined}
         confirm={() => closeStudioThen(diagnostics === 'logout' ? onLogout : exitOnyx)} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
@@ -6147,7 +6202,11 @@ const styles = StyleSheet.create({
   headerIconBtn: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.055)' },
   dlBadgeDot: { position: 'absolute', top: -4, right: -4, backgroundColor: '#E50914', minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   dlBadgeDotText: { color: 'white', fontSize: 9, fontWeight: '900' },
-  searchRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#161920', marginHorizontal: 14, marginBottom: 10, borderRadius: 10, borderWidth: 1, borderColor: '#262B36' },
+  avatarSlot: {width: 34, height: 34, borderRadius: 17, overflow: 'hidden'},
+  avatarRim: {...StyleSheet.absoluteFill, borderRadius: 17, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)'},
+  searchRow: {flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, borderRadius: 14,
+    borderWidth: 1, borderColor: '#FFFFFF22', overflow: 'hidden'},
+  searchFocus: {borderColor: '#FFFFFF80'},
   searchBarInput: { flex: 1, color: 'white', paddingVertical: 11, paddingHorizontal: 10, fontSize: 15 },
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },

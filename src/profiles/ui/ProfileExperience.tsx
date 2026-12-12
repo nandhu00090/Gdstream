@@ -21,7 +21,8 @@ import { ProfilePicker } from './ProfilePicker';
 import { ProfileEditor, type ProfileInput } from './ProfileEditor';
 import { ProfilePinPad } from './ProfilePinPad';
 import { ProfileOverlay } from './ProfileOverlay';
-import {homeBrandHeight, homeHeaderInset, homeHeaderTop, HomeLogoDestination, OnyxHeaderBrand} from '../../components/OnyxHeaderBrand';
+import {ProfileSwitchTransition, type AvatarRef} from './ProfileSwitchTransition';
+import {homeHeaderInset, homeHeaderTop, HomeLogoDestination, OnyxHeaderBrand} from '../../components/OnyxHeaderBrand';
 import { Action, s } from './ProfileControls';
 
 type Page = 'home' | 'first' | 'picker' | 'manage' | 'add' | 'edit';
@@ -29,6 +30,11 @@ export type ProfileNavigation = {
   covered: boolean;
   revealingHome: boolean;
   openProfiles: (manage: boolean) => void;
+  addProfile: () => void;
+  avatarTarget: AvatarRef;
+  avatarOpacity: number | Animated.AnimatedInterpolation<number>;
+  isolatedId?: string;
+  switchProfile: (profile: Profile, source: AvatarRef, closeHub: () => void) => void;
 };
 type LaunchProps = {
   children: (nav: ProfileNavigation) => React.ReactNode;
@@ -56,7 +62,12 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const [target, setTarget] = useState('');
   const [challenge, setChallenge] = useState<'edit' | 'switch' | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [handoff, setHandoff] = useState(false);
+  const avatarTarget = useRef<React.ComponentRef<typeof View>>(null);
+  const dock = useRef(new Animated.Value(0)).current;
+  const origin = useRef<AvatarRef | null>(null);
+  const closeHub = useRef<(() => void) | undefined>(undefined);
+  const [flight, setFlight] = useState<{profile: Profile; source: AvatarRef; unlocked: boolean}>();
+  const [isolatedId, setIsolatedId] = useState<string>();
   const outer = useContext(HomeLogoDestination);
   const localTarget = useRef<React.ComponentRef<typeof View>>(null);
   const entrance = useRef(new Animated.Value(0)).current;
@@ -67,7 +78,6 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const verified = useRef<{ id: string; hash: string; pin: string } | null>(null);
   const busy = useRef(false);
   const live = useRef(true);
-  const fade = useRef(new Animated.Value(0)).current;
   const item = profiles.find(p => p.id === target);
   const screen: Page = page === 'home' && !activeProfile ? (profiles.length ? 'picker' : 'first') : page;
   const covered = screen !== 'home';
@@ -84,7 +94,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     };
   }, []);
   useEffect(() => {
-    if (busy.current || handoff) return;
+    if (busy.current || flight) return;
     if (page === 'first' && profiles.length)
       setPage(store.getLaunchProfileRoute() === 'home' ? 'home' : 'picker');
     if (page === 'home' && profiles.length && !activeProfile) {
@@ -103,14 +113,15 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
       setChallenge('edit');
       setPage('manage');
     }
-  }, [profiles, page, challenge, item, handoff, store, activeProfile]);
+  }, [profiles, page, challenge, item, flight, store, activeProfile]);
   useEffect(() => {
     if (screen === 'home') setStarted(true);
   }, [screen]);
   const finish = useCallback(() => {
     if (!live.current) return;
     busy.current = false;
-    setHandoff(false);
+    setFlight(undefined);
+    setIsolatedId(undefined);
     setPage('home');
   }, []);
 
@@ -124,14 +135,6 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     return () => enter.stop();
   }, [showPicker, entrance, reduced]);
 
-  useEffect(() => {
-    if (!handoff) return;
-    const exit = Animated.timing(fade, {...nativeMotion, toValue: 1, duration: 240});
-    let running = true;
-    exit.start(({finished}) => { if (running && finished) finish(); });
-    return () => { running = false; exit.stop(); };
-  }, [handoff, fade, finish]);
-
   function clearEditor() {
     verified.current = null;
     setError('');
@@ -140,20 +143,28 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   }
   function goHome() {
     clearEditor();
-    fade.setValue(0);
     setStarted(true);
-    if (reduced || Platform.isTV || editorOpen) finish();
-    else setHandoff(true);
+    closeHub.current?.();
+    closeHub.current = undefined;
+    finish();
   }
+
   async function activate(p: Profile, pin?: string) {
     if (busy.current) return false;
     busy.current = true;
     try {
-      await store.switchActiveProfile(p.id, pin);
+      const source = origin.current;
+      const animate = !reduced && !Platform.isTV && source;
+      // The store verifies and commits a protected selection atomically.
+      // Never begin a flight (or mount Home) before it accepts the PIN.
+      if (pin || !animate) await store.switchActiveProfile(p.id, pin);
       if (!live.current) return false;
       if (pin) onyxHaptics.confirm();
-      else onyxHaptics.impact();
-      goHome();
+      if (animate) {
+        setChallenge(null);
+        dock.setValue(0);
+        setFlight({profile: p, source, unlocked: !!pin});
+      } else goHome();
       return true;
     } catch (e) {
       busy.current = false;
@@ -161,7 +172,31 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
       throw e;
     }
   }
+
+  async function prepareHome() {
+    if (!flight) return false;
+    try {
+      if (!flight.unlocked) await store.switchActiveProfile(flight.profile.id);
+      if (!live.current) return false;
+      closeHub.current?.();
+      closeHub.current = undefined;
+      setStarted(true);
+      setPage('home');
+      return true;
+    } catch (e) {
+      if (!live.current) return false;
+      closeHub.current?.();
+      closeHub.current = undefined;
+      busy.current = false;
+      setFlight(undefined);
+      setIsolatedId(undefined);
+      setError(e instanceof Error ? e.message : 'Could not switch profiles.');
+      setPage('picker');
+      return false;
+    }
+  }
   function openProfiles(manage: boolean) {
+    closeHub.current = undefined;
     clearEditor();
     canReturn.current = !!store.getSnapshot().activeProfile;
     setPage(manage ? 'manage' : 'picker');
@@ -182,8 +217,11 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     else if (canReturn.current && activeProfile) setPage('home');
     else BackHandler.exitApp();
   }
-  function choose(p: Profile) {
-    if (busy.current) return;
+  function choose(p: Profile, source: AvatarRef, dismissHub?: () => void) {
+    if (busy.current || challenge) return;
+    origin.current = source;
+    closeHub.current = dismissHub;
+    onyxHaptics.tick();
     clearEditor();
     setTarget(p.id);
     if (p.pinHash) {
@@ -253,14 +291,20 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   }
   const homeMounted = started || screen === 'home';
   return (
-    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden,
-      contentOpacity: handoff ? fade : covered ? 0 : outer?.contentOpacity}}>
+    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden || (visible && covered),
+      contentOpacity: covered ? 0 : outer?.contentOpacity}}>
       {!homeMounted && <View pointerEvents="none" style={styles.dockedHeader}>
         <OnyxHeaderBrand revealed={false}/>
       </View>}
-      {homeMounted && <View style={{flex: 1}} pointerEvents={covered ? 'none' : 'auto'}
-        importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
-        {children({ covered, revealingHome: handoff, openProfiles })}
+      {homeMounted && <View style={{flex: 1}} pointerEvents={covered || flight ? 'none' : 'auto'}
+        importantForAccessibility={covered || flight ? 'no-hide-descendants' : 'auto'}>
+        {children({ covered, revealingHome: !!flight && !covered, openProfiles, avatarTarget, isolatedId,
+          avatarOpacity: flight ? dock.interpolate({inputRange: [0, .93, 1], outputRange: [0, 0, 1]}) : 1,
+          switchProfile: choose, addProfile: () => {
+            openProfiles(false);
+            previous.current = 'picker';
+            setPage('add');
+          } })}
       </View>}
       {visible && covered && (
         <ProfileOverlay underSystemBars close={back}>
@@ -274,14 +318,11 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
             }
           >
             <Animated.View
-              pointerEvents={handoff ? 'none' : 'auto'}
-              importantForAccessibility={handoff || challenge ? 'no-hide-descendants' : 'auto'}
-              style={[
-                s.page, pickerOpen && {marginTop: homeHeaderTop + homeBrandHeight},
-                { opacity: handoff ? fade.interpolate({inputRange: [0, 1], outputRange: [1, 0]}) : 1 },
-              ]}
+              pointerEvents={flight ? 'none' : 'auto'}
+              importantForAccessibility={flight || challenge ? 'no-hide-descendants' : 'auto'}
+              style={s.page}
             >
-              <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : pickerOpen ? ['bottom', 'left', 'right'] : undefined}>
+              <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : undefined}>
                 <View pointerEvents="none" style={s.aura} />
                 {profilesUnavailable ? (
                   <View style={styles.spotlight}>
@@ -312,7 +353,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
                   <Animated.View testID="profile-picker-overlay" style={{flex: 1, opacity: entrance,
                     transform: [{translateY: entrance.interpolate({inputRange: [0, 1], outputRange: [10, 0]})}]}}>
                   <ProfilePicker
-                    profiles={profiles}
+                    profiles={profiles} hiddenId={isolatedId}
                     reduced={reduced}
                     manage={screen === 'manage'}
                     choose={choose}
@@ -374,6 +415,12 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
           )}
         </ProfileOverlay>
       )}
+      {visible && !covered && item && challenge === 'switch' && (
+        <ProfilePinPad key={item.id} profile={item} reduced={reduced} cancel={() => setChallenge(null)}
+          check={pin => activate(item, pin)}/>
+      )}
+      {flight && <ProfileSwitchTransition avatarId={flight.profile.avatarId} source={flight.source}
+        destination={avatarTarget} dock={dock} isolate={() => setIsolatedId(flight.profile.id)} prepare={prepareHome} finish={finish}/>}
     </HomeLogoDestination.Provider>
   );
 }

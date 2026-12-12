@@ -3,6 +3,8 @@ import {AccessibilityInfo, ActivityIndicator, Animated, Easing, KeyboardAvoiding
   ScrollView, StatusBar, StyleSheet, Text, TextInput, View, type LayoutChangeEvent} from 'react-native';
 import {SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {GlassSurface} from './GlassSurface';
+import {navigationHaptics} from '../utils/navigationHaptics';
 import {brandType, Gemstone} from './OnyxLogo';
 import {PasswordSpill, type SpillControl} from './PasswordSpill';
 import {GUTTER, INSET, maskSlots, PITCH, RADIUS, type SpillBounds} from './passwordPhysics';
@@ -169,6 +171,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
 
   function submit() {
     if (locked || submitted.current !== null) return;
+    navigationHaptics.selection();
     submitted.current = letters.length;
     setPeek(undefined);
     return onSignIn();
@@ -186,6 +189,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
 
   return <SafeAreaListener style={s.screen} onChange={({insets: safe}) => setInsets(safe)}>
     <StatusBar barStyle="light-content" />
+    <View pointerEvents="none" testID="login-aura" style={s.aura}/>
     <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.wrap, {
         paddingTop: (insets?.top ?? StatusBar.currentHeight ?? 0) + 20, paddingBottom: (insets?.bottom ?? 0) + 20,
@@ -195,6 +199,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
           {translateY: entrance.interpolate({inputRange: [0, 1], outputRange: [8, 0]})},
           {translateX: shake.interpolate({inputRange: [0, 0.18, 0.36, 0.54, 0.76, 1], outputRange: [0, -7, 7, -6, 6, 0]})},
         ]}]}>
+          <GlassSurface radius={22}/>
           <View pointerEvents="none" style={s.highlight} />
           <View style={s.brand}>
             <View style={s.emblem}><Gemstone size={36} /></View>
@@ -225,7 +230,7 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
               {focus === 'password' && !locked && <PasswordCaret left={(caretIndex - firstSlot) * PITCH} reduced={reduced}/>}
             </View>}
             <Pressable accessible focusable disabled={locked} accessibilityRole="button" accessibilityLabel={shown ? 'Hide password' : 'Show password'}
-              onPress={() => { setPeek(undefined); setShown(v => !v); }} {...focusProps('eye')} style={[s.eye, focus === 'eye' && s.tvFocus]}>
+              onPress={() => { navigationHaptics.selection(); setPeek(undefined); setShown(v => !v); }} {...focusProps('eye')} style={[s.eye, focus === 'eye' && s.tvFocus]}>
               <Icon name={shown ? 'visibility-off' : 'visibility'} size={20} color="#BDBDC9" />
             </Pressable>
             {success && <View pointerEvents="none" style={s.checkSlot}><Animated.View testID="login-checkmark" style={[s.check,
@@ -249,24 +254,23 @@ export function FallingPasswordLogin({username, setUsername, password, setPasswo
 }
 
 const s = StyleSheet.create({
-  screen: {flex: 1, backgroundColor: '#08080B',
-    backgroundImage: 'radial-gradient(ellipse at 50% 42%, rgba(225,29,72,0.15), transparent 65%)'},
+  screen: {flex: 1, backgroundColor: '#07080C'},
+  aura: {...StyleSheet.absoluteFill, backgroundImage: 'radial-gradient(ellipse at 42% 41%, rgba(175,16,53,0.28), transparent 65%)'},
   flex: {flex: 1}, wrap: {flexGrow: 1, alignItems: 'center', justifyContent: 'center'},
   card: {width: '100%', maxWidth: 414, paddingHorizontal: 24, paddingTop: 28, paddingBottom: GUTTER,
-    overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: 'rgba(255,255,255,0.09)', backgroundColor: '#111117',
-    backgroundImage: 'linear-gradient(180deg, #111117, #0B0B10)'},
+    overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(12,13,19,0.28)'},
   highlight: {position: 'absolute', top: 0, left: 18, right: 18, height: 1, backgroundColor: 'rgba(255,255,255,0.14)'},
   brand: {flexDirection: 'row', alignItems: 'center', gap: 14, paddingBottom: 22, marginBottom: 5,
     borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.07)'},
   emblem: {width: 52, height: 52, alignItems: 'center', justifyContent: 'center', borderRadius: 14,
     backgroundColor: '#171117', borderWidth: 1, borderColor: 'rgba(255,255,255,0.09)',
-    backgroundImage: 'radial-gradient(circle at center, rgba(225,29,72,0.22), transparent 76%)'},
+    backgroundImage: 'radial-gradient(circle at center, rgba(225,29,72,0.32), transparent 76%)'},
   word: {color: '#FFFFFF', fontSize: 28, letterSpacing: 1.8, includeFontPadding: false},
   tagline: {color: '#8E8E9E', fontSize: 10.5, letterSpacing: 2.2, marginTop: 3},
   label: {color: '#9A9AA8', fontSize: 11, letterSpacing: 1.2, marginTop: 17, marginBottom: 7},
   well: {height: 48, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.11)', backgroundColor: '#08080C'},
   input: {...brandType.medium, color: '#F4F4F8', paddingHorizontal: INSET, paddingVertical: 0, fontSize: 16},
-  focused: {borderColor: Platform.isTV ? '#FFFFFF' : 'rgba(255,255,255,0.30)', boxShadow: '0 0 0 2px rgba(255,255,255,0.05)'},
+  focused: {borderColor: Platform.isTV ? '#FFFFFF' : 'rgba(255,255,255,0.52)', boxShadow: '0 0 0 2px rgba(255,255,255,0.05)'},
   password: {flexDirection: 'row', alignItems: 'stretch'}, masked: {color: 'transparent'},
   mask: {position: 'absolute', left: INSET, right: 46, top: 0, bottom: 0, overflow: 'hidden'},
   caret: {position: 'absolute', top: '50%', marginTop: -9, width: 1.5, height: 18, backgroundColor: '#F4F4F8'},
