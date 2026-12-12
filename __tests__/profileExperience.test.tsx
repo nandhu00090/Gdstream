@@ -218,7 +218,7 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   const ids = await seed(5, true);
   await mount();
   expect(labels()).toContain("Who's Watching?");
-  expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
+  expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(1);
   expect(tree.root.findByProps({testID: 'home-header-logo'}).findByType(Gemstone).props.size).toBe(28);
   expect(tree.root.findByProps({testID: 'profile-picker-overlay'}).findAllByType(Gemstone)).toHaveLength(0);
   expect(button('Add Profile')).toBeUndefined();
@@ -256,6 +256,10 @@ test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted
   await act(async () => store.setRememberLastProfile(true));
   expect(store.getSnapshot().rememberLastProfile).toBe(true);
   await act(async () => nav.openProfiles(false));
+  expect(button('Back')).toBeDefined();
+  expect(button('Manage')).toBeDefined();
+  expect(tree.root.findByProps({testID: 'home-header-logo'}).props.style.opacity).toBe(0);
+  expect(StyleSheet.flatten(tree.root.findByProps({testID: 'profile-page'}).props.style).backgroundColor).toBe('#08080B');
   await press('Viewer 1');
   expect(tree.root.findByProps({ testID: 'home-profile' }).props.children).toBe('Viewer 1');
   expect(mounts).toBe(1);

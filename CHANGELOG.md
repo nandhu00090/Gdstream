@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.93]
+
+- The ONYX logo stays in place when Who’s Watching opens at launch. The in-app switcher keeps the Home header hidden.
+
 ## [1.9.92]
 
 - Settings keeps the profile row compact and puts Device Specs in one place.

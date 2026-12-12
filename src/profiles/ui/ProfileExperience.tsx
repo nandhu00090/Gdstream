@@ -290,10 +290,13 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
     }
   }
   const homeMounted = started || screen === 'home';
+  // At launch the measured, inert brand is the only thing behind the picker.
+  // Keep the canvas behind that target, but always cover a mounted catalog.
+  const launchPicker = pickerOpen && !homeMounted;
   return (
-    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden || (visible && covered),
+    <HomeLogoDestination.Provider value={{target: outer?.target ?? localTarget, hidden: !!outer?.hidden || (visible && covered && !launchPicker),
       contentOpacity: covered ? 0 : outer?.contentOpacity}}>
-      {!homeMounted && <View pointerEvents="none" style={styles.dockedHeader}>
+      {!homeMounted && <View pointerEvents="none" style={[s.page, styles.dockedHeader]}>
         <OnyxHeaderBrand revealed={false}/>
       </View>}
       {homeMounted && <View style={{flex: 1}} pointerEvents={covered || flight ? 'none' : 'auto'}
@@ -320,7 +323,8 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
             <Animated.View
               pointerEvents={flight ? 'none' : 'auto'}
               importantForAccessibility={flight || challenge ? 'no-hide-descendants' : 'auto'}
-              style={s.page}
+              testID="profile-page"
+              style={[s.page, launchPicker && {backgroundColor: 'transparent'}]}
             >
               <SafeAreaView style={{ flex: 1 }} edges={editorOpen ? [] : undefined}>
                 <View pointerEvents="none" style={s.aura} />

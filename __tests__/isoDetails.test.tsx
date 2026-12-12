@@ -5,7 +5,7 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration } from 'react-native';
+import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -13,6 +13,7 @@ import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {HeroCarousel} from '../src/components/StudioRails';
 import {GlassSurface} from '../src/components/GlassSurface';
 import {DetailHeaderGlass} from '../src/components/DetailHeaderGlass';
+import {HomeLogoDestination, homeHeaderInset, homeHeaderTop} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
 import {MicroPill} from '../src/components/CatalogArt';
@@ -3403,6 +3404,45 @@ test('switching profiles swaps the visible Home history and My List without reop
     expect(grid()).toContain('Example.2009.iso');
     expect(listing.mock.calls.length).toBe(before);
   } finally { hook.mockRestore(); }
+});
+
+test('launch picker keeps the measured inert brand after docking alongside Manage without Home actions', async () => {
+  const moduleName = '../src/profiles/ui/ProfileExperience';
+  const real = jest.requireActual<typeof import('../src/profiles/ui/ProfileExperience')>(moduleName);
+  const gate = jest.spyOn(require('../src/profiles/ui/ProfileExperience'), 'ProfileExperience').mockImplementation(real.ProfileExperience as any);
+  const {ProfileStore} = require('../src/profiles/profileStorage') as typeof import('../src/profiles/profileStorage');
+  const initial = new ProfileStore('test-user', () => undefined);
+  try {
+    await initial.createProfile('Jules');
+    await initial.createProfile('Kai');
+    await initial.flush();
+    initial.close();
+    const target = React.createRef<React.ComponentRef<typeof View>>();
+    const app = (hidden: boolean) => <HomeLogoDestination.Provider value={{target, hidden}}>
+      <AuthenticatedApp uid="test-user" homeVisible={!hidden} onLogout={jest.fn()}/>
+    </HomeLogoDestination.Provider>;
+    await Renderer.act(async () => { renderer = Renderer.create(app(true)); });
+    const logo = () => renderer.root.findByProps({testID: 'home-header-logo'});
+    const measured = logo();
+    expect(measured.props.style.opacity).toBe(0);
+    expect(measured.instance.measureInWindow).toBeDefined();
+    expect(renderer.root.findAllByProps({testID: 'profile-picker-overlay'})).toHaveLength(0);
+    await Renderer.act(async () => renderer.update(app(false)));
+    expect(logo()).toBe(measured);
+    expect(logo().props.style.opacity).toBe(1);
+    expect(logo().parent!.parent!.props.pointerEvents).toBe('none');
+    expect(StyleSheet.flatten(logo().parent!.parent!.props.style)).toMatchObject({
+      paddingHorizontal: homeHeaderInset, paddingTop: homeHeaderTop,
+    });
+    const page = renderer.root.findByProps({testID: 'profile-page'});
+    expect(StyleSheet.flatten(page.props.style).backgroundColor).toBe('transparent');
+    expect(renderedText(page)).toContain("Who's Watching?");
+    expect(page.findByProps({accessibilityLabel: 'Manage'})).toBeDefined();
+    expect(page.findAllByProps({accessibilityLabel: 'Back'})).toHaveLength(0);
+    for (const focusId of ['hdr_brand', 'hdr_search', 'hdr_dl', 'hdr_view', 'hdr_profile']) {
+      expect(renderer.root.findAllByProps({focusId})).toHaveLength(0);
+    }
+  } finally { gate.mockRestore(); }
 });
 
 test('Profile Hub switches profiles through the live picker and directly without remounting the bottom bar or reloading Drive', async () => {
