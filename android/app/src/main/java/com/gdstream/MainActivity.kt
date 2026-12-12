@@ -2,6 +2,8 @@ package com.gdstream
 
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Bundle
+import android.view.ViewTreeObserver
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -10,6 +12,9 @@ import android.view.Window
 import android.view.WindowManager
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.ReactInstanceEventListener
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.interfaces.ExtraWindowEventListener
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
@@ -17,7 +22,65 @@ internal fun Window.resetPlayerBrightness() {
   attributes = attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
 }
 
-class MainActivity : ReactActivity() {
+private const val OBSIDIAN = 0xFF05060A.toInt()
+
+// Change appearance only. The player owns bar visibility and cutout policy.
+@Suppress("DEPRECATION")
+private fun Window.applyNavigationStyle() {
+  if (Build.VERSION.SDK_INT >= 29) {
+    isNavigationBarContrastEnforced = false
+  } else {
+    navigationBarColor = OBSIDIAN
+  }
+  WindowCompat.getInsetsController(this, decorView).isAppearanceLightNavigationBars = false
+}
+
+class MainActivity : ReactActivity(), ReactInstanceEventListener, ExtraWindowEventListener {
+  private var navigationContext: ReactContext? = null
+  private val legacyDialogs = mutableMapOf<Window, ViewTreeObserver.OnPreDrawListener>()
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.applyNavigationStyle()
+    val host = (application as MainApplication).reactHost
+    host.addReactInstanceEventListener(this)
+    host.currentReactContext?.let(::onReactContextInitialized)
+  }
+
+  override fun onReactContextInitialized(context: ReactContext) {
+    if (isDestroyed || navigationContext === context) return
+    navigationContext?.removeExtraWindowEventListener(this)
+    navigationContext = context
+    context.addExtraWindowEventListener(this)
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onExtraWindowCreate(window: Window) {
+    window.applyNavigationStyle()
+    // RN 0.87 rewrites the dialog bar to white on Android 8–9 in light mode,
+    // including on resume and prop updates. Repair only that legacy override.
+    if (Build.VERSION.SDK_INT in 26..28 && window !in legacyDialogs) {
+      val guard = ViewTreeObserver.OnPreDrawListener {
+        if (window.navigationBarColor != OBSIDIAN) window.applyNavigationStyle()
+        true
+      }
+      legacyDialogs[window] = guard
+      window.decorView.viewTreeObserver.addOnPreDrawListener(guard)
+    }
+  }
+
+  override fun onExtraWindowDestroy(window: Window) {
+    legacyDialogs.remove(window)?.let { guard ->
+      window.decorView.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(guard)
+    }
+  }
+
+  override fun onDestroy() {
+    (application as MainApplication).reactHost.removeReactInstanceEventListener(this)
+    navigationContext?.removeExtraWindowEventListener(this)
+    legacyDialogs.keys.toList().forEach(::onExtraWindowDestroy)
+    super.onDestroy()
+  }
 
   private var playerActive = false
   private var previousCutoutMode = 0

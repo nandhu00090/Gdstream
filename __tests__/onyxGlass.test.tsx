@@ -1,6 +1,9 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
 import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
+import {SafeAreaInsetsContext} from 'react-native-safe-area-context';
+import {VersionSheet} from '../src/components/VersionCard';
+import {MediaSpecsCard} from '../src/components/MediaSpecs';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
@@ -320,3 +323,33 @@ test('selecting a mobile dock tab springs to its slot and ticks once', async () 
   expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 2, useNativeDriver: true}));
   expect(tick).toHaveBeenCalledTimes(1);
 });
+
+test.each(['quality', 'media', 'logs', 'specs', 'exit', 'logout', 'filter'] as const)(
+  '%s keeps its last action clear as navigation changes from gestures to three buttons',
+  async page => {
+    const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};
+    const content = page === 'quality'
+      ? <VersionSheet Button={View} control={control} selectedIndex={0} choose={jest.fn()} instant
+          options={[{key: 'last', title: 'REMUX', quality: '1080p', tier: '1080p', detail: 'AVC'}]}/>
+      : page === 'media'
+        ? <MediaSpecsCard instant control={control} closeButton={<View/>} title="Full Specs" status="ready"
+            filename="film.mkv" footer={null}>{() => <View/>}</MediaSpecsCard>
+        : page === 'filter'
+          ? <HomeFilterSheet Button={View} control={control} change={jest.fn()} value={defaultFilters} inset={0} instant/>
+          : <StudioDiagnostics page={page} control={control} show={jest.fn()} confirm={jest.fn()} caps={null} version="test" instant/>;
+    const render = (bottom: number) => <SafeAreaInsetsContext.Provider value={{top: 32, left: 0, right: 0, bottom}}>
+      {content}
+    </SafeAreaInsetsContext.Provider>;
+    await tap(() => { tree = Renderer.create(render(16)); });
+    const modal = tree.root.findByType(Modal);
+    expect(modal.props).toMatchObject({statusBarTranslucent: true, navigationBarTranslucent: true});
+    const sheet = tree.root.findByProps({testID: 'swipe-sheet'});
+    for (const bottom of [16, 48]) {
+      await tap(() => tree.update(render(bottom)));
+      const style = StyleSheet.flatten(sheet.props.style);
+      if (page === 'filter') expect(style.marginBottom).toBe(bottom + 68);
+      else expect(style.paddingBottom).toBe(bottom + 12);
+      expect(sheet.findByProps({testID: 'sheet-drag-header'})).toBeTruthy();
+    }
+  },
+);

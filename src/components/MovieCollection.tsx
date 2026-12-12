@@ -95,7 +95,7 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
   return <SafeAreaListener testID="movie-collection" style={s.page} onChange={({insets}) => setInsets(insets)}>
     <Animated.FlatList data={data} numColumns={2} keyExtractor={key} renderItem={renderPart} focusable={false}
-      {...catalogWindow} scrollEventThrottle={16} onScroll={onScroll} contentContainerStyle={s.list}
+      {...catalogWindow} scrollEventThrottle={16} onScroll={onScroll} contentContainerStyle={[s.list, !Platform.isTV && {paddingBottom: Math.max(28, insets.bottom + 12)}]}
       ListHeaderComponent={<Animated.View style={rise(intro)}>
         <View style={{height: heroHeight + insets.top, overflow: 'hidden'}}>
           {!image && <CollectionPoster poster={art?.poster} name={title} tiles={tiles} />}

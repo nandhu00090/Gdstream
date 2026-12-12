@@ -1,5 +1,6 @@
 import React, {useRef, useState} from 'react';
 import {Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {homeHeaderTop} from '../../components/OnyxHeaderBrand';
 import {DetailHeaderGlass} from '../../components/DetailHeaderGlass';
@@ -58,11 +59,12 @@ function Row({label, icon, press, badge, danger}: {
 
 export function ProfileHub({uid, idToken, nav, version, close, show, check, refresh}: Props) {
   const {profiles, activeProfile} = useProfiles();
+  const {bottom} = useSafeAreaInsets();
   const scroll = useRef(new Animated.Value(0)).current;
   const open = (manage: boolean) => { close(); nav.openProfiles(manage); };
   return <ProfileOverlay close={close} underSystemBars>
     <View testID="profile-hub" style={s.page}>
-      <Animated.ScrollView contentContainerStyle={s.body} scrollEventThrottle={16}
+      <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
         onScroll={Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true})}>
         <View style={s.headingRow}>
           <Text style={s.heading} accessibilityRole="header">Profiles</Text>

@@ -9,13 +9,26 @@ function gradient(color: string) {
   return {backgroundImage: `linear-gradient(160deg, ${color}, ${color} 23%, #05060A 87%)`};
 }
 
-export function HeroAmbientFrame({headerHeight, children}: React.PropsWithChildren<{headerHeight: number}>) {
+export function HeroAmbientFrame({headerHeight, children, visible = true}: React.PropsWithChildren<{headerHeight: number; visible?: boolean}>) {
   const [uri, setUri] = useState<string>();
   const [target, setTarget] = useState(defaultAmbient);
   const [base, setBase] = useState(defaultAmbient);
   const [incoming, setIncoming] = useState<string>();
   const progress = useRef(new Animated.Value(0)).current;
   const reduced = useReducedMotion() || Platform.isTV;
+  // Preserve the current blend and gradient extent when results replace the Hero.
+  const extent = useRef(0);
+  const lastVisible = useRef(visible);
+  const visibility = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  useLayoutEffect(() => {
+    if (visible === lastVisible.current && !reduced) return;
+    lastVisible.current = visible;
+    const toValue = visible ? 1 : 0;
+    if (reduced) { visibility.setValue(toValue); return; }
+    const fade = Animated.timing(visibility, {toValue, duration: 220, useNativeDriver: true, isInteraction: false});
+    fade.start();
+    return () => fade.stop();
+  }, [visible, reduced, visibility]);
   useEffect(() => {
     let current = true;
     if (uri) void heroAmbientColor(uri).then(color => { if (current) setTarget(color); });
@@ -37,10 +50,13 @@ export function HeroAmbientFrame({headerHeight, children}: React.PropsWithChildr
 
   return <HeroAmbientSource.Provider value={setUri}>
     <View testID="hero-ambient-frame" style={{paddingHorizontal: 10, paddingTop: headerHeight}}>
-      <View accessible={false} pointerEvents="none" importantForAccessibility="no-hide-descendants"
-        style={[StyleSheet.absoluteFill, gradient(base)]}/>
-      {!!incoming && <Animated.View testID="hero-ambient-blend" pointerEvents="none"
-        importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, gradient(incoming), {opacity: progress}]}/>}
+      <Animated.View testID="hero-ambient-visibility" pointerEvents="none" importantForAccessibility="no-hide-descendants"
+        onLayout={event => { if (visible) extent.current = event.nativeEvent.layout.height; }}
+        style={[StyleSheet.absoluteFill, {opacity: visibility}, !visible && !!extent.current && {height: extent.current}]}>
+        <View style={[StyleSheet.absoluteFill, gradient(base)]}/>
+        {!!incoming && <Animated.View testID="hero-ambient-blend" pointerEvents="none"
+          style={[StyleSheet.absoluteFill, gradient(incoming), {opacity: progress}]}/>}
+      </Animated.View>
       {children}
     </View>
   </HeroAmbientSource.Provider>;

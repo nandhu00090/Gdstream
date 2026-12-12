@@ -1,7 +1,7 @@
 import React from 'react';
 import {Platform, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
+import {ChoiceModal, useSheetInsets, type useChoiceModal} from './ChoiceModal';
 import {glass, type CatalogButton} from './OnyxGlass';
 import {dockHeight} from './LiquidBottomBar';
 import {onyxHaptics} from '../utils/onyxHaptics';
@@ -15,7 +15,8 @@ export function HomeFilterSheet({value, change, inset, Button, control, instant}
   instant?: boolean; control: ReturnType<typeof useChoiceModal>;
 }) {
   const {height} = useWindowDimensions();
-  const bottom = inset + dockHeight + 8;
+  const safe = useSheetInsets();
+  const bottom = Math.max(inset, safe.bottom) + dockHeight + 8;
   function apply(next: HomeFilters) {
     if (next.sort === value.sort && next.dv === value.dv && next.collections === value.collections) return;
     onyxHaptics.tick();
@@ -27,7 +28,7 @@ export function HomeFilterSheet({value, change, inset, Button, control, instant}
       onPress={() => apply(next)}><Text style={[s.option, selected && s.selectedText]}>{label}</Text></Button>;
   }
   return <ChoiceModal instant={instant} control={control} floating staticContent cardStyle={[s.sheet, !Platform.isTV && {marginBottom: bottom,
-    maxHeight: Math.max(112, height - bottom - 44)}]} dragHeader={<>
+    maxHeight: Math.max(112, height - bottom - Math.max(44, safe.top + 8))}]} dragHeader={<>
     <View style={s.handle}/><View style={s.header}><Text style={s.title}>Filter and sort</Text>
       <Button catalog focusId="filter_close" hasTVPreferredFocus={Platform.isTV} accessibilityRole="button" accessibilityLabel="Close filters" style={s.close}
         focusedStyle={glass.focus} onPress={control.close}><Icon name="close" size={20} color="#EEEFF4"/></Button>

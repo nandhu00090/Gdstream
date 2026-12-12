@@ -247,7 +247,7 @@ export function StudioDiagnostics({page, show, control, caps, version, check, co
 
 const styles = StyleSheet.create({
   surface: {maxWidth: 560, maxHeight: '90%'},
-  logBody: {marginHorizontal: 16, marginBottom: 22},
+  logBody: {marginHorizontal: 16, marginBottom: Platform.isTV ? 22 : 0},
   confirmSize: {maxWidth: 420},
   handle: {alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#FFFFFF50'},
   exitTitle: {textAlign: 'center', fontSize: 22},

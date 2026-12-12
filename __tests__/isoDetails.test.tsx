@@ -3263,3 +3263,49 @@ test('Profile Hub switches profiles through the live picker and directly without
     expect(NativeModules.SecurityVault.securePostDirectory).toHaveBeenCalledTimes(driveReads);
   } finally {initial.close();gate.mockRestore();}
 });
+
+test('mobile Search stays over the ambient Hero, fades its glow for results and clears three-button navigation', async () => {
+  const files = ['First', 'Second'].map((title, index) => ({
+    id: 'art-' + index, name: title + '.2026.mkv', mimeType: 'video/x-matroska',
+    metadata: {title, backdrop: 'https://art.example/' + index + '.jpg'},
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const style = (id: string) => StyleSheet.flatten(get(id).props.style);
+  const listPadding = () => StyleSheet.flatten(renderer.root.findAllByType(FlashList)
+    .find(n => !n.props.horizontal)!.props.contentContainerStyle).paddingBottom;
+  const frame = get('hero-ambient-frame');
+  for (const bottom of [16, 48]) {
+    await Renderer.act(async () => renderer.root.findByType(SafeAreaListener).props.onChange({
+      frame: {x: 0, y: 0, width: 360, height: 800}, insets: {bottom, top: 28, left: 0, right: 0},
+    }));
+    expect(style('home-navigation').bottom).toBe(bottom + 8);
+    expect(get('dock-scrim').props.pointerEvents).toBe('none');
+    expect(style('dock-scrim')).toMatchObject({bottom: 0, height: bottom + 48});
+    expect(listPadding()).toBe(bottom + 72);
+  }
+  await pressControl('hdr_search');
+  expect(get('hero-ambient-frame')).toBe(frame);
+  expect(style('hero-ambient-frame').paddingTop).toBeGreaterThan(0);
+  expect(style('catalog-header-frost').opacity.__getValue()).toBe(0);
+  expect(style('search-glass').backgroundColor).toBeUndefined();
+  expect(get('search-glass').findByType(GlassSurface)).toBeDefined();
+  expect(listPadding()).toBeGreaterThan(48);
+  const timing = jest.spyOn(Animated, 'timing');
+  try {
+    const query = async (text: string) => {
+      await Renderer.act(async () => renderer.root.findByType(TextInput).props.onChangeText(text));
+      await Renderer.act(async () => jest.advanceTimersByTime(250));
+    };
+    const fade = style('hero-ambient-visibility').opacity;
+    await query('First');
+    expect(renderer.root.findAllByProps({testID: 'home-hero-viewport'})).toHaveLength(0);
+    expect(timing).toHaveBeenCalledWith(fade, expect.objectContaining({toValue: 0, useNativeDriver: true}));
+    await query('');
+    expect(get('hero-ambient-frame')).toBe(frame);
+    expect(timing).toHaveBeenCalledWith(fade, expect.objectContaining({toValue: 1, useNativeDriver: true}));
+    await pressControl('search_close');
+    expect(get('hero-ambient-frame')).toBe(frame);
+  } finally { timing.mockRestore(); }
+});

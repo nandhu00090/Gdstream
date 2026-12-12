@@ -8,7 +8,7 @@ import {
   LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
-import {SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
+import {SafeAreaInsetsContext, SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
 import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
 import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
@@ -1174,7 +1174,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const measureChrome = useCallback(({nativeEvent: {layout}}: LayoutChangeEvent) => {
     if (layout.height > 0) setChromeHeight(layout.height);
   }, []);
-  const scrollUnderHeader = !searchOpen && !isInsideFolder;
+  // The measured mobile header includes the input so the glow fills both rows.
+  // Keep the same input mounted when a folder or Series Detail covers Search.
+  const scrollUnderHeader = !isInsideFolder && (!IS_TV || !searchOpen);
   const folderViewport = useCatalogViewport({...structural, files: folderFiles}, currentPath + viewMode + numColumns);
   const resetCatalog = isInsideFolder ? folderViewport.reset : homeViewport.reset;
   const selectCategory = useCallback((category: string) => {
@@ -5062,7 +5064,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           key={selectedFile._detailEntryKey || 'library-details'}
           focusable={false}
           style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: 40 }}
+          contentContainerStyle={{paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16)}}
           scrollEventThrottle={16}
           onScroll={Animated.event(
             [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
@@ -5387,7 +5389,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             windowSize={5}
             removeClippedSubviews={true}
             scrollEventThrottle={16}
-            contentContainerStyle={{ padding: 14, paddingBottom: 40 }}
+            contentContainerStyle={{padding: 14, paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16)}}
             keyExtractor={item => item.id}
             renderItem={({ item, index }) => {
               const isRunning = item.status === 'downloading';
@@ -5898,17 +5900,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     homeFiles.some(file => file.mimeType?.includes('folder') && !checkedFolderPaths.current.has(rootPath(file)));
   const reserveHero = homeRails && !searchOpen && !searchQuery &&
     (loading || syncingCatalog || awaitingHeroFolders);
+  const ambientFrame = hasFeatured || (!IS_TV && homeRails && !!searchQuery);
   const homeHeader = useMemo(() => (
-    <View collapsable={false} onLayout={measureHeader} style={!hasFeatured && scrollUnderHeader && {paddingTop: chromeHeight}}>
-      {hasFeatured ? <HeroAmbientFrame headerHeight={scrollUnderHeader ? chromeHeight : 0}>
-        <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
+    <View collapsable={false} onLayout={measureHeader} style={!ambientFrame && scrollUnderHeader && {paddingTop: chromeHeight}}>
+      {ambientFrame ? <HeroAmbientFrame visible={hasFeatured} headerHeight={scrollUnderHeader ? chromeHeight : 0}>
+        {hasFeatured && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
           <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
             apiKey={artworkKey} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
-        </View>
+        </View>}
       </HeroAmbientFrame> : reserveHero ? <HeroPlaceholder/> : null}
-      <View style={hasFeatured && {paddingHorizontal: 10}}><ContinueWatchingHeader render={renderContinueWatching}/></View>
+      <View style={ambientFrame && {paddingHorizontal: 10}}><ContinueWatchingHeader render={renderContinueWatching}/></View>
     </View>
-  ), [scrollUnderHeader, chromeHeight, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
+  ), [ambientFrame, scrollUnderHeader, chromeHeight, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkKey, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -5939,6 +5942,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
   const liveGlass = !isCatalogCovered && !profileNavigation.covered;
+  const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
+    <GlassSurface radius={14}/>
+    <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
+    <CatalogSearchInput key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
+      focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
+      onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
+      placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
+      autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
+        if (IS_TV) requestAnimationFrame(() => focusById(searchResultsCount.current ? 'card_0' : 'search_close'));
+      }} />
+    <FocusableButton focusId="search_close" catalog isHeaderControl accessibilityLabel="Close search and clear filter"
+      style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); closeSearch(); }}>
+      <Icon name="close" size={20} color="white" />
+    </FocusableButton>
+  </View>;
   const catalogHeader = <View pointerEvents="box-none" onLayout={measureChrome}
     style={[styles.fixedCatalogHeader, profileNavigation.covered && {opacity: 0}]}>
     {scrollUnderHeader && <View pointerEvents="none" style={styles.headerScrim}/>}
@@ -6002,22 +6020,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </FocusableButton>
       </HomeRevealSurface>
     </View>
+    {!IS_TV && searchBar}
     {!scrollUnderHeader && <HomeRevealSurface pointerEvents="none" style={styles.homeHeaderDivider} />}
   </View>;
 
   const homeListKey = `home-catalog-${viewMode}-${numColumns}`;
+  const mobileListInset = !IS_TV && {paddingBottom: Math.max(30, dockInsets.bottom + 14)};
   const homeListProps = {
     ref: attachHome, focusable: false, data: homeDisplayedFiles, numColumns,
     keyExtractor: catalogItemKey, renderItem: renderHomeItem, onViewableItemsChanged: onHomePosterView,
     onLayout: measureList, onScrollBeginDrag: homeViewport.hold, onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
     scrollEventThrottle: 16, keyboardShouldPersistTaps: 'handled' as const, refreshControl: homeRefresh,
-    ListHeaderComponent: homeHeader, ListHeaderComponentStyle: hasFeatured ? {marginHorizontal: -10} : undefined,
+    ListHeaderComponent: homeHeader, ListHeaderComponentStyle: ambientFrame ? {marginHorizontal: -10} : undefined,
     ListEmptyComponent: loading && !home.files.length && !continueWatchingItems.length
       ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
         ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined,
-    contentContainerStyle: [styles.catalogContent, !searchOpen && {paddingBottom: dockInsets.bottom + dockClearance}],
+    contentContainerStyle: [styles.catalogContent, searchOpen ? mobileListInset : {paddingBottom: dockInsets.bottom + dockClearance}],
   };
   return (
+    <SafeAreaInsetsContext.Provider value={dockInsets}>
     <ArtworkApiKey.Provider value={catalogActive && !isInsideFolder ? artworkKey : ''}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
     <HeaderFocusableContext.Provider value={headerFocusUnlocked}>
@@ -6034,23 +6055,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
         {IS_TV && catalogHeader}
 
-        {searchOpen && <View testID="search-glass" style={[styles.searchRow, {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
-          <GlassSurface radius={14}/>
-          <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
-          <CatalogSearchInput key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
-            focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
-            onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
-            placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
-            autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
-              if (IS_TV) requestAnimationFrame(() => focusById(searchResultsCount.current ? 'card_0' : 'search_close'));
-            }} />
-          <FocusableButton focusId="search_close" catalog isHeaderControl accessibilityLabel="Close search and clear filter"
-            style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); closeSearch(); }}>
-            <Icon name="close" size={20} color="white" />
-          </FocusableButton>
-        </View>}
+        {IS_TV && searchBar}
 
-        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !searchOpen ? chromeHeight : 0 }}>
+        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && (!IS_TV || !searchOpen) ? chromeHeight : 0 }}>
           {/* Home catalog list stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
@@ -6106,7 +6113,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   scrollEventThrottle={16}
                   keyboardShouldPersistTaps="handled"
                   refreshControl={folderRefresh}
-                  contentContainerStyle={styles.catalogContent}
+                  contentContainerStyle={[styles.catalogContent, mobileListInset]}
                   keyExtractor={catalogItemKey}
                   renderItem={renderFolderItem}
                 />
@@ -6182,6 +6189,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </HeaderFocusableContext.Provider>
     </ActiveLayerContext.Provider>
     </ArtworkApiKey.Provider>
+    </SafeAreaInsetsContext.Provider>
   );
 };
 

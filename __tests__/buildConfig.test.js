@@ -63,3 +63,18 @@ test('release assembly uses the Gradle cache and skips vital lint on every attem
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('the activity and React Native modal themes both opt into dark navigation with light controls', () => {
+  const main = path.join(__dirname, '../android/app/src/main');
+  const xml = fs.readFileSync(path.join(main, 'res/values/styles.xml'), 'utf8');
+  for (const name of ['AppTheme', 'Theme.FullScreenDialog']) {
+    const theme = xml.split('<style name="' + name + '"')[1].split('</style>')[0];
+    expect(theme).toContain('name="android:navigationBarColor">#05060A');
+    expect(theme).toContain('name="android:windowLightNavigationBar">false');
+    expect(theme).toContain('name="android:enforceNavigationBarContrast">false');
+  }
+  const activity = fs.readFileSync(path.join(main, 'java/com/gdstream/MainActivity.kt'), 'utf8');
+  expect(activity).toContain('isAppearanceLightNavigationBars = false');
+  expect(activity).toMatch(/onExtraWindowCreate\(window: Window\)\s*\{\s*window\.applyNavigationStyle\(\)/);
+  expect(activity).toContain('removeExtraWindowEventListener(this)');
+});

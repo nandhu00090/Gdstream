@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.90]
+
+- Home keeps its ambient glow as Search opens and fades it gently behind results.
+- Dark Android navigation bars and inset-aware sheets keep controls and catalog titles clear of three-button navigation.
+
 ## [1.9.89]
 
 - Switch profiles from the new header avatar and find catalog refresh, startup sound, updates and diagnostics in Profile & Settings.

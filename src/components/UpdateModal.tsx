@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, Modal, Pressable, ScrollView,
+import {SafeAreaView} from 'react-native-safe-area-context';
+import {Animated, Easing, Modal, Platform, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, View} from 'react-native';
 import {useDismissDrag} from './useDismissDrag';
 import {OnyxLogo, brandType} from './OnyxLogo';
@@ -145,8 +146,8 @@ export function UpdateModal({updates, atHome, onBannerFocus}: {
         onFocus={() => { setCloseFocused(true); onBannerFocus?.('update_banner_dismiss'); }} onBlur={() => setCloseFocused(false)}
         style={({pressed}) => [s.close, (pressed || closeFocused) && s.focus]}><Icon name="close" size={18} color="#CED0D9" /></Pressable>
     </Animated.View>}
-    {modal.mounted && <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={dismiss}>
-      <View style={s.center}>
+    {modal.mounted && <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent={!Platform.isTV} onRequestClose={dismiss}>
+      <SafeAreaView style={s.center} edges={Platform.isTV ? [] : undefined}>
         <Animated.View style={[s.back, {opacity: modal.value}]} pointerEvents="none" />
         <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={downloading ? undefined : dismiss} />
         <Animated.View style={[s.card, {opacity: modal.value, transform: [{scale: modal.value.interpolate({inputRange: [0, 1], outputRange: [0.96, 1]})}]}]}>
@@ -185,7 +186,7 @@ export function UpdateModal({updates, atHome, onBannerFocus}: {
             </>}
           </View>
         </Animated.View>
-      </View>
+      </SafeAreaView>
     </Modal>}
   </>;
 }

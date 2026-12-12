@@ -22,11 +22,11 @@ export const dockClearance = dockHeight + (Platform.isTV ? orbGap + orbSize : 0)
 type Insets = {left: number; right: number; bottom: number};
 
 export function useHomeDockInsets(active: boolean) {
-  const [measured, setMeasured] = useState<Insets>(() => initialWindowMetrics?.insets ?? {left: 0, right: 0, bottom: 0});
+  const [measured, setMeasured] = useState(() => initialWindowMetrics?.insets ?? {top: 0, left: 0, right: 0, bottom: 0});
   const [insets, setInsets] = useState(measured);
   const onChange = useCallback<SafeAreaListenerProps['onChange']>(({frame, insets: next}) => {
     if (frame.width <= 0 || frame.height <= 0) return;
-    setMeasured(prev => prev.left === next.left && prev.right === next.right && prev.bottom === next.bottom ? prev : next);
+    setMeasured(prev => prev.top === next.top && prev.left === next.left && prev.right === next.right && prev.bottom === next.bottom ? prev : next);
   }, []);
   useLayoutEffect(() => {
     if (!active || insets === measured) return;
@@ -212,7 +212,9 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
     navigationHaptics.impactLight();
     openFilters();
   };
-  return <View testID="home-navigation" pointerEvents="box-none" style={[s.anchor, {bottom: insets.bottom + 8,
+  return <>
+    <View testID="dock-scrim" pointerEvents="none" style={[s.mobileScrim, {height: insets.bottom + 48}]}/>
+    <View testID="home-navigation" pointerEvents="box-none" style={[s.anchor, {bottom: insets.bottom + 8,
     left: insets.left + 12, right: insets.right + 12}]}>
     <View testID="liquid-bottom-bar" style={s.mobileBar}>
       <GlassSurface radius={dockHeight / 2} active={blurActive}/>
@@ -251,10 +253,13 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
         </Animated.View>
       </View>
     </View>
-  </View>;
+    </View>
+  </>;
 }
 
 const s = StyleSheet.create({
+  mobileScrim: {position: 'absolute', bottom: 0, left: 0, right: 0,
+    backgroundImage: 'linear-gradient(180deg, rgba(5,6,10,0), rgba(5,6,10,0.92) 40px, #05060A 48px)'},
   anchor: {position: 'absolute', left: 0, right: 0, bottom: 0},
   scrim: {position: 'absolute', left: 0, right: 0, bottom: 0, top: -12,
     backgroundImage: 'linear-gradient(180deg, rgba(8,8,11,0), rgba(8,8,11,0.24) 42px, rgba(8,8,11,0.48))'},

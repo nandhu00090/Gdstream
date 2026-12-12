@@ -402,15 +402,17 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
             />
           )}
           {deleting && item && (
-            <Modal visible transparent onRequestClose={back} animationType="none">
-              <ScrollView style={styles.scrim} contentContainerStyle={styles.confirmCenter}>
+            <Modal visible transparent statusBarTranslucent={!Platform.isTV} navigationBarTranslucent={!Platform.isTV} onRequestClose={back} animationType="none">
+              <SafeAreaView style={styles.scrim} edges={Platform.isTV ? [] : undefined}>
+                <ScrollView contentContainerStyle={styles.confirmCenter}>
                 <View style={styles.confirm}>
                   <Text style={s.heading}>Delete {item.name}?</Text>
                   <Text style={s.label}>This removes this profile’s My List and Continue Watching.</Text>
                   <Action preferred label="Cancel" press={back} />
                   <Action destructive label="Delete" press={remove} />
                 </View>
-              </ScrollView>
+                </ScrollView>
+              </SafeAreaView>
             </Modal>
           )}
         </ProfileOverlay>
