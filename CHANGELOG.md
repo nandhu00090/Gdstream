@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.92]
+
+- Settings keeps the profile row compact and puts Device Specs in one place.
+- Debug Mode stays off by default and remembers your choice across restarts, including boot-time logging.
+
 ## [1.9.91]
 
 - Profile & Settings now puts profiles, preferences and library actions in a compact list with the installed version and build.

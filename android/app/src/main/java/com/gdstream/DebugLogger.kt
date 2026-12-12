@@ -71,8 +71,8 @@ internal object DebugLogger {
     private var exportedStore: DebugLogStore? = null
     private var exportedGeneration = -1L
     private var exportedChars = 0
-    // A non-null store is the session authorization. Boot and service restarts
-    // only register the application context, never an active log or export.
+    private const val ENABLED = "debugModeEnabled"
+    private var bootLogged = false
     private var application: Context? = null
     private val exportGate = Any()
     private var scheduled: ScheduledFuture<*>? = null
@@ -81,6 +81,7 @@ internal object DebugLogger {
     @Synchronized fun attach(logStore: DebugLogStore, mirror: (String, Boolean) -> Unit = { _, _ -> }) {
         scheduled?.cancel(false)
         scheduled = null
+        bootLogged = false
         store = logStore
         export = mirror
         exportedStore = null
@@ -88,18 +89,35 @@ internal object DebugLogger {
     }
 
     @Synchronized fun initialize(context: Context) {
-        if (application == null) application = context.applicationContext ?: context
+        // MainApplication calls this before React starts. Later service and
+        // bridge initialization must not open or truncate the same log again.
+        if (application != null) return
+        val app = context.applicationContext ?: context
+        application = app
+        try {
+            if (store == null && preferences(app).getBoolean(ENABLED, false)) openSession(app)
+        } catch (error: Exception) {
+            android.util.Log.e("GDStreamDebugLogger", "Cannot restore debug mode", error)
+        }
     }
+
+    private fun preferences(context: Context) =
+        context.getSharedPreferences("onyx_diagnostics", Context.MODE_PRIVATE)
+
+    @Synchronized fun isEnabled() = store != null
 
     // Keep provider I/O off the logger monitor. Disabling acknowledges only
     // after an in-flight write has closed. A queued task cannot cross sessions.
     fun setEnabled(enabled: Boolean) {
         synchronized(exportGate) {
             synchronized(this) {
+                val app = checkNotNull(application)
+                // Explicit Exit can kill the process immediately after this call.
+                // Commit on the native module thread before acknowledging the toggle.
+                check(preferences(app).edit().putBoolean(ENABLED, enabled).commit())
                 if (enabled == (store != null)) return
                 if (enabled) {
-                    openSession(checkNotNull(application))
-                    log("APP_BOOT", "Debug Mode Enabled")
+                    openSession(app)
                 } else {
                     scheduled?.cancel(false)
                     scheduled = null
@@ -147,6 +165,7 @@ internal object DebugLogger {
                 if (append) file.appendText(text) else file.writeText(text)
             }
         }
+        log("APP_BOOT", "Debug Mode Enabled")
     }
 
     fun recent(): String = synchronized(this) { store }?.recent().orEmpty()
@@ -176,8 +195,12 @@ internal object DebugLogger {
         if (tag == "ISO_UPSTREAM_PROGRESS") return // Ignore old bridge/plugin per-read progress calls too.
         val active = store ?: return
         try {
-            active.append(tag, message)
-            if (tag == "APP_BOOT") crashMarker?.takeIf { it.isFile }?.let {
+            // The native engine also reports APP_BOOT asynchronously. Only
+            // the first boot event may reset the file and replay a crash.
+            val event = if (tag == "APP_BOOT" && bootLogged) "ENGINE_READY" else tag
+            active.append(event, message)
+            if (event == "APP_BOOT") bootLogged = true
+            if (event == "APP_BOOT") crashMarker?.takeIf { it.isFile }?.let {
                 active.append("APP_CRASH", "previous process: ${it.readText()}")
                 it.delete()
             }

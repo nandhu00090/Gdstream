@@ -12,45 +12,71 @@ export function isDebugCommand(value: string) {
   return value.trim().toLowerCase() === '/settings/';
 }
 
-// Public exports require a fresh opt-in each signed-in session. The UI only
-// exposes diagnostics after the native writer acknowledges the change.
+const key = 'debugModeEnabled';
+
+// Background log producers only need writeDebugLog, never the storage module.
+function debugStorage(): typeof import('@react-native-async-storage/async-storage').default {
+  const storage = require('@react-native-async-storage/async-storage');
+  return storage.default ?? storage;
+}
+
+// Native preferences control boot-time exports. A stale JS mirror must never
+// re-enable a logger that was explicitly turned off before process death.
+async function mirror(enabled: boolean) {
+  try {
+    await debugStorage().setItem(key, String(enabled));
+  } catch {
+    // Reconcile on the next mount. The native choice is already durable.
+  }
+}
+
+// Serialize restores and commands across account remounts. Even a very early
+// Search submit must invert the saved choice, not the initial UI value.
+let pending = Promise.resolve();
+
 export function useDebugMode() {
   const [enabled, setEnabled] = useState(false);
   const live = useRef(true);
-  const pending = useRef(false);
   useEffect(() => {
     live.current = true;
-    return () => {
-      live.current = false;
-      if (debugModeEnabled || pending.current) {
-        debugModeEnabled = false;
-        NativeModules.DebugClipboard?.setDebugModeEnabled?.(false)?.catch(() => {});
+    pending = pending.then(async () => {
+      const [native, cached] = await Promise.all([
+        NativeModules.DebugClipboard?.getDebugModeEnabled?.(),
+        debugStorage().getItem(key).catch(() => null),
+      ]);
+      debugModeEnabled = native === true;
+      if (live.current) setEnabled(debugModeEnabled);
+      if (typeof native === 'boolean' && (cached ?? 'false') !== String(native)) {
+        await mirror(native);
       }
-    };
+    }).catch(() => {
+      debugModeEnabled = false;
+      if (live.current) setEnabled(false);
+    });
+    return () => { live.current = false; };
   }, []);
 
-  const change = useCallback(async (next: boolean) => {
-    if (pending.current) return;
-    pending.current = true;
-    try {
+  const change = useCallback((action: 'toggle' | 'disable') => {
+    pending = pending.then(async () => {
+      const next = action === 'toggle' && !debugModeEnabled;
       const result = await NativeModules.DebugClipboard?.setDebugModeEnabled?.(next);
-      if (!live.current) return;
       if (result !== next) throw new Error('Debug mode unavailable');
       debugModeEnabled = next;
-      setEnabled(next);
-      ToastAndroid.show(next ? 'Debug Mode Enabled' : 'Debug Mode Disabled', ToastAndroid.SHORT);
-    } catch {
+      if (live.current) {
+        setEnabled(next);
+        ToastAndroid.show(next ? 'Debug Mode Enabled' : 'Debug Mode Disabled', ToastAndroid.SHORT);
+      }
+      await mirror(next);
+    }).catch(() => {
       if (live.current) ToastAndroid.show('Could not change Debug Mode', ToastAndroid.SHORT);
-    } finally {
-      pending.current = false;
-    }
+    });
   }, []);
 
   const toggleFromSearch = useCallback(() => {
     Keyboard.dismiss();
     navigationHaptics.selection();
-    void change(!debugModeEnabled);
+    change('toggle');
   }, [change]);
 
-  return {enabled, toggleFromSearch, disable: () => void change(false)};
+  return {enabled, toggleFromSearch, disable: () => change('disable')};
 }

@@ -18,19 +18,18 @@ class DebugClipboardModule(private val context: ReactApplicationContext) : React
     override fun getName() = "DebugClipboard"
 
     @ReactMethod
+    fun getDebugModeEnabled(promise: Promise) {
+        promise.resolve(DebugLogger.isEnabled())
+    }
+
+    @ReactMethod
     fun setDebugModeEnabled(enabled: Boolean, promise: Promise) {
         try {
             DebugLogger.setEnabled(enabled)
             promise.resolve(enabled)
         } catch (error: Exception) {
-            DebugLogger.setEnabled(false)
             promise.reject("DEBUG_MODE", "Could not change debug mode", error)
         }
-    }
-
-    override fun invalidate() {
-        DebugLogger.setEnabled(false)
-        super.invalidate()
     }
 
     @ReactMethod

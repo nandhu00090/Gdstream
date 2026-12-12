@@ -39,7 +39,7 @@ function LogLine({line}: {line: string}) {
     <Text style={{color}}>{tag}</Text>{message ? ' ' + message : ''}</Text>;
 }
 
-function Logs({openSpecs, control, instant}: Pick<Props, 'control' | 'instant'> & {openSpecs: () => void}) {
+function Logs({control, instant}: Pick<Props, 'control' | 'instant'>) {
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState('Loading…');
   const [feedback, setFeedback] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -84,10 +84,8 @@ function Logs({openSpecs, control, instant}: Pick<Props, 'control' | 'instant'> 
       </View>
     </>}>
     <FlatList focusable={Platform.isTV} style={[styles.inset, styles.scroll, styles.logBody]} contentContainerStyle={styles.console}
-      ListHeaderComponent={<View style={styles.tools}>
-        <Action focusId="logs_device" label="Device and display specs" icon="devices" text="Device specs" onPress={openSpecs}/>
-        {feedback === 'error' && <Text accessibilityLiveRegion="polite" style={styles.note}>Could not copy the debug log.</Text>}
-      </View>}
+      ListHeaderComponent={feedback === 'error'
+        ? <Text accessibilityLiveRegion="polite" style={styles.note}>Could not copy the debug log.</Text> : undefined}
       data={lines} initialNumToRender={16} maxToRenderPerBatch={12} windowSize={5}
       keyExtractor={(_, index) => String(index)} renderItem={({item}) => <LogLine line={item} />}
       ListEmptyComponent={<Text style={styles.note}>{status}</Text>} />
@@ -174,7 +172,7 @@ export function StudioDiagnostics({page, show, control, caps, version, check, co
     return <StudioConfirmation logout={page === 'logout'} control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
   }
   return page === 'logs'
-    ? <Logs openSpecs={() => show('specs')} control={control} instant={instant}/>
+    ? <Logs control={control} instant={instant}/>
     : <Specs caps={caps} version={version} check={check} logout={() => show('logout')} control={control} instant={instant}/>;
 }
 
@@ -189,7 +187,6 @@ const styles = StyleSheet.create({
   exitPrimary: {backgroundColor: '#FFFFFF'}, exitButtonText: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 14},
   pillFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},
   header: {paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14},
-  tools: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10},
   heading: {flexShrink: 1, flexGrow: 1, color: '#FFFFFF', fontFamily: 'PlusJakartaSans-Bold', fontSize: 20},
   action: {minHeight: 44, minWidth: 44, paddingHorizontal: 10, flexDirection: 'row', gap: 5, alignItems: 'center',
     justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: border, borderRadius: 12},

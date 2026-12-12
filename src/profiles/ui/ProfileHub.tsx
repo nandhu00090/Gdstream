@@ -92,7 +92,7 @@ export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close,
       <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
         onScroll={Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true})}>
         <Text style={s.section} accessibilityRole="header">Profiles</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.profiles}>
+        <ScrollView horizontal style={s.rail} showsHorizontalScrollIndicator={false} contentContainerStyle={s.profiles}>
           {profiles.map(p => <Medal key={p.id} profile={p} active={p.id === activeProfile?.id}
             hidden={nav.isolatedId === p.id} press={source => {
               if (p.id === activeProfile?.id) { navigationHaptics.selection(); close(); }
@@ -152,6 +152,7 @@ const s = StyleSheet.create({
   heading: {color: '#FFFFFF', fontFamily: theme.bold, fontSize: 20, flex: 1},
   section: {color: '#9498AA', fontFamily: theme.bold, fontSize: 13, letterSpacing: .4, marginBottom: 7},
   group: {borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: 21, paddingBottom: 15},
+  rail: {flexGrow: 0, flexShrink: 0},
   profiles: {gap: 10, paddingTop: 7, paddingBottom: 24},
   medal: {width: 86, alignItems: 'center', gap: 8},
   name: {fontSize: 13, fontFamily: theme.font, color: theme.silver},
@@ -168,7 +169,7 @@ const s = StyleSheet.create({
   on: {backgroundColor: '#FFFFFF', alignItems: 'flex-end'},
   knob: {width: 17, height: 17, borderRadius: 9, backgroundColor: '#E5E6EF'},
   checked: {backgroundColor: '#12141B'},
-  footer: {marginTop: 'auto', paddingTop: 13, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)',
+  footer: {marginTop: 'auto', paddingTop: 24, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)',
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},
   logout: {flexDirection: 'row', alignItems: 'center', minHeight: 46, paddingHorizontal: 5, gap: 11, borderRadius: 12},
   version: {color: '#9295A4', fontFamily: theme.font, fontSize: 12, textAlign: 'right', flexShrink: 1, fontVariant: ['tabular-nums']},

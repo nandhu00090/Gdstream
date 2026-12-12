@@ -163,7 +163,14 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   jest.useFakeTimers();
   jest.spyOn(ToastAndroid, 'show').mockImplementation(() => {});
-  NativeModules.DebugClipboard = {setDebugModeEnabled: jest.fn(async (enabled: boolean) => enabled)};
+  let savedDebugMode = false;
+  NativeModules.DebugClipboard = {
+    getDebugModeEnabled: jest.fn(async () => savedDebugMode),
+    setDebugModeEnabled: jest.fn(async (enabled: boolean) => {
+      savedDebugMode = enabled;
+      return enabled;
+    }),
+  };
   await AsyncStorage.clear();
   await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename('Example.2009.iso')), JSON.stringify({ title: 'TMDB Movie Title', year: '2009', rating: '7.8', poster: 'https://image/poster', backdrop: 'https://image/backdrop', overview: 'Card overview' }));
   jest.clearAllMocks();
@@ -801,7 +808,7 @@ test('tapping outside the format card exits without selecting an engine, then HD
   } finally { motion.mockRestore(); }
 }, 20000);
 
-test('long-pressing the wordmark opens frosted logs and device sheets', async () => {
+test('long-pressing the wordmark opens frosted logs without a second Device specs shortcut', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.getDeviceHdrCapabilities.mockResolvedValueOnce({manufacturer: 'Xiaomi', model: 'Test panel', sdkInt: 35,
     androidVersion: '15', dv: true, hdr10: true, hdr10Plus: false, hlg: false, displayHdrTypes: [1], hardwareDecoders: ['c2.qti.hevc.decoder']});
@@ -815,11 +822,11 @@ test('long-pressing the wordmark opens frosted logs and device sheets', async ()
   expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
   expect(renderer.root.findByProps({testID: 'sheet-drag-header'}).findByProps({focusId: 'logs_copy'})).toBeTruthy();
   expect(renderedText(renderer.toJSON())).toMatch(/\[DEVICE_HDR_CAPS\]\s+dv=true/);
-  await press('logs_device');
-  expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
-  expect(renderedText(renderer.toJSON())).toContain('Device & Display Specs');
+  expect(renderer.root.findAllByProps({focusId: 'logs_device'})).toHaveLength(0);
+  expect(renderedText(renderer.toJSON())).not.toContain('Device specs');
   await press('diagnostics_close');
-  expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
+  await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+  expect(renderedText(renderer.toJSON())).not.toContain('Debug Logs');
 });
 
 test('Copy All requests the full live buffer and shows temporary success only after the clipboard accepts it', async () => {
@@ -927,18 +934,107 @@ test('only an exact submitted command toggles the native writer, shortcut and de
   }
 });
 
-test('ending a session revokes even a pending opt-in before any later JS logs can be written', async () => {
-  const setMode = NativeModules.DebugClipboard.setDebugModeEnabled;
+test('the avatar rail stays compact and only the footer absorbs spare space with Developer off or on', async () => {
+  await mount();
+  const layout = () => {
+    const hub = renderer.root.findByProps({testID: 'profile-hub'});
+    const lists = hub.findAllByType(ScrollView);
+    const rail = lists.find(list => list.props.horizontal)!;
+    const body = lists.find(list => !list.props.horizontal)!;
+    const logout = hub.findByProps({accessibilityLabel: 'Log Out'});
+    return {
+      rail: StyleSheet.flatten(rail.props.style),
+      spacing: StyleSheet.flatten(rail.props.contentContainerStyle),
+      body: StyleSheet.flatten(body.props.contentContainerStyle),
+      footer: StyleSheet.flatten(logout.parent!.props.style),
+    };
+  };
+  await pressControl('hdr_profile');
+  const off = layout();
+  expect(off.body.flexGrow).toBe(1);
+  expect(off.body.justifyContent).not.toBe('space-between');
+  expect(off.rail).toMatchObject({flexGrow: 0, flexShrink: 0});
+  expect(off.footer).toMatchObject({marginTop: 'auto', paddingTop: 24});
+  await Renderer.act(async () => renderer.root.findByProps({testID: 'profile-hub'})
+    .findByProps({accessibilityLabel: 'Back'}).props.onPress());
+  await enableDebugMode();
+  await pressControl('hdr_profile');
+  expect(renderedText(renderer.toJSON())).toContain('Developer');
+  expect(layout()).toEqual(off);
+});
+
+test.each(['Search', 'Settings'])('Debug Mode survives a remount until explicitly disabled from %s', async source => {
+  const native = NativeModules.DebugClipboard;
+  const shortcut = () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress;
+  const restart = async () => {
+    await Renderer.act(async () => renderer.unmount());
+    await mount();
+  };
+  await mount();
+  expect(shortcut()).toBeUndefined();
+  await enableDebugMode();
+  expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('true');
+  await restart();
+  expect(native.setDebugModeEnabled.mock.calls).toEqual([[true]]);
+  expect(shortcut()).toBeDefined();
+  writeDebugLog('TEST', 'restored');
+  expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TEST', 'restored');
+  await pressControl('hdr_profile');
+  const hub = renderer.root.findByProps({testID: 'profile-hub'});
+  expect(renderedText(hub)).toContain('Developer');
+  if (source === 'Settings') {
+    await pressLabel('Disable Debug Mode');
+  } else {
+    await Renderer.act(async () => hub.findByProps({accessibilityLabel: 'Back'}).props.onPress());
+    await pressControl('hdr_search');
+    await submitSearch('/settings/');
+  }
+  expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('false');
+  await restart();
+  expect(native.setDebugModeEnabled.mock.calls).toEqual([[true], [false]]);
+  expect(shortcut()).toBeUndefined();
+  await pressControl('hdr_profile');
+  expect(renderedText(renderer.toJSON())).not.toContain('Developer');
+  writeDebugLog('TEST', 'still disabled');
+  expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalledWith('TEST', 'still disabled');
+});
+
+test('unmounting while enabling debug mode does not issue a second command or revoke the opt-in', async () => {
+  const native = NativeModules.DebugClipboard;
   let acknowledge!: (enabled: boolean) => void;
-  setMode.mockReturnValueOnce(new Promise<boolean>(resolve => { acknowledge = resolve; }));
+  native.setDebugModeEnabled.mockReturnValueOnce(new Promise<boolean>(resolve => { acknowledge = resolve; }));
   await mount();
   await enableDebugMode();
   writeDebugLog('TEST', 'pending');
+  expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalledWith('TEST', 'pending');
   await Renderer.act(async () => renderer.unmount());
-  expect(setMode.mock.calls).toEqual([[true], [false]]);
+  native.getDebugModeEnabled.mockResolvedValueOnce(true);
+  await mount();
   await Renderer.act(async () => acknowledge(true));
-  writeDebugLog('TEST', 'ended');
-  expect(NativeModules.SecurityVault.writeDebugLog).not.toHaveBeenCalled();
+  expect(native.setDebugModeEnabled.mock.calls).toEqual([[true]]);
+  expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('true');
+  expect(renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress).toBeDefined();
+});
+
+test('a stale JS opt-in cannot reactivate native logging after a saved disable', async () => {
+  await AsyncStorage.setItem('debugModeEnabled', 'true');
+  await mount();
+  expect(renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress).toBeUndefined();
+  expect(NativeModules.DebugClipboard.setDebugModeEnabled).not.toHaveBeenCalled();
+  expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('false');
+});
+
+test('an early Search command waits for the saved native choice before toggling it', async () => {
+  const native = NativeModules.DebugClipboard;
+  let restore!: (enabled: boolean) => void;
+  native.getDebugModeEnabled.mockReturnValueOnce(new Promise<boolean>(resolve => { restore = resolve; }));
+  await mount();
+  await pressControl('hdr_search');
+  await submitSearch('/settings/');
+  expect(native.setDebugModeEnabled).not.toHaveBeenCalled();
+  await Renderer.act(async () => restore(true));
+  expect(native.setDebugModeEnabled.mock.calls).toEqual([[false]]);
+  expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('false');
 });
 
 test('Details silences the intro before handing a verified trailer to Android', async () => {
@@ -968,8 +1064,8 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
     hardwareDecoders: ['vendor.hardware.hevc'], dv: true, hdr10: true, hdr10Plus: false, hlg: false,
   });
   await mount(undefined, logout);
-  await openLogsShortcut();
-  await pressControl('logs_device');
+  await pressControl('hdr_profile');
+  await pressLabel('Device & Display Specs');
   const read = () => renderedText(renderer.toJSON());
   for (const text of ['Acme Panel', 'Android 15 • SDK 35', 'Dolby Vision', 'HDR10+', 'HLG', 'Not Supported',
     '1 • 2', 'vendor.hardware.hevc']) expect(read()).toContain(text);
@@ -1026,8 +1122,6 @@ test('Android Back unwinds diagnostics and Search before offering Stay or Exit a
     await mount();
     await pressControl('hdr_search');
     await openLogsShortcut();
-    await pressControl('logs_device');
-    await back();
     expect(renderedText(renderer.toJSON())).toContain('Debug Logs');
     await back();
     expect(renderer.root.findByProps({focusId: 'hdr_search'}).props.accessibilityState.expanded).toBe(true);
