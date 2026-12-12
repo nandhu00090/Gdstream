@@ -198,57 +198,65 @@ function Specs({caps, version, check, logout, close}: {
   </>;
 }
 
-function StudioConfirmation({title, body, secondary, primary, destructive, onCancel, onConfirm}: {
-  title: string; body?: string; secondary: string; primary: string; destructive?: boolean;
-  onCancel: () => void; onConfirm: () => void;
-}) {
-  return <ScrollView style={styles.scroll} contentContainerStyle={styles.confirmBody}>
-    <Text accessibilityRole="header" style={[styles.heading, !body && styles.exitTitle]}>{title}</Text>
-    {!!body && <Text style={styles.bodyText}>{body}</Text>}
-    <View style={body ? styles.confirmActions : styles.exitActions}>
-      <Action focusId="studio_cancel" pill={!body} label={secondary} text={secondary} preferred onPress={onCancel} />
-      <Action focusId="studio_confirm" pill={!body} label={primary} text={primary} tone={destructive ? 'destructivePrimary' : 'primary'} onPress={onConfirm} />
+function StudioConfirmation({logout, control, confirm, instant}: Pick<Props, 'control' | 'confirm' | 'instant'> & {logout: boolean}) {
+  // Cancelling logout returns to Device Specs. Finish sliding away before changing that page.
+  const [returning, setReturning] = useState(false);
+  const cancel = React.useCallback(() => setReturning(true), []);
+  const dismiss = logout && !Platform.isTV ? cancel : control.close;
+  const content = <>
+    <Text accessibilityRole="header" style={[styles.heading, !logout && styles.exitTitle]}>
+      {logout ? 'Log out of Onyx?' : 'Exit Onyx?'}
+    </Text>
+    {logout && <Text style={styles.bodyText}>You can sign in again on this device.</Text>}
+    <View style={logout ? styles.confirmActions : styles.exitActions}>
+      <Action focusId="studio_cancel" pill={!logout} label={logout ? 'Cancel' : 'Stay'} text={logout ? 'Cancel' : 'Stay'}
+        preferred onPress={dismiss}/>
+      <Action focusId="studio_confirm" pill={!logout} label={logout ? 'Log Out' : 'Exit'} text={logout ? 'Log Out' : 'Exit'}
+        tone={logout ? 'destructivePrimary' : 'primary'} onPress={confirm}/>
     </View>
-  </ScrollView>;
+  </>;
+  return <ChoiceModal compact instant={instant} staticContent cardStyle={styles.confirmSize}
+    control={{...control, close: dismiss, closing: returning || control.closing, onClosed: returning ? control.close : control.onClosed}}
+    backdropColor={logout ? undefined : 'rgba(0,0,0,0.74)'} dragHeader={<View style={styles.handle}/>}>
+    {Platform.isTV ? <ScrollView style={styles.scroll} contentContainerStyle={styles.confirmBody}>{content}</ScrollView>
+      : <View style={styles.confirmBody}>{content}</View>}
+  </ChoiceModal>;
 }
 
 type Props = {
-  profileCard?: React.ReactNode;
+  instant?: boolean; profileCard?: React.ReactNode;
   page: StudioPage; show: (page: StudioPage) => void; control: ReturnType<typeof useChoiceModal>;
   caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; confirm: () => void;
 };
-export function StudioDiagnostics({page, show, control, caps, version, check, confirm, profileCard}: Props) {
+export function StudioDiagnostics({page, show, control, caps, version, check, confirm, profileCard, instant}: Props) {
   const previousPage = useRef(page);
   const reveal = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
     if (previousPage.current === page) return;
     previousPage.current = page;
+    if (instant || page === 'exit' || page === 'logout') { reveal.setValue(1); return; }
     reveal.setValue(0);
     const motion = Animated.timing(reveal, {toValue: 1, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true});
     motion.start();
     return () => motion.stop();
-  }, [page, reveal]);
-  const confirmation = page === 'exit' || page === 'logout';
-  return <ChoiceModal control={control} backdropColor={page === 'exit' ? 'rgba(0,0,0,0.74)' : undefined}
-    initialScale={page === 'exit' ? 0.93 : undefined}
-    cardStyle={[styles.surface, confirmation && styles.confirmSize, page === 'exit' && styles.exitCard]}>
+  }, [page, reveal, instant]);
+  if (page === 'exit' || page === 'logout') {
+    return <StudioConfirmation logout={page === 'logout'} control={control} confirm={confirm} instant={instant}/>;
+  }
+  return <ChoiceModal control={control} cardStyle={styles.surface}>
     <Animated.View style={[styles.scroll, {opacity: reveal, transform: [{scale: reveal.interpolate({
       inputRange: [0, 1], outputRange: [0.98, 1],
     })}]}]}>
       {page === 'logs' ? <Logs profileCard={profileCard} openSpecs={() => show('specs')} close={control.close} /> :
-        page === 'specs' ? <Specs caps={caps} version={version} check={check} logout={() => show('logout')} close={control.close} /> :
-        <StudioConfirmation title={page === 'exit' ? 'Exit Onyx?' : 'Log out of Onyx?'}
-          body={page === 'exit' ? undefined : 'You can sign in again on this device.'}
-          secondary={page === 'exit' ? 'Stay' : 'Cancel'} primary={page === 'exit' ? 'Exit' : 'Log Out'}
-          destructive={page === 'logout'} onCancel={control.close} onConfirm={confirm} />}
+        <Specs caps={caps} version={version} check={check} logout={() => show('logout')} close={control.close}/>}
     </Animated.View>
   </ChoiceModal>;
 }
 
 const styles = StyleSheet.create({
   surface: {maxWidth: 560, maxHeight: '90%', padding: 16, backgroundColor: '#0B0D12', borderColor: border},
-  confirmSize: {maxWidth: 380, padding: 22},
-  exitCard: {backgroundColor: '#111116', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', borderRadius: 22, padding: 24},
+  confirmSize: {maxWidth: 420},
+  handle: {alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#FFFFFF50'},
   exitTitle: {textAlign: 'center', fontSize: 22},
   exitActions: {flexDirection: 'row', gap: 12, paddingTop: 12, paddingBottom: 4},
   exitButton: {flex: 1, minHeight: 46, borderRadius: 24, backgroundColor: '#1C1C24'},

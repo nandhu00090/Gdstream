@@ -5,9 +5,12 @@ import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {BlurView} from '@nguyenduy1412/react-native-blur';
+import {StudioDiagnostics} from '../src/components/StudioDiagnostics';
+import {HomeFilterSheet, defaultFilters} from '../src/components/HomeFilterSheet';
 import {GlassSurface} from '../src/components/GlassSurface';
 import {GlassPressable} from '../src/components/OnyxGlass';
 
+jest.mock('../src/startupSound', () => ({}));
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 
 const Button = ({Component, children, ...props}: any) => <Component {...props}>{children}</Component>;
@@ -28,6 +31,7 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
   const impact = jest.spyOn(onyxHaptics, 'impact');
   const tick = jest.spyOn(onyxHaptics, 'tick');
   const confirm = jest.spyOn(onyxHaptics, 'confirm');
+  const timing = jest.spyOn(Animated, 'timing');
   const toggle = jest.fn();
   function Details() {
     const [saved, setSaved] = React.useState(false);
@@ -40,8 +44,17 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
   holder.instance.measureInWindow.mockImplementation((cb: Function) => cb(180, 360, 84, 56));
   await tap(heart().props.onPress);
   expect(heart().props.accessibilityState.selected).toBe(true);
+  expect(impact).toHaveBeenCalledTimes(1);
+  expect(tree.root.findAllByProps({testID: 'heart-burst'}).length > 0).toBe(!reduced);
+  if (!reduced) {
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1.28, useNativeDriver: true}));
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 320, useNativeDriver: true}));
+  }
+  impact.mockClear();
   await tap(heart().props.onPress);
   expect(heart().props.accessibilityState.selected).toBe(false);
+  expect(tick).toHaveBeenCalledTimes(1);
+  tick.mockClear();
   async function open() { await tap(heart().props.onLongPress); return tree.root.findByType(Modal); }
   const fan = await open();
   expect(impact).toHaveBeenCalledTimes(1);
@@ -58,7 +71,7 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
     expect(tree.root.findAllByType(Modal)).toHaveLength(0);
     expect(heart().props.accessibilityState.selected).toBe(true);
     expect(toggle).toHaveBeenCalledTimes(3);
-    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledTimes(1);
   }
 }, 20000);
 
@@ -132,6 +145,28 @@ test('the spotlight glides to a new tab on the native driver and realigns immedi
   const spotlight = StyleSheet.flatten(tree.root.findByProps({testID: 'dock-spotlight'}).props.style);
   expect(spotlight.transform[0].translateX.__getValue()).toBe(320);
   expect(spring).not.toHaveBeenCalled();
+});
+
+test('Fire TV confirmations and filters keep focusable controls without a drag surface', async () => {
+  jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
+  const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};
+  for (const page of ['exit', 'logout'] as const) {
+    await tap(() => { tree = Renderer.create(<StudioDiagnostics page={page} control={control} show={jest.fn()}
+      confirm={jest.fn()} caps={null} version="test" instant/>); });
+    expect(tree.root.findByType(GlassSurface)).toBeTruthy();
+    expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
+    const cancel = tree.root.findByProps({nativeID: 'studio_cancel'});
+    expect(cancel.props).toMatchObject({focusable: true, hasTVPreferredFocus: true});
+    await tap(cancel.props.onPress);
+    await tap(() => tree.unmount());
+  }
+  expect(control.close).toHaveBeenCalledTimes(2);
+  await tap(() => { tree = Renderer.create(<HomeFilterSheet control={control} Button={View} change={jest.fn()}
+    value={defaultFilters} inset={0} instant/>); });
+  expect(tree.root.findByType(GlassSurface)).toBeTruthy();
+  expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
+  await tap(tree.root.findByProps({focusId: 'filter_close'}).props.onPress);
+  expect(control.close).toHaveBeenCalledTimes(3);
 });
 
 test('holding Fire TV Select while the heart has focus opens reactions without toggling membership', async () => {

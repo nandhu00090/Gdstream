@@ -2,6 +2,10 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, Image, LayoutAnimation, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {DetailHeaderGlass} from './DetailHeaderGlass';
+import {CatalogArtMotion, ObsidianShimmer} from './ObsidianShimmer';
+import {CachedPosterImage} from './CachedPosterImage';
+import {navigationHaptics} from '../utils/navigationHaptics';
 import {catalogWindow} from './catalogLayout';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
 import {tmdbImageUrl} from '../../tmdbEndpoints';
@@ -33,10 +37,10 @@ function EpisodeSkeleton({phase, index}: {phase: Animated.Value; index: number})
   </View>;
 }
 
-const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, recordFocus, phase, enter, visible}: {
+const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, recordFocus, phase, enter, visible, reduced}: {
   row: SeriesEpisodeRow; index: number; Button: ButtonType;
   details: (file: any) => void; recordFocus: (folder: boolean, id: string) => void;
-  phase: Animated.Value; enter: boolean; visible: boolean;
+  phase: Animated.Value; enter: boolean; visible: boolean; reduced: boolean;
 }) {
   const id = 'fcard_' + index;
   const waitingForStill = useRef(row.pending);
@@ -53,7 +57,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
       return;
     }
     if (!skeleton) return;
-    if (!visible) {
+    if (!visible || reduced) {
       reveal.setValue(1);
       setSkeleton(false);
       return;
@@ -62,12 +66,12 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
       useNativeDriver: true, isInteraction: false});
     fade.start(({finished}) => { if (finished) setSkeleton(false); });
     return () => fade.stop();
-  }, [row.pending, pending, skeleton, reveal, visible]);
+  }, [row.pending, pending, skeleton, reveal, visible, reduced]);
   return <View style={s.episode}>
-    <Button catalog touchScaleOnly focusId={id} style={s.episodeButton} focusedStyle={s.focus}
+    <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
       accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title}
-      onPress={() => details(row.file)}>
+      onPress={() => { navigationHaptics.selection(); details(row.file); }}>
       <View testID="series-episode-card">
         <Animated.View style={[s.episodeContent, {opacity: reveal, transform: [{translateY: reveal.interpolate({
           inputRange: [0, 1], outputRange: [8, 0],
@@ -93,14 +97,14 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
+  reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -121,7 +125,11 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const [failed, setFailed] = useState<string[]>([]);
   const image = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)]
     .find(uri => uri && !failed.includes(uri));
+  const [loadedImage, setLoadedImage] = useState<string>();
   const titled = !!image && image === english;
+  const rejectImage = () => {
+    if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);
+  };
 
   const emptyLoading = busy && rows.length === 0;
   const pending = emptyLoading || rows.some(row => row.pending);
@@ -130,24 +138,26 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const enter = wasLoading.current;
   React.useLayoutEffect(() => { wasLoading.current = emptyLoading; }, [emptyLoading]);
   useEffect(() => {
-    if (!pending || !visible) return;
+    if (!pending || !visible || reduced) return;
     shimmer.setValue(0);
     const wave = Animated.loop(Animated.timing(shimmer, {toValue: 1, duration: 1550,
       easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
     wave.start();
     return () => wave.stop();
-  }, [pending, visible, shimmer]);
+  }, [pending, visible, shimmer, reduced]);
   const renderRow = useCallback(({item, index}: {item: SeriesEpisodeRow; index: number}) =>
     <EpisodeRow row={item} index={index} Button={Button} details={details} recordFocus={recordFocus}
-      phase={shimmer} enter={enter} visible={visible}/>, [Button, details, recordFocus, shimmer, enter, visible]);
+      phase={shimmer} enter={enter} visible={visible} reduced={reduced}/>, [Button, details, recordFocus, shimmer, enter, visible, reduced]);
   useEffect(() => {
+    if (reduced) { reveal.setValue(expanded ? 1 : 0); return; }
     const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 180,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
     motion.start();
     return () => motion.stop();
-  }, [expanded, reveal]);
+  }, [expanded, reveal, reduced]);
   function toggle(open: boolean) {
-    LayoutAnimation.configureNext({...LayoutAnimation.Presets.easeInEaseOut, duration: 180});
+    navigationHaptics.selection();
+    if (!reduced) LayoutAnimation.configureNext({...LayoutAnimation.Presets.easeInEaseOut, duration: 180});
     setExpanded(open);
   }
   const format = [rows[0]?.quality, ...(active?.specs || [])];
@@ -169,9 +179,15 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
         </View>
         <View testID="series-hero" style={s.hero}>
-          {!!image && <Image key={image} testID="series-hero-image" accessible={titled} accessibilityLabel={titled ? title : undefined}
-            source={{uri: image}} style={s.cover} resizeMode="contain" fadeDuration={150}
-            onError={() => setFailed(previous => previous.includes(image) ? previous : [...previous, image])}/>}
+          <CatalogArtMotion active={visible}>
+            {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
+            {titled ? <>
+              {loadedImage !== image && <ObsidianShimmer/>}
+              <Image pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
+                source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
+                fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
+            </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}
+          </CatalogArtMotion>
           <View style={s.gradient} pointerEvents="none"/>
           {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
         </View>
@@ -184,8 +200,8 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           })}</View>}
           <View style={s.actions}>
             {!!action && <View style={s.primary}>
-              <Button catalog touchScaleOnly focusId="series_start" focusedStyle={s.playFocus} style={s.play}
-                accessibilityRole="button" onPress={() => start(action)}>
+              <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
+                accessibilityRole="button" onPress={() => { navigationHaptics.selection(); start(action); }}>
                 <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
               </Button>
             </View>}
@@ -206,7 +222,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
             </Button>}
           </View>}
           <View style={s.selector}>
-            {seasons.length > 1 ? <Button catalog touchScaleOnly focusId="f_season" style={s.pick} focusedStyle={s.focus}
+            {seasons.length > 1 ? <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="f_season" style={s.pick} focusedStyle={s.focus}
               accessibilityRole="button" accessibilityState={{expanded}} onPress={() => toggle(!expanded)}>
               <Text style={s.name}>{active && seasonLabel(active.number)}</Text>
               <Animated.View style={{transform: [{rotate: reveal.interpolate({inputRange: [0, 1], outputRange: ['0deg', '180deg']})}]}}>
@@ -217,7 +233,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
             })}]}/>}
           </View>
           {expanded && <Animated.View testID="inline-seasons" style={[s.menu, {opacity: reveal}]}>
-            {seasons.map((option, i) => <Button key={option.key} catalog touchScaleOnly focusId={'season_opt_' + i}
+            {seasons.map((option, i) => <Button key={option.key} catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId={'season_opt_' + i}
               accessibilityRole="button" accessibilityState={{selected: option.key === active?.key}}
               focusedStyle={s.focus} style={[s.option, option.key === active?.key && s.selected]} onPress={() => {
                 toggle(false); setFlatSeason(option.key);
@@ -239,7 +255,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           onPress={() => details(file)}><Text numberOfLines={2} style={s.body}>{file.name}</Text><Icon name="chevron-right" color="white" size={18}/></Button>)}</View> : undefined}
     />
     <View pointerEvents="box-none" style={s.sticky}>
-      <Animated.View pointerEvents="none" style={[s.surface, {opacity: sticky}]}/>
+      <DetailHeaderGlass scrollY={scroll} active={visible}/>
       <View style={[s.nav, gutters, {marginTop: insets.top}]} pointerEvents="box-none">
         <Button catalog touchScaleOnly focusId="f_back" style={s.back} focusedStyle={s.focus}
           accessibilityRole="button" accessibilityLabel="Back" onPress={back}><Icon name="arrow-back" size={22} color="white"/></Button>
@@ -293,6 +309,6 @@ const s = StyleSheet.create({
   time: {fontVariant: ['tabular-nums'], fontFamily: medium, fontSize: 10, color: '#FFF'}, track: {position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, backgroundColor: '#54464C'}, progress: {height: 3, backgroundColor: '#D94365'},
   empty: {margin: 20, color: '#B7B5BB', textAlign: 'center'},
   sticky: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1, elevation: 1}, nav: {height: 50, alignItems: 'center', flexDirection: 'row', gap: 12},
-  surface: {...StyleSheet.absoluteFill, backgroundColor: '#08080B', borderBottomWidth: hair, borderColor: '#FFFFFF18'}, navTitle: {flex: 1, color: 'white', fontFamily: bold, fontSize: 16},
+  navTitle: {flex: 1, color: 'white', fontFamily: bold, fontSize: 16},
   back: {height: 44, width: 44, borderRadius: 22, backgroundColor: '#101016C9', borderWidth: hair, borderColor: '#FFFFFF3D', alignItems: 'center', justifyContent: 'center'}, focus: {borderWidth: 1, borderColor: '#FFFFFF'},
 });

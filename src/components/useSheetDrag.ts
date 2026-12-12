@@ -1,7 +1,7 @@
 import {useLayoutEffect, useMemo, useRef, type ComponentRef} from 'react';
 import {Animated, Easing, PanResponder, Platform, ScrollView, type PanResponderGestureState} from 'react-native';
 
-export function useSheetDrag(close: () => void, onClosed: () => void) {
+export function useSheetDrag(close: () => void, onClosed: () => void, instant = false, springExit = false) {
   const translateY = useMemo(() => new Animated.Value(420), []);
   const height = useRef(420);
   const scrollOffset = useRef(0);
@@ -28,6 +28,7 @@ export function useSheetDrag(close: () => void, onClosed: () => void) {
     const springHome = () => {
       const id = ++generation;
       dragging = false;
+      if (instant) { animating = false; translateY.setValue(0); return; }
       animating = true;
       Animated.spring(translateY, {toValue: 0, stiffness: 320, damping: 32, mass: 0.8,
         overshootClamping: true, isInteraction: false, useNativeDriver: true}).start(() => {
@@ -122,8 +123,12 @@ export function useSheetDrag(close: () => void, onClosed: () => void) {
         dragging = false;
         releaseScroll();
         const id = ++generation;
-        Animated.timing(translateY, {toValue: height.current + 40, duration: 200, easing: Easing.out(Easing.cubic),
-          isInteraction: false, useNativeDriver: true}).start(({finished}) => {
+        if (instant) { onClosed(); return; }
+        const config = {toValue: height.current + 40, isInteraction: false, useNativeDriver: true};
+        const motion = springExit
+          ? Animated.spring(translateY, {...config, stiffness: 540, damping: 35, mass: 0.7, overshootClamping: true})
+          : Animated.timing(translateY, {...config, duration: 200, easing: Easing.out(Easing.cubic)});
+        motion.start(({finished}) => {
           if (finished && id === generation) onClosed();
         });
       },
@@ -134,7 +139,7 @@ export function useSheetDrag(close: () => void, onClosed: () => void) {
         translateY.stopAnimation();
       },
     };
-  }, [close, onClosed, translateY]);
+  }, [close, onClosed, translateY, instant, springExit]);
   useLayoutEffect(() => gestures.stop, [gestures]);
   return {translateY, height, scrollOffset, scroll, gestures};
 }

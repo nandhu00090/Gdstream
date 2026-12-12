@@ -11,6 +11,8 @@ import {SafeAreaListener} from 'react-native-safe-area-context';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {HeroCarousel} from '../src/components/StudioRails';
 import {SpinningIcon} from '../src/components/OnyxHeaderBrand';
+import {GlassSurface} from '../src/components/GlassSurface';
+import {DetailHeaderGlass} from '../src/components/DetailHeaderGlass';
 import {ChoiceModal} from '../src/components/ChoiceModal';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
 import {MicroPill} from '../src/components/CatalogArt';
@@ -194,10 +196,22 @@ test('the Details action row preserves My List, expandable synopsis and source f
     expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(true);
     await Renderer.act(async () => control('detail_synopsis').props.onPress());
     expect(control('detail_synopsis').props.accessibilityState.expanded).toBe(false);
+    const header = renderer.root.findByType(DetailHeaderGlass);
+    const backdrop = header.findByProps({testID: 'detail-header-glass'});
+    expect(backdrop.findByType(GlassSurface)).toBeTruthy();
+    const opacity = StyleSheet.flatten(backdrop.props.style).opacity;
+    for (const [y, expected] of [[0, 0], [16, 0], [32, .5], [48, 1]]) {
+      await Renderer.act(async () => header.props.scrollY.setValue(y));
+      expect(opacity.__getValue()).toBe(expected);
+    }
     await pressLabel('Full Specs');
+    NativeModules.OnyxHaptics.tick.mockClear();
     await pressLabel('Copy');
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
     expect(setString).toHaveBeenCalledWith(filename);
     expect(renderedText(renderer.toJSON())).toContain('Copied');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1800); });
+    expect(renderedText(renderer.toJSON())).not.toContain('Copied');
     await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
     expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
@@ -612,6 +626,7 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(renderer.root.findAllByType(Text).some(n => n.props.children === '4K UHD')).toBe(false);
     expect(indicator()).toBe(false);
     await openDockFilters();
+    expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
     expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
     await pressControl('filter_az');
     expect(indicator()).toBe(true);
@@ -674,14 +689,16 @@ test('episode Details follows real download events and preserves active and comp
     await mount();
     await pressControl('card_0');
     expect(tile().props.accessibilityLabel).toBe('Download');
+    NativeModules.OnyxHaptics.tick.mockClear();
     await pressControl('detail_dl_btn');
+    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
     expect(engine.startDownload).toHaveBeenCalledWith(expect.any(String), fileName, expect.any(String), expect.any(String));
     await update({progress: 24, downloadedBytes: 240});
     expect(tile().props.accessibilityLabel).toBe('Downloading, 24%');
     expect(renderedText(tile().findByProps({testID: 'download-orbit'}))).toContain('24%');
     await update({progress: 83.5, downloadedBytes: 835});
     expect(renderedText(tile())).toContain('83%');
-    expect(impact).toHaveBeenCalledTimes(1);
+    expect(impact).not.toHaveBeenCalled(); // No second pulse from an immediate download event.
     await update({progress: 100, downloadedBytes: 1000});
     expect(renderedText(tile())).toContain('99%');
     await update({status: 'paused', progress: 83, downloadedBytes: 830});
@@ -847,10 +864,27 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
   await pressControl('account_logout');
   expect(read()).toContain('Log out of Onyx?');
   expect(logout).not.toHaveBeenCalled();
+  const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
+  expect(sheet.findByType(GlassSurface)).toBeTruthy();
+  await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 195}}}));
+  await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
+  const drag = sheet.findByProps({testID: 'sheet-drag-header'}).props;
+  const touch = sheetTouch(), down = touch();
+  drag.onStartShouldSetResponderCapture(down);
+  drag.onResponderGrant(down);
+  const pull = touch(100, 400);
+  drag.onResponderMove(pull);
+  await Renderer.act(async () => drag.onResponderRelease(pull));
+  await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
+  expect(read()).toContain('Device & Display Specs');
+  expect(logout).not.toHaveBeenCalled();
+  await pressControl('account_logout');
   await Renderer.act(async () => renderer.root.findByType(Modal).props.onRequestClose());
+  await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
   expect(read()).toContain('Device & Display Specs');
   await pressControl('account_logout');
   await pressControl('studio_cancel');
+  await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
   expect(read()).toContain('Device & Display Specs');
   expect(logout).not.toHaveBeenCalled();
   await pressControl('account_logout');
@@ -891,6 +925,7 @@ test('Android Back unwinds diagnostics and Search before offering Stay or Exit a
     await back();
     expect(renderer.root.findByType(Modal).findAllByType(Text).map(text => text.props.children))
       .toEqual(['Exit Onyx?', 'Stay', 'Exit']);
+    expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
     await pressControl('studio_cancel');
     await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
     expect(renderer.root.findAllByType(Modal)).toHaveLength(0);
@@ -2177,9 +2212,13 @@ test.each([
   const get = (testID: string) => renderer.root.findByProps({testID});
   try {
     for (const [source, flick] of [['header', false], ['body', false], ['header', true], ['body', true]] as const) {
+      NativeModules.OnyxHaptics.tick.mockClear();
       await pressControl(trigger);
+      expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
       const height = source === 'header' ? 580 : 400;
       const sheet = get('swipe-sheet');
+      expect(sheet.findByType(GlassSurface)).toBeTruthy();
+      expect(StyleSheet.flatten(sheet.props.style)).toMatchObject({borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.14)'});
       const translateY = StyleSheet.flatten(sheet.props.style).transform[0].translateY as Animated.Value;
       await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height}}}));
       if (source === 'header' && !flick) {
@@ -2265,6 +2304,7 @@ test.each([
         expect(moves).toHaveBeenLastCalledWith(threshold);
         responder.onResponderRelease(lastMove);
       });
+      expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(2);
       expect(timing).toHaveBeenCalledWith(translateY, expect.objectContaining({toValue: height + 40, duration: 200, useNativeDriver: true}));
       expect(renderer.root.findByType(ChoiceModal).props.control.closing).toBe(true);
       await Renderer.act(async () => { jest.advanceTimersByTime(300); });
@@ -2491,6 +2531,8 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     for (const padding of ['padding', 'paddingHorizontal', 'paddingLeft', 'paddingRight', 'marginHorizontal']) {
       expect(heroStyle[padding] || 0).toBe(0);
     }
+    expect(screen.findByType(DetailHeaderGlass).findByType(GlassSurface)).toBeTruthy();
+    expect(hero.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
     expect(StyleSheet.flatten(imageNode().props.style)).toMatchObject({width: '100%', height: '100%', left: 0, right: 0});
     expect(imageNode().props.resizeMode).toBe('contain');
     expect(imageNode().props.source.uri).toMatch(/\/w(?:780|1280)\/series-title\.jpg$/);

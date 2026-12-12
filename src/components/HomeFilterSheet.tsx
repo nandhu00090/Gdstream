@@ -1,5 +1,5 @@
 import React from 'react';
-import {StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Platform, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {ChoiceModal, type useChoiceModal} from './ChoiceModal';
 import {glass, type CatalogButton} from './OnyxGlass';
@@ -10,9 +10,9 @@ export type HomeFilters = {sort: 'newest' | 'az'; dv: boolean; collections: bool
 export const defaultFilters: HomeFilters = {sort: 'newest', dv: false, collections: false};
 export const hasFilters = ({sort, dv, collections}: HomeFilters) => sort !== 'newest' || dv || collections;
 
-export function HomeFilterSheet({value, change, inset, Button, control}: {
+export function HomeFilterSheet({value, change, inset, Button, control, instant}: {
   value: HomeFilters; change: (next: HomeFilters) => void; inset: number; Button: CatalogButton;
-  control: ReturnType<typeof useChoiceModal>;
+  instant?: boolean; control: ReturnType<typeof useChoiceModal>;
 }) {
   const {height} = useWindowDimensions();
   const bottom = inset + dockHeight + 8;
@@ -26,10 +26,10 @@ export function HomeFilterSheet({value, change, inset, Button, control}: {
       accessibilityState={{selected}} focusedStyle={glass.focus} style={[s.pill, selected && s.selected]}
       onPress={() => apply(next)}><Text style={[s.option, selected && s.selectedText]}>{label}</Text></Button>;
   }
-  return <ChoiceModal control={control} floating staticContent cardStyle={[s.sheet, {marginBottom: bottom,
+  return <ChoiceModal instant={instant} control={control} floating staticContent cardStyle={[s.sheet, !Platform.isTV && {marginBottom: bottom,
     maxHeight: Math.max(112, height - bottom - 44)}]} dragHeader={<>
     <View style={s.handle}/><View style={s.header}><Text style={s.title}>Filter and sort</Text>
-      <Button catalog focusId="filter_close" accessibilityRole="button" accessibilityLabel="Close filters" style={s.close}
+      <Button catalog focusId="filter_close" hasTVPreferredFocus={Platform.isTV} accessibilityRole="button" accessibilityLabel="Close filters" style={s.close}
         focusedStyle={glass.focus} onPress={control.close}><Icon name="close" size={20} color="#EEEFF4"/></Button>
     </View></>}>
     <Text style={s.section}>Sort</Text><View style={s.row}>
@@ -48,8 +48,7 @@ export function HomeFilterSheet({value, change, inset, Button, control}: {
 
 const s = StyleSheet.create({
   sheet: {width: '92%', maxWidth: 448, borderRadius: 24, borderWidth: 1, borderTopWidth: 1,
-    borderColor: '#FFFFFF1C', borderTopColor: '#FFFFFF36', backgroundColor: '#101118',
-    backgroundImage: 'linear-gradient(160deg, #1B1D27, #101118 70%)'},
+    borderColor: '#FFFFFF1C', borderTopColor: 'rgba(255,255,255,0.14)'},
   handle: {alignSelf: 'center', width: 32, height: 3, borderRadius: 2, backgroundColor: '#FFFFFF44'},
   header: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 40},
   title: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 18, color: '#FFFFFF'},

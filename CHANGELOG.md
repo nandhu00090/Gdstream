@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.88]
+
+- Frosted Detail headers and sheets now complement smoother artwork loading, tactile controls, and a ruby burst when saving to My List.
+- Swipe down to cancel Logout or Exit on mobile.
+
 ## [1.9.87]
 
 - Home poster taps open the displayed title even while the catalog refreshes or combines editions.

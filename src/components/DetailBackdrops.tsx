@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Platform, StyleSheet, useWindowDimensions, View} from 'react-native';
+import {CachedPosterImage} from './CachedPosterImage';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
 
 const displayMs = 5000;
@@ -42,15 +43,19 @@ function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFa
     return () => animation.stop();
   }, [drift, scale]);
 
-  return <Animated.Image testID={base ? 'backdrop-base' : 'backdrop-incoming'} accessible={false}
-    source={{uri}} resizeMode="cover" fadeDuration={0} onLoad={() => { clearTimeout(loadTimer.current); setDecoded(true); }}
-    onError={() => { if (!decoded) onFailure(uri); }} style={[StyleSheet.absoluteFill, {
-      width: '100%', height: '100%', zIndex: base ? 0 : 1, opacity: base ? 1 : fade, transform: [{scale}],
-    }]} />;
+  // The first request owns its shimmer and fade. Keep preloaded scenes hidden
+  // until the existing two-slot dissolve is ready to reveal them.
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+    zIndex: base ? 0 : 1, opacity: base || !hasBase ? 1 : fade, transform: [{scale}],
+  }]}>
+    <CachedPosterImage uri={uri} imageTestID={base ? 'backdrop-base' : 'backdrop-incoming'}
+      onLoad={() => { clearTimeout(loadTimer.current); setDecoded(true); }}
+      onError={() => { if (!decoded) onFailure(uri); }}/>
+  </Animated.View>;
 }
 
-export function DetailBackdrops({stills, fallback, active, scrollY, height, Button, children}: {
-  stills?: readonly string[]; fallback?: string; active: boolean; scrollY: Animated.Value; height: number;
+export function DetailBackdrops({stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
+  stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
   const [front, setFront] = useState<{uri: string; slot: number}>();
@@ -84,10 +89,10 @@ export function DetailBackdrops({stills, fallback, active, scrollY, height, Butt
   }, [scrollY, height]);
 
   useEffect(() => {
-    if (!cycling || !front) return;
+    if (!cycling || !front || reduced) return;
     const timer = setTimeout(() => setAdvance(true), displayMs);
     return () => clearTimeout(timer);
-  }, [cycling, front]);
+  }, [cycling, front, reduced]);
   useEffect(() => { if (!showing) setAdvance(false); }, [showing]);
 
   const promote = useCallback((uri: string, slot: number) => { setFront({uri, slot}); setAdvance(false); }, []);
@@ -102,7 +107,7 @@ export function DetailBackdrops({stills, fallback, active, scrollY, height, Butt
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;
       return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front}
-        reveal={advance || index < 0} active={showing} drift={base && cycling} onPromote={promote} onFailure={reject} /> : null;
+        reveal={advance || index < 0} active={showing} drift={base && cycling && !reduced} onPromote={promote} onFailure={reject} /> : null;
     })}
     {front && cycling && <Button catalog touchScaleOnly focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"
       accessibilityLabel="Next backdrop" focusedStyle={{borderColor: '#FFFFFF', borderWidth: 1}}

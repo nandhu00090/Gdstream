@@ -41,6 +41,12 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     expect(labels()).toEqual(expect.arrayContaining(['CAST & CREW', 'Directed by  Director A', 'MD', 'Anu', 'ABOUT', 'Thriller', 'MORE LIKE THIS']));
     expect(labels()).not.toContain('Released');
     expect(tree.root.findAllByType(Image).map(n => n.props.source.uri)).toEqual([TMDB_IMAGES + '/w185/bell.jpg']);
+    const portrait = tree.root.findByProps({testID: 'cast-avatar'});
+    expect(portrait.props.pointerEvents).toBe('none');
+    expect(portrait.props.source.cache).toBe('force-cache');
+    expect(tree.root.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
+    await act(async () => { portrait.props.onLoad(); portrait.props.onLoadEnd(); });
+    expect(tree.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
     const cards = tree.root.findAllByType(Button).filter(n => n.props.accessibilityRole === 'button');
     expect(cards.map(n => n.props.accessibilityLabel)).toEqual(['Details • Also Here', 'Details • In Library']);
     cards[0].props.onPress!({} as any);

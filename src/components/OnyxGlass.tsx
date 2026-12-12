@@ -45,7 +45,7 @@ export function useGlassFeedback(reduced: boolean) {
     bumping.current = true;
     Animated.sequence([spring(1.06), spring(1)]).start(() => { bumping.current = false; });
   }, [reduced, crystals, scale, spring]);
-  return {scale, crystals, celebrate, press: () => { bumping.current = false; if (!reduced) spring(0.94).start(); },
+  return {scale, crystals, celebrate, press: () => { bumping.current = false; if (!reduced) spring(0.96).start(); },
     release: () => { if (!reduced && !bumping.current) spring(1).start(); }};
 }
 

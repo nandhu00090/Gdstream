@@ -2,6 +2,7 @@ import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, Dimensions, Image, Pressable, ScrollView, StyleSheet, Text} from 'react-native';
+import {CatalogArtMotion} from '../src/components/ObsidianShimmer';
 import {DetailBackdrops} from '../src/components/DetailBackdrops';
 
 jest.setTimeout(20000);
@@ -37,12 +38,34 @@ async function render(stills: string[], fallback?: string, active = true) {
 }
 const image = (role: 'base' | 'incoming') =>
   tree!.root.findAllByType(Image).find(node => node.props.testID === 'backdrop-' + role);
-const load = () => act(async () => image('incoming')!.props.onLoad!({} as any));
+const load = () => act(async () => {
+  const incoming = image('incoming')!;
+  incoming.props.onLoad!({} as any);
+  incoming.props.onLoadEnd!();
+});
 const fail = () => act(async () => image('incoming')!.props.onError!({} as any));
 const tap = () => act(async () => tree!.root.findByType(NextButton).props.onPress());
 const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
 const fades = () => jest.mocked(Animated.timing).mock.calls.filter(([, config]) => config.duration === 900);
 const monograms = () => tree!.root.findAllByType(Text);
+
+test('first decoded backdrop fades over a touch-transparent shimmer and revisits are immediate', async () => {
+  const scene = <CatalogArtMotion active><DetailBackdrops stills={['fresh-detail.jpg']} active
+    scrollY={scroll} height={240} Button={NextButton}/></CatalogArtMotion>;
+  await act(async () => { tree = Renderer.create(scene); });
+  expect(tree!.root.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
+  expect(image('incoming')?.props.pointerEvents).toBe('none');
+  await load();
+  expect(Animated.timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    duration: 200, useNativeDriver: true, toValue: 1,
+  }));
+  await tick(200);
+  expect(tree!.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
+  await act(async () => tree!.unmount());
+  await act(async () => { tree = Renderer.create(scene); });
+  expect(StyleSheet.flatten(image('incoming')!.props.style).opacity).toBe(1);
+  expect(tree!.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
+});
 
 test('the five-second timer keeps the loaded base opaque until the staged image decodes and finishes its fade', async () => {
   await render(['a', 'b', 'c']);

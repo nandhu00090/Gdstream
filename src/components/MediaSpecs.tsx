@@ -44,7 +44,7 @@ function ScanBadge({visible, pulse}: {visible: boolean; pulse: Animated.Animated
   </Animated.View>;
 }
 
-function SpecsSkeleton({pulse}: {pulse: Animated.AnimatedInterpolation<number>}) {
+function SpecsSkeleton({instant, pulse}: {instant?: boolean; pulse: Animated.AnimatedInterpolation<number>}) {
   return <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants"
     style={[styles.skeleton, {opacity: pulse}]}>
     <View style={specStyles.grid}>
@@ -56,12 +56,12 @@ function SpecsSkeleton({pulse}: {pulse: Animated.AnimatedInterpolation<number>})
     <View style={styles.placeholderTracks}>
       {[84, 66, 78].map(width => <View key={width} style={[styles.placeholderPill, {width}]} />)}
     </View>
-    <MetallicSweep continuous />
+    {!instant && <MetallicSweep continuous />}
   </Animated.View>;
 }
 
-export function MediaSpecsCard({control, closeButton, title, status, filename, footer, children}: {
-  control: React.ComponentProps<typeof ChoiceModal>['control']; closeButton: React.ReactElement;
+export function MediaSpecsCard({instant, control, closeButton, title, status, filename, footer, children}: {
+  instant?: boolean; control: React.ComponentProps<typeof ChoiceModal>['control']; closeButton: React.ReactElement;
   title: string; status: Status; filename: string; footer: React.ReactNode;
   children: (cadence: Cadence) => React.ReactNode;
 }) {
@@ -72,24 +72,24 @@ export function MediaSpecsCard({control, closeButton, title, status, filename, f
   const pulse = useRef(new Animated.Value(0)).current;
   const active = useIsAppActive();
   useEffect(() => {
-    if (!active || !loading) return;
+    if (!active || !loading || instant) return;
     const loop = Animated.loop(Animated.timing(pulse, {toValue: 1, duration: 2100,
       easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
     loop.start();
     return () => loop.stop();
-  }, [active, loading, pulse]);
+  }, [active, loading, pulse, instant]);
   // Schedule layout before swapping the placeholder for potentially taller track rows.
   useLayoutEffect(() => {
     if (status === 'scanning') sawScan.current = true;
     if (status === 'ready' && !cadence) {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      if (!instant) LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setCadence(sawScan.current ? coldReveal : cachedReveal);
     } else if (status !== 'ready' && cadence) {
       setCadence(null);
     }
-  }, [status, cadence]);
+  }, [status, cadence, instant]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
-  return <ChoiceModal control={control} sheet staticContent scrollProps={{style: {maxHeight: height * 0.68}}} dragHeader={<>
+  return <ChoiceModal instant={instant} control={control} sheet staticContent scrollProps={{style: {maxHeight: height * 0.68}}} dragHeader={<>
     <View style={styles.handle} />
     <View style={styles.header}>
       <Icon name="tune" size={17} color="#BFC2CE" />
@@ -100,9 +100,8 @@ export function MediaSpecsCard({control, closeButton, title, status, filename, f
       {closeButton}
     </View>
   </>}>
-    <View pointerEvents="none" style={styles.cardRim} />
     {status === 'ready' && cadence ? children(cadence) : status === 'unavailable'
-      ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton pulse={breath} />}
+      ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton instant={instant} pulse={breath} />}
     {footer}
   </ChoiceModal>;
 }
@@ -120,7 +119,6 @@ const styles = StyleSheet.create({
   header: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 52},
   headerCopy: {flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7},
   headerTitle: {flexGrow: 1, flexBasis: 148, fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: '#D0D3DD'},
-  cardRim: {position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255,255,255,0.14)'},
   badge: {flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 4,
     backgroundColor: 'rgba(168,45,68,0.13)', borderColor: 'rgba(220,115,136,0.23)', borderWidth: 1, borderRadius: 14},
   dot: {width: 5, height: 5, borderRadius: 3, backgroundColor: '#F16A81'},

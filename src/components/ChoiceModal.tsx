@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Modal, Pressable, ScrollView, StyleSheet, View, type ScrollViewProps, type StyleProp, type ViewStyle} from 'react-native';
+import {Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View, type ScrollViewProps, type StyleProp, type ViewStyle} from 'react-native';
 
+import {GlassSurface} from './GlassSurface';
+import {navigationHaptics} from '../utils/navigationHaptics';
 import {useSheetDrag} from './useSheetDrag';
 
 export function useChoiceModal() {
@@ -12,21 +14,31 @@ export function useChoiceModal() {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
+  if (Platform.isTV && (props.floating || props.compact)) {
+    return <ChoiceDialog {...props} cardStyle={[styles.tvCard, props.cardStyle]}>
+      <GlassSurface radius={22}/>
+      {props.floating ? <ScrollView focusable={false} style={styles.body}>
+        {props.dragHeader}
+        {props.children}
+      </ScrollView> : props.children}
+    </ChoiceDialog>;
+  }
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
 }
 
-function ChoiceDialog({control, sheet = false, cardStyle, backdropColor, initialScale = 0.94, children}: ModalProps) {
+function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor, initialScale = 0.94, children}: ModalProps) {
   const {closing, close, onClosed} = control;
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
+    if (instant) { phase.setValue(1); if (closing) onClosed(); return; }
     const motion = Animated.spring(phase, {toValue: closing ? 0 : 1, stiffness: closing ? 420 : 270,
       damping: closing ? 34 : 26, mass: 0.8, overshootClamping: true, useNativeDriver: true});
     motion.start(({finished}) => { if (finished && closing) onClosed(); });
     return () => motion.stop();
-  }, [closing, onClosed, phase]);
+  }, [closing, instant, onClosed, phase]);
   return <Modal visible transparent animationType="none" onRequestClose={close}>
     <View style={[styles.layer, sheet && styles.bottom]}>
       <Animated.View pointerEvents="none" style={[styles.dim, backdropColor && {backgroundColor: backdropColor}, {opacity: phase}]} />
@@ -45,9 +57,14 @@ function ChoiceDialog({control, sheet = false, cardStyle, backdropColor, initial
 // below the pan handlers too, before the native Modal claims it in the bubble phase.
 const claimStaticTouch = () => true;
 
-function DraggableSheet({control, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
+function DraggableSheet({control, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
   const [extent, setExtent] = useState(0);
-  const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed);
+  const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed, instant, !!(floating || compact));
+  // One pulse per transition also covers Full Specs and version selection,
+  // without doubling the feedback on the triggering buttons.
+  useEffect(() => {
+    if (sheet) navigationHaptics.selection();
+  }, [sheet, control.closing]);
   const ready = extent > 0;
   useLayoutEffect(() => {
     if (control.closing) gestures.exit();
@@ -58,7 +75,7 @@ function DraggableSheet({control, dragHeader, staticContent, scrollProps, cardSt
   }), [translateY, extent]);
   return <Modal visible transparent statusBarTranslucent={floating} navigationBarTranslucent={floating} animationType="none" onRequestClose={control.close}>
     <View style={[styles.layer, styles.bottom]}>
-      <Animated.View testID="sheet-scrim" pointerEvents="none" style={[styles.dim, {opacity}]} />
+      <Animated.View testID="sheet-scrim" pointerEvents="none" style={[styles.dim, backdropColor && {backgroundColor: backdropColor}, {opacity}]} />
       <Pressable testID="choice-backdrop" accessible={false} focusable={false} onPress={control.close} style={StyleSheet.absoluteFill} />
       <Animated.View testID="swipe-sheet" pointerEvents={control.closing ? 'none' : 'auto'} style={[styles.sheet, styles.dragSheet, cardStyle,
         {opacity: ready ? (floating ? opacity : 1) : 0, transform: [{translateY}]}]} onLayout={event => {
@@ -66,7 +83,8 @@ function DraggableSheet({control, dragHeader, staticContent, scrollProps, cardSt
           height.current = measured;
           setExtent(measured);
         }}>
-        <View collapsable={false} testID="sheet-drag-header" style={styles.dragHeader} {...gestures.header}>
+        <GlassSurface/>
+        <View collapsable={false} testID="sheet-drag-header" style={[styles.dragHeader, compact && styles.compactHeader]} {...gestures.header}>
           {staticContent
             ? <View collapsable={false} onStartShouldSetResponder={claimStaticTouch}>{dragHeader}</View>
             : dragHeader}
@@ -88,7 +106,10 @@ function DraggableSheet({control, dragHeader, staticContent, scrollProps, cardSt
 
 const styles = StyleSheet.create({
   layer: {flex: 1, justifyContent: 'center', alignItems: 'center'},
-  dragSheet: {paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0},
+  tvCard: {overflow: 'hidden', backgroundColor: 'rgba(7,8,12,0.65)'},
+  compactHeader: {minHeight: 40, paddingTop: 0},
+  dragSheet: {paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, overflow: 'hidden',
+    backgroundColor: 'transparent', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.14)'},
   dragHeader: {minHeight: 60, paddingTop: 10, paddingHorizontal: 18, justifyContent: 'center'},
   scrollContent: {paddingHorizontal: 18, paddingBottom: 24},
   body: {flexShrink: 1},

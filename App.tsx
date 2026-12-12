@@ -40,6 +40,7 @@ import {MovieCollection, CollectionPoster, CollectionEdges} from './src/componen
 import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
 import {collectionMovies, collectionPosters, collectionProgressLookup, type CollectionMovie} from './src/components/collectionMovies';
 import {displayArtwork} from './src/components/imageSizing';
+import {DetailHeaderGlass} from './src/components/DetailHeaderGlass';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {FlashList} from '@shopify/flash-list';
@@ -1026,12 +1027,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (action) action();
     else if (IS_TV && studioReturnFocus.current) requestInitialScreenFocus(studioReturnFocus.current);
   }, [studio.onClosed]);
-  const closeStudio = () => {
+  const closeStudio = useCallback(() => {
     if (studio.closing || afterStudioClose.current) return;
     if (studioPage === 'logout') setStudioPage('specs');
     else if (studioPage === 'specs') setStudioPage('logs');
     else studio.close();
-  };
+  }, [studioPage, studio.close, studio.closing]);
   const closeStudioThen = (action: () => void) => {
     if (studio.closing || afterStudioClose.current) return;
     afterStudioClose.current = action;
@@ -5001,11 +5002,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const probePhase = specProbe?.file === selectedFile ? specProbe?.phase : undefined;
     const specStatus = vMi ? 'ready' : isoInspectionError ? 'unavailable'
       : openingIso || probePhase === 'scanning' ? 'scanning' : vItem.isoPending || probePhase === 'finished' ? 'unavailable' : 'lookup';
-    const stickyBgOpacity = detailScrollY.interpolate({
-      inputRange: [heroHeight * 0.42, heroHeight * 0.8],
-      outputRange: [0, 1],
-      extrapolate: 'clamp',
-    });
     const stickyTitleOpacity = detailScrollY.interpolate({
       inputRange: [heroHeight - 80, heroHeight - 26],
       outputRange: [0, 1],
@@ -5024,27 +5020,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return (
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
+      <CatalogArtMotion active={detailActive}>
       <View style={styles.detailScreen}>
-        <View style={styles.detailStickyBar} pointerEvents="box-none">
-          <Animated.View
-            pointerEvents="none"
-            style={[styles.detailStickyBg, { opacity: stickyBgOpacity }]}
-          />
-          <View style={styles.detailStickyRow} pointerEvents="box-none">
-            <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
-              <Icon name="arrow-back" size={22} color="white" />
-            </FocusableButton>
-            <Animated.Text
-              numberOfLines={1}
-              style={[
-                styles.detailStickyTitle,
-                { opacity: stickyTitleOpacity, transform: [{ translateY: stickyTitleTranslateY }] },
-              ]}>
-              {detailHeaderTitle}
-            </Animated.Text>
-          </View>
-        </View>
-
         <Animated.ScrollView
           key={selectedFile._detailEntryKey || 'library-details'}
           focusable={false}
@@ -5063,7 +5040,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           }]}>
             <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
               stills={detailArt?.detailBackdrops.length ? detailArt.detailBackdrops : meta.detailBackdrops} fallback={bannerImage || undefined} active={detailActive}
-              height={heroHeight} scrollY={detailScrollY} Button={FocusableButton}>
+              height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
               <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
                 {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>
             </DetailBackdrops>
@@ -5093,7 +5070,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </View>
           </StaggeredSection>
 
-          {selectedVersionIndex >= 0 && <SelectedVersionCard Button={FocusableButton} options={versionOptions}
+          {selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions}
             selectedIndex={selectedVersionIndex} open={qualityPicker.visible} show={qualityPicker.show} />}
 
           {isoInspectionError && <View style={styles.discErrorCard}>
@@ -5104,10 +5081,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </View>}
           <StaggeredSection delayMs={95} style={styles.detailActionButtons}>
             <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
-              hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} activeScale={0.97} glowBorderRadius={28}
+              hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
               style={[styles.primaryPlayButton, openingIso && styles.inspectingButton, !isoInspectionError && hdrBlocked && styles.detailDisabled]}
-              onPress={() => isoInspectionError ? retryInspection.current?.() : handlePlayInAppPress(selectedFile)}>
+              onPress={() => {
+                navigationHaptics.selection();
+                if (isoInspectionError) retryInspection.current?.();
+                else handlePlayInAppPress(selectedFile);
+              }}>
               {openingIso ? (/\.(zip|rar)$/i.test(selectedFile.name) ? <StudioSpinner caption="Opening archive..." /> :
                 <DiscInspectLoader discType={discKind} />) : <>
                 <Icon name={isoInspectionError ? 'refresh' : 'play-arrow'} size={24} color="#151319" />
@@ -5140,10 +5121,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
                 saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}
                 onReaction={reaction => toggleWatchlist(selectedFile.name, reaction)}/>
-              <FocusableButton catalog focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
+              <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
                 glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
-                onPress={() => openInExternalPlayer(selectedFile)}>
+                onPress={() => { navigationHaptics.selection(); openInExternalPlayer(selectedFile); }}>
                 <Icon name="open-in-new" size={18} color="#EEEAF0" />
                 <Text style={styles.detailActionLabel}>External</Text>
               </FocusableButton>
@@ -5156,8 +5137,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
           {!!synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
           {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
-            <FocusableButton catalog focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
-              onPress={() => { setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
+            <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
+              onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
               <Icon name="skip-next" size={22} color="#E2CDD4" />
               <View style={{flex: 1}}>
                 <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
@@ -5169,7 +5150,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </FocusableButton>
           </StaggeredSection>}
           <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
-          <FocusableButton catalog touchScaleOnly activeScale={0.98} focusId="detail_specs_btn"
+          <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_specs_btn"
             accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
             <Text numberOfLines={1} style={styles.specSummary}>{[
               vRes, metrics.mbps > 0 && metrics.label,
@@ -5182,9 +5163,26 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
+        <View style={styles.detailStickyBar} pointerEvents="box-none">
+          <DetailHeaderGlass scrollY={detailScrollY} active={detailActive}/>
+          <View style={styles.detailStickyRow} pointerEvents="box-none">
+            <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
+              <Icon name="arrow-back" size={22} color="white" />
+            </FocusableButton>
+            <Animated.Text
+              numberOfLines={1}
+              style={[
+                styles.detailStickyTitle,
+                { opacity: stickyTitleOpacity, transform: [{ translateY: stickyTitleTranslateY }] },
+              ]}>
+              {detailHeaderTitle}
+            </Animated.Text>
+          </View>
+        </View>
       </View>
+      </CatalogArtMotion>
       {specsPicker.visible && <FocusLayerContext.Provider value="specs">
-            <MediaSpecsCard key={vItem.name} filename={vItem.name} control={specsPicker}
+            <MediaSpecsCard instant={reduceChromeMotion} key={vItem.name} filename={vItem.name} control={specsPicker}
               closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
                 onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
               title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
@@ -6070,7 +6068,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </SafeAreaListener>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
-        <SeriesDetail key={seriesPath} {...seriesPage} Button={FocusableButton}
+        <SeriesDetail key={seriesPath} {...seriesPage} reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
             saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}
             onReaction={reaction => toggleWatchlist(seriesListKey, reaction)}/>}
@@ -6092,17 +6090,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </CatalogSurface>
 
       {filterSheet.visible && <FocusLayerContext.Provider value="catalogFilters">
-        <HomeFilterSheet control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInsets.bottom} Button={FocusableButton}/>
+        <HomeFilterSheet instant={reduceChromeMotion} control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInsets.bottom} Button={FocusableButton}/>
       </FocusLayerContext.Provider>}
       {renderDownloadsOverlay()}
       {renderDetailOverlay()}
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
-        <VersionSheet Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
+        <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
           control={qualityPicker} choose={index => selectEdition(versionGroup[index], versionGroup)} />
       </FocusLayerContext.Provider>}
       {renderPlayerOverlay()}
       {renderHdrChoiceModal()}
-      {diagnostics && <StudioDiagnostics page={diagnostics} show={setStudioPage}
+      {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics} show={setStudioPage}
         profileCard={<ActiveProfileCard uid={uid} idToken={idToken} open={manage => closeStudioThen(() => profileNavigation.openProfiles(manage))}/>}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
         check={updates.supported ? () => closeStudioThen(updates.check) : undefined}
@@ -6196,7 +6194,6 @@ const styles = StyleSheet.create({
   tvFocused: { borderColor: '#FFD700', borderWidth: 2, backgroundColor: 'rgba(255, 215, 0, 0.22)' },
   detailScreen: {...StyleSheet.absoluteFill, zIndex: 50, backgroundColor: '#07070B'},
   detailStickyBar: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 60 },
-  detailStickyBg: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(12,13,18,0.94)', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.10)'},
   detailStickyRow: { paddingTop: (StatusBar.currentHeight || (Platform.OS === 'android' ? 28 : 44)) + 6, paddingBottom: 10, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
   detailStickyBackBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(12, 14, 20, 0.72)', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: 'rgba(255, 255, 255, 0.14)' },
   detailStickyTitle: { flex: 1, color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },

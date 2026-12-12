@@ -33,7 +33,7 @@ export function versionPresentation(name: string, probe: VersionProbe | undefine
 }
 
 type VersionOption = ReturnType<typeof versionPresentation> & {key: string};
-type PickerProps = {Button: React.ComponentType<any>; options: VersionOption[]; selectedIndex: number};
+type PickerProps = {instant?: boolean; Button: React.ComponentType<any>; options: VersionOption[]; selectedIndex: number};
 
 function VersionText({option, selected}: {option: VersionOption; selected: boolean}) {
   return <View style={s.copy}>
@@ -51,7 +51,7 @@ function tierHeight(tier: string) {
   return parseInt(tier, 10) || 0;
 }
 
-export function SelectedVersionCard({Button, options, selectedIndex, open, show}: PickerProps & {open: boolean; show: () => void}) {
+export function SelectedVersionCard({instant, Button, options, selectedIndex, open, show}: PickerProps & {open: boolean; show: () => void}) {
   const selected = options[selectedIndex];
   if (options.length < 2 || !selected) return null;
   const tiers = [...new Set(options.map(option => option.tier).filter(Boolean))].sort((a, b) => tierHeight(b) - tierHeight(a));
@@ -60,7 +60,7 @@ export function SelectedVersionCard({Button, options, selectedIndex, open, show}
     <Text accessibilityRole="header" numberOfLines={1} style={s.eyebrow}>{tiers.length ? 'QUALITY • ' + tiers.join(', ') : 'QUALITY'}</Text>
     <Button catalog touchScaleOnly focusId="detail_quality_btn" accessibilityRole="button" accessibilityState={{expanded: open}}
       accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, more].filter(Boolean).join(', ')}
-      activeScale={0.98} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
+      activeScale={instant ? 1 : 0.96} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
       <VersionText option={selected} selected />
       <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
         <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" /></View>
@@ -68,11 +68,11 @@ export function SelectedVersionCard({Button, options, selectedIndex, open, show}
   </View>;
 }
 
-export function VersionSheet({Button, options, selectedIndex, control, choose}: PickerProps & {
+export function VersionSheet({instant, Button, options, selectedIndex, control, choose}: PickerProps & {
   control: React.ComponentProps<typeof ChoiceModal>['control']; choose: (index: number) => void;
 }) {
   const {height} = useWindowDimensions();
-  return <ChoiceModal control={control} sheet scrollProps={{style: {maxHeight: height * 0.68}, contentContainerStyle: s.rows}} dragHeader={<>
+  return <ChoiceModal instant={instant} control={control} sheet scrollProps={{style: {maxHeight: height * 0.68}, contentContainerStyle: s.rows}} dragHeader={<>
     <View style={s.handle} />
     <View style={s.sheetHeader}>
       <View style={s.copy}><Text accessibilityRole="header" style={s.heading}>Select Quality</Text>
@@ -85,7 +85,7 @@ export function VersionSheet({Button, options, selectedIndex, control, choose}: 
         const selected = index === selectedIndex;
         return <Button key={option.key} catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio"
           accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.quality, option.detail].filter(Boolean).join(', ')}
-          focusScale={1} activeScale={0.98} glowBorderRadius={12}
+          focusScale={1} activeScale={instant ? 1 : 0.96} glowBorderRadius={12}
           focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={() => {
             if (control.closing) return;
             control.close();

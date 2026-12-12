@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {FlatList, Image, StyleSheet, Text, View} from 'react-native';
+import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
 import {displayArtwork} from './imageSizing';
@@ -22,12 +23,13 @@ const posterLayout = (_: unknown, index: number) => ({length: 104, offset: 3 + i
 
 const CastCard = React.memo(function CastCard({person, index, Button}: {person: Person; index: number; Button: DiscoveryProps['Button']}) {
   const photo = displayArtwork(person.profileUrl, 'avatar');
+  const [failed, setFailed] = useState<string>();
   return <StaggeredSection delayMs={Math.min(index, 6) * 35}>
     <Button catalog touchScaleOnly focusId={'detail_cast_' + index} accessibilityRole="text"
       accessibilityLabel={[person.name, person.character].filter(Boolean).join(', ')} style={s.person}>
       <View style={s.portrait}>
         <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>
-        {!!photo && <Image source={{uri: photo}} fadeDuration={150} style={s.photo} />}
+        {!!photo && photo !== failed && <CachedPosterImage uri={photo} imageTestID="cast-avatar" onError={() => setFailed(photo)}/>}
       </View>
       <Text numberOfLines={2} style={s.name}>{person.name}</Text>
       {!!person.character && <Text numberOfLines={2} style={s.role}>{person.character}</Text>}
@@ -108,7 +110,6 @@ const s = StyleSheet.create({
   person: {width: 88, alignItems: 'center', gap: 3, borderRadius: 10, paddingVertical: 4},
   portrait: {width: 68, height: 68, borderRadius: 34, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)',
     backgroundColor: '#171920', alignItems: 'center', justifyContent: 'center', marginBottom: 3},
-  photo: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
   initials: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 20, color: '#D6D8DD'},
   name: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, color: 'white', textAlign: 'center'},
   role: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 11, color: 'rgba(255,255,255,0.62)', textAlign: 'center'},

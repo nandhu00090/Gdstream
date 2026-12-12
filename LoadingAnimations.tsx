@@ -17,6 +17,8 @@ import {
   ViewStyle,
 } from 'react-native';
 
+import {navigationHaptics} from './src/utils/navigationHaptics';
+import {useReducedMotion} from './src/components/OnyxGlass';
 import {MicroPill} from './src/components/CatalogArt';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -1058,26 +1060,24 @@ export const CopySpecPill: React.FC<{
   style?: StyleProp<ViewStyle>;
   renderIcon?: (copied: boolean) => React.ReactNode;
 }> = ({ label = 'SOURCE FILE', text, onCopy, Button, style, renderIcon }) => {
+  const reduced = useReducedMotion();
   const [copied, setCopied] = React.useState(false);
   const morphScale = useRef(new Animated.Value(1)).current;
-  const timerRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
+  useEffect(() => () => {
+    clearTimeout(timerRef.current);
+    morphScale.stopAnimation();
+  }, [morphScale]);
 
   const handleCopy = () => {
     if (!onCopy(text)) return;
+    navigationHaptics.selection();
     setCopied(true);
-    morphScale.setValue(0.84);
-    Animated.spring(morphScale, {
-      toValue: 1,
-      speed: 28,
-      bounciness: 10,
-      useNativeDriver: true,
-    }).start();
+    if (!reduced) {
+      morphScale.setValue(0.88);
+      Animated.spring(morphScale, {toValue: 1, speed: 28, bounciness: 5, useNativeDriver: true}).start();
+    }
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => setCopied(false), 1800);
   };
@@ -1087,7 +1087,7 @@ export const CopySpecPill: React.FC<{
       <View style={styles.copySpecHeader}>
         <Text style={styles.copySpecLabel}>{label}</Text>
         <Button
-          onPress={handleCopy}
+          activeScale={reduced ? 1 : 0.96} onPress={handleCopy}
           glowColor={copied ? '#46D369' : '#64748B'}
           glowBorderRadius={8}
           style={[styles.copyChipBtn, copied && styles.copyChipBtnDone]}>

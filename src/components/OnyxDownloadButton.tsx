@@ -64,10 +64,11 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
   const saved = task?.status === 'completed';
   const status = task?.status;
   const previous = useRef(status);
+  const lastPress = useRef(-Infinity);
   const enteredSaved = saved && previous.current !== 'completed';
   const celebrate = feedback.celebrate;
   useEffect(() => {
-    if (status === 'downloading' && previous.current !== status) onyxHaptics.impact();
+    if (status === 'downloading' && previous.current !== status && Date.now() - lastPress.current > 500) onyxHaptics.impact();
     if (status === 'completed' && previous.current !== status) {
       celebrate();
       if (previous.current) onyxHaptics.confirm();
@@ -81,7 +82,11 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
     <Button catalog Component={GlassPressable} focusId={buttonId} style={glass.tile} focusedStyle={glass.focus}
       accessibilityRole="button" accessibilityLabel={active ? 'Downloading, ' + percent + '%' : label}
       accessibilityHint={saved ? 'Open download folder' : task ? 'Open Downloads' : undefined}
-      disabled={disabled} onPressIn={feedback.press} onPressOut={feedback.release} onPress={onPress}>
+      disabled={disabled} onPressIn={feedback.press} onPressOut={feedback.release} onPress={() => {
+        lastPress.current = Date.now();
+        onyxHaptics.tick();
+        onPress();
+      }}>
       <GlassFinish active={saved} gradient={emerald} reduced={reduced}/>
       {active ? <Orbit value={percent} reduced={reduced}/> : saved ? <SavedCheck draw={enteredSaved} reduced={reduced}/> :
         <Icon name={task?.status === 'paused' ? 'pause' : task?.status === 'error' ? 'error-outline' : 'file-download'} size={20} color="#FFFFFF"/>}
