@@ -534,7 +534,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                     local = SecurityVaultModule.preparePlayerUrl(uri.toString())
                     uri = Uri.parse(local)
                     ArchiveStreamService.start(reactApplicationContext)
-                    SecurityVaultModule.prefetchExternalLaunch(url)
+                    SecurityVaultModule.prefetchExternalLaunch(uri.toString())
                 }
                 val intent = externalVideoIntent(uri)
                 intent.setPackage(player)

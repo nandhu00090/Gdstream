@@ -93,6 +93,29 @@ internal class IsoVirtualFile(
     fun seekRanges(start: Long, lanes: Int = IsoRangeReader.MAX_CONCURRENT_READS) = mappedRanges(start,
         minOf(size - start, IsoChunkCache.BLOCK_BYTES.toLong() * lanes).toInt())
 
+    /** DVD HLS reads use extent-relative blocks, including a short tail at each VOB cut.
+     * Sparse sectors consume virtual time but never generate an upstream request. */
+    fun dvdBlocks(start: Long, limit: Int): Set<LongRange> {
+        require(!bdav && start in 0..rawSize && limit > 0)
+        var skip = start
+        val ranges = linkedSetOf<LongRange>()
+        for ((offset, length) in extents) {
+            if (skip >= length) { skip -= length; continue }
+            if (offset >= 0) {
+                var pos = offset + skip / IsoChunkCache.BLOCK_BYTES * IsoChunkCache.BLOCK_BYTES
+                val end = offset + length
+                while (pos < end) {
+                    val next = pos + minOf(end - pos, IsoChunkCache.BLOCK_BYTES.toLong())
+                    ranges.add(pos until next)
+                    if (ranges.size == limit) return ranges
+                    pos = next
+                }
+            }
+            skip = 0
+        }
+        return ranges
+    }
+
     fun mappedRanges(start: Long, length: Int): List<LongRange> {
         val rawStart = if (bdav) (start / 188L) * 192L else start
         val rawEnd = if (bdav) ((start + length - 1) / 188L + 1) * 192L else start + length

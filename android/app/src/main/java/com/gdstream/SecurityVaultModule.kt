@@ -367,9 +367,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 "${uri.scheme}://${uri.rawAuthority}/hls/${entry.id}/index.m3u8"
             } else externalIsoTsUrl(url, entry.fileName, true)
         }
-        externalPrefetch = { url ->
+        externalPrefetch = launch@{ url ->
             val entry = ArchiveProxyStreams.streamId(url)?.let { archiveEntryRegistry[it] }
             if (entry != null && entry.archiveFormat == "ISO" && entry.segments != null && entry.sourceSize > 0) {
+                if (dvdHlsSource(entry, url)) return@launch primeDvd(entry, 0L)
                 val warmSession = IsoReadSession()
                 val registration = ArchiveProxyStreams.registry.register(entry.id, false, true, warmSession::cancel)
                 ioExecutor.submit {
@@ -637,6 +638,18 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private val dvdSubtitles = DvdSubtitleWindows()
     private val dvdChunks = DvdSegmentCache()
 
+    private fun dvdHlsSource(entry: ArchiveEntryTarget, url: String) =
+        !entry.standalone && entry.fileName.endsWith(".vob", true) && java.net.URI(url).rawPath.startsWith("/hls/")
+
+    private fun primeDvd(entry: ArchiveEntryTarget, start: Long) {
+        dvdChunks.prime(entry.id) { owner ->
+            val cache = isoChunkCaches.acquire(entry.archiveUrl, owner, entry.sourceSize)
+            cache.prefetchDvd(IsoVirtualFile(checkNotNull(entry.segments), false), start, owner) { from, to, flight ->
+                fetchIsoByteRange(entry.archiveUrl, from, to, flight, playbackWindow = true)
+            }
+        }
+    }
+
     /** Timeline gestures can precede the first HLS request (or seek within a player's buffer).
      * Read the physical blocks for the destination concurrently and retire obsolete speculative I/O. */
     @ReactMethod
@@ -649,8 +662,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val result = starts.binarySearch((seconds * 1_000_000).toLong())
         val index = (if (result < 0) -result - 2 else result).coerceIn(0, starts.lastIndex - 1)
         if (dvd) dvdChunks.cancelPrefetch(entry.id)
-        val file = IsoVirtualFile(entry.segments, entry.isBdavM2ts)
         val start = if (dvd) entry.dvdPlaylist[index].start else entry.hls!!.segments[index].start
+        if (dvd && dvdHlsSource(entry, url)) {
+            try { primeDvd(entry, start) }
+            catch (error: Exception) { appendDebugLog("ISO_SEEK_PREFETCH", isoFailureDetails(error)) }
+            return
+        }
+        val file = IsoVirtualFile(entry.segments, entry.isBdavM2ts)
         val owner = IsoReadSession()
         val registration = try { ArchiveProxyStreams.registry.register(entry.id, false, true, owner::cancel) }
             catch (_: java.io.InterruptedIOException) { return }
@@ -1486,11 +1504,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     if (entry.standalone) readStandalone(entry.archiveUrl, from, to, owner, playbackWindow = true)
                     else fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
                 val hlsPlayerGet = hlsSegment != null && method == "GET" && !secondaryProbe
+                val dvdWindow = dvd && !entry.standalone && entry.sourceSize > 0 && method == "GET"
                 val discWindow = entry.isBdavM2ts && primary && entry.sourceSize > 0
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
-                    val extent = if (entry.sourceSize > 0) 0L to entry.sourceSize else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
+                    // DVD demand and lookahead must agree on the key for a partial VOB block.
+                    val extent = if (entry.sourceSize > 0 && !dvdWindow) 0L to entry.sourceSize
+                        else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
                     return isoChunkCache.read(start, end, extent.first, extent.first + extent.second - 1, owner,
-                        fetch = if (hlsPlayerGet || discWindow) ::playbackFetch else ::upstream)
+                        fetch = if (hlsPlayerGet || discWindow || dvdWindow) ::playbackFetch else ::upstream)
                 }
                 fun hlsAvc(owner: IsoReadSession): StandaloneBdav.Avc? = try {
                     entry.hlsAvc { length -> isoChunkCache.readProbe(0, length - 1L, owner, ::playbackFetch) }
@@ -1522,9 +1543,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val subtitle = dvdResource.subtitle
                         val renditionPid = subtitle?.let { DvdStreams.SUBTITLE_PID + it } ?: trackPid
                         val muxed = dvdChunks.segment(entry.id, dvdIndex, entry.dvdPlaylist.lastIndex, session, method == "GET",
-                            entry.dvdHls.multivariant, renditionPid.takeUnless { it == entry.dvdHls.tracks.videoPid }, onSeek = {
-                                if (!entry.standalone && method == "GET" && entry.sourceSize > 0)
-                                    isoChunkCache.prefetchSeek(file, entry.dvdPlaylist[dvdIndex].start, entry.sourceSize, session, ::upstream)
+                            entry.dvdHls.multivariant, renditionPid.takeUnless { it == entry.dvdHls.tracks.videoPid },
+                            readAhead = if (!dvdWindow) null else { owner ->
+                                isoChunkCache.prefetchDvd(file, entry.dvdPlaylist[dvdIndex].start, owner, ::playbackFetch)
                             }) { index, owner, sequence ->
                             fun read(from: Long, to: Long) = cachedFetch(from, to, owner)
                             val segment = entry.dvdPlaylist[index]

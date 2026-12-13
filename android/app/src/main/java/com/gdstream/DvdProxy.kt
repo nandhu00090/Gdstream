@@ -573,22 +573,49 @@ internal class DvdSegmentCache {
     }
     private var pending: Pair<Pair<String, Int>, IsoReadSession>? = null
 
+    private var rangeOwner: Pair<String, IsoReadSession>? = null
+
+    // The window outlives an individual HLS socket. Attach overlapping flights to
+    // the new owner before detaching the previous one, even across small seeks.
+    fun prime(id: String, enqueue: (IsoReadSession) -> Unit) = synchronized(cache) {
+        val owner = IsoReadSession(cancelOrphanedReads = true)
+        val lease = ArchiveProxyStreams.registry.register(id, false, true, owner::cancel)
+        owner.onCancel { lease.close() }
+        try {
+            enqueue(owner)
+        } catch (error: Exception) {
+            owner.cancel("DVD read-ahead failed")
+            throw error
+        }
+        rangeOwner?.second?.cancel("DVD window advanced")
+        rangeOwner = id to owner
+    }
+
     private var lastRequest: Pair<String, Int>? = null
     private var sequence = 0L
 
     fun cancelPrefetch(id: String, reason: String = "DVD timeline seek") {
-        val owner = synchronized(cache) {
-            pending?.takeIf { it.first.first == id }?.also { pending = null }?.second
+        val stale = synchronized(cache) {
+            if (lastRequest?.first == id) {
+                sequence++
+                cache.clear()
+                lastByRendition.clear()
+                lastRequest = null
+            }
+            listOfNotNull(
+                pending?.takeIf { it.first.first == id }?.also { pending = null }?.second,
+                rangeOwner?.takeIf { it.first == id }?.also { rangeOwner = null }?.second
+            )
         }
-        owner?.cancel(reason)
+        stale.forEach { it.cancel(reason) }
     }
 
     fun segment(id: String, index: Int, last: Int, session: IsoReadSession, prefetch: Boolean,
-                shared: Boolean = false, rendition: Int? = null, onSeek: () -> Unit = {}, load: (Int, IsoReadSession, Long) -> DvdProxy.Encoded): DvdProxy.Encoded {
+                shared: Boolean = false, rendition: Int? = null,
+                readAhead: ((IsoReadSession) -> Unit)? = null, load: (Int, IsoReadSession, Long) -> DvdProxy.Encoded): DvdProxy.Encoded {
         val key = id to index
         val next = id to index + 1
         var displaced: IsoReadSession? = null
-        var newWindow = false
         val requestSequence = synchronized(cache) {
             val previous = lastRequest
             // Audio, subtitle and video HTTP requests can arrive in different orders. A
@@ -600,7 +627,6 @@ internal class DvdSegmentCache {
             if (previous == null || id != previous.first || seek) {
                 // A cached response may have been normalized on a different playback
                 // timeline. Only retries and forward playback can reuse it.
-                newWindow = true
                 sequence++
                 cache.clear()
                 lastByRendition.clear()
@@ -612,7 +638,12 @@ internal class DvdSegmentCache {
             sequence
         }
         displaced?.cancel("DVD seek")
-        if (newWindow) onSeek()
+        // Start fetching N and N+1 before waiting for demand or the serial codec.
+        // Trailing audio/subtitle requests must not roll the window backwards.
+        if (prefetch && readAhead != null) synchronized(cache) {
+            session.checkActive()
+            if (sequence == requestSequence && lastRequest == key) prime(id, readAhead)
+        }
         fun get(n: Int, owner: IsoReadSession): DvdProxy.Encoded {
             val key = id to n
             fun cached() = synchronized(cache) {
@@ -635,10 +666,12 @@ internal class DvdSegmentCache {
             }
         }
         val body = get(index, session)
+        // Queue exactly one encode before serving the response. The hardware
+        // encoder and its audio clock must consume the segments in order.
         if (prefetch && index < last) synchronized(cache) {
             session.checkActive()
             if (sequence == requestSequence && lastRequest == key && next !in cache && pending?.first != next) {
-                val owner = IsoReadSession()
+                val owner = IsoReadSession(cancelOrphanedReads = true)
                 val lease = ArchiveProxyStreams.registry.register(id, false, true, owner::cancel)
                 pending = next to owner
                 worker.execute {

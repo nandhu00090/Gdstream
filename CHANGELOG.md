@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.105]
+
+- DVD ISO playback now reads upcoming video chunks in parallel and cancels stale reads when you seek or stop.
+
 ## [1.9.104]
 
 - Fixed HTTPS certificate checks that could prevent library and disc streams from opening or seeking on Android.

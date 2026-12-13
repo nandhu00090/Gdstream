@@ -283,6 +283,30 @@ internal class IsoChunkCache(
             discSeek = seek, fetch = fetch, playback = true, blockBytes = bytes)
     }
 
+    private var dvdWindow = emptySet<IsoBlockKey>()
+
+    /** Share the normal 4 MiB disk slots and demand executor. Leave one of six
+     * upstream lanes free for a late rendition, subtitle or metadata read. */
+    fun prefetchDvd(file: IsoVirtualFile, start: Long, session: IsoReadSession,
+                    fetch: (Long, Long, IsoReadSession) -> ByteArray) {
+        val desired = file.dvdBlocks(start, 5).mapTo(linkedSetOf()) { key(it.first, it.last, BLOCK_BYTES) }
+        synchronized(lock) {
+            session.checkActive()
+            val consumed = dvdWindow - desired
+            blocks.discard(consumed)
+            consumed.forEach { flights[it]?.cacheable = false }
+            dvdWindow = desired
+            for (key in desired) {
+                if (blocks.contains(key)) continue
+                val flight = flight(key, fetch)
+                flight.cacheable = true
+                flight.stopWhenUnused = true
+                keepWarm(key, flight, session)
+                schedule(flight, priority = true)
+            }
+        }
+    }
+
     private fun hlsRetention(file: IsoVirtualFile, start: Long): List<LongRange> {
         val behind = (start - HLS_TRAILING_BYTES).coerceAtLeast(0)
         val until = minOf(file.size, start + HLS_AHEAD_BYTES)
