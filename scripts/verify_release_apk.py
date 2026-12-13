@@ -1,4 +1,5 @@
 """Fail the release before publication if the signed APK violates Onyx policy."""
+import os
 import re
 import subprocess
 import sys
@@ -28,16 +29,85 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def run(*args):
-    return subprocess.check_output(args, encoding="utf-8")
+def build_tools():
+    home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    require(home, "Set ANDROID_HOME to the Android SDK directory")
+    root = Path(home) / "build-tools"
+    candidates = {}
+    for path in root.iterdir():
+        version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?", path.name)
+        if version and all(tool.is_file() and os.access(tool, os.X_OK)
+                           for tool in (path / "apksigner", path / "aapt2")):
+            major, minor, patch, rc = version.groups()
+            candidates[int(major), int(minor), int(patch), rc is None, int(rc or 0)] = path
+    require(candidates, f"No build-tools installation with executable apksigner and aapt2 in {root}")
+    return candidates[max(candidates)]
+
+
+def run(*args, **kwargs):
+    return subprocess.check_output(args, encoding="utf-8", **kwargs)
+
+
+# Older tools use "Signer #1", newer ones use "V2 Signer:" or
+# "V3.0 Signer: (minSdkVersion=..., maxSdkVersion=...)". Exclude source stamps.
+SIGNER = re.compile(
+    r"(?P<label>(?:V\d+(?:\.\d+)?\s+)?(?:Hybrid (?:Classical|PQC) )?Signer"
+    r"(?:\s+#\d+)?\s*:?(?:\s*\(minSdkVersion=\d+(?: \(dev release=true\))?"
+    r"(?:,\s*maxSdkVersion=\d+)?\):?)?)"
+    r"\s+certificate\s+(?P<field>DN|SHA-256 digest):\s*(?P<value>.+)", re.I)
+
+
+def check_subject(name):
+    require(re.search(r"\w+\s*=\s*\S", name), "Invalid signer subject")
+    require(not re.search(r'(?:^|[,;+])\s*(?:CN\s*=\s*"?Android\s+Debug\b|'
+                          r'O\s*=\s*"?Android"?\s*(?:[,;+]|$))', name, re.I),
+            "Android Debug signing certificate")
 
 
 def check_signers(output):
-    names = re.findall(r"^Signer #\d+ certificate DN:\s*(.+)$", output, re.M)
-    require(names, "No verified signer identity")
-    for name in names:
-        require(not re.search(r'\bCN\s*=\s*"?Android\s+Debug\b', name, re.I),
-                "Android Debug signing certificate")
+    require(not re.search(r"^\s*(?:DOES NOT VERIFY|Number of signers:\s*0\b)", output, re.I | re.M),
+            "APK signature verification failed")
+    subjects, digests = set(), set()
+    for line in output.splitlines():
+        match = SIGNER.fullmatch(line.strip())
+        if not match:
+            continue
+        label, field, value = match.groups()
+        if field.upper() == "DN":
+            check_subject(value)
+            subjects.add(label)
+        else:
+            digest = value.replace(":", "").lower()
+            require(re.fullmatch("[a-f0-9]{64}", digest), "Invalid signer SHA-256 digest")
+            digests.add((label, digest))
+    require(subjects or digests, "No verified signer identity")
+    return {digest for label, digest in digests if label not in subjects}
+
+
+def verify_signature(tool, apk):
+    output = ""
+    try:
+        output = run(tool, "verify", "--print-certs", apk, stderr=subprocess.STDOUT, errors="replace")
+        missing = check_signers(output)
+        if missing:
+            # A digest identifies the certificate but cannot rule out a debug DN.
+            pem = run(tool, "verify", "--print-certs-pem", apk, stderr=subprocess.STDOUT)
+            for cert in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S):
+                details = run("openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253",
+                              "-fingerprint", "-sha256", input=cert, stderr=subprocess.STDOUT)
+                subject, fingerprint = details.splitlines()
+                check_subject(subject.partition("=")[2])
+                missing.discard(fingerprint.partition("=")[2].replace(":", "").lower())
+            require(not missing, "Could not verify signer subject for SHA-256 digest")
+    except (subprocess.CalledProcessError, ValueError) as error:
+        binary, code, reason = tool, 0, str(error)
+        if isinstance(error, subprocess.CalledProcessError):
+            binary, code, reason = error.cmd[0], error.returncode, "Signature verification command failed"
+            output = error.output or ""
+        # Do not echo arbitrary tool output, certificate values or APK-controlled text.
+        fields = [m["field"] for line in output.splitlines() if (m := SIGNER.fullmatch(line.strip()))]
+        context = ", ".join(fields[:6]) or "none"
+        raise ValueError(f"{reason} ({binary} exit={code}, signer fields: {context})") from None
 
 
 def check_files(entries):
@@ -154,8 +224,8 @@ def xml_path(resources, ref, name):
     raise ValueError("Unresolved APK resource for " + name)
 
 
-def verify(apk):
-    check_signers(run("apksigner", "verify", "--print-certs", apk))
+def verify(apk, tools):
+    verify_signature(tools / "apksigner", apk)
     with ZipFile(apk) as archive:
         entries = archive.namelist()
         require(len(entries) == len(set(entries)), "Duplicate APK entries")
@@ -163,10 +233,10 @@ def verify(apk):
 
     def xml(path):
         require(path in entries, "Missing APK entry " + path)
-        return xml_tree(run("aapt2", "dump", "xmltree", apk, "--file", path))
+        return xml_tree(run(tools / "aapt2", "dump", "xmltree", apk, "--file", path))
 
     app = check_manifest(xml("AndroidManifest.xml"))
-    resources = run("aapt2", "dump", "resources", apk)
+    resources = run(tools / "aapt2", "dump", "resources", apk)
 
     def policy(attr, name):
         return xml(xml_path(resources, app.get(A + attr, ""), name))
@@ -180,7 +250,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: verify_release_apk.py APK")
     try:
-        verify(Path(sys.argv[1]))
+        verify(Path(sys.argv[1]), build_tools())
     except (OSError, subprocess.CalledProcessError, ValueError, BadZipFile) as error:
         sys.exit(f"Release APK rejected: {error}")
     print("Release APK verified: signature, packaged files, manifest, network and backup policies")

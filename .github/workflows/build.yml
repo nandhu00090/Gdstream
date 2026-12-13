@@ -121,7 +121,6 @@ jobs:
           APK: ${{ steps.release.outputs.apk }}
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk "$APK"
-          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
           python3 scripts/verify_release_apk.py "$APK"
 
       - name: Publish APK to GitHub Releases

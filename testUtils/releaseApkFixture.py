@@ -52,8 +52,10 @@ with zipfile.ZipFile(apk, "w") as z:
         z.writestr(name, b"")
 
 
-def sdk(*args):
+def sdk(tool, *params, **kwargs):
+    args = (tool.name, *params)
     if args == ("apksigner", "verify", "--print-certs", apk):
+        assert kwargs["stderr"] == gate.subprocess.STDOUT
         return data.get("signer", "Signer #1 certificate DN: CN=Release")
     if args == ("aapt2", "dump", "resources", apk):
         return "\n".join(resources)
@@ -62,4 +64,4 @@ def sdk(*args):
 
 
 gate.run = sdk
-gate.verify(apk)
+gate.verify(apk, Path("build-tools"))

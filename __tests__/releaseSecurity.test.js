@@ -1,6 +1,8 @@
 /** @jest-environment node */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const {X509Certificate} = require('node:crypto');
 const {spawnSync} = require('node:child_process');
 const {parseDocument, visit} = require('yaml');
 
@@ -45,6 +47,7 @@ test('signed APK verification blocks both release publication and artifact uploa
   expect(build).toBeGreaterThan(0);
   expect(gate).toBe(build + 1);
   expect(steps[gate].run).toContain('app-release.apk "$APK"');
+  expect(steps[gate].run).not.toMatch(/build-tools\/\d/);
   expect(steps[gate]['continue-on-error']).toBeUndefined();
   expect(steps[gate].if).toBeUndefined();
   expect(steps.findIndex(step => step.run?.includes('gh release upload'))).toBeGreaterThan(gate);
@@ -70,6 +73,83 @@ test('the release manifest, protected scheduler and shortened XML filenames pass
 });
 
 test.each([
+  'V2 Signer:',
+  'V1 Signer #1:',
+  'Signer (minSdkVersion=28)',
+  'Signer #1 (minSdkVersion=28, maxSdkVersion=32)',
+  'V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)',
+  'V3.1 Signer: (minSdkVersion=33 (dev release=true), maxSdkVersion=35)',
+  'V3.2 Hybrid Classical Signer: (minSdkVersion=36, maxSdkVersion=37)',
+])('accepts verified %s output', label => {
+  const result = verify({signer: [
+    '  ' + label + ' certificate DN: CN=Release, O=Onyx',
+    label + ' certificate SHA-256 digest: ' + 'ab'.repeat(32),
+  ].join('\r\n')});
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+});
+
+test('uses the newest complete SDK, reads stderr and never trusts output on a failed exit', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-sdk-'));
+  const tool = (version, name, command) => {
+    const dir = path.join(home, 'build-tools', version);
+    fs.mkdirSync(dir, {recursive: true});
+    fs.writeFileSync(path.join(dir, name), '#!/bin/sh\n' + command + '\n', {mode: 0o755});
+  };
+  const check = () => spawnSync('python3', ['-B', path.join(root, 'scripts/verify_release_apk.py'), 'fixture.apk'], {
+    cwd: home, env: {...process.env, ANDROID_HOME: home}, encoding: 'utf8',
+  });
+  try {
+    fs.writeFileSync(path.join(home, 'fixture.apk'), '');
+    tool('39.0.0', 'apksigner', 'exit 99');
+    tool('38.0.0', 'aapt2', 'exit 99');
+    expect(check().stderr).toContain('No build-tools installation');
+    for (const version of ['37.9.0', '37.10.0-rc1', '37.10.0']) {
+      tool(version, 'apksigner', 'exit 99');
+      tool(version, 'aapt2', 'exit 99');
+    }
+    const signer = 'echo "V2 Signer: certificate DN: CN=private-value" >&2';
+    tool('37.10.0', 'apksigner', signer + '\necho "private-error"\nexit 7');
+    const result = check();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('37.10.0/apksigner exit=7, signer fields: DN');
+    expect(result.stderr).not.toMatch(/private-value|private-error/);
+
+    tool('37.10.0', 'apksigner', signer + '\necho "Signer #2 certificate DN: O=Android"');
+    expect(check().stderr).toContain('Debug signing');
+    tool('37.10.0', 'apksigner', signer);
+    expect(check().stderr).toContain('File is not a zip file');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('digest-only output requires the matching non-debug certificate subject', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-cert-'));
+  const cert = new X509Certificate(require('node:tls').rootCertificates[0]);
+  const check = digest => spawnSync('python3', ['-B', '-c', [
+    'from scripts import verify_release_apk as gate',
+    'gate.verify_signature("./apksigner", "fixture.apk")',
+  ].join('\n')], {cwd: home, encoding: 'utf8', env: {
+    ...process.env, PYTHONPATH: root, DIGEST: digest, PEM: cert.toString(),
+  }});
+  try {
+    fs.writeFileSync(path.join(home, 'apksigner'), [
+      '#!/bin/sh',
+      'if [ "$2" = --print-certs ]; then',
+      '  echo "Signer #1 certificate SHA-256 digest: $DIGEST"',
+      'else',
+      '  echo "$PEM"',
+      'fi',
+    ].join('\n'), {mode: 0o755});
+    expect(check(cert.fingerprint256).status).toBe(0);
+    expect(check('ab'.repeat(32)).stderr).toContain('Could not verify signer subject');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test.each([
   [{attributes: {debuggable: 'true'}}, 'debuggable'],
   [{attributes: {allowBackup: 'true'}}, 'allowBackup'],
   [{attributes: {dataExtractionRules: ''}}, 'data_extraction_rules'],
@@ -79,6 +159,11 @@ test.each([
   [{attributes: {networkSecurityConfig: ''}}, 'network_security_config'],
   [{remoteCleartext: true}, 'Remote traffic requires TLS'],
   [{signer: 'Signer #1 certificate DN: O=Android, CN=Android Debug, C=US'}, 'Debug signing'],
+  [{signer: 'V2 Signer: certificate DN: CN=Release\nV2 Signer #2: certificate DN: O=Android'}, 'Debug signing'],
+  [{signer: 'V3.0 Signer: (minSdkVersion=28) certificate DN: CN = "Android Debug", C=US'}, 'Debug signing'],
+  [{signer: 'Signer #1 certificate SHA-256 digest: abc'}, 'Invalid signer SHA-256'],
+  [{signer: 'Source Stamp Signer: certificate DN: CN=Release'}, 'No verified signer'],
+  [{signer: 'DOES NOT VERIFY\nV2 Signer: certificate DN: CN=Release'}, 'signature verification failed'],
   [{signer: ''}, 'No verified signer'],
   [{component: '<receiver><intent-filter/></receiver>'}, 'Unexpected exported'],
   [{component: jobService.replace('BIND_JOB_SERVICE', 'INTERNET')}, 'Unexpected exported'],
