@@ -68,7 +68,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
     return () => fade.stop();
   }, [row.pending, pending, skeleton, reveal, visible, reduced]);
   return <View style={s.episode}>
-    <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
+    <Button catalog mediaCard activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
       accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title}
       onPress={() => { navigationHaptics.selection(); details(row.file); }}>

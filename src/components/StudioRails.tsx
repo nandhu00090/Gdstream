@@ -272,7 +272,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
   const openCurrent = useCallback(() => current?.details(current.key), [current?.details, current?.key]);
   if (!current) return null;
   return <View style={s.section} onLayout={e => setMeasuredWidth(Math.max(0, e.nativeEvent.layout.width))}>
-    <Button catalog touchScaleOnly focusScale={1} activeScale={1} glowBorderRadius={18}
+    <Button catalog mediaCard focusScale={1} activeScale={1} glowBorderRadius={18}
       focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
       onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
       style={s.hero} onPress={openCurrent}>

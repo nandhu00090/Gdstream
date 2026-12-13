@@ -486,6 +486,7 @@ const FocusableButton = ({
   catalog = false,
   enableSheen = false,
   touchScaleOnly = false,
+  mediaCard = false,
   Component,
   ...rest
 }: any) => {
@@ -527,26 +528,32 @@ const FocusableButton = ({
     }
   }, [isLayerActive, isFocused]);
 
-  const showFocus = isFocused && isLayerActive && (!touchScaleOnly || IS_TV);
+  // The tactile rim animates on press independently of focus. Mobile cards
+  // keep their press spring but must never mount the rim or acquire TV focus.
+  const tv = Platform.isTV;
+  const touchCard = mediaCard && !tv;
+  const scaleOnly = touchCard || (touchScaleOnly && !tv);
+  const showFocus = isFocused && isLayerActive && !scaleOnly;
   const BtnComp: React.ComponentType<any> = Component || TactileSpringPressable;
 
   return (
     <BtnComp
       innerRef={btnRef}
-      scaleOnly={touchScaleOnly && !IS_TV}
+      scaleOnly={scaleOnly}
       nativeID={isLayerActive && focusId ? focusId : undefined}
       disabled={disabled || !isLayerActive}
-      focusable={isLayerActive}
+      focusable={isLayerActive && !touchCard}
       accessible={isLayerActive}
       highlighted={showFocus}
       enableSheen={enableSheen}
       glowColor={catalog ? '#FFFFFF' : showFocus ? '#FFD700' : 'rgba(229, 9, 20, 0.72)'}
-      {...(catalog && IS_TV ? {focusScale: 1.05} : {})}
+      {...(catalog && tv ? {focusScale: 1.05} : {})}
       onPress={(e: any) => {
         if (onGlobalTvActivity) onGlobalTvActivity();
         if (onPress) onPress(e);
       }}
       onFocus={(e: any) => {
+        if (touchCard) return;
         if (onGlobalTvActivity) onGlobalTvActivity();
         if (focusId) {
           if (pendingInitialFocusId === focusId || (isLayerActive && (myLayer === 'home' || myLayer === 'folder'))) {
@@ -786,7 +793,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
-      <FocusableButton catalog focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
+      <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
         <View pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
         </View>
@@ -798,7 +805,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       </FocusableButton>
       <View style={styles.listEnd}>
         {!!rating && <MicroPill label={rating} />}
-        <FocusableButton catalog focusId={cardFocusId + '_action'} accessibilityRole="button"
+        <FocusableButton catalog mediaCard focusId={cardFocusId + '_action'} accessibilityRole="button"
           accessibilityLabel={(canPlay ? 'Play ' : 'Open ') + title} style={styles.listPlay}
           onFocus={handleFocus} onPress={handlePlay}>
           <Icon name={canPlay ? 'play-arrow' : 'chevron-right'} size={17} color="#191820" />
@@ -811,7 +818,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     style={[styles.posterGridSlot, isFolderCard || IS_TV ? {width: `${100 / numColumns - 2.4}%`}
       : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
-    <FocusableButton catalog activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
+    <FocusableButton catalog mediaCard activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
       <View pointerEvents="none" style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
           <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
@@ -920,7 +927,7 @@ const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
       )}
       <FocusableButton
         focusId={`cw_play_${idx}`}
-        catalog style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
+        catalog mediaCard style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
         disabled={!vaultReady}
         onPress={resumeCard}>
         <View style={styles.cwImageWrap}>

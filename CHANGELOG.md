@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.101]
+
+- Tapping posters on phones now gives subtle press feedback without a white outline. TV cards retain their D-pad focus ring.
+
 ## [1.9.100]
 
 - My List now uses a single heart tap and shows a guide when empty.

@@ -37,7 +37,7 @@ const MoviePart = React.memo(function MoviePart({movie, part, Button, open, inde
   const id = 'fcard_' + index;
   const onFocus = useCallback(() => recordFocus(true, id), [recordFocus, id]);
   const onPress = useCallback(() => open(movie.file), [movie.file, open]);
-  return <Animated.View style={[s.slot, rise(entrance)]}><Button catalog touchScaleOnly activeScale={0.97} focusId={id} focusedStyle={s.focus}
+  return <Animated.View style={[s.slot, rise(entrance)]}><Button catalog mediaCard activeScale={0.97} focusId={id} focusedStyle={s.focus}
     onFocus={onFocus} onPress={onPress} accessibilityRole="button" accessibilityLabel={'Part ' + part + ', ' + movie.title} style={s.part}>
     <View style={s.poster}>
       {movie.poster ? <Image style={s.fill} source={{uri: movie.poster}} fadeDuration={150} /> :

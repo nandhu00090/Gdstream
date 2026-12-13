@@ -261,7 +261,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   const tabWidth = Math.max(1, Math.min(104, Math.floor((availableWidth - 44) / tabs.length)));
   const expanded = open || preview;
   const renderCard = React.useCallback(({item, index}: {item: TrayCard; index: number}) => (
-    <Button catalog touchScaleOnly disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
+    <Button catalog mediaCard disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
       accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags, item.quality].filter(Boolean).join(', ')}
       focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9}
       style={[s.card, {width: cardWidth, height: railHeight - 4}]} onPress={() => choose(item)}>

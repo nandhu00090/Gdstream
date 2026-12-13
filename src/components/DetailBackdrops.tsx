@@ -109,7 +109,7 @@ export function DetailBackdrops({stills, fallback, reduced = false, active, scro
       return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front}
         reveal={advance || index < 0} active={showing} drift={base && cycling && !reduced} onPromote={promote} onFailure={reject} /> : null;
     })}
-    {front && cycling && <Button catalog touchScaleOnly focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"
+    {front && cycling && <Button catalog mediaCard focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"
       accessibilityLabel="Next backdrop" focusedStyle={{borderColor: '#FFFFFF', borderWidth: 1}}
       style={[StyleSheet.absoluteFill, {zIndex: 2}]} onPress={() => setAdvance(true)} />}
   </View>;

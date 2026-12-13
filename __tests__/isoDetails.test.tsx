@@ -2087,6 +2087,41 @@ test('the Home carousel stops beyond its own measured height and restarts on ret
   } finally { foreground.mockRestore(); }
 }, 20000);
 
+function posterRims(button: Renderer.ReactTestInstance) {
+  return button.findAllByType(View).filter(view => {
+    const style = StyleSheet.flatten(view.props.style);
+    return view.props.pointerEvents === 'none' && style?.borderColor === '#FFFFFF' && style.borderWidth > 0;
+  });
+}
+
+test('phone posters keep touch feedback without a press rim or lingering focus after Details', async () => {
+  const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(false);
+  try {
+    await mount();
+    const card = () => renderer.root.findByProps({nativeID: 'card_0'});
+    const expectBorderless = () => {
+      expect(card().props).toMatchObject({accessible: true, focusable: false, highlighted: false, scaleOnly: true});
+      expect(StyleSheet.flatten(card().props.style).boxShadow).toBeUndefined();
+      expect(posterRims(card())).toHaveLength(0);
+    };
+    expectBorderless();
+    const press = card().find(node => !!node.props.onPressIn && !!node.props.onPressOut);
+    const spring = jest.spyOn(Animated, 'spring');
+    try {
+      await Renderer.act(async () => {
+        card().props.onFocus({});
+        press.props.onPressIn({});
+      });
+      expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: .96, useNativeDriver: true}));
+      expectBorderless();
+      await Renderer.act(async () => press.props.onPressOut({}));
+    } finally { spring.mockRestore(); }
+    await tapPoster('card_0');
+    await pressControl('detail_back_btn');
+    expectBorderless();
+  } finally { tv.mockRestore(); }
+}, 30000);
+
 test('Fire TV retains the catalog FlatList and its focusable poster cells', async () => {
   const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   try {
@@ -2094,9 +2129,17 @@ test('Fire TV retains the catalog FlatList and its focusable poster cells', asyn
     expect(renderer.root.findAllByType(FlashList)).toHaveLength(0);
     const list = renderer.root.findAllByType(FlatList)[0];
     expect(list.props.windowSize).toBe(5);
-    expect(renderer.root.findByProps({focusId: 'card_0'}).props.onFocus).toEqual(expect.any(Function));
+    const card = renderer.root.findByProps({nativeID: 'card_0'});
+    expect(card.props).toMatchObject({focusable: true, scaleOnly: false, focusScale: 1.05});
+    await Renderer.act(async () => card.props.onFocus({}));
+    expect(card.props.highlighted).toBe(true);
+    expect(StyleSheet.flatten(card.props.style).boxShadow).toBeTruthy();
+    expect(posterRims(card)).toHaveLength(1);
+    await Renderer.act(async () => card.props.onBlur({}));
+    expect(card.props.highlighted).toBe(false);
+    expect(StyleSheet.flatten(card.props.style).boxShadow).toBeUndefined();
   } finally { tv.mockRestore(); }
-});
+}, 30000);
 
 test('a 224-movie grid holds its anchor and mounted header across late TMDB edition merges', async () => {
   const files = Array.from({length: 224}, (_, i) => ({
@@ -2458,6 +2501,9 @@ test('Home cycles poster densities and restores the saved list with its TMDB tit
   await Renderer.act(async () => renderer.unmount());
   await mount();
   expect(columns()).toBe(1);
+  for (const nativeID of ['card_0', 'card_0_action', 'featured_details']) {
+    expect(renderer.root.findByProps({nativeID}).props).toMatchObject({focusable: false, scaleOnly: true});
+  }
   expect(byId('card_0_action').props.accessibilityLabel).toBe('Play TMDB Movie Title');
   expect(renderedText(renderer.toJSON())).toContain('★ 7.8');
   await cycle();
@@ -3090,6 +3136,7 @@ test.each(['error', 'timeout'])('Continue Watching recovers the Loki S02E02 thum
   try {
     await mount();
     expect(renderer.root.findAllByType(FlashList).some(node => node.props.horizontal)).toBe(true);
+    expect(renderer.root.findByProps({nativeID: 'cw_play_0'}).props).toMatchObject({focusable: false, scaleOnly: true});
     const image = () => renderer.root.findByProps({focusId: 'cw_play_0'}).findByProps({testID: 'cw-thumbnail'});
     expect(image().props.source.uri).toBe(cdn + 'w500/episode.jpg');
     await Renderer.act(async () => {
