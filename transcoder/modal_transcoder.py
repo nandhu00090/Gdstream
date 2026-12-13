@@ -19,12 +19,30 @@ from urllib.parse import urlsplit
 import modal
 
 app = modal.App("onyx-transcoder")
-image = (
-    modal.Image.from_registry("nvidia/cuda:12.4.1-runtime-ubuntu22.04", add_python="3.11")
-    .env({"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,video"})
-    .apt_install("ffmpeg", "ca-certificates")
-    .pip_install("fastapi[standard]==0.115.14", "httpx==0.28.1", "pydantic>=2.10,<3")
-)
+
+
+def use_gpu():
+    return os.getenv("ONYX_USE_GPU", "0") == "1"
+
+
+def deployment_config():
+    gpu = use_gpu()
+    cpu = 4.0 if os.getenv("ONYX_CPU") == "4" else 8.0
+    if gpu:
+        base = modal.Image.from_registry(
+            "nvidia/cuda:12.4.1-runtime-ubuntu22.04", add_python="3.11"
+        ).env({"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,video"})
+    else:
+        base = modal.Image.debian_slim(python_version="3.11")
+
+    image = (
+        base.apt_install("ffmpeg", "ca-certificates")
+        .pip_install("fastapi[standard]==0.115.14", "httpx==0.28.1", "pydantic>=2.10,<3")
+        # Modal imports this module again inside the container.
+        .env({"ONYX_USE_GPU": "1" if gpu else "0", "ONYX_CPU": str(int(cpu))})
+    )
+    return {"image": image, "gpu": "T4" if gpu else None, "cpu": cpu, "memory": 4096}
+
 
 ROOT = Path("/tmp/onyx_hls")
 FIRST_SEGMENT_TIMEOUT = 15
@@ -40,7 +58,7 @@ PROFILES = {
 
 
 def encoder_args(encoder):
-    preset = ["p4", "-tune", "ll"] if encoder == "h264_nvenc" else ["veryfast"]
+    preset = ["p4", "-tune", "ll"] if encoder == "h264_nvenc" else ["ultrafast", "-threads", "0"]
     return ["-c:v", encoder, "-preset", *preset, "-pix_fmt", "yuv420p"]
 
 
@@ -215,7 +233,8 @@ def create_api(root=ROOT):
 
     @asynccontextmanager
     async def lifespan(api):
-        api.state.nvenc = await asyncio.to_thread(nvenc_available)
+        api.state.mode = "gpu" if use_gpu() else "cpu"
+        api.state.nvenc = api.state.mode == "gpu" and await asyncio.to_thread(nvenc_available)
         task = asyncio.create_task(reap())
         try:
             yield
@@ -233,7 +252,10 @@ def create_api(root=ROOT):
 
     @api.get("/health", dependencies=[Depends(authenticate)])
     async def health():
-        return {"status": "ok", "nvenc": api.state.nvenc, "activeSessions": int(current is not None)}
+        return {
+            "status": "ok", "mode": api.state.mode, "nvenc": api.state.nvenc,
+            "activeSessions": int(current is not None),
+        }
 
     @api.post("/sessions")
     async def start(source: Source, request: Request, query_auth=Depends(authenticate)):
@@ -319,7 +341,7 @@ def create_api(root=ROOT):
 
 
 @app.cls(
-    image=image, gpu="T4", max_containers=1, scaledown_window=60, timeout=3600,
+    **deployment_config(), max_containers=1, scaledown_window=60, timeout=3600,
     secrets=[modal.Secret.from_name("onyx-transcoder", required_keys=["ONYX_TRANSCODE_KEY"])],
 )
 @modal.concurrent(max_inputs=32)

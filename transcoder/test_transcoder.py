@@ -20,6 +20,40 @@ from fastapi.testclient import TestClient
 import modal_transcoder as service
 
 
+class DeploymentTests(unittest.TestCase):
+    @patch.object(service.modal, "Image")
+    def test_cpu_default_and_smaller_workspace(self, image):
+        with patch.dict(os.environ):
+            os.environ.pop("ONYX_USE_GPU", None)
+            os.environ.pop("ONYX_CPU", None)
+            config = service.deployment_config()
+            self.assertIsNone(config["gpu"])
+            self.assertEqual((config["cpu"], config["memory"]), (8.0, 4096))
+            image.debian_slim.assert_called_once_with(python_version="3.11")
+            image.from_registry.assert_not_called()
+            base = image.debian_slim.return_value
+            base.apt_install.return_value.pip_install.return_value.env.assert_called_once_with(
+                {"ONYX_USE_GPU": "0", "ONYX_CPU": "8"}
+            )
+            os.environ["ONYX_CPU"] = "4"
+            smaller = service.deployment_config()
+            self.assertEqual((smaller["cpu"], smaller["memory"], smaller["gpu"]), (4.0, 4096, None))
+
+    @patch.dict(os.environ, ONYX_USE_GPU="1", ONYX_CPU="8")
+    @patch.object(service.modal, "Image")
+    def test_gpu_opt_in(self, image):
+        config = service.deployment_config()
+        self.assertEqual(config["gpu"], "T4")
+        image.debian_slim.assert_not_called()
+        image.from_registry.assert_called_once_with(
+            "nvidia/cuda:12.4.1-runtime-ubuntu22.04", add_python="3.11"
+        )
+        base = image.from_registry.return_value.env.return_value
+        base.apt_install.return_value.pip_install.return_value.env.assert_called_once_with(
+            {"ONYX_USE_GPU": "1", "ONYX_CPU": "8"}
+        )
+
+
 class CommandTests(unittest.TestCase):
     def test_profiles_and_input_options(self):
         for quality, values in {
@@ -49,7 +83,11 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("0:v:0", args)
                 self.assertEqual(args[-1], "index.m3u8")
                 cpu = service.command(source, "libx264")
-                self.assertIn("veryfast", cpu)
+                for flag, expected in {
+                    "-c:v": "libx264", "-preset": "ultrafast", "-threads": "0",
+                    "-pix_fmt": "yuv420p", "-b:v": rate, "-maxrate": peak, "-bufsize": buf,
+                }.items():
+                    self.assertEqual(cpu[cpu.index(flag) + 1], expected)
                 self.assertNotIn("-tune", cpu)
 
     @patch.object(subprocess, "run")
@@ -79,19 +117,22 @@ class ApiTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, ONYX_TRANSCODE_KEY="example-key"))
-        self.enterContext(patch.object(service, "nvenc_available", return_value=False))
+        os.environ.pop("ONYX_USE_GPU", None)
+        self.probe = self.enterContext(patch.object(service, "nvenc_available", return_value=False))
         self.validate = self.enterContext(patch.object(service, "validate_source"))
         self.client = self.enterContext(TestClient(service.create_api(self.root)))
 
-    def start_fake(self, query=False):
+    def start_fake(self, query=False, client=None):
         async def start(session, source, encoder):
             session.path.mkdir()
             (session.path / "index.m3u8").write_text("#EXTM3U\nseg_00000.ts\n")
             (session.path / "seg_00000.ts").write_bytes(b"segment")
 
         with patch.object(service.Session, "start", start):
-            result = self.client.post("/sessions?key=example-key" if query else "/sessions",
-                                      json=self.source, headers={} if query else self.auth)
+            result = (client or self.client).post(
+                "/sessions?key=example-key" if query else "/sessions",
+                json=self.source, headers={} if query else self.auth,
+            )
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
 
@@ -99,7 +140,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/health").status_code, 401)
         self.assertEqual(self.client.get("/health?key=wrong").status_code, 401)
         self.assertEqual(self.client.get("/health", headers=self.auth).json(),
-                         {"status": "ok", "nvenc": False, "activeSessions": 0})
+                         {"status": "ok", "mode": "cpu", "nvenc": False, "activeSessions": 0})
+        self.probe.assert_not_called()
         self.assertEqual(self.client.post("/sessions", json=self.source).status_code, 401)
         for invalid in ({"quality": "4k"}, {"audioIndex": -1}, {"startTime": -1}):
             response = self.client.post("/sessions", headers=self.auth, json=self.source | invalid)
@@ -108,6 +150,15 @@ class ApiTests(unittest.TestCase):
         with patch.dict(os.environ, ONYX_TRANSCODE_KEY=""):
             with self.assertRaises(RuntimeError):
                 service.create_api(self.root)
+
+    def test_gpu_health_and_encoder_fallback(self):
+        os.environ["ONYX_USE_GPU"] = "1"
+        for available, encoder in [(True, "h264_nvenc"), (False, "libx264")]:
+            self.probe.return_value = available
+            with TestClient(service.create_api(self.root)) as client:
+                health = client.get("/health", headers=self.auth).json()
+                self.assertEqual((health["mode"], health["nvenc"]), ("gpu", available))
+                self.assertEqual(self.start_fake(client=client)["encoder"], encoder)
 
     def test_authenticated_playback_path_checks_replacement_and_cleanup(self):
         info = self.start_fake()
@@ -136,8 +187,7 @@ class ApiTests(unittest.TestCase):
     def test_idle_reaper_removes_files(self):
         with patch.object(service, "REAP_INTERVAL", 0.01), patch.object(service, "IDLE_SECONDS", 0.05):
             with TestClient(service.create_api(self.root)) as client:
-                self.client = client
-                info = self.start_fake()
+                info = self.start_fake(client=client)
                 deadline = time.monotonic() + 2
                 while (self.root / info["sessionId"]).exists() and time.monotonic() < deadline:
                     time.sleep(0.02)

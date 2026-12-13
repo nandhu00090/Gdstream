@@ -6,9 +6,10 @@ viewer at a time. There is no Android integration in this branch.
 
 ## Deploy
 
-Use Python 3.11 or newer and a Modal workspace with T4 access. Run commands
-from the repository root. Keep the API key out of Git, application bundles,
-shell history and logs.
+Use Python 3.11 or newer and an authenticated Modal workspace. The default
+deployment uses Debian slim, 8 CPU cores and 4096 MiB of RAM. It requests no
+GPU. Run commands from the repository root. Keep the API key out of Git,
+application bundles, shell history and logs.
 
 ```sh
 python3 -m pip install modal==1.7.0
@@ -32,15 +33,36 @@ nonempty `ONYX_TRANSCODE_KEY` and has no default credential.
 modal deploy transcoder/modal_transcoder.py
 # Set BASE to the HTTPS web endpoint printed by Modal, without a trailing slash.
 . ~/.config/onyx-transcoder.env
-curl -fsS -H "X-Onyx-Key: $ONYX_TRANSCODE_KEY" "$BASE/health"
+printf 'X-Onyx-Key: %s\n' "$ONYX_TRANSCODE_KEY" | curl -fsS -H @- "$BASE/health"
 ```
 
-The expected idle response on a working T4 is
-`{"status":"ok","nvenc":true,"activeSessions":0}`. At cold start the service
-checks FFmpeg's encoder list and runs a single-frame NVENC encode. If the
-container lacks a working driver, it reports `nvenc: false` and uses libx264
-with the veryfast preset. The workspace still needs T4 access to launch the
-container. Health polling can keep a billed GPU warm.
+The idle CPU response is
+`{"status":"ok","mode":"cpu","nvenc":false,"activeSessions":0}`. CPU mode
+skips the NVENC probe. FFmpeg uses libx264 with the ultrafast preset, automatic
+thread selection and the bitrate limits below. Real-time throughput depends on
+the input codec, dimensions and frame rate.
+
+If the workspace rejects the 8-core request, retry with 4 cores and the same
+memory budget.
+
+```sh
+ONYX_CPU=4 modal deploy transcoder/modal_transcoder.py
+```
+
+### Optional T4 deployment
+
+On a workspace with T4 access, opt into the CUDA image at deploy time.
+
+```sh
+ONYX_USE_GPU=1 modal deploy transcoder/modal_transcoder.py
+```
+
+In GPU mode, the container checks FFmpeg's encoder list and performs a
+single-frame NVENC test at startup. The health field `mode` reports the
+deployment type. If the driver check fails, `mode` remains `gpu`, `nvenc` is
+false and sessions use libx264. The session response identifies the selected
+encoder. Redeploy with `ONYX_USE_GPU=0` to return to CPU. Frequent health checks
+can keep the container warm and consume credits in either mode.
 
 ## Start, play and stop
 
@@ -49,7 +71,7 @@ are authorized to use. Prefer HTTPS with byte-range support. Replace the example
 source and supply any upstream authorization separately from the Onyx API key.
 
 ```sh
-curl -fsS -H "X-Onyx-Key: $ONYX_TRANSCODE_KEY" -H 'Content-Type: application/json' \
+printf 'X-Onyx-Key: %s\n' "$ONYX_TRANSCODE_KEY" | curl -fsS -H @- -H 'Content-Type: application/json' \
   -d '{"sourceUrl":"https://media.example/movie.mkv","headers":{"Authorization":"Bearer EXAMPLE"},"quality":"720p","startTime":120.5,"audioIndex":0}' \
   "$BASE/sessions"
 ```
@@ -81,12 +103,12 @@ The source-to-Modal transfer can still consume the full original file size.
 - Stop immediately at playback exit using the returned session ID.
 
 ```sh
-curl -fsS -X DELETE -H "X-Onyx-Key: $ONYX_TRANSCODE_KEY" "$BASE/sessions/$SESSION_ID"
+printf 'X-Onyx-Key: %s\n' "$ONYX_TRANSCODE_KEY" | curl -fsS -X DELETE -H @- "$BASE/sessions/$SESSION_ID"
 ```
 
 ## Operational limits
 
-One T4 container accepts up to 32 concurrent requests with a 3600-second
+One container accepts up to 32 concurrent requests with a 3600-second
 function timeout. FFmpeg reads at playback speed and keeps the full growing
 playlist and four-second segments under `/tmp/onyx_hls/<sessionId>/`. Budget
 temporary disk for the entire output. Successful playlist and segment reads
