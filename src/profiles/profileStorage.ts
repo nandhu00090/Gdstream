@@ -2,7 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { type MyListEntry, type WatchEntry, mergeChanges, mergeWatchFields } from '../auth/cloudSync';
 import { ProfileCloudSync, logProfileSyncError } from './profileCloudSync';
 import { readLegacyProfileData } from './legacyProfileData';
-import { hashProfilePin, legacyPinSalt, verifyProfilePin, uniqueId } from './profilePin';
+import { checkProfilePin, pinLockedUntil } from './pinAttempts';
+import { hashProfilePin, legacyPinSalt, uniqueId } from './profilePin';
 import {
   applyMutation,
   emptyAccount,
@@ -320,11 +321,12 @@ export class ProfileStore {
   };
   getLaunchProfileRoute = () =>
     getLaunchProfileRoute(this.account.profiles, this.cache.activeProfileId, this.cache.rememberLastProfile);
+  pinLockedUntil = (id: string) => pinLockedUntil(this.uid, id);
   // Return the exact credential verified. Manage mode uses this proof to detect
   // remote PIN changes without invalidating an editor on our own format upgrade.
   verifiedPinHash = async (id: string, pin: string): Promise<string | null> => {
     const hash = this.account.profiles.find(p => p.id === id)?.pinHash;
-    if (!hash || !(await verifyProfilePin(pin, hash))) return null;
+    if (!hash || !(await checkProfilePin(this.uid, id, pin, hash))) return null;
     const salt = legacyPinSalt(hash);
     const next = salt ? await hashProfilePin(pin, salt) : hash;
     const current = this.account.profiles.find(p => p.id === id)?.pinHash;
@@ -346,7 +348,7 @@ export class ProfileStore {
     const profile = this.account.profiles.find(p => p.id === id);
     if (
       !profile ||
-      (profile.pinHash ? !(await verifyProfilePin(oldPin || '', profile.pinHash)) : oldPin !== null)
+      (profile.pinHash ? !(await checkProfilePin(this.uid, id, oldPin || '', profile.pinHash)) : oldPin !== null)
     )
       throw new Error('Incorrect profile PIN.');
     const pinHash = newPin === null ? null : await hashProfilePin(newPin);

@@ -283,7 +283,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             player.removeAnalyticsListener(VideoFormatDiagnostics)
             player.addAnalyticsListener(VideoFormatDiagnostics)
             discLifetimes.remove(player)?.let(player::removeAnalyticsListener)
-            if (url == null || !SecurityVaultModule.isIsoStream(url)) return null
+            if (url == null || ArchiveProxyStreams.streamId(url) == null) return null
             instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)?.bindPlayback(url)?.let { lease ->
                 val listener = object : AnalyticsListener {
                     private fun stop() {
@@ -299,6 +299,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 discLifetimes[player] = listener
                 player.addAnalyticsListener(listener)
             }
+            if (!SecurityVaultModule.isIsoStream(url)) return null
             when (Uri.parse(url).videoExtension) {
                 "vob" -> {
                     val listener = DvdDiagnostics {
@@ -526,10 +527,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             promise.reject("E_EXTERNAL_PLAYER", error)
         }
         fun launch(player: String?) {
+            var local: String? = null
             try {
-                val uri = resolvePlayableUri(SecurityVaultModule.externalPlayerUrl(url, player))
+                var uri = resolvePlayableUri(SecurityVaultModule.externalPlayerUrl(url, player))
                 if (uri.host == "127.0.0.1" || uri.host == "localhost") {
-                    ArchiveProxyStreams.prepare(uri.toString())
+                    local = SecurityVaultModule.preparePlayerUrl(uri.toString())
+                    uri = Uri.parse(local)
                     ArchiveStreamService.start(reactApplicationContext)
                     SecurityVaultModule.prefetchExternalLaunch(url)
                 }
@@ -539,7 +542,10 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 reactApplicationContext.startActivity(if (player != null) intent else
                     Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 promise.resolve(true)
-            } catch (e: Exception) { failed(e) }
+            } catch (e: Exception) {
+                local?.let { ArchiveProxyStreams.stop(it) }
+                failed(e)
+            }
         }
 
         val player = if (chooserTitle == null) "org.videolan.vlc" else null

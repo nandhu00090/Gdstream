@@ -138,7 +138,7 @@ class UdfReaderTest {
             val files = UdfReader(disc.size, metadata::read, pool).readTree()
             assertEquals(disc.expected, files.single().extents)
             assertEquals(1, ranges.size)
-            assertEquals(0L until IsoChunkCache.BLOCK_BYTES, ranges.single())
+            assertEquals(0L until IsoChunkCache.METADATA_BLOCK_BYTES, ranges.single())
         } finally { pool.shutdownNow() }
     }
 

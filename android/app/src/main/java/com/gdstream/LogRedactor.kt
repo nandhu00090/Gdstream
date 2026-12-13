@@ -3,6 +3,7 @@ package com.gdstream
 /** Keep these patterns in sync with redactLog in src/utils/debugMode.ts. */
 internal object LogRedactor {
     private const val MASK = "[redacted]"
+    private val proxyToken = Regex("""onyx_[a-fA-F0-9]{32}""")
     private val userInfo = Regex("""(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s?#]+@""")
     private val query = Regex("""(?i)([?&;](?:token|auth|key|sig|signature|expires|access_token|id_token|refresh_token)=)[^&#\s"']*""")
     private val header = Regex("""(?i)(\b(?:authorization|(?:set-)?cookie|x-onyx-key)["']?\s*[:=]\s*)[^\r\n]*""")
@@ -14,6 +15,7 @@ internal object LogRedactor {
     fun redact(text: String): String {
         // Fail closed on nested, stringified JSON without splitting escaped passwords.
         var safe = if ("\\\"" in text) nested.replace(text, MASK) else text
+        if ("onyx_" in safe) safe = proxyToken.replace(safe, MASK)
         if ("://" in safe) safe = userInfo.replace(safe) { it.groupValues[1] + MASK + "@" }
         safe = query.replace(safe) { it.groupValues[1] + MASK }
         safe = header.replace(safe) { it.groupValues[1] + MASK }

@@ -100,7 +100,7 @@ import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
-import { usePlaybackSource } from './playbackSession';
+import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -3933,6 +3933,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         await writeHistorySnapshot();
       }).catch(() => {});
     }
+    let unclaimed: string | undefined;
     try {
       const source = await resolvePlaybackUrl(file);
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
@@ -3944,13 +3945,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, resumePosition.current) * 1000);
       }
       if (selectedFileRef.current !== file || preparingFile.current !== request) return;
-      await SecurityVault?.prepareArchivePlayback?.(url);
+      const prepared = await SecurityVault?.prepareArchivePlayback?.(url);
+      if (typeof prepared === 'string' && isArchiveProxyUrl(prepared)) unclaimed = prepared;
       if (preparingFile.current !== request || selectedFileRef.current !== file) return;
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (selectedFileRef.current !== file || preparingFile.current !== request) return;
       mediaInspection.current?.abort();
       discStartMs.current = startMs;
-      setPreparedUrl(url);
+      setPreparedUrl(typeof prepared === 'string' ? prepared : url);
+      unclaimed = undefined;
     } catch (error) {
       if (selectedFileRef.current !== file || preparingFile.current !== request) return;
       setPlayMode(null);
@@ -3963,6 +3966,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       Alert.alert('Playback error', playbackErrorMessage(error, error instanceof Error ? error.message : 'Could not open the stream.'));
       return;
     } finally {
+      if (unclaimed) void SecurityVault?.stopArchivePlayback?.(unclaimed);
       if (preparingFile.current === request) preparingFile.current = null;
     }
     hasRestoredResumeRef.current = false;

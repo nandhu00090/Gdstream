@@ -507,3 +507,37 @@ test('failed optimistic creation rereads a concurrently changed legacy document 
   expect(json('profiles/' + id).myList).toEqual([list('added-during-create', 14, 'Fire')]);
   expect(commits).toHaveLength(1);
 });
+
+test('PIN cooldown survives store reloads and escalates across switch, edit and verification', async () => {
+  const a = store();
+  const id = await a.createProfile('Protected', PROFILE_AVATARS[0].id, '4821');
+  const other = await a.createProfile('Other', PROFILE_AVATARS[1].id, '7531');
+  await a.flush();
+  const now = jest.spyOn(Date, 'now');
+  let clock = Date.now();
+  now.mockImplementation(() => clock);
+  try {
+    await Promise.all(Array.from({length: 4}, () => a.verifyProfilePin(id, '1111')));
+    expect(await a.pinLockedUntil(id)).toBe(0);
+    await expect(a.switchActiveProfile(id, '2222')).rejects.toThrow('Incorrect');
+    expect(await a.pinLockedUntil(id)).toBe(clock + 30_000);
+    a.close();
+    const b = store();
+    await b.hydrateLocal();
+    expect(await b.verifyProfilePin(id, '4821')).toBe(false);
+    expect(await b.verifyProfilePin(other, '7531')).toBe(true);
+    await expect(b.removeProfilePin(id, '4821')).rejects.toThrow('Incorrect');
+    clock += 30_000;
+    await expect(b.changeProfilePin(id, '1111', '1234')).rejects.toThrow('Incorrect');
+    expect(await b.pinLockedUntil(id)).toBe(clock + 120_000);
+    clock += 120_000;
+    expect(await b.verifyProfilePin(id, '4444')).toBe(false);
+    expect(await b.pinLockedUntil(id)).toBe(clock + 300_000);
+    clock += 300_000;
+    expect(await b.verifyProfilePin(id, '4821')).toBe(true);
+    expect(await b.verifyProfilePin(id, '1111')).toBe(false);
+    expect(await b.pinLockedUntil(id)).toBe(0);
+  } finally {
+    now.mockRestore();
+  }
+});

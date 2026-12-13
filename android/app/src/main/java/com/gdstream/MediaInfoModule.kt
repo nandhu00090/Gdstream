@@ -871,7 +871,7 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 setRequestProperty("Range", rangeHeader)
             }
             val code = conn.responseCode
-            if (code == 404 && conn.url.host in listOf("127.0.0.1", "localhost") && conn.url.path.startsWith("/zip/ze_") &&
+            if ((code == 403 || code == 404) && conn.url.host in listOf("127.0.0.1", "localhost") && conn.url.path.startsWith("/zip/ze_") &&
                 SecurityVaultModule.archiveEntry(currentUrl)?.archiveFormat != "ISO") {
                 conn.disconnect()
                 throw ArchiveRegistrationMissing()
@@ -995,7 +995,8 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun inspectMedia(url: String, fileName: String, originalLanguage: String, promise: Promise) {
+    fun inspectMedia(sourceUrl: String, fileName: String, originalLanguage: String, promise: Promise) {
+        val url = SecurityVaultModule.probeUrl(sourceUrl)
         SecurityVaultModule.isoMediaInfo(url)?.let {
             promise.resolve(Arguments.makeNativeMap(it))
             return

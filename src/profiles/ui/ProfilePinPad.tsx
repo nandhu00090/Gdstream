@@ -20,7 +20,7 @@ import type { Profile } from '../profileModel';
 import { ProfileOverlay, usesActivityWindow } from './ProfileOverlay';
 import { Portrait, s, theme } from './ProfileControls';
 
-type PinPrompt = { reduced: boolean; cancel: () => void } & (
+type PinPrompt = { reduced: boolean; cancel: () => void; lockedUntil?: (id: string) => Promise<number> } & (
   | { profile: Profile; check: (pin: string) => Promise<boolean>; onCreated?: never }
   | { profile?: never; check?: never; onCreated: (pin: string) => void }
 );
@@ -74,6 +74,30 @@ function usePinKeyboard() {
 
 export function ProfilePinPad(props: PinPrompt) {
   const { reduced, cancel, profile } = props;
+  const [deadline, setDeadline] = useState(0);
+  const [remaining, setRemaining] = useState(0);
+  const { lockedUntil } = props;
+  useEffect(() => {
+    if (!profile || !lockedUntil) return;
+    let mounted = true;
+    void lockedUntil(profile.id).then(until => {
+      if (mounted) setDeadline(until);
+    }).catch(() => {
+      if (mounted) setError('Could not check PIN attempts. Try again.');
+    });
+    return () => { mounted = false; };
+  }, [profile?.id, lockedUntil]);
+  useEffect(() => {
+    if (!deadline) return;
+    const update = () => {
+      const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (!seconds) setDeadline(0);
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [deadline]);
   const [digits, setDigits] = useState('');
   const [firstPin, setFirstPin] = useState('');
   const [error, setError] = useState('');
@@ -118,7 +142,7 @@ export function ProfilePinPad(props: PinPrompt) {
   }
   async function enter(text: string) {
     const next = text.replace(/[^0-9]/g, '').slice(0, 4);
-    if (checking.current || next === value.current) return;
+    if (checking.current || deadline > Date.now() || next === value.current) return;
     if (tv) onyxHaptics.tick();
     replace(next);
     setError('');
@@ -136,7 +160,11 @@ export function ProfilePinPad(props: PinPrompt) {
         props.onCreated?.(next);
         return;
       }
-      if (live.current) setError(profile ? 'Incorrect PIN' : 'The PINs don’t match.');
+      const until = profile && lockedUntil ? await lockedUntil(profile.id) : 0;
+      if (live.current) {
+        if (until > Date.now()) setDeadline(until);
+        else setError(profile ? 'Incorrect PIN' : 'The PINs don’t match.');
+      }
     } catch (e) {
       if (live.current) setError(e instanceof Error ? e.message : 'Could not verify PIN. Try again.');
     } finally {
@@ -260,7 +288,9 @@ export function ProfilePinPad(props: PinPrompt) {
                   />
                 )}
               </Animated.View>
-              {!!error && (
+              {remaining > 0 ? (
+                <Text testID="pin-cooldown" style={s.label}>Try again in {remaining}s</Text>
+              ) : !!error && (
                 <Text accessibilityLiveRegion="polite" style={s.error}>
                   {error}
                 </Text>

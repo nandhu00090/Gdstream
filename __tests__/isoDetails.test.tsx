@@ -33,6 +33,7 @@ jest.mock('react-native', () => {
     ] } })),
     listZipMediaEntries: jest.fn(),
     reregisterArchiveMember: jest.fn(),
+    stopArchivePlayback: jest.fn().mockResolvedValue(true),
     getArchiveWatchAliases: jest.fn().mockResolvedValue(['inner', 'Example.2009 [Main Movie - 2h].m2ts', 'http://127.0.0.1:99/zip/inner/movie.m2ts']),
     writeDebugLog: jest.fn(),
     dvdPlaybackUrl: jest.fn(),
@@ -476,16 +477,18 @@ test('Back during preparation returns to Details and ignores a late source from 
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
     {id: 'slow', name: 'Slow.1080p.mkv', mimeType: 'video/x-matroska'}]}}));
   const back = jest.spyOn(BackHandler, 'addEventListener');
-  let complete!: () => void;
+  const late = 'http://127.0.0.1:99/zip/slow/onyx_' + 'cd'.repeat(16) + '/movie.mkv';
+  let complete!: (source: string) => void;
   try {
     await mount();
     await pressControl('card_0');
-    NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { complete = done; }));
+    NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { complete = done; }));
     await pressControl('detail_play_btn');
     const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
     await Renderer.act(async () => { handler({type: 'hardwareBackPress', timeStamp: Date.now()}); });
     expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
-    await Renderer.act(async () => complete());
+    await Renderer.act(async () => complete(late));
+    expect(NativeModules.SecurityVault.stopArchivePlayback).toHaveBeenCalledWith(late);
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     await pressControl('detail_play_btn');
     expect(renderer.root.findByType('Video' as any)).toBeTruthy();
@@ -495,6 +498,8 @@ test('Back during preparation returns to Details and ignores a late source from 
 test('opening a Blu-ray title once keeps the same native player and source through track setup', async () => {
   const url = 'http://127.0.0.1:99/zip/title/feature.m2ts';
   const vault = NativeModules.SecurityVault;
+  const authorized = url.replace('/title/', '/title/onyx_' + 'ab'.repeat(16) + '/');
+  vault.prepareArchivePlayback.mockResolvedValueOnce(authorized);
   vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.m2ts', link: url, durationSec: 7200 }]));
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
@@ -509,7 +514,7 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   const player = () => renderer.root.findByType('Video' as any);
   const original = player();
   const { source, selectedTextTrack, subtitleStyle } = original.props;
-  expect(source.uri).toBe(url);
+  expect(source.uri).toBe(authorized);
   expect(source.bufferConfig).toEqual({
     minBufferMs: 9000, maxBufferMs: 18000,
     bufferForPlaybackMs: 2500, bufferForPlaybackAfterRebufferMs: 5000,

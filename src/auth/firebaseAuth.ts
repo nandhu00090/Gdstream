@@ -1,3 +1,4 @@
+import { clearPinAttempts } from '../profiles/pinAttempts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules } from 'react-native';
 import {FIREBASE_API_KEY as API_KEY, FIREBASE_PROJECT_ID as PROJECT_ID} from './firebaseConfig';
@@ -125,6 +126,8 @@ export async function signOut() {
     }
   }
   await clear(version, true);
+  // A failed cooldown cleanup must never leave an already signed-out user in the library.
+  if (session) await clearPinAttempts(session.uid).catch(() => {});
 }
 
 async function save(version: number, session: Session) {

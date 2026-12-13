@@ -246,7 +246,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                     put("fileName", task.fileName)
                     put("title", task.title)
                     put("poster", task.poster)
-                    put("url", task.url)
+                    put("url", if (ArchiveProxyStreams.streamId(task.url) != null) ProxyAccess.path(task.url, null) else task.url)
                     put("filePath", task.filePath)
                     put("status", if (task.status == "downloading") "paused" else task.status)
                     synchronized(task.state) {
@@ -566,7 +566,8 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun launch(task: DownloadTask) {
-        val transfer = DownloadTransfer(HttpSource(task.url), task.state)
+        val source = HttpSource(task.url)
+        val transfer = DownloadTransfer(source, task.state)
         task.run = transfer
         task.status = "downloading"
         task.speedBytesPerSec = 0
@@ -588,6 +589,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
             } catch (_: Exception) {
                 // Preserve the last written cursors for Resume.
             } finally {
+                source.lease.close()
                 control.execute finish@{
                     // Pausing publishes immediately. Checkpoint again after the final
                     // partial buffers drain, unless a newer transfer owns the task.
@@ -604,11 +606,12 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
     }
 
     private inner class HttpSource(private val originalUrl: String) : DownloadTransfer.Source {
+        val lease = ProxyAccess.Download()
         private val calls = ConcurrentHashMap.newKeySet<Call>()
 
         override fun open(range: String?, ifMatch: String?, cancelled: BooleanSupplier): DownloadTransfer.Reply {
             // Resolve from the original URL each time. Never retain a signed redirect.
-            val request = Request.Builder().url(SecurityVaultModule.downloadUrl(originalUrl))
+            val request = Request.Builder().url(SecurityVaultModule.downloadUrl(originalUrl, lease))
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; GDStream/2.0)")
                 .header("Accept-Encoding", "identity")
                 .apply {

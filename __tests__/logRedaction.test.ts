@@ -32,3 +32,9 @@ test('pretty printed credentials are masked when the value is on the next line',
   expect(redactLog('{"password":\n  "multiline-secret"}')).not.toContain('multiline-secret');
   expect(redactLog('{"X-Onyx-Key":\n  "header-secret"}')).not.toContain('header-secret');
 });
+
+test('redacts loopback grants from player diagnostics without losing the filename', () => {
+  const token = 'onyx_' + 'ab'.repeat(16);
+  const path = 'http://127.0.0.1:9090/hls/id/' + token + '/dvd.m3u8?muxed=1';
+  expect(redactLog(path)).toBe('http://127.0.0.1:9090/hls/id/[redacted]/dvd.m3u8?muxed=1');
+});

@@ -29,7 +29,7 @@ class ArchiveProxyTest {
         WorkerAccess.setToken("fixture")
         ArchiveProxyStreams.registry.resume()
     }
-    @After fun endSession() { WorkerAccess.setToken(null) }
+    @After fun endSession() { ArchiveProxyStreams.stopAll("test cleanup"); WorkerAccess.setToken(null) }
 
     private fun field(module: SecurityVaultModule, name: String): Any =
         requireNotNull(SecurityVaultModule::class.java.getDeclaredField(name).apply { isAccessible = true }.get(module))
@@ -73,7 +73,7 @@ class ArchiveProxyTest {
             val localJob = pool.submit { handler.invoke(module, local.accept()) }
             val bytes = Socket(bind, local.localPort).use { socket ->
                 socket.soTimeout = 5000
-                socket.getOutputStream().write("GET /zip/fixture/movie.mp4?probe=1 HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\nRange: bytes=17-2000\r\n\r\n".toByteArray())
+                socket.getOutputStream().write("GET /zip/fixture/${target.access.probeToken()}/movie.mp4?probe=1 HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\nRange: bytes=17-2000\r\n\r\n".toByteArray())
                 socket.shutdownOutput()
                 socket.getInputStream().readBytes()
             }
@@ -150,7 +150,7 @@ class ArchiveProxyTest {
                     val proxy = pool.submit { handler.invoke(module, local.accept()) }
                     val response = Socket("127.0.0.1", local.localPort).use { client ->
                         client.soTimeout = 5000
-                        client.getOutputStream().write("GET /zip/disc/feature.ts HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n".toByteArray())
+                        client.getOutputStream().write("GET /zip/disc/${registry.getValue("disc").access.probeToken()}/feature.ts HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n".toByteArray())
                         client.getInputStream().readBytes()
                     }
                     proxy.get(5, TimeUnit.SECONDS)
@@ -182,11 +182,22 @@ class ArchiveProxyTest {
                 "ISO", 0, 41_400_000_000L, 41_400_000_000L, 0, segments = listOf(1L to 41_400_000_000L))
             val handler = SecurityVaultModule::class.java.getDeclaredMethod("handleArchiveProxyClient", Socket::class.java).apply { isAccessible = true }
             ServerSocket(0).use { local ->
+                val token = registry.getValue("disc").access.probeToken()
+                for (path in listOf("/zip/disc/Movie.m2ts", "/zip/disc/${ProxyAccess().probeToken()}/Movie.m2ts",
+                    "/hls/disc/invalid/index.m3u8", "/zip/other/$token/Movie.m2ts")) {
+                    val work = pool.submit { handler.invoke(module, local.accept()) }
+                    Socket("127.0.0.1", local.localPort).use { client ->
+                        client.soTimeout = 2000
+                        client.getOutputStream().write("GET $path HTTP/1.1\r\n\r\n".toByteArray())
+                        assertEquals("HTTP/1.1 403 Forbidden", client.getInputStream().bufferedReader().readLine())
+                    }
+                    work.get(2, TimeUnit.SECONDS)
+                }
                 for (filename in listOf("Movie.srt", "Movie.eng.srt", "Movie.ssa", "Movie.ass", "Movie.vtt", "Other.m2ts", "%invalid")) {
                     val work = pool.submit { handler.invoke(module, local.accept()) }
                     val response = Socket("127.0.0.1", local.localPort).use { client ->
                         client.soTimeout = 1000
-                        client.getOutputStream().write("GET /zip/disc/$filename HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\n\r\n".toByteArray())
+                        client.getOutputStream().write("GET /zip/disc/$token/$filename HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\n\r\n".toByteArray())
                         client.getInputStream().readBytes().toString(Charsets.US_ASCII)
                     }
                     work.get(1, TimeUnit.SECONDS)
@@ -196,7 +207,7 @@ class ArchiveProxyTest {
                 val work = pool.submit { handler.invoke(module, local.accept()) }
                 val response = Socket("127.0.0.1", local.localPort).use { client ->
                     client.soTimeout = 1000
-                    client.getOutputStream().write("HEAD /zip/disc/Movie%20%2B%20Tamil.m2ts HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\n\r\n".toByteArray())
+                    client.getOutputStream().write("HEAD /zip/disc/$token/Movie%20%2B%20Tamil.m2ts HTTP/1.1\r\nConnection: close\r\nHost: localhost\r\n\r\n".toByteArray())
                     client.getInputStream().readBytes().toString(Charsets.US_ASCII)
                 }
                 work.get(1, TimeUnit.SECONDS)
@@ -302,13 +313,13 @@ class ArchiveProxyTest {
             val restored = JSONArray(restore.invoke(module, cache.toString(), "https://example/disc.iso?fresh=1") as String).getJSONObject(0)
             val activePort = field(module, "archiveProxyPort") as Int
             assertTrue(activePort > 0)
-            assertEquals("http://127.0.0.1:$activePort/zip/disc/Movie.m2ts", restored.getString("link"))
+            assertEquals("http://127.0.0.1:$activePort/zip/disc/Movie.m2ts", ProxyAccess.path(restored.getString("link"), null))
             assertEquals("ISO", restored.getString("archiveFormat"))
             @Suppress("UNCHECKED_CAST")
             val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
             assertNotNull(registry["disc"]!!.hls)
             val direct = restored.getString("link")
-            val master = "http://127.0.0.1:$activePort/hls/disc/index.m3u8"
+            val master = "http://127.0.0.1:$activePort/hls/disc/${registry.getValue("disc").access.probeToken()}/index.m3u8"
             assertEquals(master, SecurityVaultModule.externalPlayerUrl(direct, "com.brouken.player"))
             assertEquals(master, SecurityVaultModule.externalPlayerUrl(master))
             assertEquals("https://example/disc.iso?fresh=1", registry["disc"]!!.archiveUrl)
@@ -350,7 +361,7 @@ class ArchiveProxyTest {
                     val job = pool.submit { handler.invoke(module, server.accept()) }
                     val result = Socket("127.0.0.1", server.localPort).use { client ->
                         client.soTimeout = 5000
-                        client.getOutputStream().write("$method /zip/handshake/$name HTTP/1.1\r\nConnection: close\r\nUser-Agent: VLC/3.6 test\r\nRange: bytes=0-\r\n\r\n".toByteArray())
+                        client.getOutputStream().write("$method /zip/handshake/${target.access.probeToken()}/$name HTTP/1.1\r\nConnection: close\r\nUser-Agent: VLC/3.6 test\r\nRange: bytes=0-\r\n\r\n".toByteArray())
                         client.getInputStream().readBytes().toString(Charsets.US_ASCII)
                     }
                     job.get(5, TimeUnit.SECONDS)
@@ -408,12 +419,14 @@ class ArchiveProxyTest {
         try {
             module.resolveStandaloneDisc("http://127.0.0.1:${origin.localPort}/download.aspx?file=opaque",
                 "Untitled feature", raw.size.toDouble(), "ta", promise)
-            val url = ready.get(10, TimeUnit.SECONDS)
+            var url = SecurityVaultModule.preparePlayerUrl(ready.get(10, TimeUnit.SECONDS))
             assertTrue(SecurityVaultModule.isIsoStream(url))
             assertArrayEquals(ts, get(url))
             val initialRequests = requests.get()
             ArchiveProxyStreams.stop(url)
-            ArchiveProxyStreams.prepare(url)
+            val expired = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            try { assertEquals(403, expired.responseCode) } finally { expired.disconnect() }
+            url = SecurityVaultModule.preparePlayerUrl(url)
             assertArrayEquals(ts, get(url))
             assertEquals("warm reopen contacted origin", initialRequests, requests.get())
             val profile = SecurityVaultModule.bluRayProfile(url)!!
@@ -482,22 +495,21 @@ class ArchiveProxyTest {
                 }
             }
         }
+        val url = SecurityVaultModule.preparePlayerUrl("http://127.0.0.1:${proxy.localPort}/zip/$id/title.vob")
         fun request(range: String?, agent: String = "GDStream"): Pair<Socket, java.util.concurrent.Future<*>> {
             val job = pool.submit { handler.invoke(module, proxy.accept()) }
             val client = Socket(bind, proxy.localPort)
             clients.add(client)
             client.soTimeout = 3000
             val header = range?.let { "Range: bytes=$it\r\n" }.orEmpty()
-            client.getOutputStream().write("GET /zip/$id/title.vob HTTP/1.1\r\nUser-Agent: $agent\r\n${header}Connection: close\r\n\r\n".toByteArray())
+            client.getOutputStream().write("GET ${java.net.URI(url).rawPath} HTTP/1.1\r\nUser-Agent: $agent\r\n${header}Connection: close\r\n\r\n".toByteArray())
             return client to job
         }
         fun assertWindow(start: Long) {
             val actual = List(2) { reads.poll(3, TimeUnit.SECONDS) }
             assertEquals((start until start + 2).toSet(), actual.toSet())
         }
-        val url = "http://127.0.0.1:${proxy.localPort}/zip/$id/title.vob"
         try {
-            ArchiveProxyStreams.prepare(url)
             val (lateProbe, lateJob) = request(null, MEDIA_PROBE_USER_AGENT)
             lateProbe.use { assertTrue(it.getInputStream().bufferedReader().readLine().startsWith("HTTP/1.1 409")) }
             lateJob.get(3, TimeUnit.SECONDS)
@@ -549,7 +561,7 @@ class ArchiveProxyTest {
                     client.soTimeout = 5000
                     val input = client.getInputStream()
                     for (method in listOf("HEAD", "GET", "GET")) {
-                        client.getOutputStream().write("$method /zip/persistent/movie.ts HTTP/1.1\r\nRange: bytes=188-191\r\n\r\n".toByteArray())
+                        client.getOutputStream().write("$method /zip/persistent/${entries.getValue("persistent").access.probeToken()}/movie.ts HTTP/1.1\r\nRange: bytes=188-191\r\n\r\n".toByteArray())
                         val header = StringBuilder()
                         while (!header.endsWith("\r\n\r\n")) { val b = input.read(); assertTrue(b >= 0); header.append(b.toChar()) }
                         assertTrue(header.contains("Connection: keep-alive"))
@@ -603,8 +615,8 @@ class ArchiveProxyTest {
         ArchiveProxyStreams.registry.resume()
         try {
             val baseUrl = "http://127.0.0.1:9090/zip/${target.id}/Movie%20%5BDVD%20Main%5D.vob"
-            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8", SecurityVaultModule.externalPlayerUrl(baseUrl, null))
-            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8?muxed=1", SecurityVaultModule.externalPlayerUrl(baseUrl, "org.videolan.vlc"))
+            assertEquals("http://127.0.0.1:9090/hls/${target.id}/${target.access.probeToken()}/dvd.m3u8", SecurityVaultModule.externalPlayerUrl(baseUrl, null))
+            assertEquals("http://127.0.0.1:9090/hls/${target.id}/${target.access.probeToken()}/dvd.m3u8?muxed=1", SecurityVaultModule.externalPlayerUrl(baseUrl, "org.videolan.vlc"))
 
             ServerSocket(0).use { server ->
                 val handler = SecurityVaultModule::class.java.getDeclaredMethod("handleArchiveProxyClient", Socket::class.java)
@@ -623,30 +635,30 @@ class ArchiveProxyTest {
                 }
 
                 for (vlcAgent in listOf("LibVLC/3.0.21 (Linux; Android 14)", "VLC/3.6.0")) {
-                    val vlcResponse = request("/hls/${target.id}/dvd.m3u8", vlcAgent)
+                    val vlcResponse = request("/hls/${target.id}/${target.access.probeToken()}/dvd.m3u8", vlcAgent)
                     assertTrue(vlcResponse.startsWith("HTTP/1.1 200 OK"))
                     assertTrue(vlcResponse.contains("dvd_0.ts?muxed=1"))
                     assertFalse(vlcResponse.contains("#EXT-X-MEDIA:TYPE=AUDIO"))
                 }
 
-                val media3Response = request("/hls/${target.id}/dvd.m3u8", "Dalvik/2.1.0 (Linux; U; Android 14)")
+                val media3Response = request("/hls/${target.id}/${target.access.probeToken()}/dvd.m3u8", "Dalvik/2.1.0 (Linux; U; Android 14)")
                 assertTrue(media3Response.startsWith("HTTP/1.1 200 OK"))
                 assertTrue(media3Response.contains("#EXT-X-MEDIA:TYPE=AUDIO"))
                 assertTrue(media3Response.contains("dvd_video.m3u8"))
                 assertFalse(media3Response.contains("muxed=1"))
 
                 assertTrue(media3Response.contains("URI=\"dvd_sub_0.m3u8\""))
-                val subPlaylist = request("/hls/${target.id}/dvd_sub_0.m3u8", "JustPlayer")
+                val subPlaylist = request("/hls/${target.id}/${target.access.probeToken()}/dvd_sub_0.m3u8", "JustPlayer")
                 assertTrue(subPlaylist.contains("\ndvd_sub_0_0.vtt\n"))
                 val cache = field(module, "dvdChunks") as DvdSegmentCache
                 cache.segment(target.id, 0, 0, IsoReadSession(), false, shared = true) { _, _, _ ->
                     DvdProxy.Encoded(byteArrayOf(), DvdSubtitleWindow(0, 4_000_000, emptyList()), 90_000)
                 }
-                val segment = request("/hls/${target.id}/dvd_sub_0_0.vtt", "JustPlayer")
+                val segment = request("/hls/${target.id}/${target.access.probeToken()}/dvd_sub_0_0.vtt", "JustPlayer")
                 assertTrue(segment.contains("Content-Type: text/vtt\r\n"))
                 assertTrue(segment.endsWith("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000\n\n"))
 
-                val explicitMuxedResponse = request("/hls/${target.id}/dvd.m3u8?muxed=1", "Dalvik/2.1.0 (Linux; U; Android 14)")
+                val explicitMuxedResponse = request("/hls/${target.id}/${target.access.probeToken()}/dvd.m3u8?muxed=1", "Dalvik/2.1.0 (Linux; U; Android 14)")
                 assertTrue(explicitMuxedResponse.startsWith("HTTP/1.1 200 OK"))
                 assertTrue(explicitMuxedResponse.contains("dvd_0.ts?muxed=1"))
             }

@@ -163,7 +163,7 @@ class ArchivePlayerRoutingTest {
             assertEquals(Intent.ACTION_VIEW, innerIntent.action)
             assertEquals("video/*", innerIntent.type)
             assertNull(innerIntent.`package`)
-            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8", innerIntent.dataString)
+            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8", ProxyAccess.path(innerIntent.dataString!!, null))
             org.mockito.Mockito.verify(chooserPromise).resolve(true)
 
             val vlcPromise = org.mockito.Mockito.mock(com.facebook.react.bridge.Promise::class.java)
@@ -171,7 +171,11 @@ class ArchivePlayerRoutingTest {
             val vlcIntent = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
             assertEquals(Intent.ACTION_VIEW, vlcIntent.action)
             assertEquals("org.videolan.vlc", vlcIntent.`package`)
-            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8?muxed=1", vlcIntent.dataString)
+            assertEquals("http://127.0.0.1:9090/hls/${target.id}/dvd.m3u8?muxed=1", ProxyAccess.path(vlcIntent.dataString!!, null))
+            assertNotEquals(innerIntent.data?.pathSegments?.get(2), vlcIntent.data?.pathSegments?.get(2))
+            assertNull(target.access.authorize(innerIntent.data?.pathSegments?.get(2)))
+            assertEquals(ProxyAccess.Kind.PLAYBACK, target.access.authorize(vlcIntent.data?.pathSegments?.get(2)))
+            ArchiveProxyStreams.stop(vlcIntent.dataString!!)
             org.mockito.Mockito.verify(vlcPromise).resolve(true)
         } finally {
             entries.remove(target.id)

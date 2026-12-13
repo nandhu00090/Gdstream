@@ -385,6 +385,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
             <ProfilePinPad
               key={item.id}
               profile={item}
+              lockedUntil={store.pinLockedUntil}
               reduced={reduced}
               cancel={() => setChallenge(null)}
               check={async pin => {

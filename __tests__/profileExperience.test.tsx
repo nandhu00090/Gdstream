@@ -662,3 +662,26 @@ test.each([false, true])('picker lifts the measured avatar, holds for Home and d
     motion.mockReturnValue(true);
   }
 });
+
+test('PIN pad shows the persisted cooldown on reopen and accepts input again after expiry', async () => {
+  await seed(2, true);
+  await mount();
+  await press('Viewer 2');
+  for (let i = 0; i < 5; i++) await digits('1111');
+  const countdown = () => tree.root.findByProps({testID: 'pin-cooldown'}).props.children.join('');
+  expect(countdown()).toMatch(/^Try again in (29|30)s$/);
+  await press('Close PIN');
+  await press('Viewer 2');
+  expect(countdown()).toMatch(/^Try again in (29|30)s$/);
+  await digits('0246');
+  expect(mounts).toBe(0);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+  try {
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 1050)); });
+    expect(tree.root.findAllByProps({testID: 'pin-cooldown'})).toHaveLength(0);
+    await digits('0246');
+    await waitFor(() => mounts === 1);
+  } finally {
+    clock.mockRestore();
+  }
+});

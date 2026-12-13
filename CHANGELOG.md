@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.103]
+
+- Onyx requires HTTPS for remote connections and issues temporary access tokens for local playback and downloads.
+- Five incorrect profile PINs start a 30-second cooldown. Further misses extend the wait to two minutes, then five.
+
 ## [1.9.102]
 
 - Onyx now encrypts saved sign-ins with Android Keystore and migrates existing sessions automatically.

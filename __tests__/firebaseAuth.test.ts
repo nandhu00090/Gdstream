@@ -195,3 +195,16 @@ test('sign-out renewal retains only encrypted rotated credentials if device rele
   expect(await AsyncStorage.getItem(sessionKey)).toBe('enc:v1:1');
   expect(records.get('enc:v1:1')).toContain('rotated');
 });
+
+test('successful explicit logout clears only this account’s persisted PIN cooldowns', async () => {
+  await signedIn();
+  const {checkProfilePin, pinLockedUntil} = require('../src/profiles/pinAttempts');
+  for (const uid of ['uid', 'other']) {
+    for (let i = 0; i < 5; i++) await checkProfilePin(uid, 'one', '1111', 'invalid');
+  }
+  expect(await pinLockedUntil('uid', 'one')).toBeGreaterThan(Date.now());
+  next(200, slots(['tv'])); next(200, {});
+  await signOut();
+  expect(await pinLockedUntil('uid', 'one')).toBe(0);
+  expect(await pinLockedUntil('other', 'one')).toBeGreaterThan(Date.now());
+});

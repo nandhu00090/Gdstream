@@ -136,7 +136,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val dvdSegments: List<DvdProxy.Segment> = emptyList(),
         internal val dvdEncoderOverride: DvdProxy.Encoder? = null,
         val indexVariant: String = "",
-        @Volatile internal var dvdSequenceHeader: ByteArray? = null
+        @Volatile internal var dvdSequenceHeader: ByteArray? = null,
+        val access: ProxyAccess = ProxyAccess()
     ) {
         private var program: BluRayPsi.Program? = bluRay?.program
         @Synchronized fun program(load: () -> ByteArray): BluRayPsi.Program =
@@ -178,11 +179,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     private val verifiedTrailerCache = ConcurrentHashMap<String, VerifiedTrailerInfo>()
-    data class YoutubeProxyTarget(
+    internal data class YoutubeProxyTarget(
         val id: String,
         val rawUrl: String,
         val userAgent: String,
-        val totalSize: Long
+        val totalSize: Long,
+        val access: ProxyAccess = ProxyAccess()
     )
 
     private val youtubeStreamRegistry = ConcurrentHashMap<String, YoutubeProxyTarget>()
@@ -222,6 +224,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (WorkerAccess.isWorker(url)) checkNotNull(directFileUrl)(url) else url
         @Volatile private var registeredEntry: ((String) -> ArchiveEntryTarget?)? = null
         internal fun archiveEntry(url: String) = ArchiveProxyStreams.streamId(url)?.let { registeredEntry?.invoke(it) }
+        internal fun probeUrl(url: String): String {
+            val entry = archiveEntry(url) ?: return url
+            return ProxyAccess.path(url, entry.access.probeToken())
+        }
+        internal fun preparePlayerUrl(url: String): String {
+            val access = if (ArchiveProxyStreams.streamId(url) == null) null
+                else checkNotNull(archiveEntry(url)) { "Archive registration expired" }.access
+            return ArchiveProxyStreams.prepare(url, access)
+        }
         internal fun archiveEntrySize(url: String) = archiveEntry(url)?.uncompressedSize?.takeIf { it > 0 }
         private val isoChunkCaches = IsoChunkCaches()
         private val hlsSegments = BluRaySegmentCache()
@@ -238,10 +249,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         @Volatile private var externalPrefetch: ((String) -> Unit)? = null
         internal fun prefetchExternalLaunch(url: String) { externalPrefetch?.invoke(url) }
         @Volatile private var restoreOffline: ((String) -> String)? = null
-        internal fun downloadUrl(url: String): String =
-            if (ArchiveProxyStreams.streamId(url) != null && java.net.URI(url).rawQuery == "offline=m2ts")
+        internal fun downloadUrl(url: String, lease: ProxyAccess.Download): String {
+            if (ArchiveProxyStreams.streamId(url) == null) return url
+            val resolved = if (java.net.URI(url).rawQuery == "offline=m2ts")
                 checkNotNull(restoreOffline) { "ISO resolver unavailable" }(url) else url
-        internal fun externalPlayerUrl(url: String, player: String? = null): String = externalIsoUrl?.invoke(url, player) ?: url
+            val entry = checkNotNull(archiveEntry(resolved)) { "Archive registration expired" }
+            return lease.sign(resolved, entry.access)
+        }
+        internal fun externalPlayerUrl(url: String, player: String? = null): String = probeUrl(externalIsoUrl?.invoke(url, player) ?: url)
         @Volatile private var archiveFormat: ((String) -> String?)? = null
         internal fun isIsoStream(url: String): Boolean =
             ArchiveProxyStreams.streamId(url)?.let { archiveFormat?.invoke(it) } == "ISO"
@@ -315,6 +330,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     loginGeneration++
                     directFiles.clear()
                     archiveEntryRegistry.clear()
+                    youtubeStreamRegistry.clear()
                 }
                 nativeSessionLoggedIn = false
                 sessionCookieHeader = ""
@@ -489,7 +505,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             try {
                 val entry = ArchiveProxyStreams.streamId(url)?.let { archiveEntryRegistry[it] }
                 if (entry == null || !entry.fileName.endsWith(".vob", true)) promise.resolve(url)
-                else if (entry.dvdEncoder != null) promise.resolve("http://127.0.0.1:${ensureArchiveProxyRunning()}/hls/${entry.id}/dvd.m3u8")
+                else if (entry.dvdEncoder != null) promise.resolve(probeUrl("http://127.0.0.1:${ensureArchiveProxyRunning()}/hls/${entry.id}/dvd.m3u8"))
                 else if (DvdProxy.canDecodeMpeg2(entry.resolvedInfo)) promise.resolve(url)
                 else promise.reject("DVD_MPEG2_UNSUPPORTED", "DVD decoder unavailable")
             } catch (error: Exception) { promise.reject("DVD_MPEG2_UNSUPPORTED", error) }
@@ -660,8 +676,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun prepareArchivePlayback(url: String, promise: Promise) {
         ioExecutor.submit {
-            ArchiveProxyStreams.prepare(url)
-            promise.resolve(true)
+            try { promise.resolve(preparePlayerUrl(url)) }
+            catch (error: Exception) { promise.reject("E_ARCHIVE_PREPARE", "Could not prepare this stream.", error) }
         }
     }
 
@@ -1239,7 +1255,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     // opaque local range URL and let the existing proxy authenticate only its Worker hop.
     private fun registerDirectFile(url: String): String {
         fun local(id: String, name: String) =
-            "http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/${android.net.Uri.encode(name)}"
+            probeUrl("http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/${android.net.Uri.encode(name)}")
         val name = android.net.Uri.parse(url).lastPathSegment.orEmpty().ifEmpty { "video" }
         val generation = synchronized(directFiles) {
             check(WorkerAccess.authenticated) { "Sign in to access the library" }
@@ -1251,7 +1267,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         synchronized(directFiles) {
             check(WorkerAccess.authenticated && generation == loginGeneration) { "Session changed" }
             val id = directFiles.getOrPut(url) { java.util.UUID.randomUUID().toString() }
-            archiveEntryRegistry[id] = ArchiveEntryTarget(id, url, name, "DIRECT", 0, size, size, 0, dataStartOffset = 0)
+            archiveEntryRegistry.putIfAbsent(id, ArchiveEntryTarget(id, url, name, "DIRECT", 0, size, size, 0, dataStartOffset = 0))
             if (directFiles.size > 128) archiveEntryRegistry.remove(directFiles.remove(directFiles.keys.first()))
             return local(id, name)
         }
@@ -1385,35 +1401,37 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
             }
 
-            appendDebugLog("ARCHIVE_PROXY_REQUEST", "method=$method path=${path.substringBefore('?')} range=${rangeHeader ?: "full"} userAgent=$userAgent")
-            if (!WorkerAccess.authenticated) {
+            fun forbidden() {
                 proxyOutput(socket).apply {
-                    write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     flush()
                 }
-                return
-            }
-            val segments = path.substringBefore('?').split("/").filter { it.isNotEmpty() }
-            if (segments.size >= 2 && segments[0] == "yt") {
-                registration = ArchiveProxyStreams.registry.register("yt:${segments[1]}", false) {
-                    try { socket.close() } catch (_: java.io.IOException) { }
-                }
-                handleYoutubeProxyClient(socket, segments[1], method, rangeHeader)
-                return
-            }
-            if (segments.size < 2 || segments[0] !in listOf("zip", "hls")) {
-                val out = proxyOutput(socket)
-                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
-                out.flush()
-                return
             }
 
-            requestDetails = "method=$method id=${segments[1]} requestedRange=${rangeHeader ?: "full"} userAgent=$userAgent"
-            val entryId = segments[1]
+            // Check every request, including OPTIONS and subsequent keep-alive ranges,
+            // before reading any metadata or opening an upstream connection.
+            val partsPath = path.substringBefore('?').split('/')
+            if (partsPath.size != 5 || partsPath.first().isNotEmpty() || !WorkerAccess.authenticated) return forbidden()
+            val (_, route, entryId, token, resource) = partsPath
             val entry = archiveEntryRegistry[entryId]
-            val hls = if (segments[0] == "hls" && entry?.archiveFormat == "ISO" && entry.isBdavM2ts)
+            val access = when (route) {
+                "zip", "hls" -> entry?.access
+                "yt" -> youtubeStreamRegistry[entryId]?.access
+                else -> null
+            } ?: return forbidden()
+            val kind = access.authorize(token) ?: return forbidden()
+            val downloading = kind == ProxyAccess.Kind.DOWNLOAD
+            appendDebugLog("ARCHIVE_PROXY_REQUEST", "method=$method path=/$route/$entryId/$resource range=${rangeHeader ?: "full"} userAgent=$userAgent")
+            if (route == "yt") {
+                registration = ArchiveProxyStreams.registry.register("yt:$entryId", false) {
+                    try { socket.close() } catch (_: java.io.IOException) { }
+                }
+                handleYoutubeProxyClient(socket, entryId, method, rangeHeader)
+                return
+            }
+            requestDetails = "method=$method id=$entryId requestedRange=${rangeHeader ?: "full"} userAgent=$userAgent"
+            val hls = if (route == "hls" && entry?.archiveFormat == "ISO" && entry.isBdavM2ts)
                 entry.hls else null
-            val resource = segments.getOrNull(2).orEmpty()
             val sidecars = entry?.bluRay?.sidecars.orEmpty()
             val picked = externalSubtitle?.takeIf { it.id == entryId }
             val folder = folderSubtitles[entryId].orEmpty()
@@ -1425,16 +1443,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val hlsSegment = Regex("(?:audio_[0-9]+_)?seg_([0-9]+)\\.ts").matchEntire(resource)?.groupValues?.get(1)?.toIntOrNull()
             val dvdMuxed = path.substringAfter('?', "").split('&').any { it == "muxed=1" } ||
                 isVlcUserAgent(userAgent)
-            val dvdResource = if (segments[0] == "hls" && entry?.archiveFormat == "ISO" && entry.dvdPlaylist.isNotEmpty())
+            val dvdResource = if (route == "hls" && entry?.archiveFormat == "ISO" && entry.dvdPlaylist.isNotEmpty())
                 entry.dvdHls.resource(resource, entry.dvdPlaylist.size, dvdMuxed) else null
             val dvd = dvdResource != null
             val dvdIndex = dvdResource?.index
-            val validPath = if (dvd) true else if (segments[0] == "hls") hls != null &&
+            val validPath = if (dvd) true else if (route == "hls") hls != null &&
                 (audioMatch == null || hls.audio.any { it.pid == audioPid }) &&
                 (subIndex != null || resource in listOf("index.m3u8", "video.m3u8") || audioPid != null && resource.endsWith(".m3u8") ||
                     hlsSegment != null && hlsSegment in hls.segments.indices)
                 else entry != null && archiveFilenameMatches(resource, entry.fileName, entry.archiveFormat == "ISO" && entry.isBdavM2ts)
-            if (entry == null || segments.size != 3 || !validPath) {
+            if (entry == null || !validPath) {
                 appendDebugLog("ARCHIVE_PROXY_STATUS", "$requestDetails HTTP=404 filename or stream registration mismatch")
                 val out = proxyOutput(socket)
                 out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
@@ -1442,9 +1460,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 return
             }
 
-            val offline = entry.isBdavM2ts && segments[0] == "zip" && path.substringAfter('?', "") == "offline=m2ts"
+            val offline = downloading && entry.isBdavM2ts && route == "zip" && path.substringAfter('?', "") == "offline=m2ts"
             val isoPlayback = entry.archiveFormat == "ISO" && !offline
-            val playbackRange = if (segments[0] == "zip" && method == "GET") try {
+            val playbackRange = if (route == "zip" && method == "GET") try {
                 HttpByteRange.parse(rangeHeader, entry.uncompressedSize)
             } catch (_: java.io.IOException) { null } else null
             val secondaryProbe = userAgent.contains("GDStream/2.0", ignoreCase = true)
@@ -1452,10 +1470,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 else playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
             val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary)
             isoSession = session
-            registration = (if (offline) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary, !offline && isPlaybackUserAgent(userAgent)) { reason ->
+            registration = (if (downloading) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary, !downloading && isPlaybackUserAgent(userAgent)) { reason ->
                 try { socket.close() } catch (_: java.io.IOException) { }
                 session.cancel(reason)
             }
+            // Close the gap between initial authorization and socket registration.
+            if (archiveEntryRegistry[entryId]?.access !== access || access.authorize(token) != kind ||
+                !WorkerAccess.authenticated) return forbidden()
             session.checkActive()
             // prepare() cancels already registered sockets. Check after registration to
             // also catch extractor requests that arrived concurrently with the handoff.
@@ -1485,7 +1506,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (file.rawSize != entry.compressedSize || file.size != totalSize) {
                     throw java.io.IOException("Inconsistent ISO stream length")
                 }
-                val externalTs = hls != null || entry.isBdavM2ts && segments.last().endsWith(".ts", true) &&
+                val externalTs = hls != null || entry.isBdavM2ts && resource.endsWith(".ts", true) &&
                     !userAgent.contains("GDStream", ignoreCase = true)
                 val isoChunkCache = isoChunkCaches.acquire(entry.archiveUrl, session, entry.sourceSize)
                 val streams = entry.bluRay?.streams.orEmpty()
@@ -1845,7 +1866,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         ), fullEntryName)
                         val entryId = target.id
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
-                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
+                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/${target.access.probeToken()}/$safeName"
 
                         items.add(JSONObject().apply {
                             put("id", entryId)
@@ -1934,7 +1955,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         ), rawNameStr)
                         val entryId = target.id
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
-                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
+                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/${target.access.probeToken()}/$safeName"
 
                         items.add(JSONObject().apply {
                             put("id", entryId)
@@ -2112,7 +2133,17 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val snapshot = restoredTargets[item.getString("id")] ?: return null
                 // Earlier indexes kept only display names. Re-index once to recover durable member/title IDs.
                 if (!item.has("archiveEntryPath") && !item.has("playlistId") && !item.has("vobGroup")) return null
-                val target = if (hasIso) snapshot else {
+                val target = if (hasIso) {
+                    // A disk index may be reopened during playback. Preserve a live
+                    // grant only for the very same source and byte mapping.
+                    val existing = archiveEntryRegistry[snapshot.id]
+                    val restored = if (existing != null && existing.archiveUrl == snapshot.archiveUrl &&
+                        existing.sourceSize == snapshot.sourceSize && existing.fileName == snapshot.fileName &&
+                        existing.segments == snapshot.segments && existing.archiveFormat == snapshot.archiveFormat)
+                        snapshot.copy(access = existing.access) else snapshot
+                    restoredTargets[snapshot.id] = restored
+                    restored
+                } else {
                     if (item.getString("name") != snapshot.fileName) return null
                     registerMember(snapshot, item.getString("archiveEntryPath")).also {
                         item.put("id", it.id)
@@ -2123,7 +2154,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (target.archiveFormat == "ISO") item.optJSONObject("mediaInfo")?.let { info ->
                     restoredTargets[target.id] = target.copy(resolvedInfo = discInfoMap(info))
                 }
-                item.put("link", "http://127.0.0.1:$activePort/zip/${target.id}/$safeName")
+                item.put("link", "http://127.0.0.1:$activePort/zip/${target.id}/${target.access.probeToken()}/$safeName")
                 if (target.archiveFormat == "ISO") item.put("archiveFormat", "ISO")
             }
             if (hasIso) {
@@ -2144,6 +2175,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val targetsArr = JSONArray()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
+                item.remove("link")
                 val id = item.optString("id", "")
                 val t = archiveEntryRegistry[id] ?: continue
                 if (variant.isNotEmpty()) archiveEntryRegistry.replace(id, t, t.copy(indexVariant = variant))
@@ -2178,7 +2210,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (targetsArr.length() > 0) {
                 val root = JSONObject().apply {
                     put("sourceSize", sourceSize)
-                    put("rawJson", rawJson)
+                    put("rawJson", arr.toString())
                     put("targets", targetsArr)
                     put("isoIndexVersion", IsoIndexDiskCache.VERSION)
                     if (variant.isNotEmpty()) put("indexVariant", variant)
@@ -2233,9 +2265,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         require(entry.archiveFormat in listOf("ZIP", "RAR") && entry.archiveUrl.substringBefore('#') == source.substringBefore('#'))
                         // One alternate probe handle per member. A concurrent player may still own the primary.
                         val id = entry.id + "_probe"
-                        archiveEntryRegistry.putIfAbsent(id, entry.copy(id = id))
+                        val alternate = archiveEntryRegistry.computeIfAbsent(id) { entry.copy(id = id, access = ProxyAccess()) }
                         val name = URLEncoder.encode(entry.fileName, "UTF-8").replace("+", "%20")
-                        row.put("id", id).put("link", "http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/$name")
+                        row.put("id", id).put("link", "http://127.0.0.1:${ensureArchiveProxyRunning()}/zip/$id/${alternate.access.probeToken()}/$name")
                         break
                     }
                     promise.resolve(rows.toString())
@@ -2576,7 +2608,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val entryId = target.id
 
                         val safeName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20")
-                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
+                        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/${target.access.probeToken()}/$safeName"
 
                         val itemObj = JSONObject().apply {
                             put("id", entryId)
@@ -4438,7 +4470,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         )
         archiveEntryRegistry[entryId] = target
         val safeName = URLEncoder.encode(displayName, "UTF-8").replace("+", "%20")
-        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/$safeName"
+        val streamUrl = "http://127.0.0.1:$port/zip/$entryId/${target.access.probeToken()}/$safeName"
         return JSONObject().apply {
             put("id", entryId)
             put("name", displayName)
