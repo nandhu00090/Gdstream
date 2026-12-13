@@ -7,10 +7,12 @@ let expires = 0;
 let refreshed = 0;
 let pending;
 
-class Failure extends Error {
-  constructor(status) {
+export class Failure extends Error {
+  constructor(status, upstream, retryAfter) {
     super();
     this.status = status;
+    this.upstream = upstream;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -102,6 +104,10 @@ export async function protectedFetch(request, env, methods, handle) {
     return await handle(url, headers);
   } catch (error) {
     const status = error instanceof Failure ? error.status : 503;
+    if (error instanceof Failure) {
+      if (error.upstream) headers.set('X-Onyx-Upstream', error.upstream);
+      if (error.retryAfter) headers.set('Retry-After', String(error.retryAfter));
+    }
     const message = {400: 'Invalid request', 401: 'Sign in required', 403: 'Access denied',
       404: 'Not found', 405: 'Method not allowed', 416: 'Invalid range', 429: 'Rate limited'}[status];
     return Response.json({error: message || 'Service unavailable'}, {status, headers});

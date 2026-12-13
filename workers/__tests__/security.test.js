@@ -41,11 +41,11 @@ beforeEach(() => {
 });
 afterEach(() => { global.fetch = originalFetch; });
 
-function call(worker, path, {jwt = valid, method = 'GET', headers = {}, body} = {}) {
+function call(worker, path, {jwt = valid, method = 'GET', headers = {}, body, signal} = {}) {
   const request = new Request('https://worker.example' + path, {
-    method, headers: {...(jwt && {Authorization: 'Bearer ' + jwt}), ...headers}, body,
+    method, signal, headers: {...(jwt && {Authorization: 'Bearer ' + jwt}), ...headers}, body,
   });
-  return worker.fetch(request, env, {});
+  return worker.fetch(request, env, {waitUntil() {}});
 }
 const post = (path, data) => call(drive, path, {method: 'POST',
   headers: {'X-GD-Shield': env.WORKER_SHIELD_TOKEN}, body: JSON.stringify(data)});
@@ -271,4 +271,159 @@ test('only the Android push build skips Worker changes and manual dispatch remai
   const triggers = parse(fs.readFileSync('.github/workflows/build.yml', 'utf8')).on;
   expect(triggers.push['paths-ignore']).toContain('workers/**');
   expect(triggers).toHaveProperty('workflow_dispatch');
+});
+
+const discPath = '/0:/Feature%20%231.iso';
+const isoHeaders = start => ({
+  Range: 'bytes=' + start + '-' + (start + 2), 'Cache-Control': 'no-cache', 'Accept-Encoding': 'identity',
+});
+
+test('Android ISO seek cancels only old streams and reuses the path across staggered ranges and reopen', async () => {
+  const requests = [];
+  const cancels = [];
+  let listings = 0;
+  upstream.mockImplementation((url, init) => {
+    if (!url.searchParams.has('alt')) {
+      listings++;
+      const second = url.searchParams.get('q').includes("'second' in parents");
+      return Response.json({files: second ? [movie] : []});
+    }
+    const range = init.headers.get('Range');
+    requests.push(range);
+    return new Response(new ReadableStream({cancel() { cancels.push(range); }}), {status: 206});
+  });
+  const wave = offset => Promise.all(Array.from({length: 6}, (_, i) =>
+    call(drive, discPath, {headers: isoHeaders(offset + i * 3)})));
+  const initial = await wave(0);
+  const canceled = Promise.all(initial.map(response => response.body.cancel()));
+  const seek = await wave(300);
+  await canceled;
+  expect(cancels).toHaveLength(6);
+  expect(seek.every(response => response.status === 206)).toBe(true);
+  await Promise.all(seek.map(response => response.body.cancel()));
+  for (const offset of [318, 321, 0]) {
+    const response = await call(drive, discPath, {headers: isoHeaders(offset)});
+    expect(response.status).toBe(206);
+    await response.body.cancel();
+  }
+  expect(listings).toBe(2);
+  expect(requests).toHaveLength(15);
+  expect(requests.slice(-3)).toEqual(['bytes=318-320', 'bytes=321-323', 'bytes=0-2']);
+  expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/token'))).toHaveLength(1);
+});
+
+test('an Android no-cache Range still refreshes stale file IDs once on 404', async () => {
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(new Response(null, {status: 404}))
+    .mockResolvedValueOnce(Response.json({files: [{...movie, id: 'replacement'}]}))
+    .mockResolvedValueOnce(partial());
+  const response = await call(drive, discPath, {headers: isoHeaders(9)});
+  expect(response.status).toBe(206);
+  expect(upstream.mock.calls[3][0].pathname.endsWith('/replacement')).toBe(true);
+});
+
+test('a transient Drive error retries only the affected range with identical bounds', async () => {
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(new Response(null, {status: 502})).mockResolvedValueOnce(partial());
+  const response = await call(drive, discPath, {headers: isoHeaders(9)});
+  expect(response.status).toBe(206);
+  expect(upstream.mock.calls.slice(1).map(([, init]) => init.headers.get('Range')))
+    .toEqual(['bytes=9-11', 'bytes=9-11']);
+});
+
+test.each([[403, 'rateLimitExceeded'], [403, 'userRateLimitExceeded'], [403, 'downloadQuotaExceeded'],
+  [429, 'rateLimitExceeded']])('Drive %i %s throttles the affected file only', async (status, reason) => {
+  const second = {...movie, id: 'other', name: 'Other.iso'};
+  upstream.mockResolvedValueOnce(Response.json({files: [movie, second]}))
+    .mockResolvedValueOnce(Response.json({error: {errors: [{reason}], message: env.GOOGLE_CLIENT_SECRET}},
+      {status, headers: {'Retry-After': '2'}})).mockResolvedValueOnce(partial());
+  await post('/1:/', {});
+  const first = await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(0)});
+  expect(first.status).toBe(429);
+  expect(first.headers.get('Retry-After')).toBe('2');
+  expect(first.headers.get('X-Onyx-Upstream')).toBe('media-' + status + '-' + reason);
+  expect(await first.text()).not.toContain(env.GOOGLE_CLIENT_SECRET);
+  expect((await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(3)})).status).toBe(429);
+  expect((await call(drive, '/1:/Other.iso', {headers: isoHeaders(9)})).status).toBe(206);
+  expect(upstream).toHaveBeenCalledTimes(3);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2100);
+  try {
+    upstream.mockResolvedValueOnce(partial());
+    expect((await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(9)})).status).toBe(206);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('disconnect during media fetch aborts that lane without retrying or poisoning the next seek', async () => {
+  const controller = new AbortController();
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockImplementationOnce((url, {signal}) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+      started();
+    })).mockResolvedValueOnce(partial());
+  const old = call(drive, discPath, {headers: isoHeaders(0), signal: controller.signal});
+  await waiting;
+  controller.abort();
+  const next = await call(drive, discPath, {headers: isoHeaders(9)});
+  expect((await old).ok).toBe(false);
+  expect(next.status).toBe(206);
+  expect(upstream).toHaveBeenCalledTimes(3);
+});
+
+test('six stale media credentials share one refresh and replay each range just once', async () => {
+  const old = [];
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockImplementation(() => {
+      if (old.length === 6) return partial();
+      return new Promise(resolve => {
+        old.push(resolve);
+        if (old.length === 6) old.forEach(done => done(new Response(null, {status: 401})));
+      });
+    });
+  const replies = await Promise.all(Array.from({length: 6}, (_, i) =>
+    call(drive, discPath, {headers: isoHeaders(i * 3)})));
+  expect(replies.every(reply => reply.status === 206)).toBe(true);
+  expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/token'))).toHaveLength(2);
+  expect(upstream).toHaveBeenCalledTimes(13);
+});
+
+test('media redirects fail closed and only expose a safe stage and status', async () => {
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(Response.redirect('https://other.example/', 307));
+  const response = await call(drive, discPath, {headers: isoHeaders(0)});
+  expect(response.status).toBe(503);
+  expect(response.headers.get('X-Onyx-Upstream')).toBe('media-307');
+  expect(response.headers.has('Location')).toBe(false);
+  expect(upstream.mock.calls[1][1].redirect).toBe('manual');
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+test('cold metadata timeout starts after OAuth and a failed lookup never sticks to a file', async () => {
+  const events = [];
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    events.push('timeout');
+    return new AbortController().signal;
+  });
+  const network = global.fetch;
+  global.fetch = async (url, init) => {
+    const response = await network(url, init);
+    if (url.endsWith('/token')) events.push('authorized');
+    return response;
+  };
+  try {
+    upstream.mockRejectedValueOnce(new DOMException('Timeout', 'TimeoutError'))
+      .mockResolvedValueOnce(Response.json({files: [movie]}))
+      .mockResolvedValueOnce(partial());
+    const first = await call(drive, discPath, {headers: isoHeaders(0)});
+    expect(events).toEqual(['timeout', 'authorized', 'timeout']);
+    expect(first.headers.get('X-Onyx-Upstream')).toBe('list-timeout');
+    const reopen = await call(drive, discPath, {headers: isoHeaders(0)});
+    expect(reopen.status).toBe(206);
+    expect(events).toHaveLength(4);
+  } finally {
+    timeout.mockRestore();
+  }
 });

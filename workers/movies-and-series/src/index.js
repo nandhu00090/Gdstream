@@ -115,7 +115,7 @@ async function listing(request, headers, path, parents, drive, key) {
 async function stream(request, headers, drive, file) {
   const range = request.headers.get('Range');
   requireOk(!range || /^bytes=(?:\d+-\d*|-\d+)$/i.test(range), 416);
-  const response = await drive.media(file.id, range, request.method);
+  const response = await drive.media(file.id, range, request.method, request.signal);
   for (const name of ['Content-Type', 'Content-Range', 'Content-Length', 'Last-Modified', 'ETag']) {
     if (response.headers.has(name)) headers.set(name, response.headers.get(name));
   }
@@ -125,9 +125,9 @@ async function stream(request, headers, drive, file) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     return protectedFetch(request, env, ['POST', 'GET', 'HEAD'], async (url, headers) => {
-      const drive = driveClient(env);
+      const drive = driveClient(env, ctx);
       const key = await hmacKey(env.HMAC_BASE_KEY);
       const aes = await crypto.subtle.importKey('raw', utf8(binding(env.CRYPTO_BASE_KEY)),
         'AES-CBC', false, ['decrypt']);
@@ -152,7 +152,9 @@ export default {
       requireOk(path.index < drive.roots.length, 404);
       requireOk(!path.directory || post, 405);
       const roots = path.index === 0 ? drive.roots : [drive.roots[path.index]];
-      const reload = params.has('_t') || request.headers.get('Cache-Control')?.includes('no-cache');
+      // Android sends no-cache on every ISO range. It applies to the bytes,
+      // not the Drive path lookup. Keep explicit directory refreshes intact.
+      const reload = params.has('_t') || (post && request.headers.get('Cache-Control')?.includes('no-cache'));
       if (path.directory) {
         const parents = await Promise.all(roots.map(root => drive.resolve(root, path.parts, reload)));
         return listing(request, headers, path, parents, drive, key);
