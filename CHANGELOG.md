@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.100]
+
+- My List now uses a single heart tap and shows a guide when empty.
+- Scrubbing shows the time without loading or decoding preview images.
+
 ## [1.9.99]
 
 - Downloads flags files removed from storage and offers Re-download or Remove. Play and Resume stream online when the local copy is missing.

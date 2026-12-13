@@ -1,17 +1,5 @@
 package com.gdstream
 
-import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
-import android.util.Base64
-import android.view.PixelCopy
-import android.view.Surface
-import android.view.SurfaceView
-import android.view.TextureView
-import android.view.View
-import android.view.ViewGroup
-import com.facebook.react.bridge.UiThreadUtil
-import com.facebook.react.uimanager.util.ReactFindViewUtil
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.facebook.react.bridge.Arguments
@@ -1253,59 +1241,6 @@ class MediaInfoModule(reactContext: ReactApplicationContext) :
                 promise.reject("MEDIAINFO_ERROR", e.message)
             }
         }
-    }
-
-    private val previews = SeekThumbnails(reactApplicationContext)
-
-    /** Seed a cold scrub from the already rendered picture without seeking or opening another decoder. */
-    @ReactMethod
-    fun captureSeekPlaceholder(viewId: String, promise: Promise) {
-        UiThreadUtil.runOnUiThread {
-            val root = reactApplicationContext.currentActivity?.window?.decorView
-            val picture = root?.let { ReactFindViewUtil.findView(it, viewId) }
-            fun surface(view: View?): View? {
-                if (view == null || !view.isShown) return null
-                if (view is SurfaceView || view is TextureView) return view
-                if (view is ViewGroup) for (i in 0 until view.childCount) surface(view.getChildAt(i))?.let { return it }
-                return null
-            }
-            val view = surface(picture)
-            val owned = (view as? TextureView)?.surfaceTexture?.let(::Surface)
-            val source = owned ?: (view as? SurfaceView)?.holder?.surface
-            if (source == null || !source.isValid) { owned?.release(); promise.resolve(null); return@runOnUiThread }
-            val image = Bitmap.createBitmap(240, 135, Bitmap.Config.ARGB_8888)
-            try {
-                PixelCopy.request(source, image, { result ->
-                    owned?.release()
-                    inspectorPool.execute {
-                        try {
-                            val uri = if (result == PixelCopy.SUCCESS) ByteArrayOutputStream().use { out ->
-                                image.compress(Bitmap.CompressFormat.JPEG, 76, out)
-                                "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                            } else null
-                            promise.resolve(uri)
-                        } finally { image.recycle() }
-                    }
-                }, Handler(Looper.getMainLooper()))
-            } catch (_: IllegalArgumentException) { image.recycle(); owned?.release(); promise.resolve(null) }
-        }
-    }
-
-    internal fun previewBuffering(owner: Any, buffering: Boolean) = previews.buffering(owner, buffering)
-
-    @ReactMethod
-    fun previewIndex(mediaKey: String, promise: Promise) = previews.index(mediaKey, promise)
-
-    @ReactMethod
-    fun requestSeekPreview(mediaKey: String, url: String, seconds: Double, promise: Promise) =
-        previews.request(mediaKey, url, seconds.toLong(), promise)
-
-    @ReactMethod
-    fun cancelSeekPreview() = previews.cancel()
-
-    override fun invalidate() {
-        previews.close()
-        super.invalidate()
     }
 
     // =========================================================================

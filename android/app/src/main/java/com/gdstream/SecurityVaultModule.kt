@@ -223,15 +223,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         @Volatile private var directFileUrl: ((String) -> String)? = null
         internal fun protectedMediaUrl(url: String): String =
             if (WorkerAccess.isWorker(url)) checkNotNull(directFileUrl)(url) else url
-        // Preview readers resolve registered titles directly. They never open a player proxy socket.
-        @Volatile internal var previewEntry: ((String) -> ArchiveEntryTarget?)? = null
-            private set
-        @Volatile internal var previewRanges: ((String) -> RangeConnections)? = null
-            private set
-        internal fun archiveEntry(url: String) = ArchiveProxyStreams.streamId(url)?.let { previewEntry?.invoke(it) }
+        @Volatile private var registeredEntry: ((String) -> ArchiveEntryTarget?)? = null
+        internal fun archiveEntry(url: String) = ArchiveProxyStreams.streamId(url)?.let { registeredEntry?.invoke(it) }
         internal fun archiveEntrySize(url: String) = archiveEntry(url)?.uncompressedSize?.takeIf { it > 0 }
-        internal fun cachedPreviewRange(entry: ArchiveEntryTarget, from: Long, to: Long) =
-            isoChunkCaches.peek(entry.archiveUrl, entry.sourceSize, from, to)
         private val isoChunkCaches = IsoChunkCaches()
         private val hlsSegments = BluRaySegmentCache()
         internal fun evictIsoChunks() = isoChunkCaches.evict()
@@ -328,8 +322,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     init {
         reactContext.cacheDir?.let { isoChunkCaches.useDirectory(java.io.File(it, "iso_cache")) }
         DebugLogger.initialize(reactContext)
-        previewEntry = archiveEntryRegistry::get
-        previewRanges = { url -> if (WorkerAccess.isWorker(url)) rangeConnections else publicRanges }
+        registeredEntry = archiveEntryRegistry::get
         directFileUrl = ::registerDirectFile
         archiveFormat = { id -> archiveEntryRegistry[id]?.archiveFormat }
         externalIsoUrl = { url, player ->

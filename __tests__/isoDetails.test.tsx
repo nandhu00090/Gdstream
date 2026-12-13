@@ -12,6 +12,7 @@ import {SafeAreaListener} from 'react-native-safe-area-context';
 import {metadataCacheKey, parseMediaFilename} from '../mediaClassification';
 import {HeroCarousel} from '../src/components/StudioRails';
 import {GlassSurface} from '../src/components/GlassSurface';
+import {dockClearance} from '../src/components/LiquidBottomBar';
 import {DetailHeaderGlass} from '../src/components/DetailHeaderGlass';
 import {HomeLogoDestination, homeHeaderInset, homeHeaderTop} from '../src/components/OnyxHeaderBrand';
 import {ChoiceModal} from '../src/components/ChoiceModal';
@@ -714,6 +715,84 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     await pressControl('dock_all');
     expect(names()).toHaveLength(3);
   } finally { listing.mockImplementation(original); tick.mockRestore(); }
+}, 20000);
+
+test('My List displays a legacy reaction, removes it, then centers the empty guide above the dock', async () => {
+  const name = 'Legacy.2026.mkv';
+  await AsyncStorage.setItem('gdstream_watchlist_v1', JSON.stringify({[name]: 'Loved'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({
+    data: {files: [{name, id: 'legacy', mimeType: 'video/x-matroska'}]},
+  }));
+  await mount();
+  await pressControl('dock_watchlist');
+  const guide = () => renderer.root.findAllByProps({testID: 'empty-my-list'});
+  expect(guide()).toHaveLength(0);
+  await pressControl('card_0');
+  const heart = renderer.root.findByProps({focusId: 'detail_fav_btn'});
+  expect(heart.props.accessibilityState.selected).toBe(true);
+  expect(heart.props.onLongPress).toBeUndefined();
+  await pressControl('detail_fav_btn');
+  await pressControl('detail_back_btn');
+  expect(renderer.root.findAllByProps({focusId: 'card_0'})).toHaveLength(0);
+  for (const bottom of [16, 48]) {
+    await Renderer.act(async () => renderer.root.findByType(SafeAreaListener).props.onChange({
+      insets: {top: 24, left: 0, right: 0, bottom}, frame: {x: 0, y: 0, width: 360, height: 800},
+    }));
+    const empty = guide()[0];
+    expect(StyleSheet.flatten(empty.props.style)).toMatchObject({
+      top: expect.any(Number), bottom: bottom + dockClearance, justifyContent: 'center', alignItems: 'center',
+    });
+    expect(renderedText(empty)).toContain('Your List is Empty');
+    expect(renderedText(empty)).toContain('Tap the heart icon on any movie or series to save it here for quick access.');
+  }
+  await pressControl('dock_all');
+  expect(guide()).toHaveLength(0);
+  await pressControl('card_0');
+  await pressControl('detail_fav_btn');
+  await pressControl('detail_back_btn');
+  await pressControl('dock_watchlist');
+  expect(guide()).toHaveLength(0);
+  expect(renderer.root.findByProps({focusId: 'card_0'})).toBeTruthy();
+}, 20000);
+
+test('scrubbing updates the time pill without requesting thumbnails or capturing the player', async () => {
+  const create = jest.spyOn(PanResponder, 'create');
+  const previews = {previewIndex: jest.fn().mockResolvedValue([]), requestSeekPreview: jest.fn(),
+    captureSeekPlaceholder: jest.fn().mockResolvedValue(null), cancelSeekPreview: jest.fn()};
+  Object.assign(NativeModules.MediaInfoModule, previews);
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Clock.2025.mkv', id: 'clock', mimeType: 'video/x-matroska'},
+  ]}}));
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    const player = renderer.root.findByType('Video' as any);
+    await Renderer.act(async () => {
+      await player.props.onLoad({duration: 600});
+      player.props.onReadyForDisplay?.();
+      player.props.onBuffer({isBuffering: false});
+    });
+    const bar = renderer.root.findByProps({testID: 'player-seekbar'});
+    bar.instance.measureInWindow.mockImplementationOnce((cb: Function) => cb(10, 10, 400, 32));
+    const index = create.mock.results.findIndex(r => r.value.panHandlers.onResponderGrant === bar.props.onResponderGrant);
+    const gesture = create.mock.calls[index][0];
+    const event = (pageX: number) => ({nativeEvent: {pageX}} as any);
+    await Renderer.act(async () => { gesture.onPanResponderGrant!(event(110), {} as any); });
+    const readout = () => renderedText(renderer.root.findByProps({testID: 'scrub-time'})).replace(/\s/g, '');
+    expect(readout()).toBe('02:30/10:00');
+    await Renderer.act(async () => { gesture.onPanResponderMove!(event(210), {} as any); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(800); });
+    expect(readout()).toBe('05:00/10:00');
+    expect(bar.findAll(node => !!node.props.source)).toHaveLength(0);
+    await Renderer.act(async () => { gesture.onPanResponderRelease!(event(210), {} as any); });
+    expect(renderer.root.findAllByProps({testID: 'scrub-time'})).toHaveLength(0);
+    expect(renderedText(renderer.root.findByProps({testID: 'hud-bottom'}))).toContain('05:00');
+    for (const spy of Object.values(previews)) expect(spy).not.toHaveBeenCalled();
+  } finally {
+    create.mockRestore();
+    for (const key of Object.keys(previews)) delete NativeModules.MediaInfoModule[key];
+  }
 }, 20000);
 
 const savedMovie = {

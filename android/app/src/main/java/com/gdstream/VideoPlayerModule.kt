@@ -96,9 +96,6 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("EXTERNAL_AUDIO_FALLBACK", path)
-            }, { buffering ->
-                instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
-                    ?.getNativeModule(MediaInfoModule::class.java)?.previewBuffering(player, buffering)
             })
             audioSources[player] = session
             session.select(type, value)

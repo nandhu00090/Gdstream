@@ -57,10 +57,9 @@ import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
 import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
-import {FitHud, PreviewArtwork} from './src/components/PlayerGlass';
+import {FitHud} from './src/components/PlayerGlass';
 import {LockGestureSurface} from './src/components/LockGestureSurface';
 import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/components/PlayerLock';
-import {useSeekPreviews} from './src/components/useSeekPreviews';
 import {UpdateModal} from './src/components/UpdateModal';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
@@ -643,26 +642,25 @@ function VolumeVideo({level, externalTrack, ...props}: React.ComponentPropsWithR
 }
 
 const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, isScrubbing, duration,
-  progressBarRef, progressBarMetrics, panHandlers, previewImage, previewKey}: {
+  progressBarRef, progressBarMetrics, panHandlers}: {
   clock: PlayerValue<number>; scrubClock: PlayerValue<number>; isScrubbing: boolean; duration: number;
   progressBarRef: React.RefObject<React.ComponentRef<typeof View> | null>; progressBarMetrics: React.RefObject<{pageX: number; width: number}>;
-  panHandlers: ReturnType<typeof PanResponder.create>['panHandlers']; previewImage?: string; previewKey: string;
+  panHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
 }) {
   const display = isScrubbing ? scrubClock : clock;
   const effectiveDisplayTime = React.useSyncExternalStore(display.subscribe, display.snapshot);
-  const scrubTime = scrubClock.current;
   const [progressWidth, setProgressWidth] = useState(0);
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100)) : 0;
   const remainingTime = Math.max(0, duration - effectiveDisplayTime);
-  const previewBoxWidth = 160;
+  const timeLabelWidth = 160;
   const safeBarWidth = progressWidth > 0 ? progressWidth : 300;
   const thumbPixelX = (progressPercent / 100) * safeBarWidth;
-  const previewLeftPx = Math.max(0, Math.min(safeBarWidth - previewBoxWidth, thumbPixelX - previewBoxWidth / 2));
+  const timeLeftPx = Math.max(0, Math.min(safeBarWidth - timeLabelWidth, thumbPixelX - timeLabelWidth / 2));
   return (
     <View pointerEvents="box-none" style={styles.netflixScrubberRow}>
       <Text style={styles.netflixTimeLabel}>{formatTime(effectiveDisplayTime)}</Text>
       <View
-        ref={progressBarRef}
+        ref={progressBarRef} testID="player-seekbar"
         style={styles.netflixProgressHitBox}
         onLayout={e => {
           const w = e.nativeEvent.layout.width;
@@ -672,15 +670,11 @@ const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, is
           });
         }}
         {...panHandlers}>
-        {duration > 0 && (
-          <View style={[styles.ytPreviewCard, {left: previewLeftPx, opacity: isScrubbing ? 1 : 0}]} pointerEvents="none"
-            importantForAccessibility="no-hide-descendants">
-            {!!previewImage && <View style={styles.ytPreviewFrameBox}>
-              <PreviewArtwork key={previewKey} uri={previewImage} />
-            </View>}
-            <View style={styles.ytPreviewTimePill}>
-              <Text style={styles.ytPreviewTimeText}>
-                {formatTime(scrubTime)} / {formatTime(duration)}
+        {isScrubbing && duration > 0 && (
+          <View testID="scrub-time" style={[styles.scrubLabel, {left: timeLeftPx}]} pointerEvents="none">
+            <View style={styles.scrubTimePill}>
+              <Text style={styles.scrubTimeText}>
+                {formatTime(effectiveDisplayTime)} / {formatTime(duration)}
               </Text>
             </View>
           </View>
@@ -1602,27 +1596,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO', discStartMs.current);
 
-  const [playbackStill, setPlaybackStill] = useState<{id: string; uri: string}>();
-  const capturedPlayer = useRef<string | null>(null);
-  useEffect(() => {
-    capturedPlayer.current = null;
-    setPlaybackStill(undefined);
-    return () => { capturedPlayer.current = null; };
-  }, [playbackIdentity]);
-  const capturePlaybackStill = () => {
-    if (!playbackIdentity || capturedPlayer.current === playbackIdentity || !MediaInfoModule?.captureSeekPlaceholder) return;
-    capturedPlayer.current = playbackIdentity;
-    MediaInfoModule.captureSeekPlaceholder('player_picture_' + playbackIdentity).then((uri: string | null) => {
-      if (uri && capturedPlayer.current === playbackIdentity) setPlaybackStill({id: playbackIdentity, uri});
-    }).catch(() => {});
-  };
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
-  const previewKey = playbackIdentity && selectedFile ? JSON.stringify([uid,
-    historyKey(selectedFile, currentPath) || selectedFile.link || selectedFile.name, selectedFile.name,
-    selectedFile.size, selectedFile.playlistId, selectedFile.selectedTitleId, selectedFile.vobGroup]) : '';
-  const {uri: previewFrameUri, request: requestPreviewAtTime, cancel: cancelPreview, bufferingChanged} =
-    useSeekPreviews(previewKey, playbackSource.uri,
-      appInForeground && loadedPlayer === playbackIdentity && !isVideoBuffering, currentTimeRef);
 
   const videoRef = useRef<any>(null);
   const externalAudioRef = useRef<any>(null);
@@ -2033,9 +2007,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleWatchlist = useCallback((fileName: string, reaction?: string) => {
+  const toggleWatchlist = useCallback((fileName: string) => {
     const previous = myList.rows.find(row => row.mediaKey === fileName);
-    myList.update([{mediaKey: fileName, deleted: !reaction && !!previous && !previous.deleted, ...(reaction && {reaction}),
+    myList.update([{mediaKey: fileName, deleted: !!previous && !previous.deleted,
       updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1)}], true);
   }, [myList]);
 
@@ -2164,7 +2138,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setIsLocked(false);
     isScrubbingRef.current = false;
     setIsScrubbing(false);
-    cancelPreview();
     menuOpener.current = '';
     setClosingPanel(false);
     setActiveMenu(null);
@@ -2175,7 +2148,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       selectedFileRef.current = null;
       setSelectedFile(null);
     }
-  }, [selectedFile, persistPlaybackProgress, playbackSource.uri, cancelPreview]);
+  }, [selectedFile, persistPlaybackProgress, playbackSource.uri]);
 
   const isoProgressAtRef = useRef(0);
   const isIsoPlayback = selectedFile?.archiveFormat === 'ISO';
@@ -2565,7 +2538,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       collectionTitles.has(item.name), knownTvRef.current)).map(entry => entry.rawName));
   }, [homeFilters.collections, rootCatalog, collectionTitles]);
   const homeQuality = homeFilters.dv ? home.mediaInfoMap : undefined;
-  const homeFavorites = activeCategory === 'watchlist' ? home.watchlist : undefined;
+  const homeFavorites = activeCategory === 'watchlist' ? watchlist : undefined;
   const homeDisplayedFiles = useMemo(() => {
     if (activeCategory === 'all' && !hasFilters(homeFilters) && !searchQuery) return allHome;
     return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles,
@@ -3097,7 +3070,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
-    cancelPreview();
     videoRef.current?.seek(targetTime);
     currentTimeRef.set(targetTime);
     if (selectedFile?.name && targetTime > 3) {
@@ -3109,7 +3081,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       externalAudioTimeRef.current = audioTarget;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [cancelPreview, isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
+  }, [isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
 
   const seekbarPanResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -3121,13 +3093,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       lastPlayerActivityRef.current = Date.now();
       isScrubbingRef.current = true;
       setIsScrubbing(true);
-      cancelPreview();
       const calcAndApply = (px: number, barX: number, barW: number) => {
         if (barW <= 0) return;
         const ratio = Math.max(0, Math.min(1, (px - barX) / barW));
         const target = ratio * dur;
         scrubTimeRef.set(target);
-        requestPreviewAtTime(target);
       };
       const pageX = evt.nativeEvent.pageX;
       lastScrubPageXRef.current = pageX;
@@ -3150,7 +3120,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const ratio = Math.max(0, Math.min(1, (curPageX - barX) / barW));
       const target = ratio * dur;
       scrubTimeRef.set(target);
-      requestPreviewAtTime(target);
     },
     onPanResponderRelease: () => {
       if (isScrubbingRef.current) {
@@ -3158,16 +3127,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }
       isScrubbingRef.current = false;
       setIsScrubbing(false);
-      cancelPreview();
       lastScrubPageXRef.current = -1;
       lastPlayerActivityRef.current = Date.now();
     },
     onPanResponderTerminate: () => {
       isScrubbingRef.current = false;
       setIsScrubbing(false);
-      cancelPreview();
     },
-  }), [requestPreviewAtTime, cancelPreview, seekBothPlayers]);
+  }), [seekBothPlayers]);
 
   const triggerStepSeek = useCallback((isForward: boolean) => {
     clearTimeout(multiTapTimer.current);
@@ -4531,7 +4498,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const savedTime = await savedPlaybackSeconds(selectedFile, record, loadedDur, explicit);
       if (selectedFileRef.current !== selectedFile) return;
       if (savedTime > 0) {
-        cancelPreview();
         videoRef.current?.seek(savedTime);
         currentTimeRef.set(savedTime);
       }
@@ -4951,7 +4917,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </View>;
     if (!selectedFile || playMode !== 'internal') return null;
     const art = selectedFile.metadata || metadataMap[selectedFile.outerName || selectedFile.name];
-    const previewImage = previewFrameUri || (playbackStill?.id === playbackIdentity && playbackStill.uri) || displayArtwork(art?.backdrop || art?.poster, 'thumbnail');
     const playerInfo = selectedFileInfo!;
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
     const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
@@ -4984,7 +4949,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }}>
         <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
-          testID="player-picture" nativeID={'player_picture_' + playbackIdentity} collapsable={false}
+          testID="player-picture" collapsable={false}
           pointerEvents="none"
           style={[
             styles.videoPlayer,
@@ -5010,9 +4975,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           progressUpdateInterval={dvdSelected ? 80 : 500}
           onLoadStart={() => setLoadedPlayer(null)}
           onLoad={meta => { if (activeTrackSession.current === trackSession) { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); } }}
-          onReadyForDisplay={capturePlaybackStill}
           onBuffer={(b: any) => {
-            bufferingChanged(!!b?.isBuffering);
             setIsVideoBuffering(!!b?.isBuffering);
           }}
           onAudioTracks={(data: any) => {
@@ -5148,8 +5111,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
             <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
               <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={duration}
-                progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers}
-                previewImage={previewImage || undefined} previewKey={previewKey} />
+                progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />
 
               <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openPeek}>
               <View style={styles.netflixActionRow}>
@@ -5349,8 +5311,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   else { closeDetails(); setActiveTab('downloads'); }
                 }}/>
               <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
-                saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}
-                onReaction={reaction => toggleWatchlist(selectedFile.name, reaction)}/>
+                saved={isFav} onToggle={() => toggleWatchlist(selectedFile.name)}/>
               <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
                 glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
@@ -6261,13 +6222,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const homeListKey = `home-catalog-${viewMode}-${numColumns}`;
   const mobileListInset = !IS_TV && {paddingBottom: Math.max(30, dockInsets.bottom + 14)};
+  const emptyMyList = activeCategory === 'watchlist' && !isInsideFolder && !searchOpen && !searchQuery &&
+    !loading && !homeDisplayedFiles.length && !Object.keys(watchlist).length;
   const homeListProps = {
     ref: attachHome, focusable: false, data: homeDisplayedFiles, numColumns,
     keyExtractor: catalogItemKey, renderItem: renderHomeItem, onViewableItemsChanged: onHomePosterView,
     onLayout: measureList, onScrollBeginDrag: homeViewport.hold, onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
     scrollEventThrottle: 16, keyboardShouldPersistTaps: 'handled' as const, refreshControl: homeRefresh,
     ListHeaderComponent: homeHeader, ListHeaderComponentStyle: ambientFrame ? {marginHorizontal: -10} : undefined,
-    ListEmptyComponent: loading && !home.files.length && !continueWatchingItems.length
+    ListEmptyComponent: emptyMyList ? undefined : loading && !home.files.length && !continueWatchingItems.length
       ? <ShimmerCardGrid columns={numColumns} count={6}/> : (homeFilters.dv || homeFilters.collections) && !loading && home.files.length > 0
         ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined,
     contentContainerStyle: [styles.catalogContent, searchOpen ? mobileListInset : {paddingBottom: dockInsets.bottom + dockClearance}],
@@ -6310,6 +6273,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </AnimationActiveProvider>
           </FocusLayerContext.Provider>
 
+          {emptyMyList && <View testID="empty-my-list" pointerEvents="none"
+            style={[styles.emptyDownloadsBox, StyleSheet.absoluteFill, {top: chromeHeight, bottom: dockInsets.bottom + dockClearance}]}>
+            <Icon name="favorite-border" size={56} color="#3A4454" />
+            <Text style={styles.emptyDownloadsTitle}>Your List is Empty</Text>
+            <Text style={styles.emptyDownloadsSub}>Tap the heart icon on any movie or series to save it here for quick access.</Text>
+          </View>}
           {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={liveGlass}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
@@ -6364,8 +6333,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {seriesPage && <FocusLayerContext.Provider value="series">
         <SeriesDetail key={seriesPath} {...seriesPage} reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
-            saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}
-            onReaction={reaction => toggleWatchlist(seriesListKey, reaction)}/>}
+            saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
           chooseSeason={handleSelectSeason}
           recordFocus={onRecordCatalogFocus} active={!isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
@@ -6634,10 +6602,9 @@ const styles = StyleSheet.create({
   netflixProgressHitBox: { flex: 1, height: 28, justifyContent: 'center' },
   netflixProgressTrack: { height: 3, backgroundColor: 'rgba(255,255,255,0.28)', borderRadius: 2 },
   netflixProgressFill: { height: 3, backgroundColor: '#FFFFFF', borderRadius: 2, position: 'absolute' },
-  ytPreviewCard: { position: 'absolute', bottom: 30, width: 160, alignItems: 'center', zIndex: 110 },
-  ytPreviewFrameBox: { width: 160, height: 90, borderRadius: 8, overflow: 'hidden', backgroundColor: 'rgba(30,33,45,0.20)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.48)', shadowOpacity: 0.25, shadowRadius: 5 },
-  ytPreviewTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
-  ytPreviewTimeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  scrubLabel: { position: 'absolute', bottom: 30, width: 160, alignItems: 'center', zIndex: 110 },
+  scrubTimePill: { marginTop: 5, backgroundColor: 'rgba(10, 12, 18, 0.88)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
+  scrubTimeText: { fontVariant: ['tabular-nums'], color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   netflixActionRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
   actionGroup: {flexDirection: 'row', gap: 12},
   studioAction: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingVertical: 8, borderRadius: 16},

@@ -29,11 +29,10 @@ afterEach(async () => {
 });
 const tap = (fn: () => void) => Renderer.act(async () => { fn(); });
 
-test.each([false, true])('the heart toggles once, offers four reactions, and preserves a saved item (reduce motion %s)', async reduced => {
+test.each([false, true])('the heart toggles once per tap without a long-press picker (reduce motion %s)', async reduced => {
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(reduced);
   const impact = jest.spyOn(onyxHaptics, 'impact');
   const tick = jest.spyOn(onyxHaptics, 'tick');
-  const confirm = jest.spyOn(onyxHaptics, 'confirm');
   const timing = jest.spyOn(Animated, 'timing');
   const toggle = jest.fn();
   function Details() {
@@ -43,8 +42,6 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
   }
   await Renderer.act(async () => { tree = Renderer.create(<Details/>); });
   const heart = () => tree.root.findByType(GlassPressable);
-  const holder = tree.root.findAllByType(View).find(n => n.props.collapsable === false)!;
-  holder.instance.measureInWindow.mockImplementation((cb: Function) => cb(180, 360, 84, 56));
   await tap(heart().props.onPress);
   expect(heart().props.accessibilityState.selected).toBe(true);
   expect(impact).toHaveBeenCalledTimes(1);
@@ -57,25 +54,11 @@ test.each([false, true])('the heart toggles once, offers four reactions, and pre
   await tap(heart().props.onPress);
   expect(heart().props.accessibilityState.selected).toBe(false);
   expect(tick).toHaveBeenCalledTimes(1);
-  tick.mockClear();
-  async function open() { await tap(heart().props.onLongPress); return tree.root.findByType(Modal); }
-  const fan = await open();
-  expect(impact).toHaveBeenCalledTimes(1);
-  await tap(fan.findByProps({accessibilityLabel: 'Fire'}).props.onFocus);
-  expect(tick).toHaveBeenCalledTimes(1);
-  expect(fan.findAllByType(Text).map(p => p.props.children))
-    .toEqual(['Loved', 'Fire', 'Masterpiece', 'Saved']);
-  await tap(fan.findByProps({testID: 'reaction-backdrop'}).props.onPress);
   expect(toggle).toHaveBeenCalledTimes(2);
-  for (const label of ['Masterpiece', 'Fire']) {
-    const menu = await open();
-    await tap(menu.findByProps({accessibilityLabel: label}).props.onPress);
-    await tap(() => jest.advanceTimersByTime(600));
-    expect(tree.root.findAllByType(Modal)).toHaveLength(0);
-    expect(heart().props.accessibilityState.selected).toBe(true);
-    expect(toggle).toHaveBeenCalledTimes(3);
-    expect(confirm).toHaveBeenCalledTimes(1);
-  }
+  expect(heart().props.onLongPress).toBeUndefined();
+  expect(heart().props.accessibilityActions).toBeUndefined();
+  expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).map(label => label.props.children)).toEqual(['My List']);
 }, 20000);
 
 test('the anchored bar names all four tabs but labels only the active one, and clears the inset', async () => {
@@ -170,7 +153,7 @@ test('Fire TV confirmations and filters keep focusable controls without a drag s
   expect(control.close).toHaveBeenCalledTimes(2);
 });
 
-test('holding Fire TV Select while the heart has focus opens reactions without toggling membership', async () => {
+test('Fire TV Select holds never open a reaction picker and a normal click toggles once', async () => {
   const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   const onToggle = jest.fn();
   try {
@@ -178,16 +161,13 @@ test('holding Fire TV Select while the heart has focus opens reactions without t
       tree = Renderer.create(<OnyxHeartButton buttonId="fav" Button={Button} saved={false} onToggle={onToggle}/>);
     });
     const heart = () => tree.root.findByType(GlassPressable);
-    tree.root.findAllByType(View).find(n => n.props.collapsable === false)!.instance.measureInWindow
-      .mockImplementation((cb: Function) => cb(180, 360, 84, 56));
-    await tap(heart().props.onFocus);
     const key = (eventKeyAction: number) => DeviceEventEmitter.emit('onHWKeyEvent', {eventType: 'select', eventKeyAction});
     await tap(() => { key(0); jest.advanceTimersByTime(200); key(1); jest.advanceTimersByTime(500); });
     expect(tree.root.findAllByType(Modal)).toHaveLength(0);
     await tap(() => { key(0); jest.advanceTimersByTime(510); key(1); });
-    await tap(heart().props.onPress);
+    expect(tree.root.findAllByType(Modal)).toHaveLength(0);
     expect(onToggle).not.toHaveBeenCalled();
-    await tap(tree.root.findByType(Modal).findByProps({accessibilityLabel: 'Loved'}).props.onPress);
+    await tap(heart().props.onPress);
     expect(onToggle).toHaveBeenCalledTimes(1);
   } finally { tv.mockRestore(); }
 });

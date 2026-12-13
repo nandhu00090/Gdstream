@@ -1,5 +1,5 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {Animated, StyleSheet, Text} from 'react-native';
+import React, {useEffect, useRef} from 'react';
+import {Animated, Text} from 'react-native';
 
 export function FitHud({label}: {label: string}) {
   const phase = useRef(new Animated.Value(0)).current;
@@ -18,27 +18,4 @@ export function FitHud({label}: {label: string}) {
       inputRange: [0, 1], outputRange: [0.94, 1]})}]}}>
     <Text style={{color: 'white', fontWeight: '600'}}>{label}</Text>
   </Animated.View>;
-}
-
-// Keep the last fully loaded image mounted beneath its keyed successor until the fade finishes.
-export function PreviewArtwork({uri}: {uri?: string | null}) {
-  const [shown, setShown] = useState<string | null>(null);
-  const fade = useRef(new Animated.Value(0)).current;
-  const latest = useRef(uri);
-  latest.current = uri;
-  React.useLayoutEffect(() => {
-    fade.setValue(0);
-    return () => fade.stopAnimation();
-  }, [uri, fade]);
-  const incoming = uri && uri !== shown ? uri : null;
-  return <>{[shown, incoming].map((image, index) => image && <Animated.Image key={image}
-    source={{uri: image}} fadeDuration={0} resizeMode="cover"
-    style={[StyleSheet.absoluteFill, {width: '100%', height: '100%', opacity: index === 0 ? 1 : fade}]}
-    onLoad={index === 0 ? undefined : () => {
-      if (latest.current !== image) return;
-      if (!shown) { setShown(image); return; }
-      Animated.timing(fade, {toValue: 1, duration: 100, useNativeDriver: true}).start(({finished}) => {
-        if (finished && latest.current === image) setShown(image);
-      });
-    }} />)}</>;
 }
