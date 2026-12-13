@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.104]
+
+- Fixed HTTPS certificate checks that could prevent library and disc streams from opening or seeking on Android.
+
 ## [1.9.103]
 
 - Onyx requires HTTPS for remote connections and issues temporary access tokens for local playback and downloads.

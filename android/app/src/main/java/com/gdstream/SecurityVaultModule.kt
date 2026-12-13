@@ -60,7 +60,6 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.CertificateException
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -72,6 +71,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
 @ReactModule(name = SecurityVaultModule.NAME)
@@ -89,7 +89,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     @Volatile
     private var cachedShieldToken: String = ""
 
-    private data class PinnedTls(val factory: SSLSocketFactory, val trustManager: X509TrustManager)
+    private data class PinnedTls(val factory: SSLSocketFactory, val trustManager: X509ExtendedTrustManager)
 
     data class DirectTrailerStream(
         val label: String,
@@ -710,40 +710,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             null
         }
 
-        val strictTm = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                defaultTm.checkClientTrusted(chain, authType)
-            }
-
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                if (chain.isNullOrEmpty()) throw CertificateException("Empty cert chain")
-                defaultTm.checkServerTrusted(chain, authType)
-
-                for (cert in chain) {
-                    cert.checkValidity()
-                    val issuer = cert.issuerDN.name.uppercase(Locale.ROOT)
-                    if (issuer.contains("HTTP CANARY") ||
-                        issuer.contains("HTTPCANARY") ||
-                        issuer.contains("REQABLE") ||
-                        issuer.contains("PORTSWIGGER") ||
-                        issuer.contains("BURP") ||
-                        issuer.contains("CHARLES") ||
-                        issuer.contains("MITMPROXY") ||
-                        issuer.contains(" FIDDLER")
-                    ) {
-                        throw CertificateException("MITM proxy certificate rejected")
-                    }
-
-                    if (androidCaStore != null) {
-                        val alias = try { androidCaStore.getCertificateAlias(cert) } catch (_: Throwable) { null }
-                        if (alias != null && alias.startsWith("user:", ignoreCase = true)) {
-                            throw CertificateException("User-installed MITM CA rejected")
-                        }
-                    }
-                }
-            }
-
-            override fun getAcceptedIssuers(): Array<X509Certificate> = defaultTm.acceptedIssuers
+        val extensions by lazy { android.net.http.X509TrustManagerExtensions(defaultTm) }
+        val strictTm = OnyxTrustManager(defaultTm, androidCaStore) { chain, authType, host ->
+            extensions.checkServerTrusted(chain, authType, host)
         }
 
         val sslContext = SSLContext.getInstance("TLS")
