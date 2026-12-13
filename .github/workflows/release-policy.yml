@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/**'
+      - 'workers/**'
       - 'scripts/verify_release_apk.py'
       - 'testUtils/releaseApkFixture.py'
       - '__tests__/releaseSecurity.test.js'
@@ -24,4 +25,4 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit
-      - run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js
+      - run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js workers/__tests__/security.test.js

@@ -1,0 +1,234 @@
+/** @jest-environment node */
+const {generateKeyPairSync, randomBytes, sign, createCipheriv, createHmac} = require('node:crypto');
+const drive = require('../movies-and-series/src/index').default;
+const tmdb = require('../onyx-tmdb-proxy/src/index').default;
+
+const {privateKey, publicKey} = generateKeyPairSync('rsa', {modulusLength: 2048});
+const random = () => randomBytes(16).toString('hex');
+const user = random();
+const project = random();
+const kid = random();
+const now = Math.floor(Date.now() / 1000);
+const jsonPart = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+function token(overrides = {}, header = {}) {
+  const claims = {iat: now - 60, exp: now + 3000, sub: user, aud: project,
+    iss: 'https://securetoken.google.com/' + project, ...overrides};
+  const data = jsonPart({kid, alg: 'RS256', ...header}) + '.' + jsonPart(claims);
+  return data + '.' + sign('sha256', Buffer.from(data), privateKey).toString('base64url');
+}
+const valid = token();
+const originalFetch = global.fetch;
+const upstream = jest.fn();
+let env;
+beforeEach(() => {
+  env = {
+    FIREBASE_PROJECT_ID: project, FIREBASE_ALLOWED_UIDS: JSON.stringify([user]),
+    GOOGLE_CLIENT_ID: random(), GOOGLE_CLIENT_SECRET: random(), GOOGLE_REFRESH_TOKEN: random(),
+    DRIVE_ROOT_IDS: JSON.stringify(['first', 'second']), WORKER_SHIELD_TOKEN: random(),
+    CRYPTO_BASE_KEY: random(), HMAC_BASE_KEY: random(), TMDB_API_KEY: random(),
+  };
+  upstream.mockReset();
+  global.fetch = jest.fn(async (url, init) => {
+    if (url.startsWith('https://www.googleapis.com/service_accounts/')) {
+      return Response.json({keys: [{...publicKey.export({format: 'jwk'}), alg: 'RS256', use: 'sig', kid}]});
+    }
+    if (url === 'https://oauth2.googleapis.com/token') {
+      if (init.body.get('refresh_token') !== env.GOOGLE_REFRESH_TOKEN) return new Response(null, {status: 400});
+      return Response.json({access_token: random(), expires_in: 3600});
+    }
+    return upstream(new URL(url), init);
+  });
+});
+afterEach(() => { global.fetch = originalFetch; });
+
+function call(worker, path, {jwt = valid, method = 'GET', headers = {}, body} = {}) {
+  const request = new Request('https://worker.example' + path, {
+    method, headers: {...(jwt && {Authorization: 'Bearer ' + jwt}), ...headers}, body,
+  });
+  return worker.fetch(request, env, {});
+}
+const post = (path, data) => call(drive, path, {method: 'POST',
+  headers: {'X-GD-Shield': env.WORKER_SHIELD_TOKEN}, body: JSON.stringify(data)});
+
+test.each([
+  [drive, '/login', 'POST'], [drive, '/0:/', 'POST'], [drive, '/0:search', 'POST'],
+  [drive, '/0:/file', 'POST'], [drive, '/1:/file', 'GET'], [drive, '/0:/file', 'HEAD'],
+  [drive, '/download.aspx', 'GET'], [drive, '/copy', 'POST'], [drive, '/', 'GET'],
+  [tmdb, '/3/movie/10', 'GET'], [tmdb, '/t/p/w500/test.jpg', 'HEAD'],
+])('protects %s %s %s even with query credentials', async (worker, path, method) => {
+  const response = await call(worker, path + '?token=' + valid, {method, jwt: null});
+  expect(response.status).toBe(401);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test.each([drive, tmdb])('denies invalid tokens, other projects and unlisted users', async worker => {
+  const forged = valid.split('.').slice(0, 2).join('.') + '.' + randomBytes(256).toString('base64url');
+  for (const jwt of [forged, token({}, {alg: 'none'}), token({}, {kid: random()}),
+    token({exp: now - 1}), token({iat: now + 600}), token({iat: undefined}),
+    token({sub: ''}), token({iss: random()}), token({aud: random()})]) {
+    expect((await call(worker, '/', {jwt})).status).toBe(401);
+  }
+  expect((await call(worker, '/', {jwt: token({sub: random()})})).status).toBe(403);
+  expect(upstream).not.toHaveBeenCalled();
+  delete env.FIREBASE_ALLOWED_UIDS;
+  expect((await call(worker, '/')).status).toBe(503);
+});
+
+test('login and directory POST require the shield as well as Firebase', async () => {
+  expect((await post('/login', {})).status).toBe(200);
+  expect((await call(drive, '/0:/', {method: 'POST'})).status).toBe(403);
+  expect((await call(drive, '/0:/file?token=' + valid)).status).toBe(400);
+  delete env.GOOGLE_CLIENT_SECRET;
+  env = {...env};
+  expect((await post('/0:/', {})).status).toBe(503);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+const movie = {name: 'Feature #1.iso', id: 'private-id', size: '12', mimeType: 'application/octet-stream'};
+const partial = () => new Response(new Uint8Array([1, 2, 3]), {
+  status: 206, headers: {'Content-Range': 'bytes 9-11/12', 'Content-Length': '3', 'Set-Cookie': random()},
+});
+test('merged Drive pagination, opaque metadata and direct streaming preserve the native contract', async () => {
+  upstream.mockImplementation(url => {
+    if (url.searchParams.has('pageToken')) return Response.json({files: []});
+    return Response.json(url.searchParams.get('q').includes("'second' in parents")
+      ? {files: [movie], nextPageToken: 'next'} : {files: []});
+  });
+  const response = await post('/0:/', {page_index: 0});
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  const page = await response.json();
+  expect(page.data.files).toHaveLength(1);
+  expect(JSON.stringify(page)).not.toContain(movie.id);
+  const link = page.data.files[0].link;
+  expect(link).toBe('/1:/Feature%20%231.iso');
+  const next = await (await post('/0:/', {page_index: 1, page_token: page.nextPageToken})).json();
+  expect(next).toMatchObject({curPageIndex: 1, nextPageToken: null, data: {files: []}});
+  expect(upstream).toHaveBeenCalledTimes(3);
+  expect((await (await post(link, {})).json()).name).toBe(movie.name);
+  upstream.mockReset().mockImplementation(partial);
+  const result = await call(drive, link, {headers: {Range: 'bytes=9-11', Cookie: random()}});
+  expect(result.status).toBe(206);
+  expect(result.headers.get('Content-Range')).toBe('bytes 9-11/12');
+  expect(result.headers.get('Content-Length')).toBe('3');
+  expect(result.headers.has('Set-Cookie')).toBe(false);
+  expect([...new Uint8Array(await result.arrayBuffer())]).toEqual([1, 2, 3]);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  const [url, init] = upstream.mock.calls[0];
+  expect(url.searchParams.get('alt')).toBe('media');
+  expect(init.headers.get('Range')).toBe('bytes=9-11');
+  expect(init.headers.get('Authorization')).not.toContain(valid);
+  expect(init.headers.has('Cookie')).toBe(false);
+});
+
+test('legacy cached download links still require valid MAC, expiration and Firebase', async () => {
+  const encrypt = value => {
+    const iv = randomBytes(16);
+    const cipher = createCipheriv('aes-256-cbc', Buffer.from(env.CRYPTO_BASE_KEY), iv);
+    return Buffer.concat([iv, cipher.update(value), cipher.final()]).toString('base64');
+  };
+  const link = expiry => '/download.aspx?' + new URLSearchParams({
+    file: encrypt(movie.id), expiry: encrypt(String(expiry)),
+    mac: createHmac('sha256', env.HMAC_BASE_KEY).update(movie.id + '|' + expiry).digest('hex'),
+  });
+  const url = link(Date.now() + 60000);
+  expect((await call(drive, url, {jwt: null})).status).toBe(401);
+  expect((await call(drive, url + '1')).status).toBe(403);
+  expect((await call(drive, link(Date.now() - 1))).status).toBe(403);
+  upstream.mockImplementation(partial);
+  expect((await call(drive, url, {headers: {Range: 'bytes=9-11'}})).status).toBe(206);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+test.each([[403, 503], [429, 429]])('Drive %i returns safe %i', async (status, expected) => {
+  upstream.mockResolvedValue(new Response(env.GOOGLE_CLIENT_SECRET, {status}));
+  const result = await post('/0:/', {});
+  expect(result.status).toBe(expected);
+  expect(await result.text()).not.toContain(env.GOOGLE_CLIENT_SECRET);
+});
+
+test('TMDB ignores caller credentials, injects the binding and isolates image requests', async () => {
+  upstream.mockResolvedValueOnce(Response.json({title: 'Title'}))
+    .mockResolvedValueOnce(new Response('image', {headers: {'Content-Type': 'image/jpeg'}}));
+  const response = await call(tmdb, '/3/movie/1?api_key=ignored&language=en');
+  expect(await response.json()).toEqual({title: 'Title'});
+  const [url, init] = upstream.mock.calls[0];
+  expect(url.origin).toBe('https://api.themoviedb.org');
+  expect(url.searchParams.get('api_key')).toBe(env.TMDB_API_KEY);
+  expect(init.headers.has('Authorization')).toBe(false);
+  expect(init.redirect).toBe('manual');
+  expect((await call(tmdb, '/t/p/original/a.jpg')).status).toBe(200);
+  expect(upstream.mock.calls[1][0].href).toBe('https://image.tmdb.org/t/p/original/a.jpg');
+  expect(upstream.mock.calls[1][1].headers.has('Authorization')).toBe(false);
+});
+
+test('TMDB denies arbitrary destinations, traversal, redirects, unsupported methods and cross-site access', async () => {
+  for (const path of ['//other.example', '/3/https://other.example', '/3/../private', '/3/%252e%252e/private',
+    '/3/movie/1?url=http://127.0.0.1', '/t/p/w500/localhost/1.jpg', '/3/movie/1?target=http://10.0.0.1']) {
+    expect([400, 404]).toContain((await call(tmdb, path)).status);
+  }
+  expect((await call(tmdb, '/3/movie/1', {method: 'POST'})).status).toBe(405);
+  expect((await call(tmdb, '/3/movie/1', {headers: {Origin: 'https://other.example'}})).status).toBe(403);
+  expect(upstream).not.toHaveBeenCalled();
+  upstream.mockResolvedValueOnce(Response.redirect('https://other.example'));
+  expect((await call(tmdb, '/3/movie/1')).status).toBe(503);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+test('TMDB read token is confined to upstream, including error and reflected bodies', async () => {
+  env.TMDB_READ_TOKEN = random();
+  for (const status of [200, 403, 429]) {
+    upstream.mockResolvedValueOnce(Response.json({detail: env.TMDB_READ_TOKEN}, {status}));
+    const response = await call(tmdb, '/3/movie/1');
+    expect(response.status).toBe(status === 429 ? 429 : 503);
+    expect(await response.text()).not.toContain(env.TMDB_READ_TOKEN);
+    expect(response.headers.has('Access-Control-Allow-Origin')).toBe(false);
+  }
+  const [url, init] = upstream.mock.calls[0];
+  expect(url.searchParams.has('api_key')).toBe(false);
+  expect(init.headers.get('Authorization')).toBe('Bearer ' + env.TMDB_READ_TOKEN);
+  delete env.TMDB_READ_TOKEN;
+  delete env.TMDB_API_KEY;
+  expect((await call(tmdb, '/3/movie/1')).status).toBe(503);
+});
+
+test('Worker tree has no embedded credentials and the scanner detects representative leaks', () => {
+  const {scan, rules} = require('../check-secrets.cjs');
+  expect(scan()).toEqual([]);
+  for (const specimen of ['1//' + random(), 'GOCSPX-' + random(), random(), 'Bearer ' + random(),
+    'client_secret: "' + random().slice(0, 12) + '"', 'TMDB_API_KEY = "' + random().slice(0, 15) + '"']) {
+    expect(Object.values(rules).some(rule => rule.test(specimen))).toBe(true);
+  }
+});
+
+test('six ISO lanes share cold path resolution across both roots but stream independently', async () => {
+  upstream.mockImplementation(url => {
+    if (url.searchParams.has('alt')) return partial();
+    const second = url.searchParams.get('q').includes("'second' in parents");
+    return Response.json({files: second ? [movie] : []});
+  });
+  const lane = () => call(drive, '/0:/Feature%20%231.iso', {headers: {Range: 'bytes=9-11'}});
+  const responses = await Promise.all(Array.from({length: 6}, lane));
+  expect(responses.every(r => r.status === 206)).toBe(true);
+  expect(upstream).toHaveBeenCalledTimes(8);
+  expect((await lane()).status).toBe(206);
+  expect(upstream).toHaveBeenCalledTimes(9);
+});
+
+test('search remains parent-scoped, escapes terms and omits private Drive fields', async () => {
+  upstream.mockResolvedValueOnce(Response.json({files: [{...movie, webContentLink: random()}]}));
+  const result = await post('/1:search', {q: "A'B"});
+  expect(result.status).toBe(200);
+  const q = upstream.mock.calls[0][0].searchParams.get('q');
+  expect(q).toContain("'second' in parents");
+  expect(q).toContain("name contains 'A\\'B'");
+  expect(await result.text()).not.toContain('webContentLink');
+});
+
+test('only the Android push build skips Worker changes and manual dispatch remains enabled', () => {
+  const fs = require('node:fs');
+  const {parse} = require('yaml');
+  const triggers = parse(fs.readFileSync('.github/workflows/build.yml', 'utf8')).on;
+  expect(triggers.push['paths-ignore']).toContain('workers/**');
+  expect(triggers).toHaveProperty('workflow_dispatch');
+});
