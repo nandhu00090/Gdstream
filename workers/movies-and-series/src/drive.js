@@ -46,7 +46,7 @@ async function exchange(slot, env) {
     ? {grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: await assertion(slot.account)}
     : {grant_type: 'refresh_token', client_id: env.GOOGLE_CLIENT_ID,
       client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: slot.refresh};
-  const response = await fetch(TOKEN_URL, {method: 'POST', body: new URLSearchParams(params), redirect: 'error'});
+  const response = await fetch(TOKEN_URL, {method: 'POST', body: new URLSearchParams(params), redirect: 'manual'});
   requireOk(response.ok, response.status === 429 ? 429 : 503);
   const data = await response.json();
   slot.access = binding(data.access_token);

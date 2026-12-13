@@ -50,6 +50,46 @@ function call(worker, path, {jwt = valid, method = 'GET', headers = {}, body} = 
 const post = (path, data) => call(drive, path, {method: 'POST',
   headers: {'X-GD-Shield': env.WORKER_SHIELD_TOKEN}, body: JSON.stringify(data)});
 
+test('a cold authenticated listing works with the deployed Workers redirect modes', async () => {
+  let cold;
+  jest.isolateModules(() => { cold = require('../movies-and-series/src/index').default; });
+  const network = global.fetch;
+  const modes = [];
+  global.fetch = (url, init) => {
+    modes.push(init.redirect);
+    // The 2025-09-01 Workers runtime rejects this mode before any network I/O.
+    if (init.redirect === 'error') throw new TypeError('Unsupported redirect mode');
+    return network(url, init);
+  };
+  upstream.mockImplementation(() => Response.json({files: []}));
+  const response = await call(cold, '/0:/', {method: 'POST', body: JSON.stringify({page_index: 0}),
+    headers: {'X-GD-Shield': env.WORKER_SHIELD_TOKEN, 'Content-Type': 'application/json'}});
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({data: {files: []}});
+  // JWKS, token exchange, then both Drive roots. Never follow a Location.
+  expect(modes).toEqual(['manual', 'manual', 'manual', 'manual']);
+});
+
+test.each(['JWKS', 'OAuth'])('a %s redirect fails closed before any Drive request', async stage => {
+  let cold;
+  jest.isolateModules(() => { cold = require('../movies-and-series/src/index').default; });
+  const network = global.fetch;
+  const modes = [];
+  global.fetch = (url, init) => {
+    modes.push(init.redirect);
+    if (stage === 'JWKS' || url === 'https://oauth2.googleapis.com/token') {
+      return Response.redirect('https://other.example/', 307);
+    }
+    return network(url, init);
+  };
+  const response = await call(cold, '/0:/', {method: 'POST', body: '{}',
+    headers: {'X-GD-Shield': env.WORKER_SHIELD_TOKEN}});
+  expect(response.status).toBe(503);
+  expect(response.headers.has('Location')).toBe(false);
+  expect(modes).toEqual(stage === 'JWKS' ? ['manual'] : ['manual', 'manual']);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
 test.each([
   [drive, '/login', 'POST'], [drive, '/0:/', 'POST'], [drive, '/0:search', 'POST'],
   [drive, '/0:/file', 'POST'], [drive, '/1:/file', 'GET'], [drive, '/0:/file', 'HEAD'],

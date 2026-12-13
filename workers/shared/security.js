@@ -30,7 +30,7 @@ export function arrayBinding(value) {
 }
 
 async function refreshKeys() {
-  const response = await fetch(JWKS, {redirect: 'error'});
+  const response = await fetch(JWKS, {redirect: 'manual'});
   requireOk(response.ok);
   const jwks = await response.json();
   const next = new Map();
