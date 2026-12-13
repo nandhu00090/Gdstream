@@ -21,32 +21,24 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-
-      - name: Check release channel credential
-        env:
-          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-        run: |
-          if [[ -z "$RELEASES_REPO_TOKEN" ]]; then
-            echo "::error::Set RELEASES_REPO_TOKEN with Contents write access to onyx-releases."
-            exit 1
-          fi
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: 'zulu'
           java-version: '17'
 
       - name: Set up Gradle build cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Configure Google Maven Central Mirror for Gradle
         run: |
@@ -85,6 +77,12 @@ jobs:
           }
           INITEOF
 
+      - name: Install dependencies
+        run: npm ci --no-audit
+
+      - name: Test release security policy
+        run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js
+
       - name: Validate private build configuration
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
@@ -104,9 +102,6 @@ jobs:
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: node scripts/build-config.cjs from-actions
 
-      - name: Install dependencies
-        run: npm install --no-audit
-
       - name: Prepare versioned changelog
         id: release
         run: |
@@ -121,12 +116,13 @@ jobs:
           }
           build_release || (sleep 5 && build_release --refresh-dependencies) || (sleep 10 && build_release --refresh-dependencies)
 
-      - name: Verify signed APK
+      - name: Verify release APK security
         env:
           APK: ${{ steps.release.outputs.apk }}
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk "$APK"
-          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify "$APK"
+          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          python3 scripts/verify_release_apk.py "$APK"
 
       - name: Publish APK to GitHub Releases
         env:
@@ -135,6 +131,10 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
           APK: ${{ steps.release.outputs.apk }}
         run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set RELEASES_REPO_TOKEN with Contents write access to onyx-releases."
+            exit 1
+          fi
           # An empty releases repository needs its own commit before GitHub can tag it.
           branches=$(gh api "repos/$GH_REPO/branches?per_page=1" --jq length)
           if [[ "$branches" == 0 ]]; then
@@ -168,7 +168,7 @@ jobs:
             --draft=false --prerelease=false --latest="$make_latest"
 
       - name: Upload APK File
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: GDStream-App
           path: ${{ steps.release.outputs.apk }}

@@ -1,0 +1,186 @@
+"""Fail the release before publication if the signed APK violates Onyx policy."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
+
+ANDROID = "http://schemas.android.com/apk/res/android"
+A = "{" + ANDROID + "}"
+DOMAINS = {"root", "file", "database", "sharedpref", "external",
+           "device_root", "device_file", "device_database", "device_sharedpref"}
+COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
+# AndroidX merges these platform-only entry points into the release manifest.
+PROTECTED = {
+    ("service", "androidx.work.impl.background.systemjob.SystemJobService"):
+        ("android.permission.BIND_JOB_SERVICE", set()),
+    ("receiver", "androidx.work.impl.diagnostics.DiagnosticsReceiver"):
+        ("android.permission.DUMP", {"androidx.work.diagnostics.REQUEST_DIAGNOSTICS"}),
+    ("receiver", "androidx.profileinstaller.ProfileInstallReceiver"):
+        ("android.permission.DUMP", {"androidx.profileinstaller.action." + action for action in
+                                     ("INSTALL_PROFILE", "SKIP_FILE", "SAVE_PROFILE", "BENCHMARK_OPERATION")}),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run(*args):
+    return subprocess.check_output(args, encoding="utf-8")
+
+
+def check_signers(output):
+    names = re.findall(r"^Signer #\d+ certificate DN:\s*(.+)$", output, re.M)
+    require(names, "No verified signer identity")
+    for name in names:
+        require(not re.search(r'\bCN\s*=\s*"?Android\s+Debug\b', name, re.I),
+                "Android Debug signing certificate")
+
+
+def check_files(entries):
+    for name in entries:
+        leaf = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        require(not (leaf.endswith((".map", ".env", ".keystore", ".jks", ".p12", ".pfx"))
+                     or leaf.startswith(".env.") or leaf == "signing.json"),
+                "Forbidden source map or credential file in APK: " + repr(name))
+
+
+def xml_tree(dump):
+    """Read aapt2's indented binary-XML dump. Use typed values, never Raw annotations."""
+    root = ET.Element("document")
+    stack = [(-1, root)]
+    for line in dump.splitlines():
+        text = line.lstrip()
+        indent = len(line) - len(text)
+        if not text or text.startswith("N: "):
+            continue
+        while stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        if text.startswith("E: "):
+            stack.append((indent, ET.SubElement(parent, text.split()[1])))
+        elif text.startswith("A: "):
+            name, sep, value = text[3:].partition("=")
+            require(sep, "Malformed aapt2 attribute")
+            name = name.split("(")[0].replace(ANDROID + ":", A).replace("android:", A)
+            require(name not in parent.attrib, "Duplicate XML attribute")
+            parent.set(name, value.split(" (Raw: ", 1)[0].strip('"'))
+        elif text.startswith("T: "):
+            parent.text = text[3:].strip("'\"")
+        else:
+            raise ValueError("Unexpected aapt2 XML output")
+    require(len(root) == 1, "Missing or ambiguous binary XML root")
+    return root[0]
+
+
+def check_manifest(manifest):
+    require(manifest.tag == "manifest" and manifest.get("package") == "com.gdstream"
+            and len(manifest.findall("application")) == 1, "Unexpected application manifest")
+    app = manifest.find("application")
+    for attr in ("debuggable", "usesCleartextTraffic"):
+        require(app.get(A + attr, "false") == "false", "Unsafe android:" + attr)
+    require(app.get(A + "allowBackup") == "false", "Expected allowBackup=false")
+    launcher = False
+    for item in app:
+        if item.tag not in COMPONENTS:
+            continue
+        name = item.get(A + "name", "")
+        filters = item.findall("intent-filter")
+        exported = item.get(A + "exported", "true" if filters else "false")
+        if exported == "false":
+            continue
+        require(exported == "true", "Unresolved exported flag for " + name)
+        actions = {action.get(A + "name") for action in item.findall("intent-filter/action")}
+        if item.tag == "activity" and name in (".MainActivity", "com.gdstream.MainActivity"):
+            categories = {cat.get(A + "name") for cat in item.findall("intent-filter/category")}
+            require(not launcher and len(filters) == 1 and actions == {"android.intent.action.MAIN"}
+                    and categories == {"android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER"}
+                    and item.find("intent-filter/data") is None, "Unexpected launcher intent filter")
+            launcher = True
+        else:
+            expected = PROTECTED.get((item.tag, name))
+            require(expected and (item.get(A + "permission"), actions) == expected,
+                    "Unexpected exported component or permission: " + name)
+    require(launcher, "Missing Onyx launcher")
+    return app
+
+
+def check_backup(root, modern):
+    expected = "data-extraction-rules" if modern else "full-backup-content"
+    require(root.tag == expected, "Invalid " + expected)
+    if modern:
+        require(sorted(child.tag for child in root) == ["cloud-backup", "device-transfer"],
+                "Missing cloud backup or device transfer policy")
+    for section in (list(root) if modern else [root]):
+        require(all(rule.tag == "exclude" and rule.get("path") == "." for rule in section)
+                and {rule.get("domain") for rule in section} == DOMAINS,
+                "Incomplete backup exclusions for " + section.tag)
+
+
+def check_network(root):
+    require(root.tag == "network-security-config" and
+            sorted(node.tag for node in root) == ["base-config", "domain-config"],
+            "Unexpected network policy")
+    base, local = root.find("base-config"), root.find("domain-config")
+    require(base.get("cleartextTrafficPermitted") == "false" and
+            [cert.get("src") for cert in base.findall("trust-anchors/certificates")] == ["system"],
+            "Remote traffic requires TLS with system trust anchors")
+    require(local.get("cleartextTrafficPermitted") == "true" and
+            all(node.tag == "domain" and node.get("includeSubdomains") == "false" for node in local)
+            and {node.text for node in local} == {"127.0.0.1", "localhost"},
+            "Only exact loopback hosts may use cleartext")
+
+
+def xml_path(resources, ref, name):
+    # Resource shrinking rewrites filenames (e.g. res/8G.xml). Follow the actual
+    # manifest ID and reject alternate configurations instead of guessing a path.
+    require(re.fullmatch(r"@0x[\da-fA-F]{8}", ref), "Missing XML reference for " + name)
+    rows = resources.splitlines()
+    for i, row in enumerate(rows):
+        if row.split() == ["resource", ref[1:], "xml/" + name]:
+            paths = []
+            for value in rows[i + 1:]:
+                if value.strip() and len(value) - len(value.lstrip()) <= len(row) - len(row.lstrip()):
+                    break
+                if value.strip():
+                    match = re.fullmatch(r"\(\) \(file\) (res/\S+\.xml)(?: type=XML)?", value.strip())
+                    require(match, "Unexpected XML configuration for " + name)
+                    paths.append(match[1])
+            require(len(paths) == 1, "Missing or ambiguous XML file for " + name)
+            return paths[0]
+    raise ValueError("Unresolved APK resource for " + name)
+
+
+def verify(apk):
+    check_signers(run("apksigner", "verify", "--print-certs", apk))
+    with ZipFile(apk) as archive:
+        entries = archive.namelist()
+        require(len(entries) == len(set(entries)), "Duplicate APK entries")
+        check_files(entries)
+
+    def xml(path):
+        require(path in entries, "Missing APK entry " + path)
+        return xml_tree(run("aapt2", "dump", "xmltree", apk, "--file", path))
+
+    app = check_manifest(xml("AndroidManifest.xml"))
+    resources = run("aapt2", "dump", "resources", apk)
+
+    def policy(attr, name):
+        return xml(xml_path(resources, app.get(A + attr, ""), name))
+
+    check_network(policy("networkSecurityConfig", "network_security_config"))
+    check_backup(policy("fullBackupContent", "backup_rules"), modern=False)
+    check_backup(policy("dataExtractionRules", "data_extraction_rules"), modern=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: verify_release_apk.py APK")
+    try:
+        verify(Path(sys.argv[1]))
+    except (OSError, subprocess.CalledProcessError, ValueError, BadZipFile) as error:
+        sys.exit(f"Release APK rejected: {error}")
+    print("Release APK verified: signature, packaged files, manifest, network and backup policies")

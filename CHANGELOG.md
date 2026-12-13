@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.107]
+
+- Excluded app data from Android backups and device transfers. Added security checks before each APK release.
+
 ## [1.9.106]
 
 - Blu-ray ISO playback reuses upstream connections and reads ahead continuously, with larger UHD requests on phones with enough memory.
