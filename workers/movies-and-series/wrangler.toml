@@ -1,3 +1,4 @@
 name = "movies-and-series"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
+
