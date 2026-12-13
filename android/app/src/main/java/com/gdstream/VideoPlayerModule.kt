@@ -513,6 +513,33 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         return Uri.parse(urlOrPath)
     }
 
+    // Resolve protected library redirects on-device. Never forward the Firebase
+    // bearer, vault cookies or shield token to a configurable transcoder.
+    @ReactMethod
+    fun resolveCloudPlaybackUrl(url: String, promise: Promise) {
+        if (!WorkerAccess.isWorker(url)) {
+            promise.resolve(url)
+            return
+        }
+        java.util.concurrent.ForkJoinPool.commonPool().execute {
+            try {
+                val request = okhttp3.Request.Builder().url(url)
+                    .header("Range", "bytes=0-0").header("User-Agent", "GDStream").build()
+                val client = directClient.newBuilder().callTimeout(12, TimeUnit.SECONDS).build()
+                client.newCall(WorkerAccess.authorize(request)).execute().use { response ->
+                    val target = response.request.url
+                    if (response.isSuccessful && target.isHttps && !WorkerAccess.isWorker(target.toString())) {
+                        promise.resolve(target.toString())
+                    } else {
+                        promise.reject("E_CLOUD_SOURCE", "No signed media redirect")
+                    }
+                }
+            } catch (_: Exception) {
+                promise.reject("E_CLOUD_SOURCE", "Could not resolve media link")
+            }
+        }
+    }
+
     @ReactMethod
     fun playVideo(url: String, chooserTitle: String, promise: Promise) = launchVideo(url, chooserTitle, promise)
 

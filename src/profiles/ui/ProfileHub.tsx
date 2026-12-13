@@ -1,10 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Animated, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {homeHeaderTop} from '../../components/OnyxHeaderBrand';
 import {DetailHeaderGlass} from '../../components/DetailHeaderGlass';
 import type {StudioPage} from '../../components/StudioDiagnostics';
+import {checkTranscoderHealth, loadTranscoderSettings, saveTranscoderSettings,
+  defaultTranscoder, type TranscoderSettings} from '../../services/cloudTranscoder';
 import {navigationHaptics} from '../../utils/navigationHaptics';
 import {MAX_PROFILES, type Profile} from '../profileModel';
 import {useProfiles} from '../ProfileContext';
@@ -71,6 +73,75 @@ function Row({label, subtitle, icon, press, checked}: {
   </Pressable>;
 }
 
+export function CloudSettings() {
+  const [settings, setSettings] = useState<TranscoderSettings>();
+  const [focused, setFocused] = useState('');
+  const [status, setStatus] = useState('');
+  const [checking, setChecking] = useState(false);
+  const revision = useRef(0);
+  useEffect(() => {
+    let live = true;
+    loadTranscoderSettings().then(value => { if (live) setSettings(value); }).catch(() => {
+      if (live) {
+        setSettings(defaultTranscoder);
+        setStatus('Couldn’t load cloud settings.');
+      }
+    });
+    return () => { live = false; revision.current++; };
+  }, []);
+
+  const edit = (change: Partial<TranscoderSettings>) => {
+    if (!settings) return;
+    const next = {...settings, ...change};
+    const id = ++revision.current;
+    setSettings(next);
+    setStatus('');
+    setChecking(false);
+    void saveTranscoderSettings(next).catch(() => {
+      if (id === revision.current) setStatus('Couldn’t save cloud settings.');
+    });
+  };
+  const test = async () => {
+    if (!settings || checking) return;
+    const id = ++revision.current;
+    setChecking(true);
+    setStatus('');
+    try {
+      const result = await checkTranscoderHealth(settings.baseUrl, settings.apiKey);
+      if (id === revision.current) setStatus('Connected • ' +
+        (result.nvenc ? 'GPU NVENC' : result.mode === 'gpu' ? 'CPU fallback' : 'CPU Mode'));
+    } catch (err) {
+      if (id === revision.current) setStatus(err instanceof Error ? err.message : 'Connection failed.');
+    } finally {
+      if (id === revision.current) setChecking(false);
+    }
+  };
+
+  return <View style={s.group}>
+    <Text style={s.section} accessibilityRole="header">Cloud Transcoder (Beta)</Text>
+    <Row icon="cloud-queue" label="Enable Cloud Transcoder" checked={settings?.enabled ?? false}
+      subtitle="Choose a lower quality in the player. Only use a server you trust with your media links."
+      press={settings && (() => edit({enabled: !settings.enabled}))}/>
+    {settings && <>
+      {(['baseUrl', 'apiKey'] as const).map(field => {
+        const label = field === 'baseUrl' ? 'Transcoder Base URL' : 'API Key';
+        return <View key={field} style={s.field}>
+          <Text style={s.subtitle}>{label}</Text>
+          <TextInput accessibilityLabel={label} value={settings[field]} autoCapitalize="none"
+            autoCorrect={false} autoComplete="off" secureTextEntry={field === 'apiKey'}
+            keyboardType={field === 'baseUrl' ? 'url' : 'default'}
+            onFocus={() => setFocused(field)} onBlur={() => setFocused('')}
+            style={[s.input, focused === field && s.focused]}
+            onChangeText={value => edit(field === 'baseUrl' ? {baseUrl: value, apiKey: ''} : {apiKey: value})}/>
+        </View>;
+      })}
+      <Row icon="network-check" label="Test Connection" subtitle={checking ? 'Connecting…' : 'Check server availability'}
+        press={checking ? undefined : test}/>
+    </>}
+    {!!status && <Text accessibilityLiveRegion="polite" style={s.subtitle}>{status}</Text>}
+  </View>;
+}
+
 export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close, show, check, refresh}: Props) {
   const {profiles, activeProfile, rememberLastProfile, store} = useProfiles();
   const {bottom} = useSafeAreaInsets();
@@ -89,7 +160,7 @@ export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close,
   }, []);
   return <ProfileOverlay close={close} underSystemBars>
     <View testID="profile-hub" style={s.page}>
-      <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
+      <Animated.ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
         onScroll={Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true})}>
         <Text style={s.section} accessibilityRole="header">Profiles</Text>
         <ScrollView horizontal style={s.rail} showsHorizontalScrollIndicator={false} contentContainerStyle={s.profiles}>
@@ -116,6 +187,7 @@ export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close,
             press={() => show('specs')}/>
           <Row icon="system-update" label="Check for Updates" subtitle="Check for the latest Onyx release" press={check}/>
         </View>
+        <CloudSettings/>
         {debugModeEnabled && <View style={s.group}>
           <Text style={s.section} accessibilityRole="header">Developer</Text>
           <Row icon="terminal" label="Debug Logs" subtitle="View, copy &amp; save logs to Download/Gdstream" press={() => show('logs')}/>
@@ -152,6 +224,9 @@ const s = StyleSheet.create({
   heading: {color: '#FFFFFF', fontFamily: theme.bold, fontSize: 20, flex: 1},
   section: {color: '#9498AA', fontFamily: theme.bold, fontSize: 13, letterSpacing: .4, marginBottom: 7},
   group: {borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: 21, paddingBottom: 15},
+  field: {gap: 6, marginTop: 12},
+  input: {backgroundColor: '#FFFFFF0C', borderRadius: 12, borderWidth: 1, borderColor: '#FFFFFF1A',
+    minHeight: 48, color: '#FFFFFF', paddingHorizontal: 14, fontFamily: theme.font},
   rail: {flexGrow: 0, flexShrink: 0},
   profiles: {gap: 10, paddingTop: 7, paddingBottom: 24},
   medal: {width: 86, alignItems: 'center', gap: 8},

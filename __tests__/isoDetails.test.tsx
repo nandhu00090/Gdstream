@@ -1,5 +1,6 @@
 import {FlashList} from '@shopify/flash-list';
 import {catalogRowMetrics} from '../src/components/catalogLayout';
+import {saveTranscoderSettings} from '../src/services/cloudTranscoder';
 import {writeDebugLog} from '../src/utils/debugMode';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
@@ -896,11 +897,14 @@ test('Detail sends the online URL to External Player when the local copy disappe
 
 test.each(['content://media/external/video/media/77', 'file:///downloads/Clock.2025.1080p.mkv'])(
   'verified downloads keep their original URI for offline playback (%s)', async filePath => {
+    await saveTranscoderSettings({baseUrl: 'https://cloud.example', enabled: true, apiKey: 'test only'});
     loadSavedMovie({...savedMovie, filePath});
     await mount();
     await pressControl('hdr_dl');
     await pressControl('dl_item_0');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(filePath);
+    await pressControl('player_settings');
+    expect(renderer.root.findAllByProps({focusId: 'studio_tab_quality'})).toHaveLength(0);
   },
 );
 
@@ -2857,6 +2861,7 @@ test.each([false, true])('studio player routes movie and series actions (series=
   await press('watch_close');
   await Renderer.act(async () => { jest.advanceTimersByTime(1400); });
   await press('player_settings');
+  expect(has('studio_tab_quality')).toBe(false);
   expect(require('react-native').StyleSheet.flatten(renderer.root.findByProps({testID: 'settings-tab-indicator'}).props.style)).toMatchObject({height: 2, backgroundColor: '#FFFFFF'});
   expect(renderedText(renderer.toJSON())).toContain('Tamil • DD+ 5.1 • 192k');
   expect(renderedText(renderer.toJSON())).toContain('English • SRT');
@@ -3844,4 +3849,92 @@ test('mobile Search stays over the ambient Hero, fades its glow for results and 
     await pressControl('search_close');
     expect(get('hero-ambient-frame')).toBe(frame);
   } finally { timing.mockRestore(); }
+});
+
+test('cloud settings are opt-in, mask the device key and report the authenticated health check', async () => {
+  await mount();
+  await pressControl('hdr_profile');
+  const hub = renderer.root.findByProps({testID: 'profile-hub'});
+  expect(renderedText(hub)).toContain('Cloud Transcoder (Beta)');
+  const toggle = hub.findByProps({accessibilityLabel: 'Enable Cloud Transcoder'});
+  expect(toggle.props.accessibilityState.checked).toBe(false);
+  const base = hub.findByProps({accessibilityLabel: 'Transcoder Base URL'});
+  const key = hub.findByProps({accessibilityLabel: 'API Key'});
+  expect(base.props.value).toContain('.modal.run');
+  expect(key.props.secureTextEntry).toBe(true);
+  expect(key.props.value).toBe('');
+  await Renderer.act(async () => toggle.props.onPress());
+  await Renderer.act(async () => base.props.onChangeText('https://cloud.example'));
+  await Renderer.act(async () => key.props.onChangeText('test only'));
+  const fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify({
+    mode: 'cpu', status: 'ok', nvenc: false, activeSessions: 0,
+  })));
+  globalThis.fetch = fetch;
+  await pressLabel('Test Connection');
+  expect(fetch).toHaveBeenCalledWith('https://cloud.example/health',
+    expect.objectContaining({headers: {'X-Onyx-Key': 'test only'}}));
+  expect(renderedText(hub)).toContain('Connected • CPU Mode');
+  await Renderer.act(async () => hub.findByProps({accessibilityLabel: 'Back'}).props.onPress());
+  await pressControl('hdr_profile');
+  expect(renderer.root.findByProps({accessibilityLabel: 'Enable Cloud Transcoder'}).props.accessibilityState.checked).toBe(true);
+  expect(renderer.root.findByProps({accessibilityLabel: 'API Key'}).props.value).toBe('test only');
+});
+
+test('cloud quality keeps movie time through HLS, restores Original, ignores stale events and stops on Back', async () => {
+  await saveTranscoderSettings({baseUrl: 'https://cloud.example', enabled: true, apiKey: 'test only'});
+  const file = {name: 'Cinema.2024.1080p.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const player = () => renderer.root.findByType('Video' as any);
+  const direct = player().props.source.uri;
+  const load = async () => Renderer.act(async () => {
+    player().props.onLoad({duration: 600, audioTracks: [{index: 2}, {index: 5, selected: true}]});
+    player().props.onProgress({currentTime: 120, seekableDuration: 600});
+  });
+  await load();
+  const manager = NativeModules.VideoPlayerManager;
+  manager.resolveCloudPlaybackUrl = jest.fn().mockResolvedValue('https://cdn.example/signed.mp4');
+  const network = jest.fn(async (url: any, init: any) => {
+    if (init?.method === 'POST') return new Response(JSON.stringify({
+      ...JSON.parse(init.body), sessionId: 'sample', encoder: 'libx264', playlistUrl: '/hls/sample/index.m3u8?key=scoped',
+    }));
+    return new Response('{}');
+  });
+  globalThis.fetch = network;
+  const quality = async (choice: string) => {
+    await pressControl('player_settings');
+    await pressControl('studio_tab_quality');
+    await pressControl('player_quality_' + choice);
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+  };
+  try {
+    await quality('720p');
+    expect(manager.resolveCloudPlaybackUrl).toHaveBeenCalledWith(direct);
+    const post = network.mock.calls.find(([, init]) => init?.method === 'POST')!;
+    expect(JSON.parse(post[1].body)).toMatchObject({
+      quality: '720p', sourceUrl: 'https://cdn.example/signed.mp4', audioIndex: 1, startTime: 120,
+    });
+    expect(player().props.source).toMatchObject({type: 'm3u8', uri: 'https://cloud.example/hls/sample/index.m3u8?key=scoped'});
+    const old = player().props;
+    jest.setSystemTime(Date.now() + 12000);
+    await Renderer.act(async () => {
+      old.onLoad({duration: 4});
+      old.onProgress({currentTime: 3, playableDuration: 4, seekableDuration: 4});
+    });
+    expect(await AsyncStorage.getItem('time_' + file.name)).toBe('123');
+    expect(renderedText(renderer.toJSON())).toContain('02:03');
+    expect(renderedText(renderer.toJSON())).toContain('07:57');
+    await quality('Original');
+    expect(player().props.source).toMatchObject({uri: direct, startPosition: 123000});
+    await Renderer.act(async () => { old.onEnd(); old.onError({}); });
+    expect(player().props.source.uri).toBe(direct);
+    await load();
+    await quality('480p');
+    await pressControl('player_back');
+    const stops = network.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+    expect(stops).toHaveLength(2);
+    expect(stops[1][0]).toBe('https://cloud.example/sessions/sample');
+  } finally { delete manager.resolveCloudPlaybackUrl; }
 });

@@ -100,6 +100,7 @@ import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
+import {audioOrdinal, qualityLabels, useCloudPlayback, type PlaybackQuality} from './src/player/cloudPlayback';
 import { usePlaybackSource } from './playbackSession';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
@@ -1596,6 +1597,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO', discStartMs.current);
 
+  const cloud = useCloudPlayback(playbackIdentity, playbackSource, selectedFile, currentTimeRef);
+  const cloudController = cloud.controller;
+  const acceptsVideoEvent = () => cloudController.accepts(cloud.revision);
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
 
   const videoRef = useRef<any>(null);
@@ -3070,7 +3074,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
-    videoRef.current?.seek(targetTime);
+    cloudController.seek(targetTime, seconds => videoRef.current?.seek(seconds));
     currentTimeRef.set(targetTime);
     if (selectedFile?.name && targetTime > 3) {
       persistPlaybackProgress(selectedFile.name, targetTime, durationRef.current);
@@ -3081,7 +3085,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       externalAudioTimeRef.current = audioTarget;
       lastAudioSyncMs.current = Date.now();
     }
-  }, [isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
+  }, [cloudController, isIsoPlayback, playbackSource.uri, separateAudioPlayer, audioDelay, selectedFile, persistPlaybackProgress]);
 
   const seekbarPanResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -4496,7 +4500,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const explicit = resumePosition.current;
       resumePosition.current = null;
       const savedTime = await savedPlaybackSeconds(selectedFile, record, loadedDur, explicit);
-      if (selectedFileRef.current !== selectedFile) return;
+      if (selectedFileRef.current !== selectedFile || !acceptsVideoEvent()) return;
       if (savedTime > 0) {
         videoRef.current?.seek(savedTime);
         currentTimeRef.set(savedTime);
@@ -4805,7 +4809,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const renderSettings = (canSwitchDvHdr: boolean) => {
     if (activeMenu !== 'settings') return null;
     const column = (isAudio: boolean) => {
-      const tracks = isAudio ? audioTracks : dvdTracks.length ? [] : textTracks;
+      const tracks = isAudio ? audioTracks : dvdTracks.length || cloud.session ? [] : textTracks;
       const isSubtitleDisabled = selectedText?.type === 'disabled' || (!selectedText && !textTracks.some(t => t.selected));
       return <ScrollView style={[{flex: 1, paddingHorizontal: 10}, !isAudio && styles.columnDivider]} showsVerticalScrollIndicator={false}>
         <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>
@@ -4824,7 +4828,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Text>
           </FocusableButton>
         )}
-        {isAudio && (
+        {isAudio && !cloud.session && !cloud.pending && (
           <FocusableButton catalog touchScaleOnly
             style={[styles.menuItem, styles.externalOption, isExternalAudioSelected && styles.trackActive]}
             onPress={() => {
@@ -4860,6 +4864,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               onPress={() => {
                 if (isAudio) {
                   rememberTrack('audio', track, index);
+                  const quality = cloud.pending ?? cloud.session?.quality;
+                  if (quality && !isSelected) cloudController.select(quality, index);
                   const pendingOther = selectedAudio?.type === 'index' && selectedAudio.value !== indexStr;
                   if (!track.selected || isExternalAudioSelected || pendingOther) setSelectedAudio({type: 'index', value: indexStr});
                   dismissPanel();
@@ -4889,7 +4895,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </View>
       </View>;
     return <FocusLayerContext.Provider value="playerMenu">
-      <StudioSettings Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
+      <StudioSettings Button={FocusableButton} showQuality={cloud.available} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
+        {settingsTab === 'quality' && cloud.available && <ScrollView contentContainerStyle={styles.settingsList}>
+          {(Object.keys(qualityLabels) as PlaybackQuality[]).map(option => {
+            const selected = option === (cloud.pending ?? cloud.session?.quality ?? 'Original');
+            const waiting = option !== 'Original' && !hasRestoredResumeRef.current;
+            return <FocusableButton key={option} focusId={'player_quality_' + option} catalog touchScaleOnly
+              accessibilityRole="button" disabled={waiting} accessibilityState={{selected, disabled: waiting}}
+              style={[styles.menuItem, selected && styles.trackActive, waiting && {opacity: 0.5}]}
+              onPress={() => {
+                if (!selected) cloudController.select(option, audioOrdinal(audioTracks, selectedAudio));
+                dismissPanel();
+              }}>
+              <Text style={[styles.menuItemText, selected && styles.chosenText]}>{qualityLabels[option]}</Text>
+              {selected && <Icon name="check" size={20} color="#FFFFFF"/>}
+            </FocusableButton>;
+          })}
+        </ScrollView>}
         {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>}
         {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.settingsList}>
           {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
@@ -4925,10 +4947,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     const loading = loadedPlayer !== playbackIdentity;
-    const busy = loading || isVideoBuffering;
-    const quality = realMi?.resolution || playerInfo.resolution;
+    const busy = loading || isVideoBuffering || !!cloud.pending;
+    const quality = cloud.session?.quality || realMi?.resolution || playerInfo.resolution;
     const titleDetails = [playerInfo.seasonEpisode, selectedMeta?.episodeTitle,
-      (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
+      !cloud.session && (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
     const toggleFit = () => {
       resetPlayerZoom(true);
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
@@ -4961,49 +4983,57 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               ],
             },
           ]}>
-        <VolumeVideo level={volumeRef} externalTrack={externalTrack}
-          key={playbackIdentity}
+        <VolumeVideo level={volumeRef} externalTrack={cloud.session ? undefined : externalTrack}
+          key={cloud.revision ? playbackIdentity + ':' + cloud.revision : playbackIdentity}
           ref={videoRef}
-          source={playbackSource}
+          source={cloud.source}
           style={styles.videoPlayer}
           resizeMode={resizeMode}
-          paused={isPaused}
-          muted={isExternalAudioSelected}
-          disableFocus={separateAudioPlayer}
+          paused={isPaused || !!cloud.pending}
+          muted={!cloud.session && isExternalAudioSelected}
+          disableFocus={!cloud.session && separateAudioPlayer}
           rate={playbackRate}
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
-          onLoadStart={() => setLoadedPlayer(null)}
-          onLoad={meta => { if (activeTrackSession.current === trackSession) { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); } }}
+          onLoadStart={() => { if (acceptsVideoEvent()) setLoadedPlayer(null); }}
+          onLoad={meta => {
+            if (!acceptsVideoEvent() || activeTrackSession.current !== trackSession) return;
+            setLoadedPlayer(playbackIdentity);
+            if (cloud.revision) setIsVideoBuffering(false);
+            // A growing HLS playlist describes a slice, not the movie or its track catalog.
+            if (!cloud.session) void handleVideoLoad(meta);
+          }}
           onBuffer={(b: any) => {
+            if (!acceptsVideoEvent()) return;
             setIsVideoBuffering(!!b?.isBuffering);
           }}
           onAudioTracks={(data: any) => {
-            if (activeTrackSession.current !== trackSession) return;
+            if (cloud.session || !acceptsVideoEvent() || activeTrackSession.current !== trackSession) return;
             const list = Array.isArray(data) ? data : data?.audioTracks;
             if (list && list.length) setAudioTracks(list);
           }}
           onTextTracks={(data: any) => {
-            if (activeTrackSession.current !== trackSession) return;
+            if (cloud.session || !acceptsVideoEvent() || activeTrackSession.current !== trackSession) return;
             const list = Array.isArray(data) ? data : data?.textTracks;
             if (Array.isArray(list)) setTextTracks(list);
           }}
           onProgress={(p: any) => {
-            if (activeTrackSession.current !== trackSession || !Number.isFinite(p.currentTime)) return;
-            if (p.currentTime !== currentTimeRef.current) isoProgressAtRef.current = Date.now();
-            currentTimeRef.set(p.currentTime);
-            if (p.seekableDuration > 0 && durationRef.current <= 0) {
+            if (!acceptsVideoEvent() || activeTrackSession.current !== trackSession || !Number.isFinite(p.currentTime)) return;
+            const movieTime = cloudController.progress(p.currentTime, p.playableDuration);
+            if (movieTime !== currentTimeRef.current) isoProgressAtRef.current = Date.now();
+            currentTimeRef.set(movieTime);
+            if (!cloud.session && p.seekableDuration > 0 && durationRef.current <= 0) {
               const effectiveDuration = playbackDuration(selectedFile, p.seekableDuration);
               durationRef.current = effectiveDuration;
               setDuration(effectiveDuration);
             }
             const now = Date.now();
-            if (hasRestoredResumeRef.current && p.currentTime >= 2 && now - lastCheckpointMs.current >= 12000) {
+            if (hasRestoredResumeRef.current && movieTime >= 2 && now - lastCheckpointMs.current >= 12000) {
               lastCheckpointMs.current = now;
-              persistPlaybackProgress(selectedFile?.name, p.currentTime, durationRef.current);
+              persistPlaybackProgress(selectedFile?.name, movieTime, durationRef.current);
             }
-            if (separateAudioPlayer && !isPaused && !isVideoBuffering && externalAudioRef.current) {
-              const expectedAudioTime = Math.max(0, p.currentTime - audioDelay);
+            if (!cloud.session && separateAudioPlayer && !isPaused && !isVideoBuffering && externalAudioRef.current) {
+              const expectedAudioTime = Math.max(0, movieTime - audioDelay);
               const drift = Math.abs(expectedAudioTime - externalAudioTimeRef.current);
               const now = Date.now();
               if (drift > 0.45 && now - lastAudioSyncMs.current > 2000) {
@@ -5013,8 +5043,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               }
             }
           }}
-          onEnd={handleVideoEnd}
+          onEnd={() => { if (acceptsVideoEvent()) return handleVideoEnd(); }}
           onError={(err: any) => {
+            if (!acceptsVideoEvent()) return;
+            if (cloud.session) {
+              cloudController.restore('Cloud stream interrupted.');
+              return;
+            }
             const errDetail = JSON.stringify(err?.error || err || 'Unknown playback error');
             writeDebugLog('EXO_PLAY_ERR', `${selectedFile?.name || ''}: ${errDetail}`);
             if (isIsoPlayback) {
@@ -5024,9 +5059,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               Alert.alert('Playback error', playbackErrorMessage(err, err?.error?.errorString || 'Could not play the stream. Please try again.'));
             }
           }}
-          selectedAudioTrack={separateAudioPlayer ? DISABLED_TRACK : selectedAudio}
+          selectedAudioTrack={cloud.session ? undefined : separateAudioPlayer ? DISABLED_TRACK : selectedAudio}
           subtitleStyle={subtitleStyle}
-          selectedTextTrack={subtitlesActive ? selectedText : DISABLED_TRACK}
+          selectedTextTrack={!cloud.session && subtitlesActive ? selectedText : DISABLED_TRACK}
           shutterColor="transparent"
           viewType={0}
           controls={false}
@@ -5034,7 +5069,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </Animated.View>
         </PlayerViewport>
 
-        {separateAudioPlayer && !!externalAudio && (
+        {!cloud.session && separateAudioPlayer && !!externalAudio && (
           <VolumeVideo level={volumeRef}
             key={externalAudio.uri}
             ref={externalAudioRef}
@@ -5129,7 +5164,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <PlayerLevelHud sample={levelOsd} leftInset={horizontalGutters.paddingLeft}
           rightInset={horizontalGutters.paddingRight} />
         {busy && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
-          <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
+          <StudioSpinner centered caption={cloud.pending ? 'Starting ' + cloud.pending + ' stream...' : loading ? 'Loading stream...' : 'Buffering...'} />
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
@@ -5138,7 +5173,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={trayGutters} viewport={viewport} choose={onChooseTrayCard} />
         </FocusLayerContext.Provider>}
-        {renderSettings(canSwitchDvHdr)}
+        {renderSettings(canSwitchDvHdr && !cloud.session && !cloud.pending)}
         {!updateModalOpen && <PlayerLock key={'orb-' + playbackIdentity} ref={lockControl} locked={isLocked}
           height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
         </View>

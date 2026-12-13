@@ -83,28 +83,29 @@ export function SeekThumb({percent, scrubbing}: {percent: number; scrubbing: boo
   return <Animated.View pointerEvents="none" style={[styles.thumb, {left: `${percent}%`, transform: [{scale}]}]} />;
 }
 
-export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed'} as const;
+export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed', quality: 'Quality'} as const;
 export type StudioTab = keyof typeof studioTabs;
 
-export function StudioSettings({tab, select, closing, dismiss, closed, Button, children}: React.PropsWithChildren<{
-  tab: StudioTab; select: (tab: StudioTab) => void; closing: boolean; dismiss: () => void; closed: () => void;
+export function StudioSettings({tab, showQuality, select, closing, dismiss, closed, Button, children}: React.PropsWithChildren<{
+  tab: StudioTab; showQuality?: boolean; select: (tab: StudioTab) => void; closing: boolean; dismiss: () => void; closed: () => void;
   Button: React.ComponentType<any>;
 }>) {
   const phase = useRef(new Animated.Value(0)).current;
   const indicator = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
-  const tabs = Object.keys(studioTabs) as StudioTab[];
+  const tabs = (Object.keys(studioTabs) as StudioTab[]).filter(key => key !== 'quality' || showQuality);
+  const tabWidth = width / tabs.length;
   useEffect(() => {
     const motion = Animated.timing(phase, {toValue: closing ? 0 : 1, duration: closing ? 135 : 180, useNativeDriver: true});
     motion.start(({finished}) => { if (closing && finished) closed(); });
     return () => motion.stop();
   }, [closing, closed, phase]);
   useEffect(() => {
-    const motion = Animated.timing(indicator, {toValue: Object.keys(studioTabs).indexOf(tab) * width / 3,
+    const motion = Animated.timing(indicator, {toValue: Object.keys(studioTabs).indexOf(tab) * tabWidth,
       duration: 160, useNativeDriver: true});
     motion.start();
     return () => motion.stop();
-  }, [tab, indicator, width]);
+  }, [tab, indicator, tabWidth]);
   return <Animated.View testID="studio-settings" accessibilityViewIsModal style={[styles.sheet, {opacity: phase,
     transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [12, 0]})}]}]}>
     <View style={styles.heading}>
@@ -113,7 +114,7 @@ export function StudioSettings({tab, select, closing, dismiss, closed, Button, c
           accessibilityState={{selected: tab === key}} onPress={() => select(key)} style={styles.tab}>
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tabText, tab === key && {color: '#FFFFFF'}]}>{studioTabs[key]}</Text>
         </Button>)}
-        <Animated.View testID="settings-tab-indicator" pointerEvents="none" style={[styles.underline, {width: width / 3, transform: [{translateX: indicator}]}]} />
+        <Animated.View testID="settings-tab-indicator" pointerEvents="none" style={[styles.underline, {width: tabWidth, transform: [{translateX: indicator}]}]} />
       </View>
       <Button catalog touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close settings" onPress={dismiss} style={styles.close}>
         <Icon name="close" size={22} color="white" /></Button>
