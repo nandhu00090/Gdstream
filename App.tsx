@@ -3,7 +3,7 @@ import {listenForTrailerRequests} from './src/trailers/trailerBridge';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
+  Alert, ToastAndroid, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
   Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, Share, requireNativeComponent, type ViewProps,
 } from 'react-native';
@@ -177,8 +177,21 @@ interface DownloadItem {
   downloadedBytes: number;
   speedBytesPerSec: number;
   progress: number;
-  status: 'downloading' | 'paused' | 'completed' | 'error';
+  status: 'downloading' | 'paused' | 'completed' | 'missing' | 'error';
   threadsCount: number;
+}
+
+const localDownloadUri = (path: string) => /^(file|content):/i.test(path) ? path : 'file://' + path;
+const deletedMessage = 'File was deleted from storage';
+class MissingDownload extends Error {}
+
+async function checkDownload(path: string | null): Promise<boolean> {
+  try {
+    return await DownloadEngine?.reconcileDownloads?.(path) === true;
+  } catch {
+    // Fail closed for local playback. Catalog items still have their online source.
+    return false;
+  }
 }
 
 const rootPath = (item: any) => '/0:/' + encodeLibraryName(item.name) + '/';
@@ -1198,6 +1211,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     downloadViewRef.current = downloadView;
     if (downloadView) setDownloads(latestDownloads.current);
   }, [downloadView]);
+  useEffect(() => {
+    if (downloadsOnTop) {
+      void checkDownload(null);
+    } else if (selectedFile) {
+      const name = selectedFile.innerName || selectedFile.name;
+      const task = latestDownloads.current.find(d => d.fileName === name);
+      if (task && (task.status === 'completed' || task.status === 'missing')) void checkDownload(task.filePath);
+    }
+  }, [downloadsOnTop, selectedFile]);
   const onCatalogRoute = !selectedFile && !playMode && activeTab === 'catalog';
   const catalogVisible = onCatalogRoute && !hubOpen && !diagnostics && homeVisible !== false;
   const catalogActive = catalogVisible && appInForeground;
@@ -1566,10 +1588,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const getStreamUrl = useCallback((file: any) => {
     if (!file) return '';
     if (file.link && file.isZipEntry && (file._historyKey || file.archiveFormat === 'ISO')) return file.link;
-    if (file.localPath) return file.localPath.startsWith('file://') ? file.localPath : `file://${file.localPath}`;
+    if (file.localPath) return localDownloadUri(file.localPath);
     const completedDl = completedDownloads.find(d => d.fileName === file.name && d.status === 'completed' && d.filePath &&
       (!file._historyKey || d.url === file.link));
-    if (completedDl) return `file://${completedDl.filePath}`;
+    if (completedDl) return localDownloadUri(completedDl.filePath);
     const baseUrl = vaultRef.current.baseUrl;
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
   }, [currentPath, completedDownloads]);
@@ -1960,6 +1982,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (nextState === 'active' || nextState === 'background') {
         VideoPlayerManager?.setArchiveBridgeAppForeground?.(nextState === 'active');
       }
+      if (nextState === 'active') void checkDownload(null);
       if (nextState === 'background') void titleCache.flush();
       if (nextState === 'active' && !currentProgress.current.profiled) { void legacyDocs.history.refresh(); void legacyDocs.myList.refresh(); }
       const activeFile = selectedFileRef.current;
@@ -2328,9 +2351,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return null;
   }, []);
 
+  // Resolve from this check's result. The native status event may reach React
+  // one render later, so consulting completedDownloads again could reuse the dead URI.
+  const checkedLocalUrl = useCallback(async (file: any, uri: string) => {
+    if (await checkDownload(uri)) return uri;
+    if (!file.localPath && !/^(file|content):/i.test(file.link || '') && !file._localDownload) {
+      return getPlayableUrl(vaultRef.current.baseUrl, file._parentPath || currentPath, file.name, file.link);
+    }
+    // A local history entry has no catalog path. Only trust its exact saved source.
+    const saved = latestDownloads.current.find(d => d.filePath && localDownloadUri(d.filePath) === uri);
+    if (!file._localDownload && saved && /^https?:/i.test(saved.url) && !saved.url.includes('?offline=m2ts')) return saved.url;
+    throw new MissingDownload(deletedMessage);
+  }, [currentPath]);
+
   const standaloneSources = useRef(new Map<string, Promise<string>>());
   const resolvePlaybackUrl = useCallback(async (file: any, rejectedUrl?: string) => {
-    const listedUrl = getStreamUrl(file);
+    const candidate = getStreamUrl(file);
+    const listedUrl = /^(file|content):/i.test(candidate) ? await checkedLocalUrl(file, candidate) : candidate;
     if (isArchiveMember(file) && !/^(file|content):/i.test(listedUrl)) {
       return resolveArchiveMember(file, vaultRef.current.baseUrl, (source, size, path) => rejectedUrl
         ? SecurityVault.reregisterArchiveMember(source, size, path, rejectedUrl)
@@ -2359,7 +2396,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (namedDisc) throw error;
       return url;
     }
-  }, [getStreamUrl, currentPath, metadataMap, fetchSingleMetadata]);
+  }, [getStreamUrl, checkedLocalUrl, currentPath, metadataMap, fetchSingleMetadata]);
   const [inspectedHeroFolders, setInspectedHeroFolders] = useState<any[] | null>(null);
   useEffect(() => {
     const rawList: any[] = Array.isArray(activeRawFiles) ? activeRawFiles : [];
@@ -2829,7 +2866,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
     try {
       const info = parseMediaFilename(zipItem.name, false);
-      const rawZipUrl = archiveSourceUrl(String(zipItem.name || ''), vaultRef.current.baseUrl, effectiveBasePath, getStreamUrl(zipItem));
+      const candidate = getStreamUrl(zipItem);
+      const source = /^(file|content):/i.test(candidate) ? await checkedLocalUrl(zipItem, candidate) : candidate;
+      if (requestId !== archiveOpenRequestRef.current) return;
+      const rawZipUrl = archiveSourceUrl(String(zipItem.name || ''), vaultRef.current.baseUrl, effectiveBasePath, source);
       const zipUrl = zipItem?.name ? `${rawZipUrl.split("#")[0]}#name=${encodeURIComponent(zipItem.name)}` : rawZipUrl;
       const sizeHint = Number(zipItem.size || 0);
       const virtualZipPath = `${effectiveBasePath}${encodeLibraryName(zipItem.name)}/`;
@@ -2933,6 +2973,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       Alert.alert('Archive / Disc Info', 'Indha .zip / .rar / .iso file-kulla playable video streams edhuvum kidaikala.');
     } catch (e: any) {
       if (requestId !== archiveOpenRequestRef.current) return;
+      if (e instanceof MissingDownload) {
+        ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
+        if (zipItem._localDownload) closeDetails();
+        return;
+      }
       if (editions.length > 1 || /\.iso$/i.test(zipItem.name)) {
         setIsoInspectionError(true);
         writeDebugLog('APP_ARCHIVE_ERR', `${zipItem.name}: ${e?.message || e}`);
@@ -3935,6 +3980,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     } catch (error) {
       if (selectedFileRef.current !== file || preparingFile.current !== request) return;
       setPlayMode(null);
+      if (error instanceof MissingDownload) {
+        if (file._localDownload) closeDetails();
+        ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
+        return;
+      }
       if ((error as any)?.code === 'DVD_MPEG2_UNSUPPORTED') { showDvdFallback(file); return; }
       Alert.alert('Playback error', playbackErrorMessage(error, error instanceof Error ? error.message : 'Could not open the stream.'));
       return;
@@ -4021,6 +4071,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setShowControls(false);
       await VideoPlayerManager?.enterPiP?.();
     } catch {}
+  };
+
+  const restartDownload = async (id: string) => {
+    try { await DownloadEngine.redownload(id); } catch {
+      ToastAndroid.show('Could not restart download', ToastAndroid.SHORT);
+    }
   };
 
   const handleStartDownload = async (file: any) => {
@@ -4162,6 +4218,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       else if (await VideoPlayerManager.playVideo(url, 'Open with external player') === false) setPlayMode(null);
     } catch (error) {
       setPlayMode(null);
+      if (error instanceof MissingDownload) {
+        ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
+        return;
+      }
       if ((error as any)?.code === 'DVD_MPEG2_UNSUPPORTED') { showDvdFallback(targetFile); return; }
       Alert.alert('External player error', playbackErrorMessage(error, error instanceof Error ? error.message : 'Could not open the player.'));
     }
@@ -5157,7 +5217,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
-    const dlTask = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
+    const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
+    const dlTask = recorded && recorded.status !== 'missing' ? {...recorded, status: recorded.status} : undefined;
     const isFav = !!watchlist[selectedFile.name];
 
     const effectiveResolution = realMi?.resolution || info.resolution;
@@ -5282,7 +5343,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               </FocusableButton>
               <OnyxDownloadButton key={'download:' + (selectedFile.innerName || selectedFile.name)} Button={FocusableButton} buttonId="detail_dl_btn"
                 task={dlTask} disabled={!dlTask && !!selectedFile.isoPending} onPress={() => {
-                  if (!dlTask) handleStartDownload(selectedFile);
+                  if (recorded?.status === 'missing' && selectedFile._localDownload) void restartDownload(recorded.id);
+                  else if (!dlTask) handleStartDownload(selectedFile);
                   else if (dlTask.status === 'completed') setActiveTab({fromDetail: selectedFile});
                   else { closeDetails(); setActiveTab('downloads'); }
                 }}/>
@@ -5485,6 +5547,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   // 🔥 3. DOWNLOADS TAB OVERLAY 🔥
+  const playDownload = async (item: DownloadItem, external: boolean) => {
+    if (!item.filePath || !await checkDownload(item.filePath)) {
+      ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
+      return;
+    }
+    if (downloadViewRef.current !== true) return; // Back can win a slow provider lookup.
+    const file = {name: item.fileName, _localDownload: true,
+      ...(item.filePath.startsWith('content://') ? {link: item.filePath} : {localPath: item.filePath})};
+    if (external) return openInExternalPlayer(file);
+    setVersionGroup([file]);
+    openFile(file);
+    handlePlayInAppPress(file);
+  };
+
   const renderDownloadsOverlay = () => {
     if (activeTab === 'catalog') return null;
     return (
@@ -5524,6 +5600,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             renderItem={({ item, index }) => {
               const isRunning = item.status === 'downloading';
               const isDone = item.status === 'completed';
+              const missing = item.status === 'missing';
               const info = parseMediaFilename(item.fileName, false);
               const meta = metadataMap[item.fileName];
               const title = catalogTitle(meta?.title, item.title && item.title !== item.fileName
@@ -5547,26 +5624,42 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                     <View style={{flex: 1, justifyContent: 'center', gap: 5}}>
                       <Text style={styles.dlItemTitle} numberOfLines={2}>{title}</Text>
                       {!!subtitle && <Text style={styles.dlItemFile} numberOfLines={2}>{subtitle}</Text>}
-                      <DownloadProgress percent={item.progress} running={isRunning && !playMode && !selectedFile} />
-                      <View style={styles.dlStatsRow}>
-                        <Text style={styles.dlStatsText}>
-                          {formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)} • {item.progress.toFixed(1)}%
-                        </Text>
-                        {isRunning ? <View style={styles.dlSpeedPill}>
-                          <Icon name="speed" size={13} color="#AFD6C9" />
-                          <Text style={styles.dlSpeedText}>{formatBytes(item.speedBytesPerSec)}/s</Text>
-                        </View> : <Text style={styles.dlStatsText}>{item.status.toUpperCase()}</Text>}
-                      </View>
+                      {missing ? <Text style={styles.dlMissing}>File deleted from device</Text> : <>
+                        <DownloadProgress percent={item.progress} running={isRunning && !playMode && !selectedFile} />
+                        <View style={styles.dlStatsRow}>
+                          <Text style={styles.dlStatsText}>
+                            {formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)} • {item.progress.toFixed(1)}%
+                          </Text>
+                          {isRunning ? <View style={styles.dlSpeedPill}>
+                            <Icon name="speed" size={13} color="#AFD6C9" />
+                            <Text style={styles.dlSpeedText}>{formatBytes(item.speedBytesPerSec)}/s</Text>
+                          </View> : <Text style={styles.dlStatsText}>{item.status.toUpperCase()}</Text>}
+                        </View>
+                      </>}
                     </View>
                   </View>
                   <View style={styles.dlActionsRow}>
-                    {isDone ? (
+                    {missing ? (
                       <>
-                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => { const lf = { name: item.fileName, localPath: item.filePath }; setVersionGroup([lf]); openFile(lf); handlePlayInAppPress(lf); }}>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19}
+                          focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn}
+                          onPress={() => restartDownload(item.id)}>
+                          <Icon name="file-download" size={18} color="white" />
+                          <Text style={styles.dlBtnText}>Re-download</Text>
+                        </FocusableButton>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19}
+                          style={styles.dlSecondaryBtn} onPress={() => DownloadEngine.removeMissingDownload(item.id)}>
+                          <Icon name="delete-outline" size={17} color="#DDADB5" />
+                          <Text style={styles.dlBtnText}>Remove</Text>
+                        </FocusableButton>
+                      </>
+                    ) : isDone ? (
+                      <>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} focusId={`dl_item_${index}`} style={styles.dlPrimaryBtn} onPress={() => playDownload(item, false)}>
                           <Icon name="play-arrow" size={20} color="white" />
                           <Text style={styles.dlBtnText}>Play in App</Text>
                         </FocusableButton>
-                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} style={styles.dlSecondaryBtn} onPress={() => openInExternalPlayer({ name: item.fileName, localPath: item.filePath })}>
+                        <FocusableButton catalog accessibilityRole="button" activeScale={0.97} glowBorderRadius={19} style={styles.dlSecondaryBtn} onPress={() => playDownload(item, true)}>
                           <Icon name="open-in-new" size={18} color="white" />
                           <Text style={styles.dlBtnText}>External Player</Text>
                         </FocusableButton>
@@ -5582,10 +5675,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                         <Text style={styles.dlBtnText}>Resume</Text>
                       </FocusableButton>
                     )}
-                    <FocusableButton catalog accessibilityRole="button" accessibilityLabel={'Delete download: ' + title}
+                    {!missing && <FocusableButton catalog accessibilityRole="button" accessibilityLabel={'Delete download: ' + title}
                       activeScale={0.97} glowBorderRadius={19} style={styles.dlDeleteBtn} onPress={() => DownloadEngine?.deleteDownload(item.id)}>
                       <Icon name="delete-outline" size={17} color="#DDADB5" />
-                    </FocusableButton>
+                    </FocusableButton>}
                   </View>
                 </View>
               );
@@ -5598,6 +5691,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   // 🔥 4. POSTER CATALOG HOME + SERIES OVERLAY SCREEN 🔥
+  const downloadBadgeCount = downloads.filter(d => d.status !== 'missing').length;
   const activeDownloadsCount = downloads.filter(d => d.status === 'downloading').length;
 
   const backFromFolder = useRef(goBack);
@@ -6126,8 +6220,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <FocusableButton focusId="hdr_dl" catalog {...actionFeedback} glowBorderRadius={20} accessibilityLabel="Downloads" isHeaderControl={true} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); setActiveTab('downloads'); }}>
           <DownloadPulseBadge active={activeDownloadsCount > 0}>
             <Icon name="file-download" size={22} color={activeDownloadsCount > 0 ? '#46d369' : 'white'} />
-            {downloads.length > 0 && (
-              <View style={styles.dlBadgeDot}><Text style={styles.dlBadgeDotText}>{downloads.length}</Text></View>
+            {downloadBadgeCount > 0 && (
+              <View testID="download-badge" style={styles.dlBadgeDot}><Text style={styles.dlBadgeDotText}>{downloadBadgeCount}</Text></View>
             )}
           </DownloadPulseBadge>
         </FocusableButton>
@@ -6494,6 +6588,7 @@ const styles = StyleSheet.create({
     borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(155,203,187,0.26)', backgroundColor: 'rgba(47,82,71,0.35)'},
   dlItemTitle: { color: 'white', fontSize: 16, fontWeight: '800' },
   dlItemFile: {color: '#C1B9C8', fontSize: 12},
+  dlMissing: {fontFamily: 'PlusJakartaSans', fontSize: 13, fontWeight: '700', color: '#FFB0BC'},
   dlStatsRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, justifyContent: 'space-between'},
   dlStatsText: { color: '#A5B0C2', fontSize: 11, fontWeight: '600' },
   dlSpeedText: {color: '#B6D6CC', fontSize: 11, fontWeight: '600'},

@@ -43,6 +43,8 @@ jest.mock('react-native', () => {
   rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn() };
   rn.NativeModules.DownloadEngine = {
     getDownloads: jest.fn().mockResolvedValue([]), openDownloadFolder: jest.fn(),
+    reconcileDownloads: jest.fn().mockResolvedValue(true),
+    redownload: jest.fn().mockResolvedValue(true), removeMissingDownload: jest.fn().mockResolvedValue(true),
     pauseDownload: jest.fn(), resumeDownload: jest.fn(), deleteDownload: jest.fn(),
   };
   rn.NativeModules.MediaInfoModule = { inspectMedia: jest.fn() };
@@ -713,6 +715,115 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     expect(names()).toHaveLength(3);
   } finally { listing.mockImplementation(original); tick.mockRestore(); }
 }, 20000);
+
+const savedMovie = {
+  id: 'clock', title: 'Clock', fileName: 'Clock.2025.1080p.mkv', filePath: '/downloads/Clock.2025.1080p.mkv',
+  url: 'https://library/0:/Clock.2025.1080p.mkv', status: 'completed', progress: 100,
+  downloadedBytes: 1000, totalBytes: 1000, speedBytesPerSec: 0,
+};
+
+function loadSavedMovie(item = savedMovie) {
+  NativeModules.DownloadEngine.getDownloads.mockResolvedValueOnce([item]);
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: item.id, name: item.fileName, mimeType: 'video/x-matroska', size: 1000},
+  ]}}));
+}
+
+// The native registry emits the full snapshot on status changes, including restoration.
+function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
+  NativeModules.DownloadEngine.reconcileDownloads.mockImplementationOnce(async () => {
+    DeviceEventEmitter.emit('onDownloadUpdate', [{...item, status}]);
+    return status === 'completed';
+  });
+}
+
+test('deleted download disappears from the badge on foreground and can be restored, re-downloaded or removed', async () => {
+  loadSavedMovie();
+  await mount();
+  const badge = () => renderer.root.findAllByProps({testID: 'download-badge'});
+  expect(badge().length).toBeGreaterThan(0);
+  const listeners = jest.mocked(AppState.addEventListener).mock.calls.filter(([event]) => event === 'change');
+  const transition = (state: 'background' | 'active') => Renderer.act(async () => {
+    listeners.forEach(([, fn]) => fn(state));
+  });
+  await transition('background');
+  nextDiskCheck('missing');
+  await transition('active');
+  expect(NativeModules.DownloadEngine.reconcileDownloads).toHaveBeenCalledWith(null);
+  expect(badge()).toHaveLength(0);
+  nextDiskCheck('completed');
+  await pressControl('hdr_dl');
+  expect(renderedText(renderer.toJSON())).toContain('Play in App');
+  await pressControl('dl_back_btn');
+  expect(badge().length).toBeGreaterThan(0);
+  nextDiskCheck('missing');
+  await pressControl('hdr_dl');
+  const text = renderedText(renderer.toJSON());
+  expect(text).toContain('File deleted from device');
+  expect(text).not.toMatch(/COMPLETED|100[.]0%|Play in App|External Player/);
+  await pressLabel('Re-download');
+  expect(NativeModules.DownloadEngine.redownload).toHaveBeenCalledWith(savedMovie.id);
+  await pressLabel('Remove');
+  expect(NativeModules.DownloadEngine.removeMissingDownload).toHaveBeenCalledWith(savedMovie.id);
+  expect(NativeModules.DownloadEngine.deleteDownload).not.toHaveBeenCalled();
+}, 20000);
+
+test.each(['Play in App', 'External Player'])('Downloads checks newly deleted file before %s', async action => {
+  const item = {...savedMovie, filePath: 'content://media/external/video/media/77'};
+  loadSavedMovie(item);
+  await mount();
+  await pressControl('hdr_dl');
+  nextDiskCheck('missing', item);
+  await pressLabel(action);
+  expect(NativeModules.DownloadEngine.reconcileDownloads).toHaveBeenLastCalledWith(item.filePath);
+  expect(ToastAndroid.show).toHaveBeenCalledWith('File was deleted from storage', ToastAndroid.SHORT);
+  expect(renderedText(renderer.toJSON())).toContain('File deleted from device');
+  expect(NativeModules.VideoPlayerManager.playVideo).not.toHaveBeenCalled();
+  expect(NativeModules.SecurityVault.prepareArchivePlayback).not.toHaveBeenCalled();
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+});
+
+test.each(['entry', 'press'])('Detail uses online playback if local file disappears at %s', async when => {
+  loadSavedMovie();
+  if (when === 'press') {
+    await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({
+      times: {[savedMovie.fileName]: 120}, durations: {[savedMovie.fileName]: 600},
+    }));
+  }
+  await mount();
+  if (when === 'entry') nextDiskCheck('missing');
+  await pressControl('card_0');
+  const action = () => renderer.root.findByProps({focusId: 'detail_dl_btn'}).props.accessibilityLabel;
+  expect(NativeModules.DownloadEngine.reconcileDownloads).toHaveBeenCalledWith(savedMovie.filePath);
+  expect(action()).toBe(when === 'entry' ? 'Download' : 'Saved');
+  expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}))).toContain(when === 'press' ? 'Resume' : 'Play');
+  if (when === 'press') nextDiskCheck('missing');
+  await pressControl('detail_play_btn');
+  expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(savedMovie.url);
+  expect(NativeModules.SecurityVault.prepareArchivePlayback).toHaveBeenCalledWith(savedMovie.url);
+  await pressControl('player_back');
+  expect(action()).toBe('Download');
+});
+
+test('Detail sends the online URL to External Player when the local copy disappears', async () => {
+  loadSavedMovie();
+  await mount();
+  await pressControl('card_0');
+  nextDiskCheck('missing');
+  await pressControl('detail_ext_btn');
+  await Renderer.act(async () => { jest.advanceTimersByTime(32); });
+  expect(NativeModules.VideoPlayerManager.playVideo).toHaveBeenCalledWith(savedMovie.url, expect.any(String));
+});
+
+test.each(['content://media/external/video/media/77', 'file:///downloads/Clock.2025.1080p.mkv'])(
+  'verified downloads keep their original URI for offline playback (%s)', async filePath => {
+    loadSavedMovie({...savedMovie, filePath});
+    await mount();
+    await pressControl('hdr_dl');
+    await pressControl('dl_item_0');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(filePath);
+  },
+);
 
 test('episode Details follows real download events and preserves active and completed task actions', async () => {
   const impact = jest.spyOn(onyxHaptics, 'impact');

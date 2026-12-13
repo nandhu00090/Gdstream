@@ -305,9 +305,6 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 }
 
                 var status = obj.optString("status", "paused")
-                if (status == "completed" && !File(filePath).exists()) {
-                    continue
-                }
                 if (status == "downloading") status = "paused"
 
                 val task = DownloadTask(
@@ -409,8 +406,87 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    // Called on the background control queue, never from a progress tick.
+    private fun localFile(path: String): File? = when {
+        path.startsWith("file://") -> Uri.parse(path).path?.let(::File)
+        path.startsWith("/") -> File(path)
+        else -> null
+    }
+
+    private fun readable(path: String): Boolean {
+        return try {
+            if (path.startsWith("content://")) {
+                reactContext.contentResolver.openAssetFileDescriptor(Uri.parse(path), "r")?.use { fd ->
+                    val length = fd.length
+                    if (length >= 0) length > 0 else fd.createInputStream().use { it.read() != -1 }
+                } == true
+            } else {
+                val file = localFile(path) ?: return false
+                file.isFile && file.canRead() && file.length() > 0
+            }
+        } catch (_: Exception) {
+            // A provider can also revoke access. Recheck missing records on the next pass.
+            false
+        }
+    }
+
+    // A null path refreshes the registry. A specific path also guards direct
+    // playback from a local history entry even after its registry row was removed.
+    private fun reconcile(path: String?): Boolean {
+        var available: Boolean? = null
+        var dirty = false
+        for (task in tasks.values) {
+            if (path != null && task.filePath != path && "file://${task.filePath}" != path) continue
+            if (task.status != "completed" && task.status != "missing") {
+                if (path != null) return false
+                continue
+            }
+            available = readable(task.filePath)
+            val status = if (available) "completed" else "missing"
+            if (task.status != status) {
+                task.status = status
+                dirty = true
+            }
+        }
+        if (dirty) {
+            persistTasks()
+            emitUpdate()
+        }
+        return path == null || (available ?: readable(path))
+    }
+
     @ReactMethod
-    fun getDownloads(promise: Promise) = dispatch(promise) { buildAllTasksArray() }
+    fun getDownloads(promise: Promise) = dispatch(promise) {
+        reconcile(null)
+        buildAllTasksArray()
+    }
+
+    @ReactMethod
+    fun reconcileDownloads(path: String?, promise: Promise) = dispatch(promise) { reconcile(path) }
+
+    // A completed checkpoint describes a full file. Never reuse its byte
+    // counters or offsets for a replacement download.
+    private fun restartMissing(task: DownloadTask, url: String): DownloadTask {
+        if (reconcile(task.filePath)) return task
+        val target = localFile(task.filePath) ?: File(getPublicDownloadDir(), sanitizeFileName(task.fileName))
+        check(!target.exists() || (target.isFile && target.length() == 0L)) {
+            "Download destination already exists"
+        }
+        val replacement = DownloadTask(task.id, task.fileName, task.title, task.poster, url, target.absolutePath, "paused")
+        tasks[task.id] = replacement
+        launch(replacement)
+        return replacement
+    }
+
+    @ReactMethod
+    fun removeMissingDownload(id: String, promise: Promise) = dispatch(promise) {
+        // A stale Remove tap must never delete a file that has since returned.
+        if (tasks[id]?.status == "missing") {
+            tasks.remove(id)
+            changed()
+        }
+        true
+    }
 
     @ReactMethod
     fun startDownload(url: String, fileName: String, title: String, poster: String?, promise: Promise) =
@@ -420,6 +496,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 DownloadTask(safeName, safeName, title.ifEmpty { safeName }, poster ?: "", url,
                     File(getPublicDownloadDir(), safeName).absolutePath, "paused")
             }
+            if (task.status == "missing") return@dispatch taskToMap(restartMissing(task, url))
             if (task.status != "downloading") {
                 task.url = url
                 launch(task)
@@ -453,6 +530,11 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
             }
             taskToMap(it)
         }
+    }
+
+    @ReactMethod
+    fun redownload(id: String, promise: Promise) = dispatch(promise) {
+        tasks[id]?.takeIf { it.status == "missing" }?.let { taskToMap(restartMissing(it, it.url)) }
     }
 
     @ReactMethod

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.99]
+
+- Downloads flags files removed from storage and offers Re-download or Remove. Play and Resume stream online when the local copy is missing.
+
 ## [1.9.98]
 
 - Large downloads use up to eight HTTP/1.1 connections and 1 MiB writes. Onyx reduces concurrency on rate limits and saves partial buffers on pause.
