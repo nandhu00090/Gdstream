@@ -13,6 +13,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Protocol
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -375,6 +377,86 @@ class IsoUpstreamTest {
         } finally { release.countDown(); pool.shutdownNow() }
     }
 
+    @Test fun consumed206ResponsesReuseTheSameSocketAcrossSessions() {
+        val pool = Executors.newSingleThreadExecutor()
+        ServerSocket(0).use { server ->
+            server.soTimeout = 5000
+            val job = pool.submit {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    for (index in 0..1) {
+                        val request = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        assertTrue(request.any { it.equals("Range: bytes=$index-$index", true) })
+                        val reply = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $index-$index/2\r\n" +
+                            "Content-Length: 1\r\n\r\n$index"
+                        socket.getOutputStream().write(reply.toByteArray())
+                    }
+                }
+            }
+            val connections = RangeConnections({ emptyMap() })
+            val url = "http://127.0.0.1:${server.localPort}/disc.iso"
+            try {
+                for (index in 0L..1L) {
+                    val session = IsoReadSession()
+                    try {
+                        val data = IsoRangeReader.readFully(url, index, index, session = session, open = { a, b ->
+                            connections.openIsoRange(url, a, b, session)
+                        }, pause = { error("Expected one pooled connection") })
+                        assertEquals(index.toString(), data.toString(Charsets.US_ASCII))
+                    } finally { session.cancel() }
+                }
+                job.get(5, TimeUnit.SECONDS)
+            } finally { pool.shutdownNow() }
+        }
+    }
+
+    @Test fun pooledClientKeepsExtendedTrustAndScopesFreshCredentialsOnRedirect() {
+        val platform = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+            .apply { init(null as java.security.KeyStore?) }.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
+        val trust = OnyxTrustManager(platform, null) { _, _, _ -> error("Unexpected fallback") }
+        val tls = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+        val seen = mutableListOf<okhttp3.Request>()
+        var builds = 0
+        val source = "https://library.example/disc.iso"
+        WorkerAccess.trust(source)
+        val connections = RangeConnections({ mapOf("X-GD-Shield" to "test") }, WorkerAccess::authorize,
+            configureIsoClient = {
+                builds++
+                sslSocketFactory(tls.socketFactory, trust)
+                val configured = build()
+                assertSame(trust, configured.x509TrustManager)
+                assertEquals(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1), configured.protocols)
+                addInterceptor { chain ->
+                    val request = chain.request()
+                    seen.add(request)
+                    val reply = okhttp3.Response.Builder().request(request).protocol(Protocol.HTTP_2).message("fixture")
+                    if (request.url.host == "library.example") {
+                        reply.code(302).header("Location", "https://cdn.example/disc?sig=test").body("".toResponseBody())
+                    } else {
+                        reply.code(206).header("Content-Range", "bytes 0-0/100").body("X".toResponseBody())
+                    }
+                    reply.build()
+                }
+            })
+        try {
+            for (token in listOf("first", "second")) {
+                WorkerAccess.setToken(token)
+                val session = IsoReadSession()
+                try {
+                    val bytes = IsoRangeReader.readFully(source, 0, 0, session = session, open = { a, b ->
+                        connections.openIsoRange(source, a, b, session)
+                    })
+                    assertEquals("X", bytes.toString(Charsets.US_ASCII))
+                } finally { session.cancel() }
+            }
+            assertEquals(1, builds)
+            assertEquals(listOf("Bearer first", null, "Bearer second", null), seen.map { it.header("Authorization") })
+            assertEquals(listOf("test", null, "test", null), seen.map { it.header("X-GD-Shield") })
+            assertTrue(seen.all { it.header("Range") == "bytes=0-0" && it.header("Connection") == null })
+        } finally { WorkerAccess.setToken(null) }
+    }
+
     @Test fun signedRedirectsPreserveQueryRangeUserAgentAndSessionCookiesOnReopen() {
         val pool = Executors.newSingleThreadExecutor()
         ServerSocket(0).use { server ->
@@ -409,7 +491,7 @@ class IsoUpstreamTest {
                 requests.forEach {
                     assertTrue(it.contains("Range: bytes=$start-${start + 3}"))
                     assertTrue(it.contains("User-Agent: GDStream-Test"))
-                    assertTrue(it.contains("Connection: close", true))
+                    assertFalse(it.contains("Connection: close", true))
                     assertTrue(it.contains("Cache-Control: no-cache", true))
                     assertTrue(it.contains("session=keep"))
                     assertTrue(it.contains("X-GD-Shield: shield"))

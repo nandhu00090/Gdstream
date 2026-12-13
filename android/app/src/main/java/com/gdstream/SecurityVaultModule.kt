@@ -3,8 +3,12 @@ package com.gdstream
 import android.annotation.SuppressLint
 import kotlin.math.roundToInt
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Dialog
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -139,6 +143,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         @Volatile internal var dvdSequenceHeader: ByteArray? = null,
         val access: ProxyAccess = ProxyAccess()
     ) {
+        val discVideoHeight = bluRay?.streams?.filter { it.video }?.maxOfOrNull { it.height }?.takeIf { it > 0 }
+            ?: (resolvedInfo?.get("height") as? Number)?.toInt() ?: 0
         private var program: BluRayPsi.Program? = bluRay?.program
         @Synchronized fun program(load: () -> ByteArray): BluRayPsi.Program =
             program ?: (BluRayPsi.program(load()) ?: throw java.io.IOException("Missing Blu-ray PAT/PMT")).also { program = it }
@@ -349,7 +355,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     init {
-        reactContext.cacheDir?.let { isoChunkCaches.useDirectory(java.io.File(it, "iso_cache")) }
+        reactContext.cacheDir?.let { directory ->
+            val memory = reactContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val television = (reactContext.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+                Configuration.UI_MODE_TYPE_TELEVISION || reactContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            isoChunkCaches.configure(java.io.File(directory, "iso_cache"),
+                IsoDiscPolicy(Runtime.getRuntime().maxMemory(), memory?.isLowRamDevice != false, television))
+        }
         DebugLogger.initialize(reactContext)
         registeredEntry = archiveEntryRegistry::get
         directFileUrl = ::registerDirectFile
@@ -378,9 +390,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val file = IsoVirtualFile(entry.segments, entry.isBdavM2ts)
                         val cache = isoChunkCaches.acquire(entry.archiveUrl, warmSession, entry.sourceSize)
                         val flights = if (entry.isBdavM2ts && !entry.standalone) {
-                            cache.prefetchHls(file, 0L, entry.sourceSize, warmSession, seek = false) { from, to, owner ->
+                            val fetch = { from: Long, to: Long, owner: IsoReadSession ->
                                 fetchIsoByteRange(entry.archiveUrl, from, to, owner, playbackWindow = true)
                             }
+                            if (cache.discHlsBytes(file, entry.discVideoHeight) != null)
+                                cache.prefetchPlayback(file, 0L, entry.sourceSize, warmSession, false, entry.discVideoHeight, fetch)
+                            else cache.prefetchHls(file, 0L, entry.sourceSize, warmSession, seek = false, fetch = fetch)
                         } else {
                             val firstSegment = if (entry.standalone) entry.hls?.segments?.firstOrNull() else null
                             val length = minOf(file.size, firstSegment?.end ?: (32L * 1024 * 1024)).toInt()
@@ -678,7 +693,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 fetchIsoByteRange(entry.archiveUrl, from, to, session, playbackWindow = !dvd)
             }
             val flights = if (dvd) cache.prefetchSeek(file, start, entry.sourceSize, owner, fetch)
-                else cache.prefetchPlayback(file, start, entry.sourceSize, owner, seek = true, fetch = fetch)
+                else cache.prefetchPlayback(file, start, entry.sourceSize, owner, seek = true, videoHeight = entry.discVideoHeight, fetch = fetch)
             ioExecutor.execute {
                 try { flights.forEach { it.get() } } catch (_: Exception) {
                     // A subsequent demand read can retry an interrupted speculative fetch.
@@ -1506,7 +1521,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val hlsPlayerGet = hlsSegment != null && method == "GET" && !secondaryProbe
                 val dvdWindow = dvd && !entry.standalone && entry.sourceSize > 0 && method == "GET"
                 val discWindow = entry.isBdavM2ts && primary && entry.sourceSize > 0
+                val discHlsBytes = if (hls != null && hlsPlayerGet && !entry.standalone && entry.sourceSize > 0)
+                    isoChunkCache.discHlsBytes(file, entry.discVideoHeight) else null
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
+                    if (discHlsBytes != null) return isoChunkCache.read(start, end, 0, entry.sourceSize - 1,
+                        owner, discHlsBytes, ::playbackFetch)
                     // DVD demand and lookahead must agree on the key for a partial VOB block.
                     val extent = if (entry.sourceSize > 0 && !dvdWindow) 0L to entry.sourceSize
                         else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
@@ -1627,7 +1646,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         firstReadBytes = if (entry.isBdavM2ts) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
                         pipelineDepth = if (direct || discWindow) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
                         if (discWindow) {
-                            isoChunkCache.prefetchPlayback(file, start, entry.sourceSize, session, seek = first, fetch = ::playbackFetch)
+                            isoChunkCache.prefetchPlayback(file, start, entry.sourceSize, session, seek = first,
+                                videoHeight = entry.discVideoHeight, fetch = ::playbackFetch)
                             first = false
                         }
                         readTs(start, length)
@@ -1663,8 +1683,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     // An open range from zero can be fulfilled as a complete 200 response before
                     // the final size is known. Bounded and suffix requests retain exact 206 semantics.
                     val fullGet = method == "GET" && (rangeHeader == null || rangeHeader.equals("bytes=0-", true))
+                    if (discHlsBytes != null && primaryRendition) {
+                        isoChunkCache.prefetchDiscHls(entry.id, file, segment.start, entry.sourceSize,
+                            entry.discVideoHeight, seek, ::playbackFetch)
+                    }
                     fun requestBlocks() {
-                        if (hlsPlayerGet && entry.sourceSize > 0) {
+                        if (discHlsBytes == null && hlsPlayerGet && entry.sourceSize > 0) {
                             isoChunkCache.requestHlsSegment(file, segment.start, segment.end, entry.sourceSize, session, seek,
                                 ::playbackFetch)
                         }

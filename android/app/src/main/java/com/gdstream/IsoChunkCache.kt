@@ -4,11 +4,36 @@ import java.io.EOFException
 import java.io.File
 import java.io.RandomAccessFile
 
+/** Only the six active transfers hold arrays. Completed lookahead lives on disk. */
+internal class IsoDiscPolicy(heapMax: Long, lowRam: Boolean, television: Boolean) {
+    val constrained = lowRam || television || heapMax <= (256L shl 20)
+    val maxBlockBytes = if (!constrained && heapMax >= (512L shl 20)) IsoChunkCache.UHD_BLOCK_BYTES
+        else IsoChunkCache.DISC_BLOCK_BYTES
+    val windowBlocks = if (constrained) IsoChunkCache.DISC_LANES else 2 * IsoRangeReader.PLAYBACK_LANES
+
+    fun blockBytes(titleBytes: Long, videoHeight: Int): Int {
+        // A known 1080p title stays at 8 MiB even on a very large disc.
+        val uhd = videoHeight >= 2160 || videoHeight == 0 && titleBytes >= 50_000_000_000L
+        return if (uhd) maxBlockBytes else IsoChunkCache.DISC_BLOCK_BYTES
+    }
+
+    fun store() = IsoBlockStore(maxBlockBytes * maxOf(IsoRangeReader.PLAYBACK_LANES, windowBlocks), maxBlockBytes)
+
+    companion object {
+        val Conservative = IsoDiscPolicy(0L, lowRam = true, television = false)
+    }
+}
+
 /** Keep the current source warm. Two recently closed sources keep only their startup block. */
-internal class IsoChunkCaches {
+internal class IsoChunkCaches(private var policy: IsoDiscPolicy = IsoDiscPolicy.Conservative) {
     private val store = IsoBlockStore()
-    private val discStore = IsoChunkCache.discStore()
-    fun useDirectory(directory: File) {
+    private var discStore = policy.store()
+    @Synchronized fun configure(directory: File, device: IsoDiscPolicy) {
+        // A React context can be recreated while a player is still using the shared ring.
+        if (discs.isEmpty()) {
+            policy = device
+            discStore = policy.store()
+        }
         store.directory = directory
         discStore.directory = directory
     }
@@ -21,7 +46,7 @@ internal class IsoChunkCaches {
     fun acquire(url: String, session: IsoReadSession, size: Long = 0): IsoChunkCache {
         session.checkActive()
         val source = Source(canonicalIsoSourceUrl(url), size)
-        val disc = discs.getOrPut(source) { Disc(IsoChunkCache(blocks = store, discBlocks = discStore)) }
+        val disc = discs.getOrPut(source) { Disc(IsoChunkCache(blocks = store, policy = policy, discBlocks = discStore)) }
         val changed = latest != source
         latest = source
         disc.readers++
@@ -45,10 +70,13 @@ internal class IsoChunkCaches {
             val end = minOf(size, start + IsoChunkCache.BLOCK_BYTES) - 1
             if (end < pos) return null
             val count = (minOf(to, end) - pos + 1).toInt()
-            val wideStart = pos / IsoChunkCache.DISC_BLOCK_BYTES * IsoChunkCache.DISC_BLOCK_BYTES
-            val wideEnd = minOf(size, wideStart + IsoChunkCache.DISC_BLOCK_BYTES) - 1
+            fun copyDisc(width: Int): Boolean {
+                val aligned = pos / width * width
+                val key = IsoBlockKey(owner, aligned, minOf(size, aligned + width) - 1, width)
+                return discStore.copy(key, (pos - aligned).toInt(), bytes, (pos - from).toInt(), count)
+            }
             if (!store.copy(IsoBlockKey(owner, start, end), (pos - start).toInt(), bytes, (pos - from).toInt(), count) &&
-                !discStore.copy(IsoBlockKey(owner, wideStart, wideEnd, disc = true), (pos - wideStart).toInt(), bytes, (pos - from).toInt(), count)) return null
+                !copyDisc(IsoChunkCache.DISC_BLOCK_BYTES) && !copyDisc(IsoChunkCache.UHD_BLOCK_BYTES)) return null
             pos += count
         }
         return bytes
@@ -84,7 +112,7 @@ internal class IsoChunkCaches {
     }
 }
 
-internal data class IsoBlockKey(val owner: IsoChunkCache, val start: Long, val end: Long, val disc: Boolean = false)
+internal data class IsoBlockKey(val owner: IsoChunkCache, val start: Long, val end: Long, val discBytes: Int = 0)
 
 /** A disk ring shared by all sources using this block size. Only the requested slice crosses the
  * heap on a hit. The unlinked file disappears even if Android kills the process. */
@@ -177,12 +205,12 @@ internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYT
 private object IsoFetchBuffers {
     private val slots = java.util.concurrent.Semaphore(IsoRangeReader.PLAYBACK_LANES, true)
     private var spare: ByteArray? = null
-    // Reserve a lane for an overlapping demand/metadata read or a standalone source.
+    // Only constrained devices retain the five-lane limit.
     private val discSlots = java.util.concurrent.Semaphore(IsoChunkCache.DISC_LANES, true)
-    fun acquire(wide: Boolean) {
-        if (wide) discSlots.acquire()
+    fun acquire(constrainedDisc: Boolean) {
+        if (constrainedDisc) discSlots.acquire()
         try { slots.acquire() } catch (interrupted: InterruptedException) {
-            if (wide) discSlots.release()
+            if (constrainedDisc) discSlots.release()
             throw interrupted
         }
     }
@@ -191,9 +219,9 @@ private object IsoFetchBuffers {
         spare = null
         return if (reused?.size == size) reused else ByteArray(size)
     }
-    @Synchronized fun release(bytes: ByteArray?, wide: Boolean) {
+    @Synchronized fun release(bytes: ByteArray?, constrainedDisc: Boolean) {
         if (bytes != null && bytes.size >= IsoChunkCache.BLOCK_BYTES && spare == null) spare = bytes
-        if (wide) discSlots.release()
+        if (constrainedDisc) discSlots.release()
         slots.release()
     }
     @Synchronized fun trim() { spare = null }
@@ -204,7 +232,8 @@ internal class IsoChunkCache(
     maxBytes: Int = CACHE_BYTES,
     private val executor: java.util.concurrent.ExecutorService = sharedExecutor,
     private val blocks: IsoBlockStore = IsoBlockStore(maxBytes),
-    private val discBlocks: IsoBlockStore = discStore()
+    private val policy: IsoDiscPolicy = IsoDiscPolicy.Conservative,
+    private val discBlocks: IsoBlockStore = policy.store()
 ) {
     companion object {
         const val CACHE_BYTES = 256 * 1024 * 1024
@@ -213,8 +242,7 @@ internal class IsoChunkCache(
         const val BLOCK_BYTES = 4 * 1024 * 1024
         const val DISC_BLOCK_BYTES = 8 * 1024 * 1024
         const val DISC_LANES = 5
-        const val DISC_CACHE_BYTES = 48 * 1024 * 1024
-        fun discStore() = IsoBlockStore(DISC_CACHE_BYTES, DISC_BLOCK_BYTES)
+        const val UHD_BLOCK_BYTES = 16 * 1024 * 1024
         const val HLS_AHEAD_BYTES = IsoRangeReader.PLAYBACK_LANES * BLOCK_BYTES.toLong()
         const val METADATA_BLOCK_BYTES = 2 * 1024 * 1024
         private val orphanTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
@@ -227,14 +255,14 @@ internal class IsoChunkCache(
             Thread(task, "ISOChunkFetch").apply { isDaemon = true }
         }
     }
-    private fun key(start: Long, end: Long, blockBytes: Int) = IsoBlockKey(this, start, end, blockBytes == DISC_BLOCK_BYTES)
+    private fun key(start: Long, end: Long, blockBytes: Int) = IsoBlockKey(this, start, end, if (blockBytes >= DISC_BLOCK_BYTES) blockBytes else 0)
 
-    private fun storeFor(key: IsoBlockKey) = if (key.disc) discBlocks else blocks
+    private fun storeFor(key: IsoBlockKey) = if (key.discBytes != 0) discBlocks else blocks
 
     /** Share the exact probe window with other inspections and playback of the same source. */
     fun readProbe(start: Long, end: Long, session: IsoReadSession, fetch: (Long, Long, IsoReadSession) -> ByteArray) =
         read(start, end, start, end, session, BLOCK_BYTES, fetch)
-    private class Flight(val wide: Boolean) {
+    private class Flight(val constrainedDisc: Boolean) {
         val progress = Object()
         var buffer: ByteArray? = null
         @Volatile var available = 0
@@ -273,14 +301,38 @@ internal class IsoChunkCache(
         private set
 
     fun prefetchPlayback(file: IsoVirtualFile, start: Long, sourceSize: Long, session: IsoReadSession,
-                         seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<Int>> {
+                         seek: Boolean, videoHeight: Int = 0,
+                         fetch: (Long, Long, IsoReadSession) -> ByteArray): List<java.util.concurrent.Future<Int>> {
         // Standalone BDAV maps the entire source. A Blu-ray playlist maps extents inside the ISO.
         val disc = file.rawSize != sourceSize
-        val lanes = if (disc) DISC_LANES else IsoRangeReader.PLAYBACK_LANES
-        val bytes = if (disc) DISC_BLOCK_BYTES else BLOCK_BYTES
-        val ahead = minOf(file.size - start, lanes.toLong() * bytes).toInt()
+        val windowBlocks = if (disc) policy.windowBlocks else IsoRangeReader.PLAYBACK_LANES
+        val bytes = if (disc) policy.blockBytes(file.rawSize, videoHeight) else BLOCK_BYTES
+        val ahead = minOf(file.size - start, windowBlocks.toLong() * bytes).toInt()
         return prefetchBlocks(file.mappedRanges(start, ahead), sourceSize, session, priority = seek,
             discSeek = seek, fetch = fetch, playback = true, blockBytes = bytes)
+    }
+
+    // External HLS has short-lived sockets and a separate demux owner. Keep the
+    // speculative owner on the playback registration, independent of either.
+    private data class HlsWindow(val id: String, val owner: IsoReadSession, var start: Long)
+    private var hlsWindow: HlsWindow? = null
+
+    fun discHlsBytes(file: IsoVirtualFile, videoHeight: Int): Int? =
+        if (policy.constrained) null else policy.blockBytes(file.rawSize, videoHeight)
+
+    @Synchronized fun prefetchDiscHls(id: String, file: IsoVirtualFile, start: Long, sourceSize: Long,
+                                      videoHeight: Int, seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray) {
+        val current = hlsWindow?.takeIf { it.id == id && !it.owner.isCancelled } ?: run {
+            hlsWindow?.owner?.cancel("Blu-ray title changed")
+            val owner = IsoReadSession(cancelOrphanedReads = true)
+            val lease = ArchiveProxyStreams.registry.register(id, false, true, owner::cancel)
+            owner.onCancel { lease.close() }
+            HlsWindow(id, owner, start).also { hlsWindow = it }
+        }
+        // A late rendition can read an earlier segment without moving the window back.
+        if (!seek && start < current.start) return
+        current.start = start
+        prefetchPlayback(file, start, sourceSize, current.owner, seek, videoHeight, fetch)
     }
 
     private var dvdWindow = emptySet<IsoBlockKey>()
@@ -368,7 +420,7 @@ internal class IsoChunkCache(
         val target = ranges.firstOrNull()?.first ?: return emptyList()
         val limit = when {
             demand -> Int.MAX_VALUE
-            blockBytes == DISC_BLOCK_BYTES -> DISC_LANES
+            blockBytes >= DISC_BLOCK_BYTES -> policy.windowBlocks
             playback -> IsoRangeReader.PLAYBACK_LANES
             discSeek -> IsoRangeReader.MAX_CONCURRENT_READS
             else -> Int.MAX_VALUE
@@ -383,7 +435,7 @@ internal class IsoChunkCache(
                 if (!demand && blocks.hasDemand() && (!priority || retained != null)) return emptyList()
                 if (retained == null && !priority && flights.any { it.value.discSeek } && desired.none { flights[it]?.discSeek == true })
                     return emptyList()
-                if (blockBytes == DISC_BLOCK_BYTES) {
+                if (blockBytes >= DISC_BLOCK_BYTES) {
                     val previous = discWindows.put(session, desired)
                     if (previous == null) session.onCancel {
                         synchronized(lock) {
@@ -414,6 +466,9 @@ internal class IsoChunkCache(
                         obsolete && (flight.readers == 0 || progressive && discSeek) && key !in keepFlights && !blocks.pinned(key)
                     }.also { flights.keys.removeAll(it.keys) }.values
                 }
+                // Each queued key is just a cancellable FutureTask. The six shared workers
+                // pull the next missing block on completion, even if the cursor is stationary.
+                // Never enqueue past the bounded disk window when playback is paused.
                 desired.mapNotNull { key ->
                     if (storeFor(key).contains(key)) return@mapNotNull null
                     val flight = flight(key, fetch)
@@ -450,14 +505,24 @@ internal class IsoChunkCache(
 
     private fun flight(key: IsoBlockKey, fetch: (Long, Long, IsoReadSession) -> ByteArray): Flight =
         flights.getOrPut(key) {
-            Flight(key.disc).also { created ->
+            Flight(key.discBytes != 0 && policy.constrained).also { created ->
+                if (key.discBytes != 0) {
+                    created.stopWhenUnused = true
+                    created.owner.rangeWindowBytes = key.discBytes
+                }
                 created.task = object : java.util.concurrent.FutureTask<Int>({
                     created.owner.checkActive()
-                    IsoFetchBuffers.acquire(key.disc)
+                    IsoFetchBuffers.acquire(created.constrainedDisc)
                     val store = storeFor(key)
                     val generation = store.epoch()
                     try {
                         created.owner.checkActive()
+                        if (key.discBytes != 0) synchronized(lock) {
+                            // Seek detaches a whole window before aborting its tasks. A freed
+                            // worker must not start another stale GET in that interval.
+                            if (flights[key] !== created || created.readers == 0 && created.warmers.keys.all { it.isCancelled })
+                                throw java.io.InterruptedIOException("Blu-ray window retired")
+                        }
                         created.owner.allocateBlock = { length ->
                             (created.pooled ?: IsoFetchBuffers.buffer(length)).also { created.pooled = it }
                         }
@@ -510,7 +575,7 @@ internal class IsoChunkCache(
         if (flight.finished && flight.leased && flight.readers == 0) {
             flight.leased = false
             synchronized(flight.progress) {
-                IsoFetchBuffers.release(flight.pooled, flight.wide)
+                IsoFetchBuffers.release(flight.pooled, flight.constrainedDisc)
                 flight.pooled = null
                 flight.buffer = null
             }
@@ -545,9 +610,9 @@ internal class IsoChunkCache(
     }
 
     fun read(start: Long, end: Long, extentStart: Long, extentEnd: Long,
-             session: IsoReadSession, blockBytes: Int = synchronized(lock) { if (session in discWindows) DISC_BLOCK_BYTES else BLOCK_BYTES },
+             session: IsoReadSession, blockBytes: Int = synchronized(lock) { discWindows[session]?.firstOrNull()?.discBytes ?: BLOCK_BYTES },
              fetch: (Long, Long, IsoReadSession) -> ByteArray): ByteArray {
-        require(blockBytes in 1..DISC_BLOCK_BYTES)
+        require(blockBytes in 1..policy.maxBlockBytes)
         require(start >= extentStart && end >= start && end <= extentEnd && end - start < Int.MAX_VALUE)
         val result = ByteArray((end - start + 1).toInt())
         var cursor = start
@@ -631,6 +696,10 @@ internal class IsoChunkCache(
     }
 
     fun cancelFlights() {
+        synchronized(this) {
+            hlsWindow?.owner?.cancel("playback session ended")
+            hlsWindow = null
+        }
         val active = synchronized(lock) {
             playbackBlocks = emptySet()
             window = emptyList()

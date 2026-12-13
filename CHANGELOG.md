@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.106]
+
+- Blu-ray ISO playback reuses upstream connections and reads ahead continuously, with larger UHD requests on phones with enough memory.
+
 ## [1.9.105]
 
 - DVD ISO playback now reads upcoming video chunks in parallel and cancels stale reads when you seek or stop.

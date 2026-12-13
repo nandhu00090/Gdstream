@@ -185,6 +185,167 @@ class IsoChunkCacheTest {
         } finally { release.countDown(); cache.clear() }
     }
 
+    @Test fun discPolicyUsesTitleHeightBeforeSizeAndRespectsDeviceLimits() {
+        val phone = IsoDiscPolicy(512L shl 20, lowRam = false, television = false)
+        val large = 77_700_000_000L
+        assertEquals(16 shl 20, phone.blockBytes(large, 0))
+        assertEquals(16 shl 20, phone.blockBytes(40_000_000_000L, 2160))
+        assertEquals(8 shl 20, phone.blockBytes(large, 1080))
+        assertEquals(8 shl 20, phone.blockBytes(40_000_000_000L, 0))
+        assertEquals(8 shl 20, IsoDiscPolicy(384L shl 20, false, false).blockBytes(large, 2160))
+        for (device in listOf(IsoDiscPolicy(512L shl 20, false, true), IsoDiscPolicy(512L shl 20, true, false),
+            IsoDiscPolicy(256L shl 20, false, false))) {
+            assertEquals(8 shl 20, device.blockBytes(large, 2160))
+            assertEquals(5, device.windowBlocks)
+        }
+        assertEquals(4 shl 20, IsoChunkCache.BLOCK_BYTES)
+        assertEquals(2 shl 20, IsoChunkCache.METADATA_BLOCK_BYTES)
+    }
+
+    @Test fun uhdRefillsSixLanesBeforeCursorMovesAndServesFullSizedCacheHits() {
+        val bytes = 16L shl 20
+        val size = bytes * 50
+        val file = IsoVirtualFile(listOf(bytes to size - bytes), true)
+        val url = "https://media.test/uhd.iso"
+        val viewer = IsoReadSession(cancelOrphanedReads = true)
+        val caches = IsoChunkCaches(IsoDiscPolicy(512L shl 20, false, false))
+        val cache = caches.acquire(url, viewer, size)
+        val six = CountDownLatch(6)
+        val seventh = CountDownLatch(1)
+        val releaseOne = CountDownLatch(1)
+        val releaseRest = CountDownLatch(1)
+        val ranges = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        fun warm(start: Long) = cache.prefetchPlayback(file, start, size, viewer, start == 0L, 2160) { from, to, owner ->
+            IsoRangeReader.readFully(url, from, to, session = owner, playbackWindow = true, open = { a, b ->
+                assertEquals("one GET per UHD block", bytes, b - a + 1)
+                val index = a / bytes
+                ranges.add(index)
+                peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+                six.countDown()
+                if (index == 7L) seventh.countDown()
+                check((if (index == 2L) releaseOne else releaseRest).await(10, TimeUnit.SECONDS))
+                object : java.net.HttpURLConnection(java.net.URL(url)) {
+                    override fun getResponseCode() = 206
+                    override fun getHeaderField(name: String) = if (name == "Content-Range") "bytes $a-$b/$size" else null
+                    override fun getInputStream() = object : java.io.InputStream() {
+                        override fun read(): Int = error("expected buffered reads")
+                        override fun read(data: ByteArray, offset: Int, length: Int): Int {
+                            data.fill(index.toByte(), offset, offset + length)
+                            return length
+                        }
+                    }
+                    override fun disconnect() { active.decrementAndGet() }
+                    override fun connect() {}
+                    override fun usingProxy() = false
+                }
+            })
+        }
+        try {
+            val initial = warm(0)
+            assertTrue(six.await(5, TimeUnit.SECONDS))
+            assertEquals((1L..6L).toList(), ranges.sorted())
+            releaseOne.countDown()
+            assertTrue("seventh GET must start with five still blocked", seventh.await(5, TimeUnit.SECONDS))
+            assertEquals(6, active.get())
+            releaseRest.countDown()
+            initial.forEach { it.get(10, TimeUnit.SECONDS) }
+            assertEquals((1L..12L).toList(), ranges.sorted())
+            assertEquals(12 * bytes, cache.cachedBytes().toLong())
+            assertArrayEquals(byteArrayOf(1, 2), cache.read(2 * bytes - 1, 2 * bytes, 0, size - 1, viewer) {
+                _, _, _ -> error("demand missed its UHD block")
+            })
+            assertTrue(warm(0).isEmpty())
+            warm((bytes / 192 + 1) * 188).forEach { it.get(5, TimeUnit.SECONDS) }
+            assertEquals((1L..13L).toList(), ranges.sorted())
+            assertNull(caches.peek(url, size, bytes, bytes))
+            assertArrayEquals(byteArrayOf(2), caches.peek(url, size, 2 * bytes, 2 * bytes))
+            assertEquals(6, peak.get())
+        } finally {
+            releaseOne.countDown()
+            releaseRest.countDown()
+            viewer.cancel()
+            caches.clear()
+        }
+    }
+
+    @Test fun bluRayHlsDemuxSharesThePhysicalWindowAcrossSegmentSockets() {
+        val id = "uhd-hls-test"
+        val bytes = 16L shl 20
+        val size = 30 * bytes
+        val file = IsoVirtualFile(listOf(bytes to size - bytes), true)
+        val cache = IsoChunkCache(policy = IsoDiscPolicy(512L shl 20, false, false))
+        val registry = ArchiveProxyStreams.registry
+        registry.resume()
+        registry.resumePlayback(id)
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val started = CountDownLatch(6)
+        val stopped = CountDownLatch(6)
+        val demux = IsoReadSession()
+        fun fetch(from: Long, to: Long, owner: IsoReadSession): ByteArray {
+            requests.add(from)
+            owner.onCancel { stopped.countDown() }
+            val buffer = owner.blockBuffer((to - from + 1).toInt())
+            buffer[0] = 42
+            owner.publishPrefix!!(buffer, 1)
+            started.countDown()
+            owner.awaitRetry(30_000)
+            error("unfinished segment prefetch outlived playback")
+        }
+        try {
+            assertNull(IsoChunkCache().discHlsBytes(file, 2160))
+            cache.prefetchDiscHls(id, file, 0, size, 2160, false, ::fetch)
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            val width = checkNotNull(cache.discHlsBytes(file, 2160))
+            assertEquals(bytes, width.toLong())
+            assertArrayEquals(byteArrayOf(42), cache.read(bytes, bytes, 0, size - 1, demux, width) {
+                _, _, _ -> error("demux opened a duplicate range")
+            })
+            demux.cancel()
+            cache.prefetchDiscHls(id, file, 188, size, 2160, false, ::fetch)
+            assertEquals(6L, stopped.count)
+            registry.cancelStream(id, "player stopped", stopPlayback = true)
+            assertEquals(0L, stopped.count)
+            assertEquals((1L..6L).map { it * bytes }, requests.sorted())
+        } finally {
+            demux.cancel()
+            cache.clear()
+            registry.resumePlayback(id)
+        }
+    }
+
+    @Test fun seekAndStopCancelInFlightAndQueuedDiscRanges() {
+        val bytes = 16L shl 20
+        val size = 80 * bytes
+        val file = IsoVirtualFile(listOf(bytes to size - bytes), true)
+        val cache = IsoChunkCache(policy = IsoDiscPolicy(512L shl 20, false, false))
+        val player = IsoReadSession(cancelOrphanedReads = true)
+        val first = CountDownLatch(6)
+        val destination = CountDownLatch(6)
+        val stopped = CountDownLatch(6)
+        val sought = CountDownLatch(6)
+        fun start(at: Long) = cache.prefetchPlayback(file, at, size, player, true, 2160) { from, _, owner ->
+            val old = from < 20 * bytes
+            owner.onCancel { (if (old) sought else stopped).countDown() }
+            (if (old) first else destination).countDown()
+            owner.awaitRetry(30_000)
+            error("stale flight did not cancel")
+        }
+        try {
+            val previous = start(0)
+            assertTrue(first.await(5, TimeUnit.SECONDS))
+            val current = start(32 * bytes)
+            assertEquals(0L, sought.count)
+            assertTrue(previous.all { it.isDone })
+            assertTrue(destination.await(5, TimeUnit.SECONDS))
+            player.cancel("player stopped")
+            assertEquals(0L, stopped.count)
+            assertTrue(current.all { it.isDone })
+            assertEquals(0, cache.cachedBytes())
+        } finally { player.cancel(); cache.clear() }
+    }
+
     @Test fun slidingPlaybackWindowFetchesOnlyNewPhysicalBlocksAcrossExtents() {
         val discBlock = IsoChunkCache.DISC_BLOCK_BYTES.toLong()
         val caches = IsoChunkCaches()

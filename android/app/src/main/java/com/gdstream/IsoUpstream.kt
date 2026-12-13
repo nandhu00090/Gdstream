@@ -15,7 +15,9 @@ import java.net.UnknownHostException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 
@@ -50,7 +52,12 @@ internal class RangeConnections(
 ) {
     private val isoClient by lazy {
         OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).apply(configureIsoClient).build()
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(IsoRangeReader.PLAYBACK_LANES, 5, TimeUnit.MINUTES))
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(IsoRangeReader.READ_STALL_MS.toLong(), TimeUnit.MILLISECONDS)
+            // Recover a stale pooled socket before charging the range retry budget.
+            .retryOnConnectionFailure(true).apply(configureIsoClient).build()
     }
     private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
     private val seededCookies = HashMap<String, String>()
@@ -119,7 +126,7 @@ internal class RangeConnections(
                     }
                 }
                 conn.setRequestProperty("Accept-Encoding", "identity")
-                conn.setRequestProperty("Connection", if (session != null) "close" else "Keep-Alive")
+                if (session == null) conn.setRequestProperty("Connection", "Keep-Alive")
                 if (refresh || session != null) conn.setRequestProperty("Cache-Control", if (refresh) "no-cache, no-store" else "no-cache")
                 conn.setRequestProperty("User-Agent", initialHeaders["User-Agent"] ?: "GDStream-Native-Engine/3.0")
                 if (range != null) conn.setRequestProperty("Range", range)
@@ -158,6 +165,7 @@ private class IsoHttpConnection(url: URL, private val client: OkHttpClient) : Ht
     private var call: Call? = null
     @Volatile private var response: Response? = null
     private var closed = false
+    @Volatile var rangeConsumed = false
 
     // A single range worker reads this response. Cancellation may come from any thread.
     private fun openResponse(): Response {
@@ -165,8 +173,11 @@ private class IsoHttpConnection(url: URL, private val client: OkHttpClient) : Ht
         val request = Request.Builder().url(url).apply {
             requestProperties.forEach { (name, values) -> values.forEach { addHeader(name, it) } }
         }.build()
-        val exchange = client.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS).build().newCall(request)
+        // Normal ISO reads use the same client, TLS configuration and connection pool.
+        val transport = if (connectTimeout == client.connectTimeoutMillis && readTimeout == client.readTimeoutMillis) client
+            else client.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS).build()
+        val exchange = transport.newCall(request)
         synchronized(this) {
             if (closed) throw InterruptedIOException("ISO connection closed")
             call = exchange
@@ -190,8 +201,12 @@ private class IsoHttpConnection(url: URL, private val client: OkHttpClient) : Ht
     override fun usingProxy() = false
     override fun disconnect() {
         val reply = synchronized(this) {
+            if (closed) return
             closed = true
-            call?.cancel()
+            // Cancel blocked exchanges immediately. Closing a consumed body returns
+            // its connection to the pool without tearing down the HTTP/2 session.
+            if (!rangeConsumed && response?.body?.contentLength() != 0L) call?.cancel()
+            call = null
             response.also { response = null }
         }
         reply?.close()
@@ -298,6 +313,7 @@ internal object IsoRangeReader {
             pos += count
             progress(offset + pos)
         }
+        if (conn is IsoHttpConnection) conn.rangeConsumed = true
         session.log("ISO_UPSTREAM_COMPLETE", "HTTP=$status physical=$start-$actualEnd bytes=$pos")
         session.checkActive()
         return pos
@@ -355,7 +371,7 @@ internal object IsoRangeReader {
         while (filled < result.size) {
             session.checkActive()
             val next = start + filled.toLong()
-            val windowEnd = next + minOf(WINDOW_BYTES.toLong() - 1, end - next)
+            val windowEnd = next + minOf(session.rangeWindowBytes.toLong() - 1, end - next)
             var conn: HttpURLConnection? = null
             var status: Int? = null
             var permit: IsoReadSession.Permit? = null
