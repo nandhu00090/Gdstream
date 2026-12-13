@@ -5,7 +5,6 @@ import kotlin.math.roundToInt
 import android.app.Activity
 import android.app.Dialog
 import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -43,7 +42,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.FileReader
 import java.io.InputStream
@@ -62,7 +60,6 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.CertificateException
-import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -282,6 +279,22 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
             promise.resolve(id)
         } catch (error: Exception) { promise.reject("E_DEVICE_ID", "Could not read this device's ID.", error) }
+    }
+
+    @ReactMethod
+    fun encryptSession(plaintext: String, promise: Promise) {
+        ioExecutor.execute {
+            try { promise.resolve(SessionCipher.encrypt(plaintext)) }
+            catch (_: Exception) { promise.reject("SESSION_ENCRYPT", "Could not secure the saved session.") }
+        }
+    }
+
+    @ReactMethod
+    fun decryptSession(ciphertext: String, promise: Promise) {
+        ioExecutor.execute {
+            try { promise.resolve(SessionCipher.decrypt(ciphertext)) }
+            catch (_: Exception) { promise.reject("SESSION_DECRYPT", "Cannot read the saved session.") }
+        }
     }
 
     @ReactMethod
@@ -773,26 +786,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val pkgName = reactContext.packageName
             if (pkgName != "com.gdstream") return 0
 
-            val pm = reactContext.packageManager
-            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
-                val sigs = info.signingInfo?.apkContentsSigners
-                if (!sigs.isNullOrEmpty()) sigs[0].toByteArray() else null
-            } else {
-                @Suppress("DEPRECATION")
-                val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
-                val sigs = info.signatures
-                if (!sigs.isNullOrEmpty()) sigs[0].toByteArray() else null
-            }
-
-            if (certBytes != null) {
-                val cf = CertificateFactory.getInstance("X.509")
-                val cert = cf.generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
-                val subject = cert.subjectDN.name.uppercase(Locale.ROOT)
-                if (!subject.contains("GDSTREAM") && !subject.contains("ANDROID DEBUG")) {
-                    return 0
-                }
-            }
+            if (!SigningIdentity.trusted(SigningIdentity.installed(reactContext))) return 0
 
             return 0x5A3C9E71
         } catch (_: Throwable) {

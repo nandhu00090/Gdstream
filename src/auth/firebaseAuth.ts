@@ -68,12 +68,45 @@ async function clear(version: number, forget: boolean) {
     finally { if (forget) await AsyncStorage.removeItem(SESSION_KEY); }
   });
 }
+// Called inside the same serialized queue as logout and token rotation.
+async function persist(version: number, session: Session) {
+  const sealed: string = await NativeModules.SecurityVault.encryptSession(JSON.stringify(session));
+  check(version);
+  if (!sealed?.startsWith('enc:v1:')) throw new Error('Could not secure the saved session.');
+  await AsyncStorage.setItem(SESSION_KEY, sealed);
+}
+
+function loadSession(version: number) {
+  return write(version, async (): Promise<Session | null> => {
+    const raw = await AsyncStorage.getItem(SESSION_KEY);
+    check(version);
+    if (raw === null) return null;
+    const encrypted = raw.startsWith('enc:');
+    let session: Session;
+    try {
+      const json = encrypted ? await NativeModules.SecurityVault.decryptSession(raw) : raw;
+      session = JSON.parse(json);
+      if (![session.uid, session.username, session.refreshToken].every(v => typeof v === 'string' && v.length))
+        throw new Error('Invalid saved session.');
+    } catch {
+      check(version);
+      await AsyncStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    check(version);
+    // Migrate before the network request. A storage failure leaves the original
+    // record available for retry, without publishing an unverified native token.
+    if (!encrypted) await persist(version, session);
+    check(version);
+    return session;
+  });
+}
+
 export async function signOut() {
   const version = ++epoch;
-  await writing;
-  const raw = await AsyncStorage.getItem(SESSION_KEY);
-  if (raw) {
-    const session = JSON.parse(raw) as Session;
+  const session = await loadSession(version);
+  check(version);
+  if (session) {
     const id = session.deviceId || await NativeModules.SecurityVault.getDeviceId();
     try {
       if (session.expiresAt <= Date.now() + 5000) {
@@ -82,7 +115,7 @@ export async function signOut() {
         session.idToken = fresh.id_token;
         session.refreshToken = fresh.refresh_token;
         session.expiresAt = Date.now() + Number(fresh.expires_in)*1000;
-        await write(version, () => AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session)));
+        await write(version, () => persist(version, session));
       }
       await deviceLock(session, id, 'release', '', version);
     } catch (error) {
@@ -96,7 +129,7 @@ export async function signOut() {
 
 async function save(version: number, session: Session) {
   return write(version, async () => {
-    await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    await persist(version, session);
     check(version);
     await nativeToken(session.idToken);
     check(version);
@@ -222,21 +255,16 @@ export function verifyAndRefreshSession(deviceId: string): Promise<Session | nul
 
 async function refresh(version: number, deviceId: string) {
   try {
-    await writing;
+    const previous = await loadSession(version);
     check(version);
-    const value = await AsyncStorage.getItem(SESSION_KEY);
-    if (!value) { await clear(version, false); return null; }
-    let previous;
-    try { previous = JSON.parse(value); } catch { /* handled below */ }
-    if (!previous?.uid || !previous?.username || typeof previous.refreshToken !== 'string' || !previous.refreshToken)
-      throw new InvalidSession('Invalid saved session. Sign in again.');
+    if (!previous) { await clear(version, false); return null; }
     const data = await renew(previous.refreshToken);
     check(version);
     if (data.user_id !== previous.uid) throw new InvalidSession('Account changed. Sign in again.');
     const session = sessionFrom(data.user_id, previous.username, data.id_token, data.refresh_token, data.expires_in);
     // Keep a rotated refresh token even when the subsequent Firestore read is temporarily offline.
     if (session.refreshToken !== previous.refreshToken)
-      await write(version, () => AsyncStorage.setItem(SESSION_KEY, JSON.stringify({...previous, refreshToken: session.refreshToken})));
+      await write(version, () => persist(version, {...previous, refreshToken: session.refreshToken}));
     session.deviceId = deviceId;
     await deviceLock(session, deviceId, 'verify', '', version);
     return await save(version, session);

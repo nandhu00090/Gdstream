@@ -26,7 +26,7 @@ internal class DebugLogStore(private val file: File) {
         if (tag == "APP_BOOT") { file.writeText(""); generation++ }
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         // Bound individual messages too; use byte lengths so non-ASCII names cannot exceed 2 MiB.
-        val line = "[$timestamp] [$tag] ${message.take(16 * 1024)}\n".toByteArray(Charsets.UTF_8)
+        val line = "[$timestamp] [${LogRedactor.redact(tag)}] ${LogRedactor.redact(message).take(16 * 1024)}\n".toByteArray(Charsets.UTF_8)
         if (file.length() + line.size > 2 * 1024 * 1024) {
             val old = file.readBytes()
             var from = (old.size - 1024 * 1024).coerceAtLeast(0)
@@ -41,7 +41,7 @@ internal class DebugLogStore(private val file: File) {
         file.parentFile?.mkdirs()
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         java.io.FileOutputStream(file, true).use { out ->
-            out.write("[$timestamp] [APP_CRASH] $message\n".toByteArray(Charsets.UTF_8))
+            out.write("[$timestamp] [APP_CRASH] ${LogRedactor.redact(message)}\n".toByteArray(Charsets.UTF_8))
             out.fd.sync()
         }
     }
@@ -54,7 +54,7 @@ internal class DebugLogStore(private val file: File) {
             log.seek(start)
             log.readFully(bytes)
             val text = bytes.toString(Charsets.UTF_8)
-            if (start == 0L) text else text.substringAfter('\n', text)
+            LogRedactor.redact(if (start == 0L) text else text.substringAfter('\n', ""))
         }
     }
     @Synchronized fun capture(): Snapshot = Snapshot(snapshot(), generation)
@@ -169,16 +169,17 @@ internal object DebugLogger {
     }
 
     fun recent(): String = synchronized(this) { store }?.recent().orEmpty()
-    fun snapshot(): String = synchronized(this) { store }?.snapshot().orEmpty()
+    // Also protect clipboard snapshots of logs from an earlier app version.
+    fun snapshot(): String = LogRedactor.redact(synchronized(this) { store }?.snapshot().orEmpty())
 
     fun crash(thread: Thread, error: Throwable) {
         val active = synchronized(this) { store } ?: return
         val detail = try {
-            buildString {
+            LogRedactor.redact(buildString {
                 append(System.currentTimeMillis()).append(" thread=").append(thread.name)
-                append(' ').append(error.javaClass.name).append(": ").append(error.message.orEmpty().take(512))
+                append(' ').append(error.javaClass.name).append(": ").append(LogRedactor.redact(error.message.orEmpty()).take(512))
                 error.stackTrace.take(8).forEach { append("\n    at ").append(it) }
-            }
+            })
         } catch (_: OutOfMemoryError) { error.javaClass.name }
         // APP_BOOT replaces the session log. Preserve the same stack for replay after restart.
         try {
@@ -207,7 +208,7 @@ internal object DebugLogger {
             revision++
             if (scheduled == null) scheduleExport()
         } catch (error: Exception) {
-            android.util.Log.e("GDStreamDebugLogger", "Cannot persist $tag", error)
+            android.util.Log.e("GDStreamDebugLogger", "Cannot persist diagnostic event")
         }
     }
 
@@ -231,7 +232,7 @@ internal object DebugLogger {
                 }
                 val offset = if (exportedStore === session && exportedGeneration == data.generation &&
                     exportedChars <= data.text.length) exportedChars else 0
-                writer(data.text.substring(offset), offset > 0)
+                writer(LogRedactor.redact(data.text.substring(offset)), offset > 0)
                 exportedStore = session
                 exportedGeneration = data.generation
                 exportedChars = data.text.length

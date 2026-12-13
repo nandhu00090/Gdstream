@@ -8,6 +8,19 @@ jest.mock('@react-native-async-storage/async-storage', () => {
     setItem: jest.fn(async (k: string, v: string) => { values.set(k, v); }),
     removeItem: jest.fn(async (k: string) => { values.delete(k); })};
 });
+const sessionKey = 'gdstream.firebase.session.v1';
+// Opaque handles let tests check that only bridge output reaches AsyncStorage.
+const records = new Map<string, string>();
+const encryptSession = jest.fn(async (plaintext: string) => {
+  const sealed = 'enc:v1:' + records.size;
+  records.set(sealed, plaintext);
+  return sealed;
+});
+const decryptSession = jest.fn(async (sealed: string) => {
+  const plaintext = records.get(sealed);
+  if (!plaintext) throw new Error('Invalid ciphertext');
+  return plaintext;
+});
 const transport = jest.fn();
 const native = jest.fn(async (_value: string | null) => {});
 const auth = {localId: 'uid', idToken: 'first', refreshToken: 'r+&', expiresIn: '3600'};
@@ -17,7 +30,8 @@ const reply = (status: number, body: unknown) => ({status, ok: status >= 200 && 
 const next = (status: number, body: unknown) => transport.mockResolvedValueOnce(reply(status, body));
 const originalFetch = globalThis.fetch;
 beforeEach(async () => {
-  NativeModules.SecurityVault = {setAuthToken: native};
+  records.clear();
+  NativeModules.SecurityVault = {setAuthToken: native, encryptSession, decryptSession};
   globalThis.fetch = transport;
   await AsyncStorage.removeItem("gdstream.firebase.session.v1");
   jest.clearAllMocks();
@@ -38,7 +52,8 @@ test('normalizes usernames, creates the first device slot, then publishes the ve
   }}}]}},username:{stringValue:'nandhu'}});
   expect(session.expiresAt).toBeGreaterThan(Date.now());
   expect(native).toHaveBeenLastCalledWith('first');
-  expect(await AsyncStorage.getItem('gdstream.firebase.session.v1')).toBe(JSON.stringify(session));
+  expect(await AsyncStorage.getItem(sessionKey)).toBe('enc:v1:0');
+  expect(encryptSession).toHaveBeenCalledWith(JSON.stringify(session));
 });
 
 function slots(ids: string[], max?: number) {
@@ -133,4 +148,50 @@ test('logout while the lock read is pending prevents late publication', async ()
   await expect(refresh).rejects.toThrow('Session changed');
   expect(native.mock.calls).toEqual([[null]]);
   expect(await verifyAndRefreshSession('tv')).toBeNull();
+});
+
+test('legacy login is sealed before going online and survives a failed refresh', async () => {
+  const legacy = JSON.stringify({uid: 'uid', username: 'user', refreshToken: 'old', idToken: 'original', expiresAt: 1});
+  await AsyncStorage.setItem(sessionKey, legacy);
+  transport.mockRejectedValueOnce(new Error('offline'));
+  await expect(verifyAndRefreshSession('tv')).rejects.toThrow('connection');
+  expect(records.get('enc:v1:0')).toBe(legacy);
+  expect(await AsyncStorage.getItem(sessionKey)).toBe('enc:v1:0');
+  expect(encryptSession.mock.invocationCallOrder[0]).toBeLessThan(transport.mock.invocationCallOrder[0]);
+  next(200, renewed); next(200, lock('tv')); next(200, {});
+  await expect(verifyAndRefreshSession('tv')).resolves.toMatchObject({uid: 'uid', idToken: 'second'});
+  expect(decryptSession).toHaveBeenCalledWith('enc:v1:0');
+  expect(native).toHaveBeenLastCalledWith('second');
+  expect(await AsyncStorage.getItem(sessionKey)).toBe('enc:v1:2');
+  next(200, slots(['tv'])); next(200, {});
+  await signOut();
+  expect(decryptSession).toHaveBeenLastCalledWith('enc:v1:2');
+  expect(await AsyncStorage.getItem(sessionKey)).toBeNull();
+  expect(native).toHaveBeenLastCalledWith(null);
+});
+
+test.each(['enc:v1:bad-tag', 'enc:v2:unknown', 'invalid-json'])('unreadable session %s fails closed', async raw => {
+  await AsyncStorage.setItem(sessionKey, raw);
+  await expect(verifyAndRefreshSession('tv')).resolves.toBeNull();
+  expect(await AsyncStorage.getItem(sessionKey)).toBeNull();
+  expect(native).toHaveBeenLastCalledWith(null);
+  expect(transport).not.toHaveBeenCalled();
+});
+
+test('encryption failure never writes a plaintext session or publishes a native login', async () => {
+  encryptSession.mockRejectedValueOnce(new Error('Unavailable'));
+  next(200, auth); next(200, lock('tv')); next(200, {});
+  await expect(login()).rejects.toThrow('Unavailable');
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  expect(native).not.toHaveBeenCalledWith('first');
+});
+
+test('sign-out renewal retains only encrypted rotated credentials if device release is offline', async () => {
+  records.set('enc:v1:expired', JSON.stringify({uid: 'uid', username: 'user', deviceId: 'tv',
+    idToken: 'first', refreshToken: 'old', expiresAt: 1}));
+  await AsyncStorage.setItem(sessionKey, 'enc:v1:expired');
+  next(200, renewed); transport.mockRejectedValueOnce(new Error('offline'));
+  await expect(signOut()).rejects.toThrow('connection');
+  expect(await AsyncStorage.getItem(sessionKey)).toBe('enc:v1:1');
+  expect(records.get('enc:v1:1')).toContain('rotated');
 });

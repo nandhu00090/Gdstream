@@ -19,7 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-internal fun safeStreamUrl(url: String): String = url.substringBefore('#').substringBefore('?') +
+internal fun safeStreamUrl(url: String): String = LogRedactor.redact(url.substringBefore('#').substringBefore('?')) +
     if ('?' in url.substringBefore('#')) "?[redacted]" else ""
 
 internal class RangeConnectionException(val status: Int?, val endpoint: String, cause: Throwable) :
@@ -218,7 +218,7 @@ internal fun isoProxyErrorStatus(failure: Throwable): String = when (failure.iso
 
 internal fun isoFailureDetails(error: Throwable): String = generateSequence(error) { it.cause }.take(12).joinToString(" <- ") {
     val message = (it.message ?: "<no message>").replace(Regex("https?://[^\\s]+")) { match -> safeStreamUrl(match.value) }
-    "${it.javaClass.name}: $message"
+    "${it.javaClass.name}: ${LogRedactor.redact(message)}"
 }
 
 /** One retry budget per uninterrupted failing range. ZIP and ISO must survive the same handover. */

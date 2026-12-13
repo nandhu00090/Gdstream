@@ -2,7 +2,6 @@ package com.gdstream
 
 import android.content.Context
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.os.Build
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -81,16 +80,9 @@ internal object UpdateRepo {
     }
 
     @Suppress("DEPRECATION")
-    private fun flags() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    @Suppress("DEPRECATION")
     fun installed(ctx: Context): PackageInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
     @Suppress("DEPRECATION")
     fun code(info: PackageInfo) = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-    @Suppress("DEPRECATION")
-    private fun signers(info: PackageInfo) =
-        (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)
-            .orEmpty().map { it.toCharsString() }.toSet()
-
     @Suppress("DEPRECATION")
     fun verify(ctx: Context, file: File, release: UpdateRelease) {
         if (file.length() != release.size) throw IOException("Incomplete update. Download it again.")
@@ -105,10 +97,9 @@ internal object UpdateRepo {
         }
         if (sha.digest().joinToString("") { "%02x".format(it) } != release.digest) throw IOException("APK checksum does not match GitHub")
         val pm = ctx.packageManager
-        val archive = pm.getPackageArchiveInfo(file.path, flags()) ?: throw IOException("Unreadable update package")
-        val current = pm.getPackageInfo(ctx.packageName, flags())
-        val expected = signers(current)
-        if (archive.packageName != ctx.packageName || expected.isEmpty() || expected != signers(archive) ||
+        val archive = pm.getPackageArchiveInfo(file.path, SigningIdentity.flags()) ?: throw IOException("Unreadable update package")
+        val current = SigningIdentity.installed(ctx)
+        if (archive.packageName != ctx.packageName || !SigningIdentity.acceptsUpdate(current, archive) ||
             archive.versionName != release.version || code(archive) <= code(current) ||
             UpdateVersions.compare(release.version, current.versionName.orEmpty()) <= 0)
             throw IOException("APK identity, signer or version does not match this update")

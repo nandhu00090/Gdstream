@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.102]
+
+- Onyx now encrypts saved sign-ins with Android Keystore and migrates existing sessions automatically.
+- Debug logs and crash reports mask credentials. Startup and update checks now verify the same signing identity.
+
 ## [1.9.101]
 
 - Tapping posters on phones now gives subtle press feedback without a white outline. TV cards retain their D-pad focus ring.
