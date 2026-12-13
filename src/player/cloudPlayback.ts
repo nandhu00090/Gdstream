@@ -15,17 +15,54 @@ export type PlaybackQuality = keyof typeof qualityLabels;
 type Media = {name?: string; localPath?: string; _localDownload?: boolean; isZipEntry?: boolean;
   archiveFormat?: string; archiveEntryPath?: string; headers?: Record<string, string>};
 type Source = {uri: string; headers?: Record<string, string>};
+type LibraryAuth = () => {baseUrl: string; idToken?: string};
 type State = {
   available: boolean; revision: number; session?: TranscodeSession;
   pending?: CloudQuality; restoreAt?: number;
 };
 
 export function eligibleStream(uri: string, file?: Media) {
-  const host = /^https?:\/\/([^/?#:@]+)(?::\d+)?(?:[/?#]|$)/i.exec(uri)?.[1];
-  return !!host && !/^(?:localhost\.?|127\..*|0\.0\.0\.0)$/i.test(host) &&
+  const host = /^https?:\/\/([\w.-]+)(?::\d+)?(?:[/?#]|$)/i.exec(uri)?.[1];
+  return !!host && !/(?:^|\.)localhost\.?$/i.test(host) &&
+    !/^(?:127\.|0\.0\.0\.0$|(?:0x[\da-f]+|\d+)\.?$)/i.test(host) &&
     !file?.localPath && !file?._localDownload && !file?.isZipEntry && !file?.archiveEntryPath &&
     !/^(zip|rar|iso)$/i.test(file?.archiveFormat || '') &&
     !/\.(zip|rar|iso)(?:[?#]|$)/i.test(uri) && !/\.(zip|rar|iso)$/i.test(file?.name || '');
+}
+
+// Match the vault's HTTPS authority exactly, including non-default ports.
+// React Native's URL implementation doesn't consistently support .origin.
+function libraryOrigin(url: string) {
+  return /^https:\/\/([\w.-]+(?::\d+)?)(?:[/?#]|$)/i.exec(url)?.[1].toLowerCase().replace(/:443$/, '');
+}
+
+async function resolveSource(source: Source, library?: LibraryAuth) {
+  const {uri} = source;
+  // Prefer a signed CDN redirect. The Android probe also rejects valid 200/206
+  // responses served directly by the library because they have no redirect.
+  const resolve = NativeModules.VideoPlayerManager?.resolveCloudPlaybackUrl;
+  const redirect = resolve && await resolve(uri).catch(() => null);
+  if (redirect && redirect !== uri) {
+    if (!eligibleStream(redirect)) throw new Error('Unsupported cloud source.');
+    return {sourceUrl: redirect};
+  }
+
+  // LoginGate refreshes this token while playing. Read it after the probe on
+  // every new session (including seeks), only for the trusted library origin.
+  const auth = library?.();
+  const origin = auth && libraryOrigin(auth.baseUrl);
+  const token = origin && origin === libraryOrigin(uri) ? auth?.idToken : undefined;
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source.headers ?? {})) {
+    // FFmpeg controls the byte range and connection framing for each input seek.
+    if (/^(host|connection|transfer-encoding|content-length|range)$/i.test(name)) continue;
+    if (token && name.toLowerCase() === 'authorization') continue;
+    headers[name] = value;
+  }
+  if (!Object.keys(headers).some(name => name.toLowerCase() === 'user-agent')) headers['User-Agent'] = 'GDStream';
+
+  if (token) headers.Authorization = 'Bearer ' + token;
+  return {sourceUrl: uri, headers};
 }
 
 // FFmpeg counts audio streams, while the native track IDs need not be contiguous.
@@ -47,11 +84,11 @@ export class CloudPlayback {
   private queue = Promise.resolve();
   private retiring?: TranscodeSession;
 
-  constructor(private source: Source, private clock: PlayerValue<number>) {}
+  constructor(private source: Source, private clock: PlayerValue<number>, private library?: LibraryAuth) {}
 
   async mount(eligible = true) {
     this.disposed = false;
-    if (!eligible) return;
+    if (!eligible || !eligibleStream(this.source.uri)) return;
     const generation = ++this.generation;
     const settings = await loadTranscoderSettings().catch(() => null);
     if (settings?.enabled && configured(settings) && generation === this.generation) {
@@ -119,13 +156,10 @@ export class CloudPlayback {
       if (id !== this.generation) return;
       await this.stop(old.session);
       if (id !== this.generation) return;
-      const resolve = NativeModules.VideoPlayerManager?.resolveCloudPlaybackUrl;
-      const sourceUrl = resolve ? await resolve(this.source.uri).catch(() => null) : this.source.uri;
-      if (!sourceUrl || !eligibleStream(sourceUrl)) throw new Error('No shareable media link.');
+      const source = await resolveSource(this.source, this.library);
       if (id !== this.generation) return;
       const session = await startTranscodeSession({
-        baseUrl: settings.baseUrl, apiKey: settings.apiKey, sourceUrl,
-        headers: sourceUrl === this.source.uri ? this.source.headers ?? {'User-Agent': 'GDStream'} : undefined,
+        baseUrl: settings.baseUrl, apiKey: settings.apiKey, ...source,
         quality, audioIndex, startTime,
       });
       if (id !== this.generation) {
@@ -141,11 +175,11 @@ export class CloudPlayback {
   }
 }
 
-export function useCloudPlayback(identity: string | null, direct: Source, file: Media, clock: PlayerValue<number>) {
+export function useCloudPlayback(identity: string | null, direct: Source, file: Media, clock: PlayerValue<number>, library: LibraryAuth) {
   const eligible = !!identity && eligibleStream(direct.uri, file);
   const headers = direct.headers ?? file?.headers;
-  const controller = useMemo(() => new CloudPlayback({uri: direct.uri, headers}, clock),
-    [identity, direct, headers, clock, eligible]);
+  const controller = useMemo(() => new CloudPlayback({uri: direct.uri, headers}, clock, library),
+    [identity, direct, headers, clock, eligible, library]);
   useLayoutEffect(() => {
     void controller.mount(eligible);
     return () => controller.dispose();

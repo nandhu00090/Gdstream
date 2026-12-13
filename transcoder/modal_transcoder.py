@@ -144,9 +144,18 @@ class Session:
         self.reader = asyncio.create_task(self.drain(source))
 
     async def drain(self, source):
-        # Never include signed URLs or authorization headers in client diagnostics.
+        # FFmpeg can echo fragments of credentials, not just complete headers.
+        # Retain only fixed diagnostics for requests with upstream credentials.
+        protected = any(name.lower() != "user-agent" for name in source.headers)
         async for raw in self.process.stderr:
-            line = raw.decode(errors="replace").strip().replace(source.sourceUrl, "[source]")
+            line = raw.decode(errors="replace").strip()
+            if protected:
+                status = re.search(r"HTTP (?:error )?([45][0-9]{2})\b", line)
+                diagnostic = f"Upstream HTTP {status[1]}" if status else "Protected input diagnostic withheld"
+                if not self.tail or self.tail[-1] != diagnostic:
+                    self.tail.append(diagnostic)
+                continue
+            line = line.replace(source.sourceUrl, "[source]")
             for value in source.headers.values():
                 if value:
                     line = line.replace(value, "[redacted]")
@@ -292,7 +301,7 @@ def create_api(root=ROOT):
             url = request.url_for("playlist", session_id=current.id)
             if url.hostname and url.hostname.endswith(".modal.run"):
                 url = url.replace(scheme="https")
-            if query_auth:
+            if query_auth or request.headers.get("X-Onyx-Signed-Playlist") == "1":
                 url = url.include_query_params(key=token(current.id))
             return {"sessionId": current.id, "playlistUrl": str(url), "quality": source.quality,
                     "startTime": source.startTime, "encoder": encoder}

@@ -1597,7 +1597,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, selectedFile?.isZipEntry || selectedFile?.archiveFormat === 'ISO', discStartMs.current);
 
-  const cloud = useCloudPlayback(playbackIdentity, playbackSource, selectedFile, currentTimeRef);
+  const libraryAuth = useCallback(() => ({baseUrl: vaultRef.current.baseUrl, idToken: token.current}), []);
+  const cloud = useCloudPlayback(playbackIdentity, playbackSource, selectedFile, currentTimeRef, libraryAuth);
   const cloudController = cloud.controller;
   const acceptsVideoEvent = () => cloudController.accepts(cloud.revision);
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);

@@ -1,4 +1,4 @@
-import {ToastAndroid} from 'react-native';
+import {NativeModules, ToastAndroid} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {CloudPlayback, eligibleStream, audioOrdinal} from '../src/player/cloudPlayback';
 import {PlayerValue} from '../src/player/playerValue';
@@ -37,6 +37,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
+  delete NativeModules.VideoPlayerManager?.resolveCloudPlaybackUrl;
   globalThis.fetch = original;
 });
 
@@ -59,7 +60,8 @@ test('health, scoped playback URL, upstream headers and authenticated teardown',
   const result = await startTranscodeSession(start);
   expect(result.playlistUrl).toBe(baseUrl + session.playlistUrl);
   const [url, post] = network.mock.calls[1];
-  expect(url).toBe(baseUrl + '/sessions?key=' + encodeURIComponent(apiKey));
+  expect(url).toBe(baseUrl + '/sessions');
+  expect(post.headers).toEqual({'Content-Type': 'application/json', 'X-Onyx-Key': apiKey, 'X-Onyx-Signed-Playlist': '1'});
   expect(post.method).toBe('POST');
   expect(JSON.parse(post.body)).toEqual({sourceUrl: direct.uri, headers: direct.headers, quality: '720p', startTime: 120, audioIndex: 1});
   await stopTranscodeSession(baseUrl, apiKey, 'one');
@@ -90,6 +92,90 @@ test('exclude local files, offline, disc and archive proxies from quality select
   }
   expect(eligibleStream(direct.uri)).toBe(true);
   expect(audioOrdinal([{index: 5}, {index: 9}], {type: 'index', value: '9'})).toBe(1);
+});
+
+test('protected library without a redirect uses fresh auth on start and out-of-buffer seek', async () => {
+  await saveTranscoderSettings(settings);
+  NativeModules.VideoPlayerManager ??= {};
+  NativeModules.VideoPlayerManager.resolveCloudPlaybackUrl = jest.fn().mockRejectedValue(new Error('No signed media redirect'));
+  const uri = 'https://library.example:443/0:/Cinema/Movie%201.mkv';
+  const headers = {authorization: 'Bearer stale', Cookie: 'stream=example', 'User-Agent': 'Onyx', Range: 'bytes=0-0'};
+  let idToken = 'current';
+  const controller = new CloudPlayback({uri, headers}, new PlayerValue(120),
+    () => ({baseUrl: 'https://LIBRARY.example/', idToken}));
+  await controller.mount();
+  network.mockResolvedValueOnce(response(session)).mockResolvedValueOnce(response({}))
+    .mockResolvedValueOnce(response({...session, startTime: 48})).mockResolvedValueOnce(response({}));
+  controller.select('720p', 1);
+  await flush();
+  expect(controller.state.current.session?.quality).toBe('720p');
+  idToken = 'renewed';
+  controller.seek(48, jest.fn());
+  await flush();
+  const posts = network.mock.calls.filter(([, init]) => init.method === 'POST');
+  expect(posts).toHaveLength(2);
+  for (const [i, [url, post]] of posts.entries()) {
+    expect(url).toBe(baseUrl + '/sessions');
+    expect(JSON.parse(post.body)).toEqual({sourceUrl: uri, quality: '720p', startTime: i ? 48 : 120, audioIndex: 1,
+      headers: {Authorization: i ? 'Bearer renewed' : 'Bearer current', Cookie: 'stream=example', 'User-Agent': 'Onyx'}});
+  }
+  expect(ToastAndroid.show).not.toHaveBeenCalled();
+  controller.dispose();
+});
+
+test.each(['https://library.example.other/video', 'https://library.example:444/video', 'http://library.example/video'])(
+  'does not attach library credentials to %s', async uri => {
+    await saveTranscoderSettings(settings);
+    const controller = new CloudPlayback({uri}, new PlayerValue(120),
+      () => ({baseUrl: 'https://library.example', idToken: 'private'}));
+    await controller.mount();
+    network.mockResolvedValueOnce(response({}, 502));
+    controller.select('720p', 0);
+    await flush();
+    expect(JSON.parse(network.mock.calls[0][1].body).headers).toEqual({'User-Agent': 'GDStream'});
+  });
+
+test('local and virtual inputs cannot start sessions, including a resolver returning loopback', async () => {
+  await saveTranscoderSettings(settings);
+  NativeModules.VideoPlayerManager ??= {};
+  const loopback = 'http://127.0.0.1:9000/zip/ze_1/file.mkv';
+  NativeModules.VideoPlayerManager.resolveCloudPlaybackUrl = jest.fn().mockResolvedValue(loopback);
+  for (const uri of [loopback, 'http://localhost/media', 'http://[::1]/video', 'content://movie', 'file:///movie',
+    'ftp://library/movie', 'https://cdn.example/file.zip', direct.uri]) {
+    const controller = new CloudPlayback({uri}, new PlayerValue(0));
+    await controller.mount();
+    controller.select('720p', 0);
+    await flush();
+    expect(controller.state.current.session).toBeUndefined();
+  }
+  expect(network).not.toHaveBeenCalled();
+});
+
+test('a signed redirect never receives the library token or upstream cookies', async () => {
+  await saveTranscoderSettings(settings);
+  NativeModules.VideoPlayerManager ??= {};
+  const signed = 'https://cdn.example/signed?signature=sample';
+  NativeModules.VideoPlayerManager.resolveCloudPlaybackUrl = jest.fn().mockResolvedValue(signed);
+  const controller = new CloudPlayback({...direct, headers: {...direct.headers, Cookie: 'private'}}, new PlayerValue(120),
+    () => ({baseUrl: 'https://video.example', idToken: 'private'}));
+  await controller.mount();
+  network.mockResolvedValueOnce(response(session)).mockResolvedValueOnce(response({}));
+  controller.select('720p', 0);
+  await flush();
+  expect(JSON.parse(network.mock.calls[0][1].body)).toEqual({
+    sourceUrl: signed, startTime: 120, audioIndex: 0, quality: '720p',
+  });
+  controller.dispose();
+});
+
+test('session errors never display credentials from the response', async () => {
+  await saveTranscoderSettings(settings);
+  const controller = new CloudPlayback(direct, new PlayerValue(120));
+  await controller.mount();
+  network.mockResolvedValueOnce(response({detail: 'Bearer example and Cookie: private'}, 502));
+  controller.select('720p', 0);
+  await flush();
+  expect(ToastAndroid.show).toHaveBeenCalledWith('Transcoder error (502). Using Original.', expect.anything());
 });
 
 test('cloud seeks translate within the buffer and replace outside it, restoring movie time on error', async () => {

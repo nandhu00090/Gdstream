@@ -64,12 +64,14 @@ class CommandTests(unittest.TestCase):
             with self.subTest(quality=quality):
                 source = SimpleNamespace(
                     sourceUrl="https://media.example/file?a=1&b=2", quality=quality,
-                    headers={"Authorization": "Bearer example"}, startTime=62.5, audioIndex=2,
+                    headers={"Authorization": "Bearer example", "Cookie": "auth=example",
+                             "User-Agent": "GDStream"}, startTime=62.5, audioIndex=2,
                 )
                 args = service.command(source, "h264_nvenc")
                 height, rate, peak, buf, audio = values
                 for name, expected in {
-                    "-ss": "62.5", "-i": source.sourceUrl, "-headers": "Authorization: Bearer example\r\n",
+                    "-ss": "62.5", "-i": source.sourceUrl,
+                    "-headers": "Authorization: Bearer example\r\nCookie: auth=example\r\nUser-Agent: GDStream\r\n",
                     "-reconnect": "1", "-reconnect_streamed": "1", "-reconnect_delay_max": "5",
                     "-vf": "scale=-2:" + height, "-b:v": rate, "-maxrate": peak, "-bufsize": buf,
                     "-b:a": audio, "-ac": "2", "-c:a": "aac", "-c:v": "h264_nvenc",
@@ -122,7 +124,7 @@ class ApiTests(unittest.TestCase):
         self.validate = self.enterContext(patch.object(service, "validate_source"))
         self.client = self.enterContext(TestClient(service.create_api(self.root)))
 
-    def start_fake(self, query=False, client=None):
+    def start_fake(self, query=False, client=None, signed=False):
         async def start(session, source, encoder):
             session.path.mkdir()
             (session.path / "index.m3u8").write_text("#EXTM3U\nseg_00000.ts\n")
@@ -131,7 +133,7 @@ class ApiTests(unittest.TestCase):
         with patch.object(service.Session, "start", start):
             result = (client or self.client).post(
                 "/sessions?key=example-key" if query else "/sessions",
-                json=self.source, headers={} if query else self.auth,
+                json=self.source, headers={} if query else self.auth | ({"X-Onyx-Signed-Playlist": "1"} if signed else {}),
             )
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
@@ -184,6 +186,17 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete(path, headers=self.auth).status_code, 200)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_scoped_playlist_without_putting_deployment_key_in_request_url(self):
+        info = self.start_fake(signed=True)
+        url = info["playlistUrl"]
+        self.assertIn("?key=", url)
+        self.assertNotIn("example-key", url)
+        playlist = self.client.get(url)
+        self.assertEqual(playlist.status_code, 200)
+        segment = urljoin(url, playlist.text.splitlines()[1])
+        self.assertNotIn("example-key", segment)
+        self.assertEqual(self.client.get(segment).content, b"segment")
+
     def test_idle_reaper_removes_files(self):
         with patch.object(service, "REAP_INTERVAL", 0.01), patch.object(service, "IDLE_SECONDS", 0.05):
             with TestClient(service.create_api(self.root)) as client:
@@ -199,17 +212,21 @@ class ApiTests(unittest.TestCase):
             session.path.mkdir()
             stderr = service.asyncio.StreamReader()
             stderr.feed_data(f"error {source.sourceUrl} {source.headers['Authorization']}\n".encode())
+            stderr.feed_data(b"HTTP error 403 Forbidden: test-credential\n")
+            stderr.feed_data(b"Cookie: login=private-cookie; other=crumb\nX-Onyx-Key: private-key\n")
             stderr.feed_eof()
             session.process = SimpleNamespace(returncode=1, stderr=stderr, wait=lambda: service.asyncio.sleep(0))
             session.reader = service.asyncio.create_task(session.drain(source))
 
-        with patch.object(service.Session, "start", fail):
+        with patch.object(service.Session, "start", fail), self.assertLogs("httpx", "INFO") as logs:
             response = self.client.post("/sessions", headers=self.auth, json=self.source | {
-                "headers": {"Authorization": "Bearer test-credential"},
+                "headers": {"Authorization": "Bearer test-credential", "Cookie": "login=private-cookie",
+                            "X-Onyx-Key": "private-key"},
             })
         self.assertEqual(response.status_code, 502)
-        self.assertIn("error [source] [redacted]", response.text)
-        self.assertNotIn("test-credential", response.text)
+        self.assertIn("Upstream HTTP 403", response.text)
+        for value in ("test-credential", "private-cookie", "private-key", "example-key", self.source["sourceUrl"]):
+            self.assertNotIn(value, response.text + str(logs.output))
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_timeout_cleans_up_session(self):
@@ -236,6 +253,9 @@ class ApiTests(unittest.TestCase):
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                if any(self.headers.get(k) != v for k, v in expected.items()):
+                    self.send_error(403)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(sample)))
                 self.end_headers()
@@ -244,11 +264,12 @@ class ApiTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
+        expected = {"Authorization": "Bearer example", "User-Agent": "GDStream", "Cookie": "auth=sample"}
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 response = self.client.post("/sessions", headers=self.auth, json={
-                    "sourceUrl": f"http://127.0.0.1:{server.server_port}/sample.ts", "quality": "480p",
+                    "sourceUrl": f"http://127.0.0.1:{server.server_port}/sample.ts", "quality": "480p", "headers": expected,
                 })
                 self.assertEqual(response.status_code, 200, response.text)
                 url = response.json()["playlistUrl"]

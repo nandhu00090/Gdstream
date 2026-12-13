@@ -48,13 +48,14 @@ async function request(baseUrl: string, key: string, path: string, method: 'GET'
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), method === 'POST' ? 45000 : method === 'GET' ? 20000 : 5000);
   try {
-    // Query authentication on start asks Modal for scoped, signed playlist AND segment URLs.
-    // Never put the deployment key in the shared Android media data source factory.
-    const start = method === 'POST';
-    const url = base + path + (start ? '?key=' + encodeURIComponent(key.trim()) : '');
-    const response = await fetch(url, {
-      method, signal: controller.signal, credentials: 'omit',
-      headers: start ? {'Content-Type': 'application/json'} : {'X-Onyx-Key': key.trim()},
+    // Request scoped HLS links without sending the deployment key in a logged URL.
+    const headers: Record<string, string> = {'X-Onyx-Key': key.trim()};
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+      headers['X-Onyx-Signed-Playlist'] = '1';
+    }
+    const response = await fetch(base + path, {
+      method, signal: controller.signal, credentials: 'omit', headers,
       body: body ? JSON.stringify(body) : undefined,
     }).catch(() => null);
     if (!response) throw new Error(controller.signal.aborted ? 'Transcoder timed out.' : 'Cannot reach the transcoder.');
