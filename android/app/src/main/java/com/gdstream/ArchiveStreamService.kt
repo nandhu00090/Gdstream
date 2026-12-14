@@ -1,7 +1,5 @@
 package com.gdstream
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -13,12 +11,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
 
 /** Separate from downloads: a completed download must never stop an external player's proxy. */
 class ArchiveStreamService : Service() {
     companion object {
-        private const val CHANNEL = "gdstream_archive_playback"
         private const val NOTIFICATION = 8802
         private val lifetime = ArchiveBridgeLifetime()
         fun start(context: Context) {
@@ -46,17 +42,11 @@ class ArchiveStreamService : Service() {
         super.onCreate()
         DebugLogger.initialize(applicationContext)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                getSystemService(NotificationManager::class.java).createNotificationChannel(
-                    NotificationChannel(CHANNEL, "External video playback", NotificationManager.IMPORTANCE_LOW))
-            }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
-            val stop = PendingIntent.getService(this, 0, Intent(this, ArchiveStreamService::class.java).setAction("STOP"), flags)
-            val notification = NotificationCompat.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_update_status).setContentTitle("Onyx Playback Engine")
-                .setContentText("Streaming to external player").setOngoing(true).setOnlyAlertOnce(true)
-                .setContentIntent(open).addAction(0, "Stop", stop).build()
+            val stop = PendingIntent.getService(this, 0, Intent(this, ArchiveStreamService::class.java)
+                .setAction("STOP"), OnyxNotifications.FLAGS)
+            val notification = OnyxNotifications.builder(this, NoticeChannel.PLAYBACK)
+                .setContentTitle("Onyx").setContentText("Streaming to external player").setOngoing(true)
+                .setContentIntent(OnyxNotifications.open(this, "home")).addAction(0, "Stop", stop).build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else startForeground(NOTIFICATION, notification)

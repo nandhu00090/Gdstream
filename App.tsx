@@ -52,6 +52,7 @@ import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
 import {FeaturedHero} from './src/components/FeaturedHero';
+import {usePlaybackNotice} from './src/player/usePlaybackNotice';
 import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
@@ -61,6 +62,7 @@ import {FitHud} from './src/components/PlayerGlass';
 import {LockGestureSurface} from './src/components/LockGestureSurface';
 import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/components/PlayerLock';
 import {UpdateModal} from './src/components/UpdateModal';
+import {titleKeys, useLibraryNotifications} from './src/libraryNotifications';
 import {useAppUpdates} from './src/updates/useAppUpdates';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {stopIntroSound} from './src/startupSound';
@@ -166,6 +168,7 @@ interface RealMediaInfo extends StreamHdrFlags {
 }
 
 interface DownloadItem {
+  noticeKey?: string;
   id: string;
   fileName: string;
   title: string;
@@ -3190,6 +3193,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
 
   const selectedFileInfo = useMemo(() => selectedFile ? parseMediaFilename(selectedFile.name) : null, [selectedFile]);
+  const noticeMeta = selectedFile && (metadataMap[selectedFile.name] || selectedFile.metadata);
+  usePlaybackNotice({
+    id: playerVisible && loadedPlayer === playbackIdentity && !isLocked && appInForeground && !securityCompromised
+      ? playbackIdentity : null,
+    title: selectedFileInfo ? catalogTitle(noticeMeta?.title, selectedFileInfo.cleanTitle) : '',
+    image: tmdbImagePath(noticeMeta?.poster || noticeMeta?.backdrop || '')?.split(/[?#]/)[0] || '',
+    paused: isPaused, buffering: isVideoBuffering, duration, rate: playbackRate,
+    clock: currentTimeRef, setPaused: setIsPaused, seek: seekBothPlayers,
+  });
   const selectedProbe: RealMediaInfo | undefined = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
   const metrics = useMemo(() => videoMetrics(selectedProbe || {}), [selectedProbe]);
   const topChips = useMemo(() => {
@@ -5570,7 +5582,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   // 🔥 3. DOWNLOADS TAB OVERLAY 🔥
-  const playDownload = async (item: DownloadItem, external: boolean) => {
+  const playDownload = async (item: DownloadItem, external: boolean, detailsOnly = false) => {
     if (!item.filePath || !await checkDownload(item.filePath)) {
       ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
       return;
@@ -5581,7 +5593,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (external) return openInExternalPlayer(file);
     setVersionGroup([file]);
     openFile(file);
-    handlePlayInAppPress(file);
+    if (!detailsOnly) handlePlayInAppPress(file);
   };
 
   const renderDownloadsOverlay = () => {
@@ -6069,6 +6081,50 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (!cancelled()) onCatalogCardPress(item);
     }
   };
+  const noticesUnlocked = vaultReady && !securityCompromised && appInForeground && homeVisible !== false &&
+    !profileNavigation.covered && !profileNavigation.revealingHome && (!profiled || !!activeProfile) &&
+    !updateModalOpen && !playMode && !filterSheet.visible && !qualityPicker.visible && !specsPicker.visible &&
+    !showHdrChoiceModal && !diagnostics;
+  const catalogSettled = useMemo(() => inspectedHeroFolders === homeFiles ||
+    homeFiles.every(file => !file.mimeType?.includes('folder') || checkedFolderPaths.current.has(folderPathForItem(file))),
+    [inspectedHeroFolders, homeFiles, folderPathForItem, folderClassifications]);
+  useLibraryNotifications(JSON.stringify([uid, profileId]), noticesUnlocked,
+    freshCatalog?.missing && catalogSettled && catalogActive && !isInsideFolder ? freshCatalog.at : undefined, library, entry => {
+      const card = studioCard(entry);
+      const file = detailsTarget(entry) || entry.item;
+      const format = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)] || parseMediaFilename(file.name);
+      const hdr = format.hasDV ? 'DV' : format.hasHDR10Plus ? 'HDR10+' : format.hasHDR10 ? 'HDR10' : format.hasHDR ? 'HDR' : '';
+      const art = titleArtwork.snapshot(card.artTarget);
+      return {...card, quality: [card.quality, hdr].filter(Boolean).join(' • '),
+        image: card.image || art?.heroBackdropUrl, fallbackImage: card.fallbackImage || art?.posterUrl};
+    }, action => {
+      if (action.kind === 'home') return true;
+      if (hubOpen) { closeHub(); return false; }
+      if (selectedFile) { closeDetails(); return false; }
+      if (searchOpen) { closeSearch(); return false; }
+      if (isInsideFolder) { goBack(); return false; }
+      if (action.kind === 'details' || action.kind === 'play') {
+        if (downloadsOnTop) { setActiveTab('catalog'); return false; }
+        const entry = library.find(title => titleKeys(title).includes(action.target));
+        if (!entry) {
+          if (loading || syncingCatalog || !catalogSettled) return false;
+          ToastAndroid.show('Title no longer available', ToastAndroid.SHORT);
+          return true;
+        }
+        if (action.kind === 'details') void openHeroDetails(entry);
+        else if (entry.series && !entry.episodes.length && !catalogSettled) return false;
+        else studioCard(entry).play();
+        return true;
+      }
+      if (!downloadsOnTop) { setActiveTab('downloads'); return false; }
+      if (action.kind === 'savedDetails' || action.kind === 'savedPlay') {
+        if (!downloadsReady) return false;
+        const task = latestDownloads.current.find(item => item.noticeKey === action.target);
+        if (task?.status === 'completed') void playDownload(task, false, action.kind === 'savedDetails');
+        else ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
+      }
+      return true;
+    });
   const heroDetailsRef = useRef({library, open: openHeroDetails});
   React.useLayoutEffect(() => { heroDetailsRef.current = {library, open: openHeroDetails}; });
   const selectHeroCard = useCallback((key: string) => {

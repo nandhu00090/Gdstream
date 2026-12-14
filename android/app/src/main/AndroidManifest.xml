@@ -66,6 +66,10 @@
         <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/debug_clip_paths" />
       </provider>
 
+      <activity android:name=".NotificationEntryActivity" android:exported="false"
+        android:theme="@android:style/Theme.NoDisplay" android:noHistory="true" />
+      <receiver android:name=".DownloadActionReceiver" android:exported="false" />
+      <receiver android:name=".PlaybackActionReceiver" android:exported="false" />
       <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <activity
         android:name=".MainActivity"

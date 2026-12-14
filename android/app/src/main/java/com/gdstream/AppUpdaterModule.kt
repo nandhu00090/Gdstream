@@ -29,7 +29,9 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
     private val workObserver = Observer<WorkInfo?> { info -> if (enabled && info != null) deliver(info) }
     private val intents = object : BaseActivityEventListener() {
         override fun onNewIntent(intent: Intent) {
-            if (enabled && UpdateNotifications.fromNotification(ctx, intent)) emit("UpdateNotification", Arguments.createMap())
+            if (!enabled) return
+            val route = OnyxNotifications.pending.get() ?: return
+            emit(if (route.isUpdate) "UpdateNotification" else "LibraryNotification", Arguments.createMap())
         }
     }
 
@@ -67,6 +69,7 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
                 val current = installedName()
                 val release = UpdateRepo.latest()
                 checked = release?.takeIf { UpdateVersions.compare(it.version, current) > 0 }
+                checked?.let { if (enabled) runCatching { UpdateNotifications.offer(ctx, it) } }
                 promise.resolve(releaseMap(release, current))
             } catch (e: Exception) { promise.reject("UPDATE_CHECK", "Could not check GitHub Releases. Try again.", e) }
         }
@@ -85,11 +88,34 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
 
     @ReactMethod fun consumeUpdateIntent(promise: Promise) {
         UiThreadUtil.runOnUiThread {
-            val intent = ctx.currentActivity?.intent
-            if (!enabled || intent == null || !UpdateNotifications.fromNotification(ctx, intent)) { promise.resolve(null); return@runOnUiThread }
-            val start = intent.getBooleanExtra("autoStartDownload", false)
-            intent.removeExtra("openUpdateModal")
-            promise.resolve(Arguments.createMap().apply { putBoolean("autoStartDownload", start) })
+            val route = OnyxNotifications.pending.get()
+            if (!enabled || route == null || !route.isUpdate || !OnyxNotifications.pending.compareAndSet(route, null)) {
+                promise.resolve(null)
+                return@runOnUiThread
+            }
+            promise.resolve(Arguments.createMap().apply { putBoolean("autoStartDownload", route.kind == "install") })
+        }
+    }
+
+    @ReactMethod fun consumeLibraryIntent(promise: Promise) {
+        val route = OnyxNotifications.pending.get()
+        if (!WorkerAccess.authenticated || route == null || route.isUpdate || !OnyxNotifications.pending.compareAndSet(route, null)) {
+            promise.resolve(null)
+            return
+        }
+        if (route.kind == "resume" || route.kind == "cancel") {
+            val engine = ctx.getNativeModule("DownloadEngine") as? DownloadEngineModule
+            engine?.controlFromNotice(route, true) {}
+        }
+        promise.resolve(Arguments.createMap().apply {
+            putString("kind", route.kind)
+            putString("target", route.target)
+        })
+    }
+
+    @ReactMethod fun notifyTitles(key: String, title: String, subtitle: String, artwork: String) {
+        if (enabled && key.matches(Regex("[0-9a-f]{16}"))) runCatching {
+            OnyxNotifications.title(ctx, key, title, subtitle, artwork, false)
         }
     }
 

@@ -39,7 +39,9 @@ test('only the dedicated download client requests independent HTTP/1.1 sockets a
 
 test('one progress ticker updates both consumers and the last task releases the service', () => {
   const engine = fs.readFileSync(path.join(native, 'DownloadEngineModule.kt'), 'utf8');
-  expect(engine).toMatch(/fun publish\(\) \{\s+syncForegroundService\(\)\s+emitUpdate\(\)/);
+  expect(engine).toMatch(/fun publish\(forceNotice: Boolean = false\) \{\s+syncForegroundService\(forceNotice\)\s+emitUpdate\(\)/);
+  expect(engine).toContain('if (!force && now - lastNotice < 1000L) return');
+  expect(engine).toContain('publish(forceNotice = true)');
   expect(engine).toContain('else if (ticker == null)');
   expect(engine).toContain('period = DownloadTransfer.TICK_MS.toLong()');
   expect(engine).toContain('}, period, period, TimeUnit.MILLISECONDS)');

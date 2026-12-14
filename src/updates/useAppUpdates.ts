@@ -109,14 +109,14 @@ export function useAppUpdates(active: boolean, atHome: boolean) {
   }, [active, patch, check]);
 
   useEffect(() => {
-    if (!active || !atHome || model.modal || !updater || Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+    if (!active || !atHome || Platform.isTV || model.modal || !updater || Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
         if (await PermissionsAndroid.check(permission) || await AsyncStorage.getItem('gdstream.updatePermissionAsked') || cancelled || AppState.currentState === 'background') return;
-        await PermissionsAndroid.request(permission, {title: 'Onyx release notifications',
-          message: 'Get notified when a new version is ready.', buttonPositive: 'Continue', buttonNegative: 'Later'});
+        await PermissionsAndroid.request(permission, {title: 'Onyx notifications',
+          message: 'Get new title alerts, download progress and app updates.', buttonPositive: 'Continue', buttonNegative: 'Later'});
         await AsyncStorage.setItem('gdstream.updatePermissionAsked', '1');
       } catch { /* Notification permission is optional. */ }
     }, 1800);

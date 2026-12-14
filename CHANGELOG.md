@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.1]
+
+- Get one new-title alert per catalog sync, with artwork and shortcuts to play or view details.
+- Track download speed and remaining size, pause or resume transfers and open saved titles from notifications.
+- See release highlights and verified update alerts while progress and playback services stay quiet.
+
 ## [2.0.0]
 
 - Tap a Continue Watching card to resume or hold it to open movie or series details.

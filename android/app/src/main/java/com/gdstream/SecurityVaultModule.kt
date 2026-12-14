@@ -323,6 +323,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (wasAuthenticated && !WorkerAccess.authenticated) {
                 directoryReads.values.forEach { it.cancel() }
                 stopArchiveStreams("signed out")
+                runCatching { reactContext.stopService(android.content.Intent(reactContext, ArchiveStreamService::class.java)) }
+                runCatching { OnyxNotifications.clear(reactContext) }
                 offlineStreams.stopAll("signed out")
                 synchronized(archiveProxyLock) { archiveProxyServer?.close() }
                 synchronized(directFiles) {

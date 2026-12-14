@@ -824,6 +824,33 @@ function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
   });
 }
 
+test.each(['play', 'details', 'savedPlay', 'savedDetails'])('notification %s opens the correct movie through the live app', async kind => {
+  const old = NativeModules.AppUpdater;
+  const {titleKeys} = require('../src/libraryNotifications');
+  const target = titleKeys({item: {name: savedMovie.fileName, id: savedMovie.id}, episodes: []})[0];
+  const saved = kind.startsWith('saved');
+  const consume = jest.fn().mockResolvedValue(null);
+  NativeModules.AppUpdater = {consumeLibraryIntent: consume};
+  const action = {kind, target};
+  if (saved) consume.mockResolvedValueOnce(action);
+  try {
+    const task = {...savedMovie, noticeKey: target};
+    loadSavedMovie(task);
+    await mount();
+    if (!saved) {
+      consume.mockResolvedValueOnce(action);
+      await Renderer.act(async () => DeviceEventEmitter.emit('LibraryNotification'));
+    }
+    if (kind.toLowerCase().endsWith('play')) {
+      expect(renderer.root.findByType('Video' as any)).toBeDefined();
+    } else {
+      expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+      expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    }
+    if (saved) expect(NativeModules.DownloadEngine.reconcileDownloads).toHaveBeenCalledWith(savedMovie.filePath);
+  } finally { NativeModules.AppUpdater = old; }
+}, 20000);
+
 test('deleted download disappears from the badge on foreground and can be restored, re-downloaded or removed', async () => {
   loadSavedMovie();
   await mount();

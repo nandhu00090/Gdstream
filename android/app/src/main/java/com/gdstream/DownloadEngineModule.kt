@@ -1,6 +1,8 @@
 package com.gdstream
 
 import android.app.DownloadManager
+import android.app.NotificationManager
+import java.lang.ref.WeakReference
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -41,6 +43,8 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     companion object {
+        @Volatile internal var current: WeakReference<DownloadEngineModule>? = null
+            private set
         @JvmStatic
         @Volatile
         var activeDownloadCount: Int = 0
@@ -56,6 +60,8 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         var status: String,
         val state: DownloadTransfer.State = DownloadTransfer.State()
     ) {
+        val noticeKey = downloadNoticeKey(id)
+        @Volatile var noticeValid = false
         val totalBytes get() = state.total
         val downloadedBytes get() = state.bytes
         val threadsCount get() = state.workers
@@ -104,6 +110,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
 
     init {
         control.execute { loadSavedTasks() }
+        current = WeakReference(this)
     }
 
     override fun getName(): String = "DownloadEngine"
@@ -131,28 +138,64 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun syncForegroundService() {
+    private val notifications get() = reactContext.getSystemService(NotificationManager::class.java)
+    private var lastNotice = 0L
+    private var primaryKey: String? = null
+
+    private fun clearNotice(task: DownloadTask) {
+        task.noticeValid = false
+        runCatching { notifications?.cancel(task.noticeKey, OnyxNotifications.DOWNLOAD) }
+    }
+
+    private fun progressNotice(task: DownloadTask, primary: Boolean, paused: Boolean = false) {
+        val total = task.totalBytes
+        val done = task.downloadedBytes.get()
+        val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+        val text = listOfNotNull(
+            if (pct >= 0) "$pct%" else null,
+            if (!paused) formatShortBytes(task.speedBytesPerSec) + "/s" else null,
+            if (total > 0) formatShortBytes(total - done) + " left" else formatShortBytes(done)
+        ).joinToString(" • ")
+        if (primary) DownloadForegroundService.updateService(reactContext, task.noticeKey, task.title, text, pct)
+        else runCatching {
+            notifications?.notify(task.noticeKey, OnyxNotifications.DOWNLOAD,
+                downloadProgress(reactContext, task.noticeKey, task.title, text, pct, paused))
+        }
+    }
+
+    private fun syncForegroundService(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastNotice < 1000L) return
+        lastNotice = now
         val activeTasks = tasks.values.filter { it.status == "downloading" }
         activeDownloadCount = activeTasks.size
         if (activeTasks.isEmpty()) {
+            primaryKey = null
             DownloadForegroundService.stopService(reactContext)
             return
         }
-        val primary = activeTasks.first()
-        val total = primary.totalBytes
-        val done = primary.downloadedBytes.get()
-        val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-        val totalSpeed = activeTasks.sumOf { it.speedBytesPerSec }
-
-        val title = if (activeTasks.size == 1) {
-            primary.title
-        } else {
-            "Downloading " + activeTasks.size + " Movies"
+        activeTasks.forEachIndexed { index, task ->
+            if (index == 0 && primaryKey != task.noticeKey) {
+                clearNotice(task) // Remove any secondary progress card when promoted to foreground.
+                primaryKey = task.noticeKey
+            }
+            progressNotice(task, index == 0)
         }
-        val subtitle = pct.toString() + "% • " +
-            formatShortBytes(done) + " / " + formatShortBytes(total) +
-            " • " + formatShortBytes(totalSpeed) + "/s"
-        DownloadForegroundService.updateService(reactContext, title, subtitle, pct)
+    }
+
+    private fun finishedNotice(task: DownloadTask, completed: Boolean) {
+        clearNotice(task)
+        if (!WorkerAccess.authenticated) return
+        if (completed) {
+            task.noticeValid = true
+            OnyxNotifications.title(reactContext, task.noticeKey, task.title, "Saved on device", task.poster, true) { task.noticeValid }
+        } else {
+            val card = OnyxNotifications.builder(reactContext, NoticeChannel.COMPLETE)
+                .setContentTitle("Download failed").setContentText(noticeText(task.title, "Open Downloads"))
+                .setContentIntent(OnyxNotifications.open(reactContext, "downloads")).setAutoCancel(true)
+                .addAction(0, "Resume", OnyxNotifications.open(reactContext, "resume", task.noticeKey)).build()
+            notifications?.notify(task.noticeKey, OnyxNotifications.DOWNLOAD, card)
+        }
     }
 
     private fun getPublicDownloadDir(): File {
@@ -333,6 +376,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         val progress = if (total > 0) (done.toDouble() / total.toDouble()) * 100.0 else 0.0
         return Arguments.createMap().apply {
             putString("id", task.id)
+            putString("noticeKey", task.noticeKey)
             putString("fileName", task.fileName)
             putString("title", task.title)
             putString("poster", task.poster)
@@ -365,8 +409,8 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {}
     }
 
-    private fun publish() {
-        syncForegroundService()
+    private fun publish(forceNotice: Boolean = false) {
+        syncForegroundService(forceNotice)
         emitUpdate()
     }
 
@@ -392,7 +436,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 }
             }, period, period, TimeUnit.MILLISECONDS)
         }
-        publish()
+        publish(forceNotice = true)
         persistTasks()
     }
 
@@ -444,6 +488,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
             available = readable(task.filePath)
             val status = if (available) "completed" else "missing"
             if (task.status != status) {
+                if (!available) clearNotice(task)
                 task.status = status
                 dirty = true
             }
@@ -527,6 +572,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
             if (it.status == "downloading") {
                 pause(it)
                 changed()
+                progressNotice(it, false, paused = true)
             }
             taskToMap(it)
         }
@@ -552,7 +598,13 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun deleteDownload(id: String, promise: Promise) = dispatch(promise) {
+        removeTask(id)
+        true
+    }
+
+    private fun removeTask(id: String) {
         tasks.remove(id)?.let { task ->
+            clearNotice(task)
             task.run?.cancel()
             task.run = null
             try {
@@ -562,10 +614,33 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                 changed()
             }
         }
-        true
+    }
+
+    // Re-check status on the same serialized queue as completion. A delayed Cancel
+    // must never delete a completed file or restart another download.
+    internal fun controlFromNotice(route: NoticeRoute, paused: Boolean, finish: () -> Unit) {
+        control.execute {
+            try {
+                if (!WorkerAccess.authenticated) return@execute
+                val task = tasks.values.singleOrNull { it.noticeKey == route.target } ?: return@execute
+                if (!route.acceptsTransfer(task.status, paused)) return@execute
+                when (route.kind) {
+                    "pause" -> {
+                        pause(task)
+                        changed()
+                        progressNotice(task, false, paused = true)
+                    }
+                    "resume" -> launch(task)
+                    "cancel" -> removeTask(task.id)
+                }
+            } catch (_: Exception) {
+                // A stale task or a closed session cannot be resumed.
+            } finally { finish() }
+        }
     }
 
     private fun launch(task: DownloadTask) {
+        clearNotice(task)
         val source = HttpSource(task.url)
         val transfer = DownloadTransfer(source, task.state)
         task.run = transfer
@@ -599,6 +674,7 @@ class DownloadEngineModule(private val reactContext: ReactApplicationContext) :
                     task.speedBytesPerSec = 0
                     task.status = if (completed) "completed" else "error"
                     changed()
+                    runCatching { finishedNotice(task, completed) }
                     if (completed) scanMediaFile(task.filePath, task.fileName)
                 }
             }
