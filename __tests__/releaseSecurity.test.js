@@ -189,6 +189,25 @@ test.each([
   expect(result.stderr).toContain(message);
 });
 
+test('strips unused Google Sign-In components and rejects the exported revocation service if it returns', () => {
+  const service = 'com.google.android.gms.auth.api.signin.RevocationBoundService';
+  const activity = 'com.google.android.gms.auth.api.signin.internal.SignInHubActivity';
+  const removals = spawnSync('python3', ['-B', '-c', [
+    'import json, xml.etree.ElementTree as ET',
+    'app = ET.parse("android/app/src/main/AndroidManifest.xml").find("application")',
+    'print(json.dumps([(c.tag, c.get("{http://schemas.android.com/apk/res/android}name")) for c in app',
+    '    if c.get("{http://schemas.android.com/tools}node") == "remove"]))',
+  ].join('\n')], {cwd: root, encoding: 'utf8'});
+  expect(removals.status).toBe(0);
+  expect(JSON.parse(removals.stdout)).toEqual(expect.arrayContaining([['service', service], ['activity', activity]]));
+
+  const result = verify({component: '<service xmlns:android="http://schemas.android.com/apk/res/android" ' +
+    'android:name="' + service + '" android:exported="true" android:visibleToInstantApps="true" ' +
+    'android:permission="com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION" />'});
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Unexpected exported component or permission: ' + service);
+});
+
 test('only the permission-protected SDK receiver may accept external FCM delivery', () => {
   const receiver = '<receiver xmlns:android="http://schemas.android.com/apk/res/android" android:exported="true" ' +
     'android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver" android:permission="com.google.android.c2dm.permission.SEND">' +
