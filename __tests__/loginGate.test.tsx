@@ -6,6 +6,7 @@ import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill'
 import {LaunchLockup} from '../src/components/OnyxLogo';
 import {OnyxHeaderBrand} from '../src/components/OnyxHeaderBrand';
 import * as startupSound from '../src/startupSound';
+import {tmdbSession} from '../src/auth/tmdbSession';
 import { LoginGate } from '../src/auth/LoginGate';
 import { signInWithUsernamePassword, signOut, verifyAndRefreshSession } from '../src/auth/firebaseAuth';
 
@@ -294,5 +295,26 @@ test.each(['TV', 'reduced motion'])('%s reveals the picker without a flight or h
     expect(stages.has(500)).toBe(false);
   } finally {
     Object.defineProperty(Platform, 'isTV', {configurable: true, value: tv});
+  }
+});
+
+
+test('Android exposes only a verified TMDB session and removes it on logout', async () => {
+  const os = Platform.OS;
+  try {
+    Object.defineProperty(Platform, 'OS', {configurable: true, value: 'android'});
+    verify.mockResolvedValueOnce(fresh()).mockResolvedValueOnce({...fresh(), idToken: 'renewed'});
+    expect(tmdbSession()).toBeNull();
+    await mount();
+    const session = tmdbSession();
+    expect(session?.token).toBe('verified');
+    await act(async () => { expect(await session?.refresh()).toBe('renewed'); });
+    expect(verify).toHaveBeenCalledTimes(2);
+    await act(async () => logout());
+    expect(tmdbSession()).toBeNull();
+    expect(await session?.refresh()).toBeNull();
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally {
+    Object.defineProperty(Platform, 'OS', {configurable: true, value: os});
   }
 });

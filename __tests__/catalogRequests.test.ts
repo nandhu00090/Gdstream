@@ -1,3 +1,4 @@
+import {bindTmdbSession} from '../src/auth/tmdbSession';
 import { catalogRequest } from '../catalogRequests';
 
 test('twelve distinct requests share three slots and duplicate callers share the result', async () => {
@@ -46,6 +47,7 @@ test('a stalled transport aborts after ten seconds and gets two bounded retries'
 });
 
 test('an eight-title TMDB burst runs while all three directory slots are occupied', async () => {
+  const unbind = bindTmdbSession(() => ({uid: 'user', idToken: 'fixture'}), async () => {});
   const {catalogJson} = require('../catalogRequests');
   const {TMDB_API} = require('../tmdbEndpoints');
   let finish!: () => void;
@@ -63,5 +65,5 @@ test('an eight-title TMDB burst runs while all three directory slots are occupie
     finish();
     await Promise.all([...listings, ...requests]);
     expect(transport).toHaveBeenCalledTimes(12);
-  } finally { finish(); globalThis.fetch = original; }
+  } finally { unbind(); finish(); globalThis.fetch = original; }
 });

@@ -1,3 +1,4 @@
+import {tmdbSession} from './src/auth/tmdbSession';
 import {TMDB_API, TMDB_DIRECT_API} from './tmdbEndpoints';
 
 // A slot follows the actual transport through cancellation and body parsing.
@@ -60,11 +61,24 @@ class MetadataHttpError extends Error {
   }
 }
 
+async function fetchTmdb(url: string, options: RequestInit) {
+  const session = tmdbSession();
+  if (!session) throw new MetadataHttpError(401);
+  const send = (token: string) => fetch(url, {
+    ...options, headers: {...options.headers, Authorization: 'Bearer ' + token},
+  });
+  const response = await send(session.token);
+  if (response.status !== 401 || options.signal?.aborted) return response;
+  const fresh = await session.refresh().catch(() => null);
+  if (!fresh || options.signal?.aborted) throw new MetadataHttpError(401);
+  return send(fresh);
+}
+
 async function fetchJson(url: string, signal: AbortSignal, reload = false) {
   // 'reload' avoids RN's implicit '_' parameter. The proxy uses its own '_t' parameter.
   const options: RequestInit & {cache?: 'reload'} = reload
     ? {signal, cache: 'reload', headers: {'Cache-Control': 'no-cache'}} : {signal};
-  const response = await fetch(url, options);
+  const response = url.startsWith(TMDB_API + '/') ? await fetchTmdb(url, options) : await fetch(url, options);
   if (!response.ok) throw new MetadataHttpError(response.status);
   return response.json();
 }

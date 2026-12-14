@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [1.9.108]
+
+- Added signed-in access to TMDB metadata and artwork, with automatic session refresh for expired credentials.
+
 ## [1.9.107]
 
 - Excluded app data from Android backups and device transfers. Added security checks before each APK release.

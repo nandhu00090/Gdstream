@@ -43,8 +43,11 @@ class MainApplication : Application(), ReactApplication {
         previous?.uncaughtException(thread, error)
       }
     }
+    val tmdb = TmdbAccess(BuildConfig.TMDB_PROXY_HOST)
     com.facebook.react.modules.network.OkHttpClientProvider.setOkHttpClientFactory {
       com.facebook.react.modules.network.OkHttpClientProvider.createClientBuilder()
+          .addInterceptor(tmdb)
+          .addNetworkInterceptor(tmdb.redirectGuard)
           .addNetworkInterceptor(WorkerAccess.interceptor).build()
     }
     loadReactNative(this)

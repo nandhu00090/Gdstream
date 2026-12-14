@@ -1,4 +1,5 @@
 import {catalogJson} from '../catalogRequests';
+import {bindTmdbSession} from '../src/auth/tmdbSession';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import {artworkTarget, TitleArtworkCache} from '../src/components/tmdbArtwork';
 import {CollectionMetadataCache} from '../src/components/collectionMetadata';
@@ -15,8 +16,15 @@ const fetchMock = jest.fn();
 const response = (status: number, body?: unknown) => ({status, ok: status >= 200 && status < 300, json: async () => body});
 const urls = () => fetchMock.mock.calls.map(([url]) => url);
 
-beforeEach(() => { globalThis.fetch = fetchMock.mockReset(); });
-afterEach(() => { globalThis.fetch = originalFetch; jest.useRealTimers(); });
+let active: {uid: string; idToken: string} | null;
+let unbind: () => void;
+const refresh = jest.fn(async () => { active = {uid: 'user', idToken: 'rotated'}; });
+beforeEach(() => {
+  globalThis.fetch = fetchMock.mockReset();
+  active = {uid: 'user', idToken: 'initial'};
+  unbind = bindTmdbSession(() => active, refresh.mockClear());
+});
+afterEach(() => { unbind(); globalThis.fetch = originalFetch; jest.useRealTimers(); });
 
 test.each(['movie', 'tv', 'collection'] as const)('%s search uses the proxy first and preserves the query on fallback', async kind => {
   const search = () => kind === 'collection'
@@ -107,7 +115,7 @@ test('a timed-out proxy request aborts before the direct attempt gets a fresh si
   expect(signals.map(signal => signal.aborted)).toEqual([true, false]);
 });
 
-test.each([400, 401, 403, 404])('terminal HTTP %i does not contact direct TMDB', async status => {
+test.each([400, 403, 404])('terminal HTTP %i does not contact direct TMDB', async status => {
   fetchMock.mockResolvedValue(response(status));
   await expect(catalogJson(proxy + season)).rejects.toThrow('HTTP ' + status);
   expect(urls()).toEqual([proxy + season]);
@@ -118,4 +126,60 @@ test('non-TMDB requests keep their original host and path', async () => {
   fetchMock.mockResolvedValue(response(200, {}));
   await catalogJson(url);
   expect(urls()).toEqual([url]);
+});
+
+test('metadata and artwork share a single forced refresh, preserving reload headers and URLs', async () => {
+  fetchMock.mockImplementation(async (_url, options) =>
+    options.headers.Authorization === 'Bearer initial' ? response(401) : response(200, {id: 17}));
+  const results = await Promise.all([catalogJson(proxy + season), catalogJson(proxy + '/movie/17/images', 'reload')]);
+  expect(results).toEqual([{id: 17}, {id: 17}]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  for (const uri of new Set(urls())) {
+    const calls = fetchMock.mock.calls.filter(([url]) => url === uri);
+    expect(calls.map(([, options]) => options.headers.Authorization)).toEqual(['Bearer initial', 'Bearer rotated']);
+    expect(uri).not.toMatch(/initial|rotated/);
+    if (uri.includes('/images')) {
+      for (const [, options] of calls) expect(options.headers['Cache-Control']).toBe('no-cache');
+    }
+  }
+});
+
+test('a second 401 is terminal and never triggers a direct retry', async () => {
+  fetchMock.mockResolvedValue(response(401));
+  await expect(catalogJson(proxy + season)).rejects.toThrow('HTTP 401');
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(urls()).toEqual([proxy + season, proxy + season]);
+});
+
+test('missing, signed-out and replaced sessions cannot send a token or retry across accounts', async () => {
+  active = null;
+  await expect(catalogJson(proxy + season)).rejects.toThrow('HTTP 401');
+  unbind();
+  await expect(catalogJson(proxy + season)).rejects.toThrow('HTTP 401');
+  expect(fetchMock).not.toHaveBeenCalled();
+  active = {uid: 'user', idToken: 'initial'};
+  unbind = bindTmdbSession(() => active, async () => { active = {uid: 'other', idToken: 'replacement'}; });
+  fetchMock.mockResolvedValue(response(401));
+  await expect(catalogJson(proxy + season)).rejects.toThrow('HTTP 401');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('direct fallback, foreign hosts, other ports and the public CDN never receive Firebase credentials', async () => {
+  fetchMock.mockResolvedValueOnce(response(503)).mockResolvedValue(response(200, {}));
+  await catalogJson(proxy + season);
+  for (const uri of [proxy.replace('/3', '.example/3'), proxy.replace('/3', ':444/3'),
+    proxy.replace('https:', 'http:'), 'https://image.tmdb.org/t/p/w500/test.jpg']) {
+    await catalogJson(uri);
+  }
+  expect(urls()[1]).toBe(direct + season);
+  expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer initial');
+  for (const [, options] of fetchMock.mock.calls.slice(1)) expect(options.headers?.Authorization).toBeUndefined();
+});
+
+test('refresh failure is sanitized and cannot trigger the direct fallback', async () => {
+  refresh.mockRejectedValueOnce(new Error('private failure detail'));
+  fetchMock.mockResolvedValue(response(401));
+  await expect(catalogJson(proxy + season)).rejects.toThrow('Metadata request returned HTTP 401');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });

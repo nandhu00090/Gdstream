@@ -1,5 +1,6 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, NativeModules, Platform, View} from 'react-native';
+import {bindTmdbSession} from './tmdbSession';
 import {stopIntroSound} from '../startupSound';
 import {nativeMotion, useReducedMotion} from '../components/OnyxGlass';
 import {HomeLogoDestination} from '../components/OnyxHeaderBrand';
@@ -71,6 +72,8 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   }, []);
 
   useEffect(() => {
+    // The Android transport checks the Worker rollout before releasing credentials.
+    const unbind = Platform.OS === 'android' ? bindTmdbSession(() => session.current, verify) : undefined;
     void verify();
     const sub = AppState.addEventListener('change', state => {
       active.current = state === 'active';
@@ -81,7 +84,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
         else timer.current = setTimeout(verify, due.current - Date.now());
       }
     });
-    return () => { ++operation.current; working.current = false; clearTimeout(timer.current); sub.remove(); };
+    return () => { unbind?.(); ++operation.current; working.current = false; clearTimeout(timer.current); sub.remove(); };
   }, [verify]);
 
   async function login() {

@@ -27,6 +27,10 @@ def signerDigest = { String variant ->
     return '"' + digest.encodeHex().toString() + '"'
 }
 
+// Keep Fresco's trust boundary identical to the JS metadata origin.
+def proxyHost = (new File(repoRoot, 'tmdbEndpoints.ts').text =~ /(?m)^const proxyHost = '([a-z0-9.-]+)';/)
+if (!proxyHost.find()) throw new GradleException("Missing TMDB proxy host")
+
 android {
     buildFeatures { buildConfig true }
     ndkVersion rootProject.ext.ndkVersion
@@ -42,8 +46,9 @@ android {
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
-        versionCode 297
-        versionName "1.9.107"
+        buildConfigField "String", "TMDB_PROXY_HOST", groovy.json.JsonOutput.toJson(proxyHost.group(1))
+        versionCode 298
+        versionName "1.9.108"
     }
     signingConfigs {
         debug {

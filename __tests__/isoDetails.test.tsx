@@ -164,6 +164,8 @@ async function mount(onRender?: React.ProfilerOnRenderCallback, onLogout = jest.
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
 }
 // Series classification can request IMDb suggestions in the background.
+// AuthenticatedApp is mounted directly, outside the normal LoginGate.
+jest.mock('../src/auth/tmdbSession', () => ({tmdbSession: () => ({token: 'fixture'})}));
 const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   jest.useFakeTimers();

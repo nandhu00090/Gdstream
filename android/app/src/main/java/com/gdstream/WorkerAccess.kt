@@ -33,7 +33,7 @@ internal object WorkerAccess {
     }.getOrDefault(false)
 
     fun setToken(value: String?) { token = value?.takeIf { it.isNotBlank() } }
-    private fun bearer() = "Bearer " + (token ?: throw IOException("Sign in to access the library"))
+    internal fun bearer() = "Bearer " + (token ?: throw IOException("Sign in to access the library"))
 
     fun authorize(connection: HttpURLConnection) {
         if (isWorker(connection.url.toExternalForm())) connection.setRequestProperty("Authorization", bearer())

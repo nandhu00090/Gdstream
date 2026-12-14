@@ -427,3 +427,23 @@ test('cold metadata timeout starts after OAuth and a failed lookup never sticks 
     timeout.mockRestore();
   }
 });
+
+test('TMDB rollout probe and artwork challenge anonymous clients without contacting TMDB', async () => {
+  for (const path of ['/', '/3/movie/17', '/t/p/w500/poster.jpg']) {
+    const reply = await call(tmdb, path, {jwt: null});
+    expect(reply.status).toBe(401);
+    expect(await reply.text()).toBe('{"error":"Sign in required"}');
+  }
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test.each(['/3/movie/17', '/t/p/w500/poster.jpg'])('TMDB %s is bearer-only and rejects upstream redirects', async path => {
+  upstream.mockResolvedValueOnce(Response.redirect('https://other.example/', 302));
+  const response = await call(tmdb, path);
+  expect(response.status).toBe(503);
+  expect(response.headers.has('Location')).toBe(false);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  const [, options] = upstream.mock.calls[0];
+  expect(options.redirect).toBe('manual');
+  expect(options.headers.has('Authorization')).toBe(false);
+});
