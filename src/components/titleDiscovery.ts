@@ -91,7 +91,7 @@ export async function repairDetailsBackdrop(meta: DiscoveryMeta, cache: CatalogT
   cache.stage(key, updated);
 }
 
-export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: DetailMode = 'background', cache?: CatalogTitleCache, original?: string) {
+export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolean, mode: DetailMode = 'background', cache?: CatalogTitleCache, original?: string) {
   const key = 'onyx_title_detail_v1_' + type + '_' + id;
   const readKey = key + '/' + mode;
   const existing = pending.get(readKey);
@@ -102,7 +102,7 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
       try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null') || undefined; } catch {}
     }
     saved = memory.get(key) || saved;
-    if (!apiKey) return saved?.data;
+    if (!metadataEnabled) return saved?.data;
     const cached = saved?.data;
     if (cached && mode !== 'reload' && !needsTitleDetails(cached.summary, mode === 'explicit')) {
       const completeCredits = (cached.directors?.length || cached.creators?.length) &&
@@ -114,7 +114,7 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
     const active = downloads.get(key);
     if (active) return active;
     const releases = type === 'movie' ? 'release_dates' : 'content_ratings';
-    const url = `${TMDB_API}/${type}/${id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits,images,${releases},videos,recommendations&include_image_language=${artworkLanguages(original || cached?.summary?.originalLanguage).join(',')}&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
+    const url = `${TMDB_API}/${type}/${id}?append_to_response=credits,images,${releases},videos,recommendations&include_image_language=${artworkLanguages(original || cached?.summary?.originalLanguage).join(',')}&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
     const network = catalogJson(url).then(async raw => {
       if (raw?.id !== id) return cached;
       const data = normalizeDetails(raw, type);
@@ -135,17 +135,17 @@ export function loadTitleDetails(type: Kind, id: number, apiKey: string, mode: D
   return request;
 }
 
-export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: string, year: string, language: string,
+export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean, title: string, year: string, language: string,
   previous: DiscoveryMeta | undefined, mode: 'language' | 'explicit' | 'background' = 'background',
   cache?: CatalogTitleCache, onMatch?: (meta: DiscoveryMeta) => void) {
   const languageOnly = mode === 'language';
   const cached = previous?.mediaType && previous.mediaType !== kind ? undefined : previous;
   let hit;
   let artId = titleArtwork.resolvedId(kind, title, year);
-  if (!cached?.tmdbId && apiKey) {
+  if (!cached?.tmdbId && metadataEnabled) {
     try {
-      hit = kind === 'tv' ? await episodeMetadata.resolve({title, year, language}, apiKey)
-        : await searchTmdbTitle(kind, apiKey, title, year, language);
+      hit = kind === 'tv' ? await episodeMetadata.resolve({title, year, language}, metadataEnabled)
+        : await searchTmdbTitle(kind, metadataEnabled, title, year, language);
     } catch (error) {
       if (!artId) throw error;
     }
@@ -154,11 +154,11 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
       const target = artworkTarget(cached, kind === 'tv', title, year);
       if (titleArtwork.snapshot(target)?.detailBackdrops.length) {
         artId = titleArtwork.resolvedId(kind, cached.title, cached.year || year);
-        if (!artId) hit = await searchTmdbTitle(kind, apiKey, cached.title, cached.year || year, language);
+        if (!artId) hit = await searchTmdbTitle(kind, metadataEnabled, cached.title, cached.year || year, language);
       }
     }
-  } else if (apiKey && languageOnly && cached?.tmdbId && !cached.originalLanguage) {
-    const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId + '?api_key=' + encodeURIComponent(apiKey));
+  } else if (metadataEnabled && languageOnly && cached?.tmdbId && !cached.originalLanguage) {
+    const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId);
     if (raw?.id === cached.tmdbId) hit = raw;
   }
   const id = cached?.tmdbId || hit?.id || artId;
@@ -166,17 +166,17 @@ export async function resolveTitleMetadata(kind: Kind, apiKey: string, title: st
   let searchMeta = hit ? titleSummary(hit, kind) : undefined;
   if (searchMeta?.poster && !cached?.poster) onMatch?.(mergeTitleMetadata(cached, searchMeta));
   const detailMode = mode === 'explicit' && incompleteTitle(cached) ? 'reload' : mode === 'explicit' ? 'explicit' : 'background';
-  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, apiKey, detailMode, cache, hit?.original_language || cached?.originalLanguage);
+  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, metadataEnabled, detailMode, cache, hit?.original_language || cached?.originalLanguage);
   const summary = details?.summary;
   // Older movie searches could select an unrelated result on year and language alone.
   // Only replace a saved ID when a new search positively identifies the title.
-  if (apiKey && !languageOnly && kind === 'movie' && cached?.tmdbId && (!cached.detailsRefreshAfter || mode === 'explicit') &&
+  if (metadataEnabled && !languageOnly && kind === 'movie' && cached?.tmdbId && (!cached.detailsRefreshAfter || mode === 'explicit') &&
     !selectBestTmdbMovieMatch([{id, title: summary?.title, release_date: summary?.effectiveReleaseDate}], title, year, language)) {
-    const verified = await searchTmdbTitle(kind, apiKey, title, year, language).catch(() => null);
+    const verified = await searchTmdbTitle(kind, metadataEnabled, title, year, language).catch(() => null);
     if (verified && verified.id !== id) {
       hit = verified;
       searchMeta = titleSummary(verified, kind);
-      details = await loadTitleDetails(kind, verified.id, apiKey, detailMode, cache, verified.original_language);
+      details = await loadTitleDetails(kind, verified.id, metadataEnabled, detailMode, cache, verified.original_language);
     }
   }
   const sameTitle = !hit || !cached?.tmdbId || cached.tmdbId === hit.id ? cached : undefined;

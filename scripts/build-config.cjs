@@ -59,14 +59,14 @@ function writeFirebase() {
 function writeAndroid() {
   const config = read(required);
   const output = path.join(root, '.onyx-build');
-  const slots = ['WORKER_BASE_URL', 'WORKER_USERNAME', 'WORKER_PASSWORD', 'TMDB_API_KEY', 'WORKER_SHIELD_TOKEN']
+  const slots = ['WORKER_BASE_URL', 'WORKER_SHIELD_TOKEN']
     .map(name => Buffer.from(config[name], 'utf8'));
   const mask = createHash('sha256').update(Buffer.concat(slots)).digest();
   const array = (name, bytes) => 'static constexpr uint8_t ' + name + '[] = {' + bytes.join(',') + '};';
   const header = [array('K_MASK', mask)];
   slots.forEach((slot, index) => {
     const encoded = slot.map((value, i) => ((value ^ mask[i % mask.length]) + i * 7) & 255);
-    header.push(array('V_' + 'ABCDE'[index], encoded));
+    header.push(array('V_' + 'AB'[index], encoded));
   });
   header.push('static constexpr size_t MAX_SLOT_BYTES = ' + Math.max(...slots.map(s => s.length)) + ';');
   writePrivate(path.join(output, 'vault_config.h'), header.join('\n') + '\n');

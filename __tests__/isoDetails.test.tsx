@@ -267,7 +267,7 @@ test('the Details action row preserves My List, expandable synopsis and source f
 
 test('inspection completion enables playback and failures keep details with retry', async () => {
   const trace = Array.from({length: 15}, (_, i) =>
-    `ISO upstream bytes=2048-4095 HTTP unavailable attempt=${i + 1} url=https://example.workers.dev/movie.iso`).join('\n');
+    `ISO upstream bytes=2048-4095 HTTP unavailable attempt=${i + 1} url=https://library.example/movie.iso`).join('\n');
   NativeModules.SecurityVault.listZipMediaEntries.mockRejectedValueOnce(new Error(trace)).mockResolvedValueOnce(JSON.stringify([
     { name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200, mediaInfo: { resolution: '2160p', videoCodec: 'HEVC @ 27.8 Mbps', audioSpecs: [], subtitleSpecs: [], languages: [] } },
   ]));
@@ -1913,7 +1913,7 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     await AsyncStorage.setItem(metadataCacheKey(info), JSON.stringify({title: info.cleanTitle, year: info.year,
       poster: '/poster.jpg', backdrop: '/backdrop.jpg', rating: i ? '6.4' : '8.8', mediaType: 'movie', tmdbId: 65000 + i}));
   }
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -1954,7 +1954,7 @@ test('Home renders the unrated Summer Holidays Hero with certification, genres a
   // The catalog copy predates the zero score in the new TMDB release response.
   await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(file.name)), JSON.stringify({tmdbId: id, title: 'Summer Holidays',
     year: '2026', mediaType: 'movie', rating: '6.4', backdrop, detailBackdrops: [backdrop]}));
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) =>
@@ -2002,7 +2002,7 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
       certification: 'U/A 7+', effectiveReleaseDate: raw.release_date, ottReleaseDate: raw.release_dates.results[0].release_dates[0].type === 4 ? raw.release_date : null}));
   }
   const vault = NativeModules.SecurityVault;
-  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   let finishRefresh!: (response: string) => void;
   vault.securePostDirectory.mockImplementationOnce(() => new Promise<string>(resolve => { finishRefresh = resolve; }));
@@ -2012,7 +2012,7 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
     const id = Number(url.match(/movie\/(\d+)/)?.[1]);
     if (!files.some(f => f.id === String(id))) return {};
     const raw = details(id);
-    return url.includes('/images?') ? {id, ...raw.images} : raw;
+    return url.includes('/images') ? {id, ...raw.images} : raw;
   });
   try {
     await mount();
@@ -2153,7 +2153,7 @@ test('a 224-movie grid holds its anchor and mounted header across late TMDB edit
     id: 'drive-' + i, name: 'Movie' + i + '.2009.mkv', mimeType: 'video/x-matroska',
   }));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   let hydrate!: () => void;
   const waiting = new Promise<void>(resolve => { hydrate = resolve; });
   const resolve = jest.spyOn(require('../src/components/titleDiscovery'), 'resolveTitleMetadata')
@@ -2968,7 +2968,7 @@ function episodeTmdb(showTitle: string, id: number, beforeSeason?: (season: numb
     ]};
     if (url.includes('/search/tv')) return {results: [{id, name: showTitle, poster_path: '/generic.jpg', backdrop_path: '/back.jpg',
       vote_average: 7.9, first_air_date: '2026-01-01', overview: 'An expedition returns to the summit.'}]};
-    const season = url.match(/\/season\/(\d+)\?/);
+    const season = url.match(/\/season\/(\d+)(?:\?|$)/);
     if (!season) return {id, name: showTitle, poster_path: '/generic.jpg'};
     const n = Number(season[1]);
     await beforeSeason?.(n);
@@ -2992,7 +2992,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
     audioPref: {language: 'Tamil', updatedAt: 8}, subtitlePref: {subtitleDisabled: true, updatedAt: 9},
     sourceSize: 10000, positionMs: 12000, durationMs: 110000, progressPct: 11, updatedAt: 10};
   await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
-  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   const folder = (name: string) => ({name, mimeType: 'application/vnd.google-apps.folder'});
   vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files:
     path === '/0:/' ? [{name: 'Movie.2023.mkv'}] : path === '/0:/TV/' ? seasons.map(n => folder('Season ' + n)) :
@@ -3018,7 +3018,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
       expect(list.props.data[0]).toMatchObject({title: 'Chapter ' + n, image: TMDB_IMAGES + '/w500/season-' + n + '.jpg',
         synopsis: 'The story of season ' + n, tags: ['S' + n + ' E01', '4 Mar 2025', (43 + n) + 'm']});
     }
-    const calls = api.mock.calls.map(([url]) => String(url).match(/\/season\/(\d+)\?/)?.[1]).filter(Boolean);
+    const calls = api.mock.calls.map(([url]) => String(url).match(/\/season\/(\d+)(?:\?|$)/)?.[1]).filter(Boolean);
     expect(calls).toEqual(['3', '1', '2', '4']);
     expect(api.mock.calls.some(([url]) => String(url).includes('/episode/'))).toBe(false);
     await pressControl('episode_card_0');
@@ -3036,7 +3036,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
 test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();
-  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
     [{name: 'Summit', mimeType: 'application/vnd.google-apps.folder'}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
   let release!: () => void;
@@ -3166,7 +3166,7 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
     title, tmdbId: id, mediaType: 'movie', originalLanguage: 'ta', year: '2026', poster: '/old.jpg', backdrop: '/old.jpg',
   }));
   await AsyncStorage.setItem('gdstream_cw_history_v2', JSON.stringify({times: {[file.name]: 80}, durations: {[file.name]: 800}}));
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
   const asset = (file_path: string, iso_639_1: string | null, aspect_ratio: number) => ({file_path, iso_639_1, aspect_ratio});
@@ -3175,7 +3175,7 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
     const url = String(args[0]);
     if (url.includes('/search/movie?')) return {results: [{id, title, release_date: '2026-10-02', original_language: 'ta', poster_path: '/old.jpg'}]};
-    return url.includes('/images?') ? images : {id, release_date: '2026-10-02'};
+    return url.includes('/images') ? images : {id, release_date: '2026-10-02'};
   });
   const uris = (node: Renderer.ReactTestInstance) => node.findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
   try {
@@ -3188,7 +3188,7 @@ test('Home repairs a cached portrait and shares the chosen images across Hero, g
     const header = renderer.root.findByType(DetailBackdrops);
     expect(uris(header)).toContain(TMDB_IMAGES + '/w1280/scene.jpg');
     expect(uris(header)).not.toContain(TMDB_IMAGES + '/w1280/hero.jpg');
-    expect(api.mock.calls.filter(([url]) => String(url).includes('/' + id + '/images?'))).toHaveLength(2);
+    expect(api.mock.calls.filter(([url]) => String(url).includes('/' + id + '/images'))).toHaveLength(2);
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
@@ -3209,21 +3209,21 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     directors: ['Director'], creators: [], genres: [], videos: [], recommendations: []}}));
   const listing = JSON.stringify({data: {files: [{id: 'singgaramm', name, mimeType: 'video/x-matroska'}]}});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   let uploaded = false;
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
     const url = String(args[0]);
     if (!url.includes('/movie/' + id)) return {};
     // Ordinary HTTP cache and language-filtered images still contain the old poster.
-    const fresh = uploaded && args[1] === 'reload' && url.includes('/images?') && !url.includes('include_image_language');
+    const fresh = uploaded && args[1] === 'reload' && url.includes('/images') && !url.includes('include_image_language');
     const images = {backdrops: fresh ? [{file_path: landscape, iso_639_1: 'ta-IN', width: 1920, height: 1080}] : [],
       posters: [{file_path: poster, iso_639_1: 'ta', aspect_ratio: 0.67}], logos: []};
-    return url.includes('/images?') ? {id, ...images} : {id, title, original_language: 'ta', poster_path: poster,
+    return url.includes('/images') ? {id, ...images} : {id, title, original_language: 'ta', poster_path: poster,
       release_date: '2026-10-02', backdrop_path: uploaded ? '/details-backdrop.jpg' : null, images};
   });
   try {
-    await titleArtwork.load(target, 'test');
+    await titleArtwork.load(target, true);
     await mount();
     const hero = () => renderer.root.findAllByProps({accessibilityLabel: 'Details • ' + title})[0];
     const paths = (n: Renderer.ReactTestInstance) => n.findAll(image => image.props.source?.uri)
@@ -3234,7 +3234,7 @@ test('Home Refresh replaces a cached Singgaramm poster in Hero and Movie Details
     api.mockClear();
     await refreshFromHub();
     await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
-    expect(api).toHaveBeenCalledWith(expect.stringContaining('/movie/' + id + '/images?api_key=test'), 'reload');
+    expect(api).toHaveBeenCalledWith(expect.stringContaining('/movie/' + id + '/images'), 'reload');
     expect(NativeModules.SecurityVault.writeDebugLog).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR',
       'title=Singgaramm reason=poster-only original_language=ta backdrops=1 chosen=singgaramm-tamil-wide.jpg source=worldwide detailsBackdrop=/details-backdrop.jpg');
     expect(paths(hero())).toContain(landscape.slice(1));
@@ -3332,7 +3332,7 @@ test('an open Details screen repairs an IMDb-only sequel and persists full TMDB 
   const legacyKey = 'onyx_title_detail_v1_movie_' + id;
   await AsyncStorage.setItem(legacyKey, JSON.stringify({at: Date.now(), data: {cast: [], directors: [],
     creators: [], genres: [], recommendations: [], videos: []}}));
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
@@ -3395,7 +3395,7 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
       tmdbId: 910000 + Number(file.id.slice(5)), mediaType: 'movie', poster: '/classic.jpg', backdrop: '/art.jpg', rating: '8.0'}));
   }
   const vault = NativeModules.SecurityVault;
-  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   const listing = JSON.stringify({data: {files}});
   vault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
@@ -3542,7 +3542,7 @@ test('scrolling a collection masks the entire status bar and Back row before the
 test('an official collection can open before Drive responds and episode evidence wins when the listing arrives', async () => {
   const title = 'Tales of the Sea';
   const folder = {id: 'tales', name: title, mimeType: 'folder'};
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   const listing = NativeModules.SecurityVault.securePostDirectory;
   const original = listing.getMockImplementation();
   let finish!: (json: string) => void;
@@ -3551,7 +3551,7 @@ test('an official collection can open before Drive responds and episode evidence
   const match = {id: 17003, name: title + ' Collection', poster_path: '/official.jpg', backdrop_path: '/sea.jpg'};
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) =>
     String(args[0]).includes('/search/collection?') ? {results: [match]} :
-    String(args[0]).includes('/collection/17003?') ? {...match, overview: 'Voyages across the sea.'} : {results: []});
+    String(args[0]).endsWith('/collection/17003') ? {...match, overview: 'Voyages across the sea.'} : {results: []});
   try {
     await mount();
     const card = renderer.root.findByProps({focusId: 'card_0'});
@@ -3636,7 +3636,7 @@ test('Refresh retains a complete poster and retries the missing title; the match
   await AsyncStorage.setItem(metadataCacheKey(parseMediaFilename(known.name)), JSON.stringify(complete));
   const listing = JSON.stringify({data: {files: [known, missing]}});
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
-  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  NativeModules.SecurityVault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   const warm = jest.spyOn(require('react-native').Image, 'prefetch').mockResolvedValue(true);
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
   let live = false, finish!: () => void;
@@ -3676,7 +3676,7 @@ test('Search moves its visible matches ahead of unstarted Home lookups', async (
     mimeType: 'video/x-matroska', modifiedTime: new Date(2026, 0, index + 1).toISOString(),
   }));
   const vault = NativeModules.SecurityVault;
-  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library', tmdbKey: 'test'});
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

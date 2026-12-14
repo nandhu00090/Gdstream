@@ -84,19 +84,13 @@ async function fetchJson(url: string, signal: AbortSignal, reload = false) {
 }
 
 export function catalogJson(url: string, mode?: 'reload') {
-  const proxy = url.startsWith(TMDB_DIRECT_API + '/') ? TMDB_API + url.slice(TMDB_DIRECT_API.length) : url;
-  if (!proxy.startsWith(TMDB_API + '/')) return catalogRequest(url, signal => fetchJson(url, signal));
-
+  // Normalize legacy catalog URLs before dispatch. Never fall back to the public API.
+  const target = url.startsWith(TMDB_DIRECT_API + '/') ? TMDB_API + url.slice(TMDB_DIRECT_API.length) : url;
+  if (!target.startsWith(TMDB_API + '/')) return catalogRequest(url, signal => fetchJson(url, signal));
+  const proxy = target.replace(/([?&])api_key=[^&]*&?/gi, '$1').replace(/[?&]$/, '');
   const reload = mode === 'reload';
-  return singleFlight(reload ? 'reload:' + proxy : proxy, async () => {
-    try {
-      const url = reload ? proxy + (proxy.includes('?') ? '&' : '?') + '_t=' + Date.now() : proxy;
-      return await attempt(signal => fetchJson(url, signal, reload), inTmdbSlot);
-    } catch (error) {
-      if (error instanceof SyntaxError || (error instanceof MetadataHttpError &&
-        error.status !== 429 && !(error.status >= 500 && error.status < 600))) throw error;
-      const direct = TMDB_DIRECT_API + proxy.slice(TMDB_API.length);
-      return attempt(signal => fetchJson(direct, signal, reload), inTmdbSlot);
-    }
+  return singleFlight(reload ? 'reload:' + proxy : proxy, () => {
+    const uri = reload ? proxy + (proxy.includes('?') ? '&' : '?') + '_t=' + Date.now() : proxy;
+    return attempt(signal => fetchJson(uri, signal, reload), inTmdbSlot);
   });
 }

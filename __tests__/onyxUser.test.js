@@ -1,8 +1,10 @@
 /** @jest-environment node */
 const {generateKeyPairSync, randomUUID, verify} = require('node:crypto');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 // Use Node's ESM loader for the standalone CLI, outside Metro's transforms.
-const {assertion, allowlist, firebase, manage, syncWorkers} =
+const {assertion, allowlist, firebase, manage, syncWorkers, lockAdmin} =
   process.getBuiltinModule('module').createRequire(__filename)('../scripts/onyx-user.mjs');
 
 const {privateKey, publicKey} = generateKeyPairSync('rsa', {modulusLength: 2048});
@@ -100,22 +102,57 @@ test('list matches lookup results by UID, including disabled and missing account
   expect(deps.sync).not.toHaveBeenCalled();
 });
 
+let dir;
+afterEach(() => {
+  if (dir) fs.rmSync(dir, {recursive: true, force: true});
+  dir = undefined;
+});
+
 test('sync uses stdin only, attempts both Workers on partial failure, and can retry without Firebase', async () => {
   const uid = randomUUID();
   const run = jest.fn().mockReturnValueOnce({status: 1}).mockReturnValue({status: 0});
-  const deps = {...mocks(), sync: ids => syncWorkers(ids, run)};
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-sync-'));
+  const deps = {...mocks(), sync: ids => syncWorkers(ids, run, dir)};
   await expect(manage(['sync'], [uid], deps)).rejects.toThrow(/movies-and-series.*onyx-user sync/);
   expect(run).toHaveBeenCalledTimes(2);
   expect(run.mock.calls.map(([, , opts]) => path.basename(opts.cwd))).toEqual(['movies-and-series', 'onyx-tmdb-proxy']);
   for (const [exe, args, opts] of run.mock.calls) {
     expect(exe).toBe('npx');
-    expect(args).toEqual(['wrangler', 'secret', 'put', 'FIREBASE_ALLOWED_UIDS']);
+    expect(args).toEqual(['wrangler@4.173.1', 'secret', 'put', 'FIREBASE_ALLOWED_UIDS']);
     expect(JSON.parse(opts.input)).toEqual([uid]);
     expect(opts.stdio).toEqual(['pipe', 'ignore', 'ignore']);
+    expect(opts.env).not.toHaveProperty('NODE_OPTIONS');
+    expect(opts.env).not.toHaveProperty('GITHUB_TOKEN');
+    expect(Object.keys(opts.env).every(k => /^(PATH|HOME|CI|XDG_CONFIG_HOME|CLOUDFLARE_.*|WRANGLER_.*|npm_config_.*)$/.test(k))).toBe(true);
     expect(opts.env.WRANGLER_WRITE_LOGS).toBe('false');
   }
+  const state = path.join(dir, 'worker-sync.json');
+  const read = () => JSON.parse(fs.readFileSync(state, 'utf8')).status;
+  expect(fs.statSync(state).mode & 0o777).toBe(0o600);
+  expect(fs.readFileSync(state, 'utf8').includes(uid)).toBe(false);
+  expect(read()).toEqual({'movies-and-series': 'failed', 'onyx-tmdb-proxy': 'updated'});
   await manage(['sync'], [uid], deps);
-  expect(run).toHaveBeenCalledTimes(4);
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(path.basename(run.mock.calls[2][2].cwd)).toBe('movies-and-series');
+  expect(Object.values(read())).toEqual(['updated', 'updated']);
+  run.mockReturnValueOnce({status: 1});
+  expect(() => syncWorkers([uid], run, dir)).toThrow();
+  syncWorkers([], run, dir);
+  expect(run.mock.calls.slice(-2).map(call => call[2].input)).toEqual(['[]', '[]']);
   expect(deps.api).not.toHaveBeenCalled();
   expect(deps.persist).not.toHaveBeenCalled();
+});
+
+test('admin lock rejects concurrent writers and safely recovers an old empty legacy lock', () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onyx-lock-'));
+  const legacy = path.join(dir, '.busy');
+  fs.mkdirSync(legacy);
+  expect(() => lockAdmin(dir)).toThrow(/legacy/);
+  fs.utimesSync(legacy, 1, 1);
+  const unlock = lockAdmin(dir);
+  try {
+    expect(fs.existsSync(legacy)).toBe(false);
+    expect(() => lockAdmin(dir)).toThrow(/lock/);
+  } finally { unlock(); }
+  lockAdmin(dir)();
 });

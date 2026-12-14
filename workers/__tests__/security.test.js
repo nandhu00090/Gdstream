@@ -447,3 +447,47 @@ test.each(['/3/movie/17', '/t/p/w500/poster.jpg'])('TMDB %s is bearer-only and r
   expect(options.redirect).toBe('manual');
   expect(options.headers.has('Authorization')).toBe(false);
 });
+
+test.each([drive, tmdb])('explicit empty allowlist denies all, malformed configuration fails closed %#', async worker => {
+  for (const value of [[], '[]']) {
+    env.FIREBASE_ALLOWED_UIDS = value;
+    expect((await call(worker, '/')).status).toBe(403);
+  }
+  for (const value of [undefined, '', '{', 'null', '{}', '[null]', '[" "]']) {
+    env.FIREBASE_ALLOWED_UIDS = value;
+    expect((await call(worker, '/')).status).toBe(503);
+  }
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test('a timed-out JWKS fetch fails closed, releases the shared flight and can be retried', async () => {
+  let cold;
+  jest.isolateModules(() => { cold = require('../onyx-tmdb-proxy/src/index').default; });
+  const timeout = jest.spyOn(AbortSignal, 'timeout');
+  try {
+    global.fetch.mockImplementationOnce(async (_url, init) => {
+      if (!init.signal) throw new Error('Expected timeout');
+      throw new DOMException('timeout', 'TimeoutError');
+    });
+    const responses = await Promise.all([call(cold, '/'), call(cold, '/')]);
+    expect(responses.map(r => r.status)).toEqual([503, 503]);
+    expect(timeout).toHaveBeenCalledWith(5000);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect((await call(cold, '/')).status).toBe(404);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  } finally { timeout.mockRestore(); }
+});
+
+test('listing caps bytes during streaming even without Content-Length', async () => {
+  const cancel = jest.fn();
+  const chunk = new TextEncoder().encode('é'.repeat(16385));
+  const body = new ReadableStream({pull(controller) { controller.enqueue(chunk); }, cancel});
+  const request = new Request('https://worker.example/0:/', {
+    method: 'POST', headers: {Authorization: 'Bearer ' + valid, 'X-GD-Shield': env.WORKER_SHIELD_TOKEN},
+    body, duplex: 'half',
+  });
+  expect(request.headers.has('Content-Length')).toBe(false);
+  expect((await drive.fetch(request, env, {})).status).toBe(400);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(upstream).not.toHaveBeenCalled();
+});

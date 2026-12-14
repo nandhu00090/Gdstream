@@ -68,16 +68,33 @@ function parsePath(path) {
   }
 }
 
-async function listing(request, headers, path, parents, drive, key) {
-  requireOk(Number(request.headers.get('Content-Length')) <= 65536, 400);
-  let body;
+const MAX_LISTING_BYTES = 64 * 1024;
+
+async function listingBody(request) {
+  requireOk(request.body && Number(request.headers.get('Content-Length')) <= MAX_LISTING_BYTES, 400);
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_LISTING_BYTES);
+  let length = 0;
   try {
-    const text = await request.text();
-    requireOk(text.length <= 65536, 400);
-    body = JSON.parse(text);
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (value.byteLength > bytes.length - length) {
+        reader.cancel().catch(() => {});
+        throw new Error('Listing too large');
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, length)));
   } catch {
     requireOk(false, 400);
+  } finally {
+    reader.releaseLock();
   }
+}
+
+async function listing(body, headers, path, parents, drive, key) {
   const query = path.search ? body?.q : '';
   requireOk(typeof query === 'string' && query.length <= 256, 400);
   let tokens = parents.map(() => '');
@@ -156,8 +173,9 @@ export default {
       // not the Drive path lookup. Keep explicit directory refreshes intact.
       const reload = params.has('_t') || (post && request.headers.get('Cache-Control')?.includes('no-cache'));
       if (path.directory) {
+        const body = await listingBody(request);
         const parents = await Promise.all(roots.map(root => drive.resolve(root, path.parts, reload)));
-        return listing(request, headers, path, parents, drive, key);
+        return listing(body, headers, path, parents, drive, key);
       }
       for (const root of roots) {
         const file = await drive.resolve(root, path.parts, reload);

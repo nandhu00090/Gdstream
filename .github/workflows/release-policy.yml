@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/**'
       - 'workers/**'
+      - 'scripts/onyx-user.mjs'
+      - '__tests__/onyxUser.test.js'
       - 'scripts/verify_release_apk.py'
       - 'testUtils/releaseApkFixture.py'
       - '__tests__/releaseSecurity.test.js'
@@ -25,4 +27,4 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit
-      - run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js workers/__tests__/security.test.js
+      - run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js workers/__tests__/security.test.js __tests__/onyxUser.test.js

@@ -271,7 +271,7 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
       expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 220}));
     } else expect(image(logo)).toBeUndefined();
     if (kind === 'unavailable') return;
-    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith('https://image.tmdb.org/t/p/w780/' + kind + '.jpg');
+    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith(TMDB_IMAGES + '/w780/' + kind + '.jpg');
     const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
     expect(rows).toContainEqual({url, hasBakedTitle: kind !== 'clean'});
     await act(async () => tree.unmount());

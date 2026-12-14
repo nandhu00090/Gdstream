@@ -133,8 +133,8 @@ function WatchLogo({backdrop, logo}: {backdrop: string; logo: string}) {
   </View> : null;
 }
 
-function WatchThumbnail({card, apiKey}: {card: TrayCard; apiKey: string}) {
-  const artwork = useTitleArtwork(card.artTarget || '', apiKey, true);
+function WatchThumbnail({card, metadataEnabled}: {card: TrayCard; metadataEnabled: boolean}) {
+  const artwork = useTitleArtwork(card.artTarget || '', metadataEnabled, true);
   return <TrayThumbnail card={card} artwork={artwork} />;
 }
 
@@ -170,10 +170,10 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
 export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
-  closing, close, closed, Button, gutters, viewport, emptyImage, artworkKey = '', playing = false}: {
+  closing, close, closed, Button, gutters, viewport, emptyImage, artworkEnabled = false, playing = false}: {
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
   motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void; setPreview: (value: boolean) => void;
-  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkKey?: string; playing?: boolean;
+  closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkEnabled?: boolean; playing?: boolean;
 }) {
   const {phase} = motion;
   const groups = useMemo(() => {
@@ -266,7 +266,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
       focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9}
       style={[s.card, {width: cardWidth, height: railHeight - 4}]} onPress={() => choose(item)}>
       {!episodeTab && item.artTarget
-        ? <WatchThumbnail card={item} apiKey={interactive ? artworkKey : ''} />
+        ? <WatchThumbnail card={item} metadataEnabled={interactive && artworkEnabled} />
         : <TrayThumbnail card={item} animateBadge={episodeTab && interactive && playing} />}
       {expanded && <>
         <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
@@ -274,7 +274,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
         {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
       </>}
     </Button>
-  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkKey, playing]);
+  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing]);
   if (!showing && !fading) return null;
   const sheetContent = <>
       <Animated.View style={{opacity: phase, height: headerHeight + (episodeTab ? seasonsHeight : 0)}}>

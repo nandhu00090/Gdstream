@@ -1,6 +1,6 @@
 import {catalogJson} from '../catalogRequests';
 import {bindTmdbSession} from '../src/auth/tmdbSession';
-import {TMDB_IMAGES} from '../tmdbEndpoints';
+import {TMDB_API, TMDB_IMAGES} from '../tmdbEndpoints';
 import {artworkTarget, TitleArtworkCache} from '../src/components/tmdbArtwork';
 import {CollectionMetadataCache} from '../src/components/collectionMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
@@ -9,7 +9,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   getItem: async () => null, getAllKeys: async () => [], setItem: async () => {}, setMany: async () => {},
 }));
 
-const proxy = 'https://onyx-tmdb-proxy.ambalartssb01.workers.dev/3';
+const proxy = TMDB_API;
 const direct = 'https://api.themoviedb.org/3';
 const originalFetch = globalThis.fetch;
 const fetchMock = jest.fn();
@@ -26,45 +26,44 @@ beforeEach(() => {
 });
 afterEach(() => { unbind(); globalThis.fetch = originalFetch; jest.useRealTimers(); });
 
-test.each(['movie', 'tv', 'collection'] as const)('%s search uses the proxy first and preserves the query on fallback', async kind => {
+test.each(['movie', 'tv', 'collection'] as const)('%s search uses the authenticated proxy exclusively', async kind => {
   const search = () => kind === 'collection'
-    ? new CollectionMetadataCache().lookup('High Tide', 'test')
-    : searchTmdbTitle(kind, 'test', 'High Tide', '2026');
+    ? new CollectionMetadataCache().lookup('High Tide', true)
+    : searchTmdbTitle(kind, true, 'High Tide', '2026');
   const hit = {id: 17, title: 'High Tide', name: 'High Tide', release_date: '2026-01-01', first_air_date: '2026-01-01'};
   fetchMock.mockResolvedValue(response(200, {results: [hit]}));
   expect(await search()).toMatchObject({id: 17});
   expect(urls()).toHaveLength(1);
   const path = urls()[0].slice(proxy.length);
-  expect(path).toContain('/search/' + kind + '?api_key=test&query=');
+  expect(path).toContain('/search/' + kind + '?query=');
   expect(urls()).toEqual([proxy + path]);
 
   fetchMock.mockClear().mockResolvedValueOnce(response(503));
-  expect(await search()).toMatchObject({id: 17});
-  expect(urls()).toEqual([proxy + path, direct + path]);
+  await expect(search()).rejects.toThrow('HTTP 503');
+  expect(urls()).toEqual([proxy + path]);
 });
 
-const season = '/tv/17/season/2?api_key=test&language=ta-IN';
+const season = '/tv/17/season/2?language=ta-IN';
 
-test.each([429, 500, 502, 504, 'network'])('concurrent readers share exactly one direct retry after %s', async failure => {
+test.each([429, 500, 502, 504, 'network'])('concurrent readers share a single failure after %s', async failure => {
   if (failure === 'network') fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
   else fetchMock.mockResolvedValueOnce(response(Number(failure)));
-  fetchMock.mockResolvedValueOnce(response(502));
   const request = catalogJson(proxy + season);
   expect(catalogJson(direct + season)).toBe(request);
-  await expect(request).rejects.toThrow('HTTP 502');
-  expect(urls()).toEqual([proxy + season, direct + season]);
+  await expect(request).rejects.toThrow();
+  expect(urls()).toEqual([proxy + season]);
 });
 
-test('a manual artwork refresh bypasses an in-flight cached read on the proxy and its direct retry', async () => {
+test('a manual artwork refresh bypasses an in-flight cached read on the proxy', async () => {
   let finish!: (value: unknown) => void;
   fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-    .mockResolvedValueOnce(response(503)).mockResolvedValueOnce(response(200, {fresh: true}));
-  const path = '/movie/17/images?api_key=test';
+    .mockResolvedValueOnce(response(200, {fresh: true}));
+  const path = '/movie/17/images';
   const ordinary = catalogJson(proxy + path);
   const forced = catalogJson(proxy + path, 'reload');
   expect(catalogJson(proxy + path, 'reload')).toBe(forced);
   await expect(forced).resolves.toEqual({fresh: true});
-  expect(urls()).toEqual([proxy + path, expect.stringMatching(/\/movie\/17\/images\?api_key=test&_t=\d+$/), direct + path]);
+  expect(urls()).toEqual([proxy + path, expect.stringMatching(/\/movie\/17\/images\?_t=\d+$/)]);
   for (const [, options] of fetchMock.mock.calls.slice(1)) {
     expect(options).toMatchObject({cache: 'reload', headers: {'Cache-Control': 'no-cache'}});
   }
@@ -84,7 +83,7 @@ test.each(['movie', 'tv'] as const)('forced %s artwork repair fetches Tamil land
     return response(200, {id, backdrops: regional ? [{file_path: '/tamil.jpg', iso_639_1: 'ta', width: 1920, height: 1080}] : []});
   });
   const target = artworkTarget({tmdbId: id, mediaType: kind, originalLanguage: 'ta-IN', poster: '/poster.jpg'}, kind === 'tv');
-  const art = await new TitleArtworkCache().load(target, 'test', false, {at: now, reason: 'poster-only'});
+  const art = await new TitleArtworkCache().load(target, true, false, {at: now, reason: 'poster-only'});
   expect(art?.heroBackdropUrl).toBe(TMDB_IMAGES + '/w1280/tamil.jpg');
   expect(art?.detailBackdrops).toEqual([art?.heroBackdropUrl]);
   expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -102,17 +101,14 @@ test.each(['movie', 'tv'] as const)('forced %s artwork repair fetches Tamil land
   }
 });
 
-test('a timed-out proxy request aborts before the direct attempt gets a fresh signal', async () => {
+test('a timed-out proxy request aborts without direct fallback', async () => {
   jest.useFakeTimers();
-  fetchMock.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce(response(200, {episodes: []}));
-  const request = catalogJson(proxy + season);
-  await jest.advanceTimersByTimeAsync(9999);
+  fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+  const rejected = expect(catalogJson(proxy + season)).rejects.toThrow('timed out');
+  await jest.advanceTimersByTimeAsync(10000);
+  await rejected;
   expect(urls()).toEqual([proxy + season]);
-  await jest.advanceTimersByTimeAsync(1);
-  await expect(request).resolves.toEqual({episodes: []});
-  expect(urls()).toEqual([proxy + season, direct + season]);
-  const signals = fetchMock.mock.calls.map(([, options]) => options.signal);
-  expect(signals.map(signal => signal.aborted)).toEqual([true, false]);
+  expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
 });
 
 test.each([400, 403, 404])('terminal HTTP %i does not contact direct TMDB', async status => {
@@ -165,14 +161,14 @@ test('missing, signed-out and replaced sessions cannot send a token or retry acr
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-test('direct fallback, foreign hosts, other ports and the public CDN never receive Firebase credentials', async () => {
-  fetchMock.mockResolvedValueOnce(response(503)).mockResolvedValue(response(200, {}));
-  await catalogJson(proxy + season);
+test('foreign hosts, other ports and the public CDN never receive Firebase credentials', async () => {
+  fetchMock.mockResolvedValue(response(200, {}));
+  await catalogJson(direct + '/movie/17?api_key=fixture&language=en');
   for (const uri of [proxy.replace('/3', '.example/3'), proxy.replace('/3', ':444/3'),
     proxy.replace('https:', 'http:'), 'https://image.tmdb.org/t/p/w500/test.jpg']) {
     await catalogJson(uri);
   }
-  expect(urls()[1]).toBe(direct + season);
+  expect(urls()[0]).toBe(proxy + '/movie/17?language=en');
   expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer initial');
   for (const [, options] of fetchMock.mock.calls.slice(1)) expect(options.headers?.Authorization).toBeUndefined();
 });

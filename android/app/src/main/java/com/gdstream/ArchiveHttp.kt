@@ -6,14 +6,28 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 
-/** OPTIONS is metadata only; it must never prefetch media or supersede an active GET. */
-internal fun writeArchiveOptions(method: String, out: OutputStream, keepAlive: Boolean = false): Boolean {
-    if (method != "OPTIONS") return false
-    out.write(("HTTP/1.1 200 OK\r\nAllow: GET, HEAD, OPTIONS\r\n" +
-        "Accept-Ranges: bytes\r\nContent-Length: 0\r\nConnection: ${if (keepAlive) "keep-alive" else "close"}\r\n\r\n").toByteArray(Charsets.US_ASCII))
-    out.flush()
-    DebugLogger.log("ARCHIVE_PROXY_STATUS", "method=OPTIONS HTTP=200 length=0")
-    return true
+/** Apply after authenticating the grant, before registering a playback reader.
+ * Dynamic HLS resources get syntax validation here and bounds checks once muxed. */
+internal fun acceptArchiveRequest(method: String, header: String?, size: Long?, out: OutputStream,
+                                  keepAlive: Boolean = false): Boolean {
+    val allow = "Allow: GET, HEAD, OPTIONS\r\n"
+    fun respond(status: String, extra: String, reuse: Boolean = false): Boolean {
+        out.write(("HTTP/1.1 $status\r\n${extra}Content-Length: 0\r\n" +
+            "Connection: ${if (reuse) "keep-alive" else "close"}\r\n\r\n").toByteArray(Charsets.US_ASCII))
+        out.flush()
+        return false
+    }
+    return when (method) {
+        "OPTIONS" -> respond("200 OK", allow + "Accept-Ranges: bytes\r\n", keepAlive)
+        "HEAD" -> true // Return full representation metadata, ignoring Range per HTTP semantics.
+        "GET" -> try {
+            if (header != null) HttpByteRange.parse(header, size ?: Long.MAX_VALUE)
+            true
+        } catch (_: IOException) {
+            respond("416 Range Not Satisfiable", if (size == null) "" else "Content-Range: bytes */$size\r\n")
+        }
+        else -> respond("405 Method Not Allowed", allow)
+    }
 }
 
 /** Count body bytes even when BufferedOutputStream coalesces headers and media into one write. */

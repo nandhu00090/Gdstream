@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [1.9.109]
+
+- Routed metadata and artwork exclusively through the authenticated proxy and removed legacy library login credentials.
+- Hardened release signing checks, archive request validation, diagnostic redaction and Worker access management.
+
 ## [1.9.108]
 
 - Added signed-in access to TMDB metadata and artwork, with automatic session refresh for expired credentials.

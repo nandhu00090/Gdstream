@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import {spawnSync} from 'node:child_process';
-import {sign} from 'node:crypto';
+import {createHash, randomUUID, sign} from 'node:crypto';
 import {chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+  openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
@@ -59,13 +59,13 @@ export function allowlist(ids, add, remove) {
   return [...values];
 }
 
-function save(ids) {
-  const tmp = join(directory, '.allowed-' + process.pid);
+function save(ids, target = statePath) {
+  const tmp = join(dirname(target), '.pending-' + randomUUID());
   const fd = openSync(tmp, 'wx', 0o600);
   try {
     writeFileSync(fd, JSON.stringify(ids, null, 2) + '\n');
     fsyncSync(fd);
-    renameSync(tmp, statePath);
+    renameSync(tmp, target);
   } finally {
     closeSync(fd);
     rmSync(tmp, {force: true});
@@ -114,25 +114,47 @@ export async function firebase(account, transport = fetch) {
     {'Content-Type': 'application/json', Authorization: 'Bearer ' + token.access_token}, transport);
 }
 
-export function syncWorkers(ids, run = spawnSync) {
+function wranglerEnvironment() {
+  const env = {CI: 'true', WRANGLER_WRITE_LOGS: 'false', WRANGLER_LOG_SANITIZE: 'true',
+    WRANGLER_SEND_METRICS: 'false', npm_config_logs_max: '0', npm_config_offline: 'true'};
+  for (const name of ['PATH', 'HOME', 'XDG_CONFIG_HOME', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_API_KEY', 'CLOUDFLARE_EMAIL', 'WRANGLER_HOME']) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return env;
+}
+
+// One digest binds acknowledgements to the exact list. A changed list or a
+// deliberate sync after a completed run always updates both destinations.
+export function syncWorkers(ids, run = spawnSync, dir = directory) {
   const input = JSON.stringify(allowlist(ids));
+  const revision = createHash('sha256').update(input).digest('hex');
+  const path = join(dir, 'worker-sync.json');
+  const prior = lstatSync(path, {throwIfNoEntry: false}) ? privateJson(path) : null;
+  const resume = prior?.revision === revision && workers.some(w => prior.status?.[w] !== 'updated');
+  const status = Object.fromEntries(workers.map(w =>
+    [w, resume && prior.status?.[w] === 'updated' ? 'updated' : 'pending']));
+  const record = () => save({revision, status}, path);
+  record();
   const failed = [];
   for (const worker of workers) {
+    if (status[worker] === 'updated') continue;
     const cwd = join(root, 'workers', worker);
     try {
       const config = readFileSync(join(cwd, 'wrangler.toml'), 'utf8');
       if (!config.split(/\r?\n/).some(line => line.trim() === 'name = "' + worker + '"')) {
         throw new AdminError('Worker config mismatch.');
       }
-      const result = run('npx', ['wrangler', 'secret', 'put', 'FIREBASE_ALLOWED_UIDS'], {
+      const result = run('npx', ['wrangler@4.173.1', 'secret', 'put', 'FIREBASE_ALLOWED_UIDS'], {
         cwd, input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 120000,
-        env: {...process.env, CI: 'true', WRANGLER_WRITE_LOGS: 'false', WRANGLER_LOG_SANITIZE: 'true',
-          WRANGLER_SEND_METRICS: 'false', npm_config_logs_max: '0', npm_config_offline: 'true'},
+        env: wranglerEnvironment(),
       });
-      if (result.status !== 0 || result.error) failed.push(worker);
+      status[worker] = result.status === 0 && !result.error ? 'updated' : 'failed';
     } catch {
-      failed.push(worker);
+      status[worker] = 'failed';
     }
+    record();
+    if (status[worker] === 'failed') failed.push(worker);
   }
   check(!failed.length, 'Allowlist sync failed for ' + failed.join(', ') +
     '. Check Wrangler login and run "onyx-user sync" to retry the saved list.');
@@ -207,6 +229,30 @@ export async function manage(args, ids, {api, ask = prompt, persist = save, sync
   print('Updated both Workers (' + workers.join(', ') + ').');
 }
 
+// Linux holds the advisory lock on this open file description. The kernel
+// releases it even after SIGKILL. Never recursively remove another owner's lock.
+export function lockAdmin(dir) {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const result = spawnSync('/usr/bin/flock', ['-n', '3'], {
+      stdio: ['ignore', 'ignore', 'ignore', fd], env: {},
+    });
+    check(result.status === 0, 'Cannot lock admin state. Check for another running onyx-user command.');
+    const legacy = join(dir, '.busy');
+    const old = lstatSync(legacy, {throwIfNoEntry: false});
+    if (old) {
+      // The previous CLI made an empty directory without recording a PID.
+      check(old.isDirectory() && old.uid === process.getuid() && Date.now() - old.mtimeMs > 3600000,
+        'Recent or invalid legacy admin lock. Check for an active command.');
+      rmdirSync(legacy); // Only recover an empty abandoned directory.
+    }
+    return () => closeSync(fd);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
 async function main(args) {
   if (!args.length || ['help', '--help', '-h'].includes(args[0])) return console.log(help);
   const [cmd, id, flag] = args;
@@ -218,15 +264,13 @@ async function main(args) {
   const dir = lstatSync(directory);
   check(dir.isDirectory() && dir.uid === process.getuid(), 'Expected a private admin directory.');
   chmodSync(directory, 0o700);
-  const lock = join(directory, '.busy');
-  try { mkdirSync(lock, 0o700); }
-  catch { throw new AdminError('Cannot lock admin state. Check for another running onyx-user command.'); }
+  const unlock = lockAdmin(directory);
   try {
     const ids = allowlist(privateJson(statePath));
     const api = cmd === 'sync' ? undefined : await firebase(privateJson(accountPath));
     await manage(args, ids, {api});
   } finally {
-    rmSync(lock, {recursive: true});
+    unlock();
   }
 }
 

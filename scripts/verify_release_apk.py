@@ -7,6 +7,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
+# Public SHA-256 of the verified v1.9.108 release signer. Change by independent review only.
+APPROVED_SIGNERS = {"463f400a38b87a4cbe4750f1528808fb8c7a0cac855688caa6d8cdd3a66f9b60"}
+
 ANDROID = "http://schemas.android.com/apk/res/android"
 A = "{" + ANDROID + "}"
 DOMAINS = {"root", "file", "database", "sharedpref", "external",
@@ -81,6 +84,8 @@ def check_signers(output):
             require(re.fullmatch("[a-f0-9]{64}", digest), "Invalid signer SHA-256 digest")
             digests.add((label, digest))
     require(subjects or digests, "No verified signer identity")
+    require(digests and subjects <= {label for label, _ in digests}, "Missing signer SHA-256 digest")
+    require({digest for _, digest in digests} == APPROVED_SIGNERS, "Unapproved release signer")
     return {digest for label, digest in digests if label not in subjects}
 
 

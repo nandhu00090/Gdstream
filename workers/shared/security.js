@@ -32,7 +32,7 @@ export function arrayBinding(value) {
 }
 
 async function refreshKeys() {
-  const response = await fetch(JWKS, {redirect: 'manual'});
+  const response = await fetch(JWKS, {redirect: 'manual', signal: AbortSignal.timeout(5000)});
   requireOk(response.ok);
   const jwks = await response.json();
   const next = new Map();
@@ -55,8 +55,11 @@ function decode(value) {
 
 async function authenticate(request, env) {
   const project = binding(env.FIREBASE_PROJECT_ID);
-  const allowed = arrayBinding(env.FIREBASE_ALLOWED_UIDS);
-  requireOk(allowed.every(id => typeof id === 'string' && id.length && id.length <= 128));
+  const configured = env.FIREBASE_ALLOWED_UIDS;
+  const allowed = typeof configured === 'string' ? JSON.parse(configured) : configured;
+  requireOk(Array.isArray(allowed));
+  requireOk(allowed.length > 0, 403);
+  requireOk(allowed.every(id => typeof id === 'string' && id.trim() === id && id.length && id.length <= 128 && !/[\x00-\x1f\x7f]/.test(id)));
   const auth = request.headers.get('Authorization') || '';
   const match = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/i.exec(auth);
   requireOk(match && auth.length < 16384, 401);

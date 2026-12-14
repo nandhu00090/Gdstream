@@ -46,20 +46,20 @@ test('collection lookup persists the exact name match, loads details on demand a
   api.mockResolvedValueOnce({results: [{...match, id: 1, name: 'Pirates of Mars Collection'}, match]})
     .mockResolvedValueOnce({...match, overview: 'Five voyages.'});
   const cache = new CollectionMetadataCache();
-  const [a, b] = await Promise.all([cache.lookup(name, 'test'), cache.lookup(name, 'test')]);
+  const [a, b] = await Promise.all([cache.lookup(name, true), cache.lookup(name, true)]);
   expect(a).toEqual(b);
   expect(api).toHaveBeenCalledTimes(1);
   expect(api.mock.calls[0][0]).toContain('/search/collection?');
-  const detail = await cache.lookup(name, 'test', true);
-  expect(api.mock.calls[1][0]).toContain('/collection/295?');
+  const detail = await cache.lookup(name, true, true);
+  expect(api.mock.calls[1][0]).toContain('/collection/295');
   expect(detail?.overview).toBe('Five voyages.');
   expect(displayArtwork(detail?.poster, 'poster')).toContain('/w342/poster.jpg');
   expect(displayArtwork(detail?.backdrop, 'hero')).toContain('/w780/sea.jpg');
   expect(displayArtwork(detail?.backdrop, 'hero', true)).toContain('/w1280/sea.jpg');
-  expect(await new CollectionMetadataCache().lookup(name, 'test', true)).toEqual(detail);
+  expect(await new CollectionMetadataCache().lookup(name, true, true)).toEqual(detail);
   api.mockResolvedValueOnce({results: []});
-  expect(await cache.lookup('Vijay Hits', 'test')).toBeNull();
-  expect(await new CollectionMetadataCache().lookup('Vijay Hits', 'test')).toBeNull();
+  expect(await cache.lookup('Vijay Hits', true)).toBeNull();
+  expect(await new CollectionMetadataCache().lookup('Vijay Hits', true)).toBeNull();
   expect(api).toHaveBeenCalledTimes(3);
   expect(collectionPosters(files, {})).toEqual(releases.slice(0, 4).map(year => TMDB_IMAGES + '/w342/' + year + '.jpg'));
 });
@@ -108,15 +108,15 @@ test('collection cache bounds persisted entries and rechecks an expired miss', a
   const cache = new CollectionMetadataCache();
   const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
   try {
-    for (let i = 0; i < 100; i++) await cache.lookup('Folder ' + i, 'test');
-    await cache.lookup('Folder 0', 'test');
-    await cache.lookup('Folder 100', 'test');
+    for (let i = 0; i < 100; i++) await cache.lookup('Folder ' + i, true);
+    await cache.lookup('Folder 0', true);
+    await cache.lookup('Folder 100', true);
     const fresh = new CollectionMetadataCache();
     await fresh.hydrate();
     expect(fresh.peek('Folder 0')).toBeNull();
     expect(fresh.peek('Folder 1')).toBeUndefined();
     now.mockReturnValue(1_000_000 + 15 * 86400000);
     api.mockResolvedValueOnce({results: [{id: 8, name: 'Folder 0 Collection'}]});
-    expect((await fresh.lookup('Folder 0', 'test'))?.id).toBe(8);
+    expect((await fresh.lookup('Folder 0', true))?.id).toBe(8);
   } finally { now.mockRestore(); }
 });

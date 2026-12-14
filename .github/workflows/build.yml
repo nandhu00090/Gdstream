@@ -90,9 +90,6 @@ jobs:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
-          WORKER_USERNAME: ${{ secrets.WORKER_USERNAME }}
-          WORKER_PASSWORD: ${{ secrets.WORKER_PASSWORD }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           WORKER_SHIELD_TOKEN: ${{ secrets.WORKER_SHIELD_TOKEN }}
           ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
           ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
@@ -144,7 +141,7 @@ jobs:
               -f message="Initialize the public Onyx release channel" -f content="$readme" --silent
           fi
 
-          # A rerun for an older version can refresh its APK without rolling back OTA.
+          # Keep an older, previously unpublished build from rolling back OTA.
           latest_tag=$(gh api graphql -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" \
             -f query='query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { latestRelease { tagName } } }' \
             --jq '.data.repository.latestRelease.tagName // empty')
@@ -154,17 +151,12 @@ jobs:
           fi
 
           notes="$RUNNER_TEMP/gdstream-notes.md"
-          if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name | select(endswith(".apk"))'); then
-            gh release create "$TAG" --draft --title "Onyx $TAG" --notes-file "$notes"
-            assets=""
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Use a new version."
+            exit 1
           fi
-          gh release upload "$TAG" "$APK" --clobber
-          # v1.0 prefers the legacy GDStream.apk if present, otherwise it expects exactly one APK.
-          while IFS= read -r old_apk; do
-            if [[ -n "$old_apk" && "$old_apk" != "$APK" ]]; then
-              gh release delete-asset "$TAG" "$old_apk" --yes
-            fi
-          done <<< "$assets"
+          gh release create "$TAG" --draft --title "Onyx $TAG" --notes-file "$notes"
+          gh release upload "$TAG" "$APK"
           gh release edit "$TAG" --title "Onyx $TAG" --notes-file "$notes" \
             --draft=false --prerelease=false --latest="$make_latest"
 

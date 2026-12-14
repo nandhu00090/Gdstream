@@ -56,7 +56,8 @@ def sdk(tool, *params, **kwargs):
     args = (tool.name, *params)
     if args == ("apksigner", "verify", "--print-certs", apk):
         assert kwargs["stderr"] == gate.subprocess.STDOUT
-        return data.get("signer", "Signer #1 certificate DN: CN=Release")
+        return data.get("signer", "Signer #1 certificate DN: CN=Release\n"
+                        "Signer #1 certificate SHA-256 digest: " + next(iter(gate.APPROVED_SIGNERS)))
     if args == ("aapt2", "dump", "resources", apk):
         return "\n".join(resources)
     assert args[:5] == ("aapt2", "dump", "xmltree", apk, "--file")

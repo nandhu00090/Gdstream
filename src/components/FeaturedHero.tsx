@@ -7,10 +7,10 @@ import {artworkTarget, inactiveSubscription, titleArtwork} from './tmdbArtwork';
 import {titleMeta, type DiscoveryMeta} from './titleDiscovery';
 
 type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
-  deferBackground?: boolean; reportFiles?: (files: any[]) => void; inView: boolean; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>; apiKey: string; makeCard: (entry: StudioEntry) => HeroCard;
+  deferBackground?: boolean; reportFiles?: (files: any[]) => void; inView: boolean; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>; metadataEnabled: boolean; makeCard: (entry: StudioEntry) => HeroCard;
 };
 
-export function FeaturedHero({deferBackground, reportFiles, inView, library, metadata, apiKey, makeCard, ...carousel}: Props) {
+export function FeaturedHero({deferBackground, reportFiles, inView, library, metadata, metadataEnabled, makeCard, ...carousel}: Props) {
   const today = new Date().toISOString().slice(0, 10);
   const candidates = useMemo(() => heroCandidates(library, metadata), [library, metadata]);
   const releases = useSyncExternalStore(carousel.active ? heroReleases.subscribe : inactiveSubscription, heroReleases.snapshot);
@@ -32,11 +32,11 @@ export function FeaturedHero({deferBackground, reportFiles, inView, library, met
   // Poster and rating updates can leave the list of TMDB identities unchanged.
   const plan = useMemo(() => heroEnrichmentPlan(candidates, today).join(','), [candidates, today]);
   useEffect(() => {
-    if (!carousel.active || !inView || !apiKey || !plan) return;
+    if (!carousel.active || !inView || !metadataEnabled || !plan) return;
     let cancelled = false;
-    void heroReleases.enrich((deferBackground ? featuredKeys : plan).split(',').filter(Boolean), apiKey, () => cancelled, featuredKeys.split(',').filter(Boolean));
+    void heroReleases.enrich((deferBackground ? featuredKeys : plan).split(',').filter(Boolean), metadataEnabled, () => cancelled, featuredKeys.split(',').filter(Boolean));
     return () => { cancelled = true; };
-  }, [plan, featuredKeys, apiKey, carousel.active, inView, deferBackground, today]);
+  }, [plan, featuredKeys, metadataEnabled, carousel.active, inView, deferBackground, today]);
   const visible = carousel.active && inView;
   return <HeroCarousel {...carousel} active={visible} artworkActive={visible} cards={cards} />;
 }

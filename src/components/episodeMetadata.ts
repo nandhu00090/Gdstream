@@ -153,20 +153,19 @@ export class EpisodeMetadataCache {
     await Promise.all(Object.entries(writes).map(([key, value]) => AsyncStorage.setItem(key, value))).catch(() => {});
   }
 
-  async loadBackdrop(id: number, token: string, original = '') {
+  async loadBackdrop(id: number, metadataEnabled: boolean, original = '') {
     await this.hydrate();
     const previous = this.backdrop(id);
-    if (!token || !id || fresh(previous)) return;
+    if (!metadataEnabled || !id || fresh(previous)) return;
     await this.single('landscape.' + id, async () => {
       const lang = imageLanguage(original || this.byId.get(id)?.hit.original_language);
       const languages = [...new Set(['en', 'null', lang].filter(Boolean))].join(',');
-      const url = TMDB_API + '/tv/' + id + '/images?';
-      const auth = 'api_key=' + encodeURIComponent(token);
-      const raw = await catalogJson(url + 'include_image_language=' + languages + '&' + auth);
+      const url = TMDB_API + '/tv/' + id + '/images';
+      const raw = await catalogJson(url + '?include_image_language=' + languages);
       if (raw?.id !== id || !Array.isArray(raw.backdrops)) return;
       let selection = selectSeriesBackdrops(raw.backdrops, lang);
       if (!selection.english && !selection.neutral && !selection.regional) {
-        const all = await catalogJson(url + auth);
+        const all = await catalogJson(url);
         if (all?.id !== id || !Array.isArray(all.backdrops)) return;
         selection = selectSeriesBackdrops(all.backdrops, lang);
       }
@@ -175,25 +174,24 @@ export class EpisodeMetadataCache {
     }).catch(() => {});
   }
 
-  async resolve(show: SeriesIdentity, token: string) {
+  async resolve(show: SeriesIdentity, metadataEnabled: boolean) {
     await this.hydrate();
     const key = showKey(show), cached = this.show(show);
-    if (cached && (fresh(cached) || !token)) {
+    if (cached && (fresh(cached) || !metadataEnabled)) {
       if (this.shows.get(key) !== cached) {
         this.rememberShow(key, cached);
         await AsyncStorage.setItem(PREFIX + key, JSON.stringify(cached)).catch(() => {});
       }
       return cached.hit;
     }
-    if (!token) return;
+    if (!metadataEnabled) return;
     return this.single(key + ':' + (show.tmdbId || ''), async () => {
-      const query = '?api_key=' + encodeURIComponent(token);
       let hit: Show['hit'] | undefined;
       if (show.tmdbId) {
-        hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId + query);
+        hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId);
         if (hit?.id !== show.tmdbId) return cached?.hit;
       } else {
-        hit = await searchTmdbTitle('tv', token, show.title, show.year, show.language);
+        hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language);
       }
       if (!hit?.id) return cached?.hit;
       const old = cached?.hit.id === hit.id ? cached.hit : undefined;
@@ -228,19 +226,19 @@ export class EpisodeMetadataCache {
     }
   }
 
-  async load(show: SeriesIdentity, numbers: number[], token: string, cancelled: () => boolean) {
+  async load(show: SeriesIdentity, numbers: number[], metadataEnabled: boolean, cancelled: () => boolean) {
     if (!numbers.length) return;
     await this.hydrate();
-    const hit = await this.resolve(show, token);
+    const hit = await this.resolve(show, metadataEnabled);
     const id = show.tmdbId || hit?.id;
     if (!id) return;
     for (const n of new Set(numbers)) {
       if (cancelled()) break;
       const key = seasonKey(id, n), cached = this.seasons.get(key);
       if (cached) this.warm(cached);
-      if (fresh(cached) || !token) continue;
+      if (fresh(cached) || !metadataEnabled) continue;
       await this.single(key, async () => {
-        const raw = await catalogJson(`${TMDB_API}/tv/${id}/season/${n}?api_key=${encodeURIComponent(token)}`);
+        const raw = await catalogJson(`${TMDB_API}/tv/${id}/season/${n}`);
         if (!Array.isArray(raw?.episodes) || (raw.season_number != null && raw.season_number !== n)) return;
         const episodes: Season['episodes'] = {...cached?.episodes};
         for (const ep of raw.episodes) {

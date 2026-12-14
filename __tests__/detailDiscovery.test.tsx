@@ -31,7 +31,7 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     genres: [{id: 53, name: 'Thriller'}], recommendations: {results: [{id: 28}, {id: 999, title: 'Not Owned'}]}});
   const open = jest.fn();
   const Button = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
-  const data = await loadTitleDetails('movie', 93, 'test');
+  const data = await loadTitleDetails('movie', 93, true);
   const render = (library: StudioEntry[]) => <DetailDiscovery file={film.item} meta={film.item.metadata} data={data}
     library={library} metadata={{}} Button={Button} open={open} />;
   let tree!: Renderer.ReactTestRenderer;
@@ -53,7 +53,7 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     expect(open).toHaveBeenCalledWith(recommended);
     await act(async () => tree.update(render([film, genreMatch, unrelated, unplayable])));
     expect(labels()).not.toContain('MORE LIKE THIS');
-    await loadTitleDetails('movie', 93, 'test');
+    await loadTitleDetails('movie', 93, true);
     expect(api).toHaveBeenCalledTimes(1);
   } finally { await act(async () => tree?.unmount()); }
 });
@@ -86,8 +86,8 @@ test('a previously saved series survives offline, including its creator; concurr
   api.mockClear().mockRejectedValueOnce(new Error('offline'));
   const cached = {cast: [], creators: ['Creator B'], directors: [], genres: [], recommendations: [], videos: []};
   jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(JSON.stringify({at: 0, data: cached}));
-  const a = loadTitleDetails('tv', 93, 'test');
-  expect(loadTitleDetails('tv', 93, 'test')).toBe(a);
+  const a = loadTitleDetails('tv', 93, true);
+  expect(loadTitleDetails('tv', 93, true)).toBe(a);
   await expect(a).resolves.toEqual(cached);
   expect(api).toHaveBeenCalledTimes(1);
   expect(AsyncStorage.getItem).toHaveBeenCalledWith('onyx_title_detail_v1_tv_93');
@@ -108,7 +108,7 @@ test.each([{hits: []}, {hits: [{id: 2, title: 'Mookuthi Amman', release_date: '2
       {id: 21, title: 'Mookuthi Amman II', release_date: '2025-12-20', original_language: 'ta'},
       {id: 22, title: 'Mookuthi Amman 3', release_date: '2026-02-01'},
     ]});
-    expect(await searchTmdbTitle('movie', 'test', 'Mookuthi Amman2', '2026', 'ta')).toMatchObject({id: 21});
+    expect(await searchTmdbTitle('movie', true, 'Mookuthi Amman2', '2026', 'ta')).toMatchObject({id: 21});
     expect(api.mock.calls[0][0]).toContain('&year=2026');
     expect(api.mock.calls[1][0]).toBe(api.mock.calls[0][0].replace('&year=2026', ''));
   });
@@ -120,7 +120,7 @@ test('repairs a legacy movie ID only when the filename positively identifies a d
     const id = url.includes('/movie/3010?') ? 3010 : 3009;
     return {id, title: id === 3010 ? 'The Original II' : 'The Original', overview: 'Full synopsis', release_date: '2026-07-01'};
   });
-  const result = await resolveTitleMetadata('movie', 'test', 'The Original 2', '2026', '', previous);
+  const result = await resolveTitleMetadata('movie', true, 'The Original 2', '2026', '', previous);
   expect(result?.meta).toMatchObject({title: 'The Original II', tmdbId: 3010, overview: 'Full synopsis'});
   expect(result?.meta.poster).toBeUndefined();
   expect(result?.meta.cast).toBeUndefined();
@@ -134,10 +134,10 @@ test('an unexpired details row that lost its cast photos is repaired on open', a
     directors: [], cast: [{id: 4, name: 'Actor', character: ''}], genres: [], recommendations: [], videos: []}}));
   const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({id, name: 'Harbor', overview: summary.overview,
     vote_average: 6, episode_run_time: [42], created_by: [{name: 'Creator'}], credits: {cast: [{id: 4, name: 'Actor', profile_path: '/actor.jpg'}]}});
-  const details = await loadTitleDetails('tv', id, 'test');
+  const details = await loadTitleDetails('tv', id, true);
   expect(details).toMatchObject({runtimeMinutes: 42, cast: [{profileUrl: TMDB_IMAGES + '/w185/actor.jpg'}]});
   expect(api.mock.calls[0][0]).toContain('credits,images,content_ratings,videos');
-  await loadTitleDetails('tv', id, 'test');
+  await loadTitleDetails('tv', id, true);
   expect(api).toHaveBeenCalledTimes(1);
 });
 
@@ -145,7 +145,7 @@ test('tries an alternate numeral spelling when TMDB indexes only the Roman seque
   const api = jest.mocked(catalogJson).mockReset().mockImplementation(async url => ({
     results: url.includes('query=Mookuthi%20Amman%20II') ? [{id: 711, title: 'Mookuthi Amman II', release_date: '2026-11-06'}] : [],
   }));
-  expect(await searchTmdbTitle('movie', 'test', 'Mookuthi Amman ௨', '2026')).toMatchObject({id: 711});
+  expect(await searchTmdbTitle('movie', true, 'Mookuthi Amman ௨', '2026')).toMatchObject({id: 711});
   expect(api.mock.calls.map(([url]) => url)).toContainEqual(expect.stringContaining('query=Mookuthi%20Amman%202'));
 });
 
@@ -155,7 +155,7 @@ test('a concurrent background sparse cache hit cannot consume an explicit credit
   jest.mocked(AsyncStorage.getItem).mockResolvedValue(JSON.stringify({at: Date.now(), data: {summary: sparse,
     directors: [], creators: [], cast: [], genres: [], videos: [], recommendations: []}}));
   const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({id, vote_average: 3, runtime: 144});
-  const [warm, repaired] = await Promise.all([loadTitleDetails('movie', id, 'test'), loadTitleDetails('movie', id, 'test', 'explicit')]);
+  const [warm, repaired] = await Promise.all([loadTitleDetails('movie', id, true), loadTitleDetails('movie', id, true, 'explicit')]);
   expect(warm?.summary?.rating).toBeUndefined();
   expect(repaired?.summary?.rating).toBe('3.0');
   expect(api).toHaveBeenCalledTimes(1);
@@ -183,7 +183,7 @@ test('offline Details recovers canonical legacy portraits ahead of an embedded i
     runtimeMinutes: 144, cast: [{id: 33, name: 'Nayanthara', character: '', photo: '/canonical.jpg'}],
     summary: {tmdbId: id, mediaType: 'movie', overview: 'Full synopsis', rating: '3.0'},
   }}));
-  const result = await resolveTitleMetadata('movie', '', 'Mookuthi Amman 2', '2026', 'ta', {
+  const result = await resolveTitleMetadata('movie', false, 'Mookuthi Amman 2', '2026', 'ta', {
     tmdbId: id, cast: ['Nayanthara', 'Duniya Vijay'], overview: 'FEATURE • Starring: Nayanthara, Duniya Vijay',
   }, 'explicit');
   expect(result?.meta).toMatchObject({rating: '3.0', overview: 'Full synopsis', director: 'Sundar C',

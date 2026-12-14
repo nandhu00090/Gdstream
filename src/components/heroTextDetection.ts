@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {NativeModules} from 'react-native';
-import {nativeHeroScanUrl, tmdbImageUrl} from '../../tmdbEndpoints';
+import {tmdbImageUrl} from '../../tmdbEndpoints';
 
 interface Detection {complete?: boolean; hasText: boolean; blocks: string[]; maxTextHeightRatio: number}
 const storageKey = 'onyx.hero.bakedTitles.v1';
@@ -85,7 +85,7 @@ export class HeroTextCache {
     if (existing) return existing;
     const scan = async () => {
       // The detector samples at 640px. Keep verdicts keyed by the canonical backdrop across devices.
-      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(nativeHeroScanUrl(url));
+      const result: Detection | undefined = await NativeModules.HeroTextDetector?.detectTextInImage?.(tmdbImageUrl(url, 'w780'));
       if (!result || result.complete === false || typeof result.hasText !== 'boolean' || !Array.isArray(result.blocks)) return;
       return this.remember(url, matchesBakedTitle(title, result));
     };

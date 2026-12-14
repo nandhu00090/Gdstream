@@ -38,3 +38,9 @@ test('redacts loopback grants from player diagnostics without losing the filenam
   const path = 'http://127.0.0.1:9090/hls/id/' + token + '/dvd.m3u8?muxed=1';
   expect(redactLog(path)).toBe('http://127.0.0.1:9090/hls/id/[redacted]/dvd.m3u8?muxed=1');
 });
+
+test.each(['X-GD-Shield: sample', 'x-gD-sHiElD=sample', '{"x-gd-shield":"sample"}',
+  JSON.stringify(JSON.stringify({'X-GD-Shield': 'sample'}))])('redacts library shield form %#', input => {
+  expect(redactLog(input)).not.toContain('sample');
+  expect(redactLog(input)).toContain('[redacted]');
+});

@@ -60,11 +60,11 @@ test('Watch Next backfills the titled landscape on demand and reuses the result 
   await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/45', JSON.stringify({at: Date.now(), art: legacy}));
   request.mockResolvedValue({id: 45, ...artwork});
   const cache = new TitleArtworkCache();
-  expect((await cache.load(target, 'test'))?.heroBackdropUrl).toBe(legacy.heroBackdropUrl);
+  expect((await cache.load(target, true))?.heroBackdropUrl).toBe(legacy.heroBackdropUrl);
   expect(request).not.toHaveBeenCalled();
-  expect((await cache.load(target, 'test', true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
+  expect((await cache.load(target, true, true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
   request.mockClear();
-  expect((await new TitleArtworkCache().load(target, 'test', true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
+  expect((await new TitleArtworkCache().load(target, true, true))?.watchBackdropUrl).toBe(cdn + 'w780/tamil.jpg');
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -75,7 +75,7 @@ test('an open Watch Next card can discover titled art outside the filtered langu
   request.mockImplementation(async uri => ({id: 101, ...artwork,
     backdrops: uri.includes('include_image_language') ? frames : [...frames, french]}));
   const cache = new TitleArtworkCache();
-  const [home, watch] = await Promise.all([cache.load(target, 'test'), cache.load(target, 'test', true)]);
+  const [home, watch] = await Promise.all([cache.load(target, true), cache.load(target, true, true)]);
   expect(home?.watchBackdropUrl).toBeUndefined();
   expect(watch?.watchBackdropUrl).toBe(cdn + 'w780/french.jpg');
 });
@@ -110,7 +110,7 @@ test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the 
   const target = artworkTarget({tmdbId: 42, title: 'Example', poster: oldPoster, backdrop: oldPoster,
     originalLanguage: 'ko', mediaType: kind}, kind === 'tv');
   request.mockImplementation(async url => {
-    expect(url).toContain('/' + kind + '/42/images?');
+    expect(url).toContain('/' + kind + '/42/images');
     if (url.includes('include_image_language')) {
       expect(url).toContain('include_image_language=null,en,ta,hi,te,ml,kn,ko');
       return {id: 42, backdrops: [], posters: [poster], logos: []};
@@ -118,7 +118,7 @@ test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the 
     return {id: 42, ...artwork};
   });
   const cache = new TitleArtworkCache();
-  const [first, second] = await Promise.all([cache.load(target, 'test'), cache.load(target, 'test')]);
+  const [first, second] = await Promise.all([cache.load(target, true), cache.load(target, true)]);
   expect(first).toEqual(second);
   expect(first).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', logoUrl: cdn + 'w500/title.png',
     detailBackdrops: [cdn + 'w1280/english.jpg', cdn + 'w1280/tamil.jpg']});
@@ -127,12 +127,12 @@ test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the 
   expect(boot.snapshot(target)).toEqual(first);
   expect(cache.getHeroBackdrops().get(kind + '/42')).toBe(first?.heroBackdropUrl);
   expect(boot.getHeroBackdrops()).toEqual(cache.getHeroBackdrops());
-  await boot.load(target, 'test');
+  await boot.load(target, true);
   expect(request).toHaveBeenCalledTimes(2);
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 86400000);
   try {
     request.mockRejectedValue(new Error('offline'));
-    await boot.load(target, 'test');
+    await boot.load(target, true);
     expect(boot.snapshot(target)).toEqual(first);
     expect(request).toHaveBeenCalledTimes(3);
   } finally { clock.mockRestore(); }
@@ -146,13 +146,13 @@ test('old name-only records find the canonical TMDB identity and cache a confirm
     return url.includes('append_to_response') ? {id: 42, original_language: 'ta', images} : {id: 42, ...images};
   });
   const cache = new TitleArtworkCache();
-  await cache.load(target, 'test');
+  await cache.load(target, true);
   const canonical = artworkTarget({tmdbId: 42}, false);
   expect(cache.snapshot(target)).toEqual(cache.snapshot(canonical));
   expect(cache.getHeroBackdrops().size).toBe(0);
   expect(cache.snapshot(target)).toMatchObject({heroBackdropUrl: cdn + 'w500/poster.jpg', logoUrl: null});
-  await cache.load(target, 'test');
-  await cache.load(canonical, 'test');
+  await cache.load(target, true);
+  await cache.load(canonical, true);
   expect(request).toHaveBeenCalledTimes(3);
 });
 
@@ -164,17 +164,17 @@ test.each([null, 'ta'])('upgrades a fresh pre-1.9.24 artwork entry and keeps its
   await cache.hydrate();
   expect(cache.snapshot(target)).toEqual({...oldArt, heroBackdropIsTextless: false, logoAspectRatio: null});
   request.mockRejectedValueOnce(new Error('offline'));
-  await cache.load(target, 'test');
+  await cache.load(target, true);
   expect(cache.snapshot(target)?.heroBackdropUrl).toBe(oldArt.heroBackdropUrl);
   const boot = new TitleArtworkCache();
   request.mockResolvedValue({id: 45, ...artwork, backdrops: [asset('scene.jpg', lang)], logos: [{...logo, aspect_ratio: 11.4}]});
-  const [a, b] = await Promise.all([boot.load(target, 'test'), boot.load(target, 'test')]);
+  const [a, b] = await Promise.all([boot.load(target, true), boot.load(target, true)]);
   expect(a).toEqual(b);
   expect(a).toMatchObject({heroBackdropIsTextless: lang === null, logoAspectRatio: 11.4});
   const restarted = new TitleArtworkCache();
   await restarted.hydrate();
   expect(restarted.snapshot(target)).toEqual(a);
-  await restarted.load(target, 'test');
+  await restarted.load(target, true);
   expect(request).toHaveBeenCalledTimes(3);
 });
 
@@ -184,7 +184,7 @@ test('a verified name-to-ID artwork match survives restart for the details and c
   request.mockImplementation(async url => url.includes('/search/movie') ?
     {results: [{id, title, release_date: '2026-11-06', original_language: 'ta'}]} :
     {id, backdrops: [], posters: [poster], logos: []});
-  await new TitleArtworkCache().load(target, 'test');
+  await new TitleArtworkCache().load(target, true);
   const restored = new TitleArtworkCache();
   await restored.hydrate();
   expect(restored.resolvedId('movie', title, year)).toBe(id);
@@ -196,7 +196,7 @@ test('a fresh legacy artwork cache serves proxied Hero, logo, poster and stills 
   const legacyJson = JSON.stringify({at: Date.now(), art}).split(TMDB_IMAGES).join('https://image.tmdb.org/t/p');
   await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/45', legacyJson);
   const cache = new TitleArtworkCache();
-  expect(await cache.load(artworkTarget({tmdbId: 45}, false), 'test', true)).toEqual(art);
+  expect(await cache.load(artworkTarget({tmdbId: 45}, false), true, true)).toEqual(art);
   expect(cache.getHeroBackdrops().get('movie/45')).toBe(art.heroBackdropUrl);
   expect(request).not.toHaveBeenCalled();
 });
@@ -214,10 +214,10 @@ test('manual repair recognizes a legacy portrait across cache sizes, query strin
   await cache.hydrate();
   expect(cache.backdropRepairReason(target, {})).toBe('poster-only');
   // Neither the filename cache nor the title details response knows the original language.
-  request.mockImplementation(async uri => uri.includes('/images?') ?
+  request.mockImplementation(async uri => uri.includes('/images') ?
     {id, backdrops: [asset('regional.jpg', 'ta-IN')]} :
     {id, images: {backdrops: [], posters: [], logos: []}});
-  const repaired = await cache.load(target, 'test', false, {at: 10, reason: 'poster-only'});
+  const repaired = await cache.load(target, true, false, {at: 10, reason: 'poster-only'});
   expect(repaired?.heroBackdropUrl).toBe(cdn + 'w1280/regional.jpg');
   expect(repaired?.detailBackdrops).toEqual([repaired?.heroBackdropUrl]);
   expect(cache.backdropRepairReason(target, {poster: meta.poster, backdrop: repaired!.heroBackdropUrl!})).toBeUndefined();
@@ -238,7 +238,7 @@ test('manual TV repair replaces a fresh poster-only alias and the separate empty
   request.mockImplementation(async uri => uri.includes('append_to_response=images') ?
     {id, original_language: 'ml', images: {...artwork, backdrops: []}} : {id, ...artwork, backdrops: [ta, ml]});
   const repair = {at: 123, reason: 'poster-only'} as const;
-  await Promise.all([cache.load(alias, 'test', false, repair), cache.load(target, 'test', false, repair)]);
+  await Promise.all([cache.load(alias, true, false, repair), cache.load(target, true, false, repair)]);
   expect(request).toHaveBeenCalledTimes(2);
   expect(request.mock.calls.every(([, mode]) => mode === 'reload')).toBe(true);
   const reboot = new TitleArtworkCache();
@@ -260,9 +260,9 @@ test.each([
 ])('repairs an empty landscape selection with a distinct fresh details path ($path, $expected)', async ({path, returned, expected}) => {
   const id = 715, cache = new TitleArtworkCache();
   const target = artworkTarget({tmdbId: id, poster: '/w500/poster.jpg', backdrop: '/original/poster.jpg'}, false);
-  request.mockImplementation(async uri => uri.includes('/images?') ? {id, backdrops: returned}
+  request.mockImplementation(async uri => uri.includes('/images') ? {id, backdrops: returned}
     : {id, poster_path: '/poster.jpg', backdrop_path: path});
-  const art = await cache.load(target, 'test', false, {at: Date.now(), reason: 'poster-only'});
+  const art = await cache.load(target, true, false, {at: Date.now(), reason: 'poster-only'});
   expect(art?.heroBackdropUrl).toBe(expected ? cdn + 'w1280' + expected : cdn + 'w500/poster.jpg');
   expect(art?.detailBackdrops).toEqual(expected ? [cdn + 'w1280' + expected] : []);
   expect(cache.repairedBackdrop('movie', id)?.backdrop).toBe(expected ? cdn + 'w1280' + expected : undefined);

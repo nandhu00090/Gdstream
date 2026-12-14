@@ -47,8 +47,8 @@ android {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
         buildConfigField "String", "TMDB_PROXY_HOST", groovy.json.JsonOutput.toJson(proxyHost.group(1))
-        versionCode 298
-        versionName "1.9.108"
+        versionCode 299
+        versionName "1.9.109"
     }
     signingConfigs {
         debug {

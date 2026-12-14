@@ -24,7 +24,7 @@ test('season snapshots survive restart, prefetch stills and coalesce concurrent 
   try {
     json.mockImplementation(async url => url.includes('search/tv') ? {results: [found]} : season(Number(url.match(/season\/(\d+)/)?.[1])));
     const initial = new EpisodeMetadataCache();
-    await Promise.all([initial.load(show, [2, 1], 'test', live), initial.load(show, [2, 1], 'test', live)]);
+    await Promise.all([initial.load(show, [2, 1], true, live), initial.load(show, [2, 1], true, live)]);
     expect(json).toHaveBeenCalledTimes(3);
     expect(json.mock.calls.map(([url]) => url.match(/season\/(\d+)/)?.[1]).filter(Boolean)).toEqual(['2', '1']);
     // Simulate a season persisted before artwork moved behind the proxy.
@@ -38,17 +38,17 @@ test('season snapshots survive restart, prefetch stills and coalesce concurrent 
     expect(ep).toEqual({seasonNumber: 2, episodeNumber: 1, episodeTitle: 'Tide', stillUrl: TMDB_IMAGES + '/w500/tide.jpg',
       overview: 'A storm arrives.', runtime: 51, rating: 8.3, airDate: '2023-02-03'});
     expect(restarted.series(show)?.poster_path).toBe('/show.jpg');
-    await restarted.load({...show, title: 'NORTH.COAST'}, [2, 1], 'test', live);
+    await restarted.load({...show, title: 'NORTH.COAST'}, [2, 1], true, live);
     expect(json).toHaveBeenCalledTimes(3);
     expect(prefetch).toHaveBeenCalledTimes(2); // once per process, even across multiple season requests
     clock.mockReturnValue(101 + EPISODE_TTL);
     json.mockRejectedValue(new Error('offline'));
-    const refreshing = restarted.load(show, [2], 'test', live);
+    const refreshing = restarted.load(show, [2], true, live);
     expect(restarted.season(show, 2)?.episodes[1]).toBe(ep);
     await refreshing;
     expect(restarted.season(show, 2)?.episodes[1]).toBe(ep);
     json.mockImplementation(async url => url.includes('search/tv') ? {results: [found]} : {episodes: [{episode_number: 1, name: 'New tide'}]});
-    await restarted.load(show, [2], 'test', live);
+    await restarted.load(show, [2], true, live);
     expect(restarted.season(show, 2)?.episodes[1]).toMatchObject({episodeTitle: 'New tide', stillUrl: ep!.stillUrl, rating: 8.3});
     expect(restarted.season(show, 1)?.episodes[1].episodeTitle).toBe('Tide');
     expect(restarted.season({...show, tmdbId: 73}, 2)).toBeUndefined();
@@ -79,10 +79,10 @@ test('Series Detail caches its highest-voted English landscape and neutral fallb
   json.mockReset().mockResolvedValue({id: 314, backdrops: images});
   try {
     const cache = new EpisodeMetadataCache();
-    await Promise.all([cache.loadBackdrop(314, 'test'), cache.loadBackdrop(314, 'test')]);
-    expect(json).toHaveBeenCalledWith(TMDB_API + '/tv/314/images?include_image_language=en,null&api_key=test');
+    await Promise.all([cache.loadBackdrop(314, true), cache.loadBackdrop(314, true)]);
+    expect(json).toHaveBeenCalledWith(TMDB_API + '/tv/314/images?include_image_language=en,null');
     const restarted = new EpisodeMetadataCache();
-    await restarted.loadBackdrop(314, 'test');
+    await restarted.loadBackdrop(314, true);
     expect(restarted.backdrop(314)).toMatchObject({english: '/english.jpg', neutral: '/neutral.jpg'});
     expect(json).toHaveBeenCalledTimes(1);
     expect(selectSeriesBackdrops(images.slice(0, 3))).toEqual({english: null, neutral: '/neutral.jpg'});
@@ -97,11 +97,11 @@ test('a regional series uses its original language, then any worldwide landscape
   json.mockReset().mockImplementation(async url => ({id: 458,
     backdrops: url.includes('include_image_language') ? [] : [rows('fr')]}));
   const cache = new EpisodeMetadataCache();
-  await cache.loadBackdrop(458, 'test', 'te');
+  await cache.loadBackdrop(458, true, 'te');
   expect(json.mock.calls.map(([url]) => url)).toEqual([
-    TMDB_API + '/tv/458/images?include_image_language=en,null,te&api_key=test', TMDB_API + '/tv/458/images?api_key=test']);
+    TMDB_API + '/tv/458/images?include_image_language=en,null,te', TMDB_API + '/tv/458/images']);
   const restarted = new EpisodeMetadataCache();
-  await restarted.loadBackdrop(458, 'test', 'te');
+  await restarted.loadBackdrop(458, true, 'te');
   expect(restarted.backdrop(458)).toMatchObject({english: null, neutral: null, regional: '/fr.jpg'});
   expect(json).toHaveBeenCalledTimes(2);
 });

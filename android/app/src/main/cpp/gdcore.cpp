@@ -63,12 +63,9 @@ static jstring nativeDspRead(JNIEnv* env, jobject /*thiz*/, jint slot, jint sigS
 
     switch (slot) {
         case 1: src = V_A; len = sizeof(V_A); break;
-        case 2: src = V_B; len = sizeof(V_B); break;
-        case 3: src = V_C; len = sizeof(V_C); break;
-        case 4: src = V_D; len = sizeof(V_D); break;
-        case 5:
+        case 2:
             if ((sigSeed & 0xFF) != 0x71) return env->NewStringUTF("");
-            src = V_E; len = sizeof(V_E); break;
+            src = V_B; len = sizeof(V_B); break;
         default: return env->NewStringUTF("");
     }
 

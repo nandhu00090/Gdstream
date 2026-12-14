@@ -1,6 +1,7 @@
+import {TMDB_IMAGES} from '../tmdbEndpoints';
 import {displayArtwork, largeArtworkScreen} from '../src/components/imageSizing';
 
-const cdn = 'https://onyx-tmdb-proxy.ambalartssb01.workers.dev/t/p/';
+const cdn = TMDB_IMAGES + '/';
 test.each([
   ['poster', 'w342'], ['avatar', 'w185'], ['thumbnail', 'w500'], ['hero', 'w780'],
 ] as const)('%s uses %s for cached, original and relative TMDB artwork', (role, size) => {

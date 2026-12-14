@@ -230,13 +230,13 @@ export class HeroReleaseCache {
     return (!row || now - row.at >= TTL || backfill) && now >= (this.retryAfter.get(key) || 0);
   }
 
-  private fetchOne(key: string, apiKey: string, featured: boolean) {
+  private fetchOne(key: string, metadataEnabled: boolean, featured: boolean) {
     if (!this.due(key, Date.now(), featured)) return;
     const existing = this.pending.get(key);
     if (existing) return existing;
     const [kind, id] = key.split('/');
     const append = kind === 'movie' ? 'release_dates' : 'content_ratings';
-    const url = TMDB_API + '/' + key + '?api_key=' + encodeURIComponent(apiKey) + '&append_to_response=' + append;
+    const url = TMDB_API + '/' + key + '?append_to_response=' + append;
     const request = catalogJson(url).then(detail => {
       if (detail?.id !== Number(id)) throw new Error('Title detail mismatch');
       const release = extractHeroRelease(kind as Kind, detail);
@@ -250,14 +250,14 @@ export class HeroReleaseCache {
     return request;
   }
 
-  async enrich(keys: string[], apiKey: string, cancelled: () => boolean, featuredKeys: string[] = keys) {
-    if (!apiKey) return;
+  async enrich(keys: string[], metadataEnabled: boolean, cancelled: () => boolean, featuredKeys: string[] = keys) {
+    if (!metadataEnabled) return;
     await this.hydrate();
     const now = Date.now();
     const featured = new Set(featuredKeys);
     const queue = [...new Set([...featured, ...keys])].filter(key => this.due(key, now, featured.has(key)));
     for (let i = 0; i < queue.length && !cancelled(); i += 2) {
-      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, apiKey, featured.has(key))));
+      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, metadataEnabled, featured.has(key))));
       if (this.staged.size && ((i + 2) % 6 === 0 || i + 2 >= queue.length || cancelled())) {
         this.publishStaged();
       }

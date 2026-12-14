@@ -4,33 +4,12 @@ import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /** Shared by RN fetch and Fresco, including URI-only prefetch. Never authorize the public CDN. */
 internal class TmdbAccess(private val host: String) : Interceptor {
     private fun matchesOrigin(request: Request): Boolean {
         val url = request.url
         return url.isHttps && url.host == host && url.port == 443 && url.toUri().rawUserInfo == null
-    }
-
-    // The legacy Worker forwards Authorization to TMDB. Probe only its public
-    // root, once per window across both clients, with no media URL or credentials.
-    private var checkedAt: Long? = null
-    private var protected = false
-
-    @Synchronized private fun requiresAuth(chain: Interceptor.Chain): Boolean {
-        val now = System.nanoTime()
-        val ttl = TimeUnit.SECONDS.toNanos(if (protected) 300 else 30)
-        if (checkedAt?.let { now - it < ttl } == true) return protected
-        val root = chain.request().url.resolve("/") ?: throw IOException("Invalid TMDB origin")
-        val probe = Request.Builder().url(root).header("Cache-Control", "no-cache").build()
-        chain.withConnectTimeout(4, TimeUnit.SECONDS).withReadTimeout(4, TimeUnit.SECONDS)
-            .proceed(probe).use { response ->
-                protected = response.code == 401 &&
-                    response.peekBody(128).string() == """{"error":"Sign in required"}"""
-                checkedAt = now
-            }
-        return protected
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -43,7 +22,6 @@ internal class TmdbAccess(private val host: String) : Interceptor {
         val url = request.url.newBuilder()
         if (image) url.query(null)
         val builder = request.newBuilder().removeHeader("Authorization")
-        if (!requiresAuth(chain)) return chain.proceed(builder.url(url.build()).build())
         // Never replay metadata across account changes. Image sources carry no
         // credentials, so use the current verified native session at send time.
         val bearer = WorkerAccess.bearer()

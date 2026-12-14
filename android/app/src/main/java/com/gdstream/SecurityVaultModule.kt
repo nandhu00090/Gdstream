@@ -85,12 +85,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private val ioExecutor = Executors.newCachedThreadPool()
 
     @Volatile
-    private var nativeSessionLoggedIn = false
-
-    @Volatile
-    private var sessionCookieHeader: String = ""
-
-    @Volatile
     private var cachedShieldToken: String = ""
 
     private data class PinnedTls(val factory: SSLSocketFactory, val trustManager: X509ExtendedTrustManager)
@@ -278,7 +272,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         init {
             try {
                 System.loadLibrary("gdcore")
-                // Keep cookies isolated in sessionCookieHeader so React Native never clears them
             } catch (_: Throwable) {}
         }
     }
@@ -338,8 +331,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     archiveEntryRegistry.clear()
                     youtubeStreamRegistry.clear()
                 }
-                nativeSessionLoggedIn = false
-                sessionCookieHeader = ""
                 (reactContext.getNativeModule("DownloadEngine") as? DownloadEngineModule)?.pauseForSignOut()
             } else if (!wasAuthenticated && WorkerAccess.authenticated) {
                 ArchiveProxyStreams.registry.resume()
@@ -835,10 +826,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             useCaches = session != null && contentType == "application/json"
             setRequestProperty("Content-Type", contentType)
             setRequestProperty("User-Agent", "GDStream-Native-Engine/3.0")
-            setRequestProperty("X-GD-Shield", shieldToken)
-            if (sessionCookieHeader.isNotEmpty()) {
-                setRequestProperty("Cookie", sessionCookieHeader)
-            }
+            if (method == "POST") setRequestProperty("X-GD-Shield", shieldToken)
             if (this is HttpsURLConnection) {
                 sslSocketFactory = pinnedTls.factory
                 hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
@@ -851,14 +839,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (method == "POST") conn.outputStream.use { os ->
                 os.write(bodyBytes)
                 os.flush()
-            }
-
-            val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"]
-            if (!setCookies.isNullOrEmpty()) {
-                val cookieParts = setCookies.mapNotNull { it.substringBefore(";").trim().takeIf { s -> s.isNotEmpty() } }
-                if (cookieParts.isNotEmpty()) {
-                    sessionCookieHeader = cookieParts.joinToString("; ")
-                }
             }
 
             val code = conn.responseCode
@@ -876,21 +856,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         } finally {
             if (session == null) conn.disconnect() else session.disconnect(conn)
         }
-    }
-
-    private fun performNativeLogin(baseUrl: String, seed: Int, shieldToken: String, session: IsoReadSession? = null) {
-        val user = nSync(2, seed)
-        val pass = nSync(3, seed)
-        if (user.isEmpty() || pass.isEmpty()) throw SecurityException("Sync check failed")
-        cachedShieldToken = shieldToken
-        val formBody = "username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}"
-        executePinnedPost(
-            "$baseUrl/login",
-            formBody.toByteArray(Charsets.UTF_8),
-            "application/x-www-form-urlencoded",
-            shieldToken, session
-        )
-        nativeSessionLoggedIn = true
     }
 
     private val directoryReads = ConcurrentHashMap<String, IsoReadSession>()
@@ -913,34 +878,20 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
 
                 val baseUrl = nSync(1, seed)
-                val shieldToken = nSync(5, seed)
+                val shieldToken = nSync(2, seed)
                 if (baseUrl.isEmpty() || shieldToken.isEmpty()) {
                     promise.reject("E_SEC", "Security shield active")
                     return@submit
                 }
                 cachedShieldToken = shieldToken
 
-                if (!nativeSessionLoggedIn) {
-                    performNativeLogin(baseUrl, seed, shieldToken, session)
-                }
-
                 val jsonPayload = "{\"page_index\":$pageIndex}".toByteArray(Charsets.UTF_8)
-                var responseText = executePinnedPost(
+                val responseText = executePinnedPost(
                     "$baseUrl$path",
                     jsonPayload,
                     "application/json",
                     shieldToken, session
                 )
-
-                if (!responseText.contains("\"files\"")) {
-                    performNativeLogin(baseUrl, seed, shieldToken, session)
-                    responseText = executePinnedPost(
-                        "$baseUrl$path",
-                        jsonPayload,
-                        "application/json",
-                        shieldToken, session
-                    )
-                }
 
                 try {
                     val rootObj = JSONObject(responseText)
@@ -994,19 +945,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (seed != 0x5A3C9E71 || baseUrl.isEmpty()) {
                 map.putBoolean("s", true)
                 map.putString("a", "")
-                map.putString("b", "")
-                map.putString("c", "")
-                map.putString("d", "")
                 promise.resolve(map)
                 return
             }
 
-            cachedShieldToken = nSync(5, seed)
+            cachedShieldToken = nSync(2, seed)
             map.putBoolean("s", false)
             map.putString("a", baseUrl)
-            map.putString("b", "")
-            map.putString("c", "")
-            map.putString("d", nSync(4, seed))
             promise.resolve(map)
         } catch (_: Throwable) {
             promise.reject("E_SYNC", "Calibration error")
@@ -1060,18 +1005,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         session?.checkActive()
         val seed = verifyCertificateAndEnv()
         if (seed == 0x5A3C9E71) {
-            val baseUrl = nSync(1, seed)
-            val shieldToken = nSync(5, seed)
-            if (shieldToken.isNotEmpty()) cachedShieldToken = shieldToken
-            if ((!nativeSessionLoggedIn || sessionCookieHeader.isEmpty()) && baseUrl.isNotEmpty() && shieldToken.isNotEmpty()) {
-                try { performNativeLogin(baseUrl, seed, shieldToken, session) } catch (_: Throwable) { session?.checkActive() }
-            }
+            cachedShieldToken = nSync(2, seed)
         }
     }
 
     private val rangeConnections by lazy {
         RangeConnections(
-            headers = { mapOf("User-Agent" to "GDStream-Native-Engine/3.0", "Cookie" to sessionCookieHeader, "X-GD-Shield" to cachedShieldToken) },
+            headers = { mapOf("User-Agent" to "GDStream-Native-Engine/3.0") },
             configure = { conn ->
                 WorkerAccess.authorize(conn)
                 if (conn is HttpsURLConnection) {
@@ -1083,17 +1023,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 sslSocketFactory(pinnedTls.factory, pinnedTls.trustManager)
                 hostnameVerifier(HttpsURLConnection.getDefaultHostnameVerifier())
             },
-            receiveCookies = { updated ->
-                synchronized(this) {
-                    val merged = sessionCookieHeader.split(';').map { it.trim() }.filter { '=' in it }
-                        .associate { it.substringBefore('=') to it.substringAfter('=') }.toMutableMap()
-                    updated.forEach {
-                        val pair = it.substringBefore(';')
-                        if ('=' in pair) merged[pair.substringBefore('=').trim()] = pair.substringAfter('=')
-                    }
-                    sessionCookieHeader = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
-                }
-            }
         )
     }
 
@@ -1105,10 +1034,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val cType = (conn.contentType ?: "").lowercase(Locale.ROOT)
         var code = conn.responseCode
         if (expiredDownloadStatus(code)) return conn
-        // Renew the library session if the worker serves a login page.
+        // Retry once with the latest Firebase token published by the app.
         if (code == 401 || cType.contains("text/html")) {
             close(conn)
-            nativeSessionLoggedIn = false
             ensureVaultSessionReady(session)
             conn = connect()
             code = conn.responseCode
@@ -1181,9 +1109,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         ensureVaultSessionReady(session)
         var conn = rangeConnections.openIsoRange(url, from, to, session)
         if (conn.responseCode == 401) {
-            session.log("ISO_UPSTREAM_AUTH", "HTTP=401 physical=$from-$to; refreshing session and source redirect once")
+            session.log("ISO_UPSTREAM_AUTH", "HTTP=401 physical=$from-$to; retrying with current session once")
             session.disconnect(conn)
-            nativeSessionLoggedIn = false
             ensureVaultSessionReady(session)
             conn = rangeConnections.openIsoRange(url, from, to, session)
         }
@@ -1399,7 +1326,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (line.equals("Connection: close", true)) closeRequested = true
                 if (line.startsWith("User-Agent:", ignoreCase = true)) userAgent = line.substringAfter(":").trim().take(512)
                 if (line.startsWith("Range:", ignoreCase = true)) {
-                    rangeHeader = line.substringAfter(":").trim()
+                    // Never let a second Range field silently override the first.
+                    rangeHeader = if (rangeHeader == null) line.substringAfter(":").trim() else "multiple"
                 }
             }
 
@@ -1425,6 +1353,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val downloading = kind == ProxyAccess.Kind.DOWNLOAD
             appendDebugLog("ARCHIVE_PROXY_REQUEST", "method=$method path=/$route/$entryId/$resource range=${rangeHeader ?: "full"} userAgent=$userAgent")
             if (route == "yt") {
+                if (!acceptArchiveRequest(method, rangeHeader, youtubeStreamRegistry[entryId]?.totalSize, proxyOutput(socket))) return
                 registration = ArchiveProxyStreams.registry.register("yt:$entryId", false) {
                     try { socket.close() } catch (_: java.io.IOException) { }
                 }
@@ -1463,6 +1392,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             val offline = downloading && entry.isBdavM2ts && route == "zip" && path.substringAfter('?', "") == "offline=m2ts"
+            val responseSize = when {
+                route == "hls" -> null
+                offline -> entry.compressedSize
+                else -> entry.uncompressedSize
+            }
+            val reuseOptions = entry.archiveFormat == "ISO" && !closeRequested
+            if (!acceptArchiveRequest(method, rangeHeader, responseSize, proxyOutput(socket), reuseOptions)) {
+                connection.reusable = method == "OPTIONS" && reuseOptions
+                return
+            }
             val isoPlayback = entry.archiveFormat == "ISO" && !offline
             val playbackRange = if (route == "zip" && method == "GET") try {
                 HttpByteRange.parse(rangeHeader, entry.uncompressedSize)
@@ -1556,7 +1495,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     return bytes.copyOfRange(offset, offset + length)
                 }
                 val complete = if (dvd) {
-                    if (writeArchiveOptions(method, out, true)) return
                     val body = if (dvdIndex == null) entry.dvdHls.playlist(checkNotNull(dvdResource), entry.dvdPlaylist) else try {
                         val trackPid = dvdResource.pid
                         val subtitle = dvdResource.subtitle
@@ -1676,7 +1614,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 } else {
                     val segment = hls.segments[hlsSegment]
-                    if (writeArchiveOptions(method, out, true)) return
                     val defaultPid = hls.audio.firstOrNull()?.pid
                     val primaryRendition = audioPid == null || audioPid == defaultPid
                     val seek = hlsPlayerGet && primaryRendition && hls.videoSeek(hlsSegment)
@@ -1742,14 +1679,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 return
             }
 
-            if (writeArchiveOptions(method, out)) return
-            val range = try {
-                HttpByteRange.parse(if (method == "HEAD") null else rangeHeader, totalSize)
-            } catch (_: java.io.IOException) {
-                out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalSize\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
-                out.flush()
-                return
-            }
+            val range = HttpByteRange.parse(if (method == "HEAD") null else rangeHeader, totalSize)
             if (method == "HEAD") {
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: $mimeType\r\nAccept-Ranges: bytes\r\nContent-Length: $totalSize\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
                 out.flush()
@@ -2390,14 +2320,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     return@run
                 }
 
-                val baseUrl = nSync(1, seed)
-                val shieldToken = nSync(5, seed)
-                if (shieldToken.isNotEmpty()) cachedShieldToken = shieldToken
-
-                if (!nativeSessionLoggedIn && baseUrl.isNotEmpty() && shieldToken.isNotEmpty()) {
-                    try { performNativeLogin(baseUrl, seed, shieldToken) } catch (_: Throwable) {}
-                }
-
                 var totalArchiveSize = fileSizeHint.toLong()
                 if (totalArchiveSize <= 0L) {
                     totalArchiveSize = detectRemoteFileSize(zipUrl)
@@ -2844,32 +2766,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
 
         val totalSize = target.totalSize
-        var reqStart = 0L
-        var reqEnd = totalSize - 1L
-        var isPartial = false
-
-        if (!rangeHeader.isNullOrEmpty() && rangeHeader.startsWith("bytes=")) {
-            isPartial = true
-            val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
-            val dashIdx = spec.indexOf('-')
-            if (dashIdx >= 0) {
-                val sPart = spec.substring(0, dashIdx).trim()
-                val ePart = spec.substring(dashIdx + 1).trim()
-                if (sPart.isNotEmpty()) {
-                    reqStart = sPart.toLongOrNull() ?: 0L
-                    if (ePart.isNotEmpty()) {
-                        reqEnd = ePart.toLongOrNull() ?: (totalSize - 1L)
-                    }
-                } else if (ePart.isNotEmpty()) {
-                    val suffixLen = ePart.toLongOrNull() ?: 0L
-                    reqStart = (totalSize - suffixLen).coerceAtLeast(0L)
-                }
-            }
-        }
-
-        reqStart = reqStart.coerceIn(0L, (totalSize - 1L).coerceAtLeast(0L))
-        reqEnd = reqEnd.coerceIn(reqStart, (totalSize - 1L).coerceAtLeast(0L))
-        val contentLength = reqEnd - reqStart + 1L
+        val range = HttpByteRange.parse(if (method == "HEAD") null else rangeHeader, totalSize)
+        val reqStart = range.start
+        val reqEnd = range.end
+        val isPartial = range.partial
+        val contentLength = range.length
 
         val out = BufferedOutputStream(proxyOutput(socket), 65536)
         val headers = buildString {

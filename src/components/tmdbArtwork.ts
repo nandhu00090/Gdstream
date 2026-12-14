@@ -177,15 +177,15 @@ export class TitleArtworkCache {
     })().catch(() => {});
   }
 
-  async load(target: string, apiKey: string, forWatchNext = false, repair?: BackdropRepair): Promise<TitleArtwork | null> {
-    if (!target || !apiKey) return null;
+  async load(target: string, metadataEnabled: boolean, forWatchNext = false, repair?: BackdropRepair): Promise<TitleArtwork | null> {
+    if (!target || !metadataEnabled) return null;
     await this.hydrate();
     const fields: Target = JSON.parse(target), key = storageId(fields);
     const refreshAt = repair?.at;
     const old = this.saved.get(key);
     if (!fields[1] && old?.resolvedId && (this.saved.has(fields[0] + '/' + old.resolvedId) || refreshAt !== undefined)) {
       fields[1] = old.resolvedId;
-      return this.load(JSON.stringify(fields), apiKey, forWatchNext, repair);
+      return this.load(JSON.stringify(fields), metadataEnabled, forWatchNext, repair);
     }
     const needsWatchBackdrop = forWatchNext && old?.art && old.art.watchBackdropUrl === undefined;
     if (refreshAt === undefined && ((old && !needsWatchBackdrop && Date.now() - old.at < ttl) ||
@@ -193,9 +193,9 @@ export class TitleArtworkCache {
     const inflight = this.pending.get(key);
     if (inflight) {
       const art = await inflight.request;
-      if (refreshAt !== undefined && (inflight.refreshAt === undefined || inflight.refreshAt < refreshAt)) return this.load(target, apiKey, forWatchNext, repair);
+      if (refreshAt !== undefined && (inflight.refreshAt === undefined || inflight.refreshAt < refreshAt)) return this.load(target, metadataEnabled, forWatchNext, repair);
       // Home may already be fetching the filtered images when the tray opens.
-      return forWatchNext && art && art.watchBackdropUrl === undefined ? this.load(target, apiKey, true) : art;
+      return forWatchNext && art && art.watchBackdropUrl === undefined ? this.load(target, metadataEnabled, true) : art;
     }
     if (refreshAt !== undefined) {
       if ((this.lastRefresh.get(key) ?? -Infinity) >= refreshAt) return old?.art || null;
@@ -210,7 +210,7 @@ export class TitleArtworkCache {
         ' chosen=' + (imageFilename(landscapeUrl(art)) || 'none') + ' source=' + (report.source || 'unavailable') +
         ' detailsBackdrop=' + (report.detailsBackdrop || 'none') + (failed ? ' result=request-failed' : ''));
     };
-    const request = this.fetch(fields, apiKey, forWatchNext, repair, report).then(result => {
+    const request = this.fetch(fields, metadataEnabled, forWatchNext, repair, report).then(result => {
       const row: SavedArtwork = {at: Date.now(), ...result};
       const backdrop = landscapeUrl(row.art);
       if (backdrop && fields[1] && (repair || old?.backdropCheckedAt)) row.backdropCheckedAt = repair?.at ?? row.at;
@@ -244,28 +244,27 @@ export class TitleArtworkCache {
     return request;
   }
 
-  private async fetch([kind, id, title, year, original, poster, backdrop]: Target, apiKey: string, forWatchNext: boolean, repair: BackdropRepair | undefined, report: RepairReport): Promise<Omit<SavedArtwork, 'at'>> {
-    const auth = 'api_key=' + encodeURIComponent(apiKey);
+  private async fetch([kind, id, title, year, original, poster, backdrop]: Target, metadataEnabled: boolean, forWatchNext: boolean, repair: BackdropRepair | undefined, report: RepairReport): Promise<Omit<SavedArtwork, 'at'>> {
     if (!id) {
-      const hit = await searchTmdbTitle(kind, apiKey, title, year, original, repair ? 'reload' : undefined);
+      const hit = await searchTmdbTitle(kind, metadataEnabled, title, year, original, repair ? 'reload' : undefined);
       if (!hit?.id) return {art: null};
       const canonical: Target = [kind, hit.id, title, year, imageLanguage(hit.original_language) || original, hit.poster_path || poster, hit.backdrop_path || backdrop];
-      const art = await this.load(JSON.stringify(canonical), apiKey, forWatchNext, repair);
+      const art = await this.load(JSON.stringify(canonical), metadataEnabled, forWatchNext, repair);
       if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
       return {art, resolvedId: hit.id};
     }
     const titleUrl = TMDB_API + '/' + kind + '/' + id;
     const langs = artworkLanguages(original);
-    const filter = '&include_image_language=' + langs.join(',');
+    const filter = 'include_image_language=' + langs.join(',');
     // Older metadata can lack the original language. An appended response supplies it in the same trip.
     const imagesOnly = !!original && !repair;
-    const detailsUrl = titleUrl + '?' + auth + '&append_to_response=images' + filter;
+    const detailsUrl = titleUrl + '?append_to_response=images&' + filter;
     // Keep language and include_image_language off the worldwide request for regional-only artwork.
-    const worldUrl = titleUrl + '/images?' + auth;
+    const worldUrl = titleUrl + '/images';
     // The unfiltered list remains usable if the language lookup fails on a legacy record.
     const [raw, refreshedWorld] = repair ? await Promise.all([
       catalogJson(detailsUrl, 'reload').catch(() => null), catalogJson(worldUrl, 'reload').catch(() => null),
-    ]) : [await catalogJson(imagesOnly ? worldUrl + filter : detailsUrl), undefined];
+    ]) : [await catalogJson(imagesOnly ? worldUrl + '?' + filter : detailsUrl), undefined];
     const freshImages = refreshedWorld?.id === id ? repairImageSet(refreshedWorld) : undefined;
     if (raw?.id !== id && !freshImages) throw new Error('TMDB image identity mismatch');
     const detail = raw?.id === id ? raw : undefined;
@@ -307,13 +306,13 @@ export class TitleArtworkCache {
 }
 
 export const titleArtwork = new TitleArtworkCache();
-export const ArtworkApiKey = createContext('');
+export const ArtworkEnabled = createContext(false);
 export const inactiveSubscription = () => () => {};
-export function useTitleArtwork(target: string, explicitKey?: string, forWatchNext = false, active = true) {
-  const contextKey = useContext(ArtworkApiKey);
-  const apiKey = active ? explicitKey ?? contextKey : '';
+export function useTitleArtwork(target: string, explicitEnabled?: boolean, forWatchNext = false, active = true) {
+  const contextEnabled = useContext(ArtworkEnabled);
+  const metadataEnabled = active && (explicitEnabled ?? contextEnabled);
   const snapshot = useCallback(() => titleArtwork.snapshot(target), [target]);
   const art = useSyncExternalStore(active && target ? titleArtwork.subscribe : inactiveSubscription, snapshot);
-  useEffect(() => { if (target && apiKey) void titleArtwork.load(target, apiKey, forWatchNext); }, [apiKey, target, forWatchNext]);
+  useEffect(() => { if (target && metadataEnabled) void titleArtwork.load(target, metadataEnabled, forWatchNext); }, [metadataEnabled, target, forWatchNext]);
   return art;
 }

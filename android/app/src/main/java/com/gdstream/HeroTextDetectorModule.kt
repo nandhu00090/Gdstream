@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
 
 class HeroTextDetectorModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private val worker = Executors.newSingleThreadExecutor()
-    private val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).followRedirects(false).build()
+    private val http = OkHttpClient.Builder().addInterceptor(TmdbAccess(BuildConfig.TMDB_PROXY_HOST))
+        .callTimeout(5, TimeUnit.SECONDS).followRedirects(false).build()
     private var recognizer: TextRecognizer? = null
     @Volatile private var closed = false
 
@@ -92,7 +93,8 @@ class HeroTextDetectorModule(context: ReactApplicationContext) : ReactContextBas
 
     private fun bitmap(url: String): Bitmap {
         val request = Request.Builder().url(url).build()
-        require(request.url.isHttps && request.url.host == "image.tmdb.org" && request.url.encodedPath.startsWith("/t/p/"))
+        require(request.url.isHttps && request.url.host == BuildConfig.TMDB_PROXY_HOST &&
+            request.url.port == 443 && request.url.toUri().rawUserInfo == null && request.url.encodedPath.startsWith("/t/p/"))
         // A backdrop already in React Native's image disk cache can also be scanned offline.
         val cached = try {
             val key = DefaultCacheKeyFactory.getInstance().getEncodedCacheKey(checkNotNull(ImageRequest.fromUri(url)), null)

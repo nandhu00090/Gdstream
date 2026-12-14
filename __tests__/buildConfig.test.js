@@ -17,12 +17,13 @@ test('CI config round-trips values and separates JS, vault and signing inputs', 
     fs.writeFileSync(path.join(dir, '.env.example'), schema);
     const config = Object.fromEntries(Object.keys(parseEnv(schema)).map(name =>
       [name, name.endsWith('_BASE64') ? Buffer.from(name).toString('base64') : 'fixture-' + name]));
-    config.WORKER_PASSWORD = 'synthetic = # $ secret';
+    config.WORKER_SHIELD_TOKEN = 'synthetic = # $ secret';
+    for (const key of ['WORKER_USERNAME', 'WORKER_PASSWORD', 'TMDB_API_KEY']) expect(config).not.toHaveProperty(key);
     const run = (args, env = {}) => spawnSync(process.execPath, args, {cwd: dir, env, encoding: 'utf8'});
     const invalid = run([script, 'from-actions'], {...config, FIREBASE_API_KEY: ''});
     expect(invalid.status).not.toBe(0);
     expect(invalid.stderr).toContain('FIREBASE_API_KEY');
-    expect(invalid.stderr).not.toContain(config.WORKER_PASSWORD);
+    expect(invalid.stderr).not.toContain(config.WORKER_SHIELD_TOKEN);
     expect(fs.existsSync(path.join(dir, '.env'))).toBe(false);
     expect(run([script, 'from-actions'], config).status).toBe(0);
     expect(parseEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8'))).toEqual(config);

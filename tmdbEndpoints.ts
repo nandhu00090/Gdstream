@@ -26,9 +26,3 @@ export function tmdbImageUrl(uri: string, size?: string): string {
   const parts = imageParts(uri);
   return parts ? TMDB_IMAGES + '/' + (size || parts.size) + parts.path : uri;
 }
-
-// The Android OCR bridge validates the direct image host before checking its own disk cache.
-export function nativeHeroScanUrl(uri: string) {
-  const path = tmdbImagePath(uri);
-  return path ? 'https://' + imageHost + '/t/p/w780' + path : uri;
-}

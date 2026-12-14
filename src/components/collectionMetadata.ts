@@ -44,11 +44,11 @@ export class CollectionMetadataCache {
     return entry.art;
   }
 
-  async lookup(name: string, apiKey: string, details = false): Promise<CollectionArt | null> {
+  async lookup(name: string, metadataEnabled: boolean, details = false): Promise<CollectionArt | null> {
     await this.hydrate();
     const key = collectionNameKey(name);
     const hit = this.entries.get(key);
-    if (!key || !apiKey) return hit?.art || null;
+    if (!key || !metadataEnabled) return hit?.art || null;
     const fresh = !!hit && hit.expires > Date.now();
     if (fresh && (!details || hit.details || !hit.art)) {
       this.entries.delete(key);
@@ -58,18 +58,17 @@ export class CollectionMetadataCache {
     const flight = JSON.stringify([key, details]);
     const running = this.pending.get(flight);
     if (running) return running;
-    const query = '?api_key=' + encodeURIComponent(apiKey);
     const request = (async () => {
       if (details) {
-        const match = await this.lookup(name, apiKey);
+        const match = await this.lookup(name, metadataEnabled);
         if (!match) return null;
-        const raw = await catalogJson(TMDB_API + '/collection/' + match.id + query);
+        const raw = await catalogJson(TMDB_API + '/collection/' + match.id);
         if (raw?.id !== match.id || !raw.name) throw new Error('Incomplete collection details');
         const full = artwork(raw);
         return this.save(key, {art: {...full, poster: full.poster || match.poster, backdrop: full.backdrop || match.backdrop,
           overview: full.overview || match.overview}, details: true, expires: Date.now() + ttl});
       }
-      const raw = await catalogJson(TMDB_API + '/search/collection' + query + '&query=' + encodeURIComponent(key));
+      const raw = await catalogJson(TMDB_API + '/search/collection?query=' + encodeURIComponent(key));
       if (!Array.isArray(raw?.results)) throw new Error('Incomplete collection search');
       const match = raw.results.find((row: any) => row.id > 0 && typeof row.name === 'string' && collectionNameKey(row.name) === key);
       return this.save(key, {art: match ? artwork(match) : null, details: false, expires: Date.now() + ttl});
@@ -81,7 +80,7 @@ export class CollectionMetadataCache {
 
 const collectionCache = new CollectionMetadataCache();
 
-export function useCollectionMetadata(names: string[], openName: string, apiKey: string, backgroundReady: boolean, visibleNames: React.RefObject<ReadonlySet<string>>, scope: object) {
+export function useCollectionMetadata(names: string[], openName: string, metadataEnabled: boolean, backgroundReady: boolean, visibleNames: React.RefObject<ReadonlySet<string>>, scope: object) {
   const [art, setArt] = useState<Record<string, CollectionArt | null>>({});
   useEffect(() => {
     let active = true;
@@ -102,9 +101,9 @@ export function useCollectionMetadata(names: string[], openName: string, apiKey:
       async function worker() {
         while (active && next < queue.length) {
           const name = queue[next++];
-          if (!apiKey || (!backgroundReady && name !== openName && !visible.has(name))) continue;
+          if (!metadataEnabled || (!backgroundReady && name !== openName && !visible.has(name))) continue;
           try {
-            const result = await collectionCache.lookup(name, apiKey, name === openName);
+            const result = await collectionCache.lookup(name, metadataEnabled, name === openName);
             if (active) batch.add({[name]: result});
           } catch { /* Preserve the Drive artwork and retry on the next visit. */ }
         }
@@ -114,6 +113,6 @@ export function useCollectionMetadata(names: string[], openName: string, apiKey:
     };
     void load();
     return () => { active = false; batch.flush(); };
-  }, [names, openName, apiKey, backgroundReady, visibleNames, scope]);
+  }, [names, openName, metadataEnabled, backgroundReady, visibleNames, scope]);
   return art;
 }

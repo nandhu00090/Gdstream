@@ -108,19 +108,19 @@ test('prioritizes current-year titles and recent additions, bounds requests, and
     return {id: Number(url.match(/movie\/(\d+)/)![1]), release_date: '2026-01-02'};
   });
   const cache = new HeroReleaseCache();
-  await cache.enrich(keys, 'test', neverCancel);
+  await cache.enrich(keys, true, neverCancel);
   expect(peak).toBe(2);
   expect(request).toHaveBeenCalledTimes(4);
   const restarted = new HeroReleaseCache();
   await restarted.hydrate();
   expect(restarted.snapshot()).toEqual(cache.snapshot());
   expect(restarted.snapshot()['tv/1']).toMatchObject({ottReleaseDate: '2026-12-03'});
-  await restarted.enrich(keys, 'test', neverCancel);
+  await restarted.enrich(keys, true, neverCancel);
   expect(request).toHaveBeenCalledTimes(4);
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 86400000);
   try {
     request.mockRejectedValue(new Error('offline'));
-    await restarted.enrich(keys, 'test', neverCancel);
+    await restarted.enrich(keys, true, neverCancel);
     expect(request).toHaveBeenCalledTimes(8);
     expect(restarted.snapshot()).toEqual(cache.snapshot());
   } finally { clock.mockRestore(); }
@@ -147,7 +147,7 @@ test('legacy featured records stay visible during backfill and confirmed missing
       release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{certification: 'U'}]}]}}
       : {id: 2, last_air_date: '2026-12-02', content_ratings: {results: []}, genres: []};
   });
-  const enrich = () => cache.enrich(keys, 'test', neverCancel, keys.slice(0, 2));
+  const enrich = () => cache.enrich(keys, true, neverCancel, keys.slice(0, 2));
   const pending = Promise.all([enrich(), enrich()]);
   await fetching;
   expect(cache.snapshot()).toEqual(saved);
@@ -160,7 +160,7 @@ test('legacy featured records stay visible during backfill and confirmed missing
     'movie/1': {certification: 'U', genres: ['Sci-Fi']},
     'tv/2': {certification: null, genres: []}, 'movie/3': saved['movie/3'],
   });
-  await boot.enrich(keys, 'test', neverCancel, keys.slice(0, 2));
+  await boot.enrich(keys, true, neverCancel, keys.slice(0, 2));
   expect(request).toHaveBeenCalledTimes(2);
 });
 

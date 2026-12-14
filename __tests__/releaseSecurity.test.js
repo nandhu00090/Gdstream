@@ -6,6 +6,7 @@ const {X509Certificate} = require('node:crypto');
 const {spawnSync} = require('node:child_process');
 const {parseDocument, visit} = require('yaml');
 
+const approved = '463f400a38b87a4cbe4750f1528808fb8c7a0cac855688caa6d8cdd3a66f9b60';
 const root = path.resolve(__dirname, '..');
 const workflows = path.join(root, '.github/workflows');
 const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
@@ -52,6 +53,8 @@ test('signed APK verification blocks both release publication and artifact uploa
   expect(steps[gate].if).toBeUndefined();
   expect(steps.findIndex(step => step.run?.includes('gh release upload'))).toBeGreaterThan(gate);
   expect(steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'))).toBeGreaterThan(gate);
+  expect(read('build.yml')).not.toMatch(/--clobber|release delete-asset/);
+  expect(read('release-policy.yml')).toContain('__tests__/onyxUser.test.js');
   expect(read('release-policy.yml')).not.toContain('secrets.');
 });
 
@@ -83,7 +86,7 @@ test.each([
 ])('accepts verified %s output', label => {
   const result = verify({signer: [
     '  ' + label + ' certificate DN: CN=Release, O=Onyx',
-    label + ' certificate SHA-256 digest: ' + 'ab'.repeat(32),
+    label + ' certificate SHA-256 digest: ' + approved,
   ].join('\r\n')});
   expect(result.stderr).toBe('');
   expect(result.status).toBe(0);
@@ -118,6 +121,8 @@ test('uses the newest complete SDK, reads stderr and never trusts output on a fa
     tool('37.10.0', 'apksigner', signer + '\necho "Signer #2 certificate DN: O=Android"');
     expect(check().stderr).toContain('Debug signing');
     tool('37.10.0', 'apksigner', signer);
+    expect(check().stderr).toContain('Missing signer SHA-256 digest');
+    tool('37.10.0', 'apksigner', signer + '\necho "V2 Signer: certificate SHA-256 digest: ' + approved + '"');
     expect(check().stderr).toContain('File is not a zip file');
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
@@ -129,6 +134,8 @@ test('digest-only output requires the matching non-debug certificate subject', (
   const cert = new X509Certificate(require('node:tls').rootCertificates[0]);
   const check = digest => spawnSync('python3', ['-B', '-c', [
     'from scripts import verify_release_apk as gate',
+    'import os',
+    'gate.APPROVED_SIGNERS = {os.environ["DIGEST"].replace(":", "").lower()}',
     'gate.verify_signature("./apksigner", "fixture.apk")',
   ].join('\n')], {cwd: home, encoding: 'utf8', env: {
     ...process.env, PYTHONPATH: root, DIGEST: digest, PEM: cert.toString(),
@@ -164,6 +171,9 @@ test.each([
   [{signer: 'Signer #1 certificate SHA-256 digest: abc'}, 'Invalid signer SHA-256'],
   [{signer: 'Source Stamp Signer: certificate DN: CN=Release'}, 'No verified signer'],
   [{signer: 'DOES NOT VERIFY\nV2 Signer: certificate DN: CN=Release'}, 'signature verification failed'],
+  [{signer: 'Signer #1 certificate SHA-256 digest: ' + 'ab'.repeat(32)}, 'Unapproved release signer'],
+  [{signer: 'Signer #1 certificate SHA-256 digest: ' + approved + '\nSigner #2 certificate SHA-256 digest: ' + 'cd'.repeat(32)}, 'Unapproved release signer'],
+  [{signer: 'Signer #1 certificate DN: CN=Release'}, 'Missing signer'],
   [{signer: ''}, 'No verified signer'],
   [{component: '<receiver><intent-filter/></receiver>'}, 'Unexpected exported'],
   [{component: jobService.replace('BIND_JOB_SERVICE', 'INTERNET')}, 'Unexpected exported'],
