@@ -208,3 +208,16 @@ test('successful explicit logout clears only this account’s persisted PIN cool
   expect(await pinLockedUntil('uid', 'one')).toBe(0);
   expect(await pinLockedUntil('other', 'one')).toBeGreaterThan(Date.now());
 });
+
+test('only shares the sealed verified session with the push registration bridge', async () => {
+  const sync = jest.fn();
+  NativeModules.SecurityVault.syncPushSession = sync;
+  next(200, auth); next(200, lock('tv')); next(200, {});
+  await login();
+  expect(sync).toHaveBeenCalledWith(await AsyncStorage.getItem(sessionKey));
+  expect(sync.mock.calls[0][0]).toMatch(/^enc:v1:/);
+  next(200, lock('tv')); next(200, {});
+  await signOut();
+  expect(native).toHaveBeenLastCalledWith(null);
+  expect(sync).toHaveBeenCalledTimes(1);
+});

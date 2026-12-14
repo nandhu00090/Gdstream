@@ -53,13 +53,18 @@ function decode(value) {
   return Uint8Array.from(atob(base), c => c.charCodeAt(0));
 }
 
-async function authenticate(request, env) {
-  const project = binding(env.FIREBASE_PROJECT_ID);
+export function allowedUsers(env) {
   const configured = env.FIREBASE_ALLOWED_UIDS;
   const allowed = typeof configured === 'string' ? JSON.parse(configured) : configured;
   requireOk(Array.isArray(allowed));
-  requireOk(allowed.length > 0, 403);
   requireOk(allowed.every(id => typeof id === 'string' && id.trim() === id && id.length && id.length <= 128 && !/[\x00-\x1f\x7f]/.test(id)));
+  return [...new Set(allowed)];
+}
+
+async function authenticate(request, env) {
+  const project = binding(env.FIREBASE_PROJECT_ID);
+  const allowed = allowedUsers(env);
+  requireOk(allowed.length > 0, 403);
   const auth = request.headers.get('Authorization') || '';
   const match = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/i.exec(auth);
   requireOk(match && auth.length < 16384, 401);
@@ -89,6 +94,7 @@ async function authenticate(request, env) {
   requireOk(key && await crypto.subtle.verify(algorithm, key, signature,
     encoder.encode(match[1] + '.' + match[2])), 401);
   requireOk(allowed.includes(claims.sub), 403);
+  return claims.sub;
 }
 
 // Native requests carry no Origin. No browser origin receives cross-site access.
@@ -102,9 +108,9 @@ export async function protectedFetch(request, env, methods, handle) {
       headers.set('Allow', methods.join(', ') + ', OPTIONS');
       return new Response(null, {status: 204, headers});
     }
-    await authenticate(request, env);
+    const uid = await authenticate(request, env);
     requireOk(methods.includes(request.method), 405);
-    return await handle(url, headers);
+    return await handle(url, headers, uid);
   } catch (error) {
     const status = error instanceof Failure ? error.status : 503;
     if (error instanceof Failure) {

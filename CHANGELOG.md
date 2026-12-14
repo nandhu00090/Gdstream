@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.2]
+
+- Receive new movie and series alerts in the background, with poster art and shortcuts to Play Now or Details.
+- Catalog sync and push alerts share a history to prevent repeats. Android notification settings drop obsolete channels.
+
 ## [2.0.1]
 
 - Get one new-title alert per catalog sync, with artwork and shortcuts to play or view details.

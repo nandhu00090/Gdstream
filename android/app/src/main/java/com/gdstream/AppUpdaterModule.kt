@@ -113,6 +113,10 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
         })
     }
 
+    @ReactMethod fun claimCatalogTitles(ids: String, promise: Promise) {
+        promise.resolve(runCatching { PushSync.catalog(ctx, ids) }.getOrDefault(ids))
+    }
+
     @ReactMethod fun notifyTitles(key: String, title: String, subtitle: String, artwork: String) {
         if (enabled && key.matches(Regex("[0-9a-f]{16}"))) runCatching {
             OnyxNotifications.title(ctx, key, title, subtitle, artwork, false)

@@ -1,4 +1,5 @@
 import {binding, protectedFetch, requireOk} from '../../shared/security.js';
+import {pushRegistration, scanTitles} from './push.js';
 import {driveClient} from './drive.js';
 
 const folder = 'application/vnd.google-apps.folder';
@@ -70,10 +71,10 @@ function parsePath(path) {
 
 const MAX_LISTING_BYTES = 64 * 1024;
 
-async function listingBody(request) {
-  requireOk(request.body && Number(request.headers.get('Content-Length')) <= MAX_LISTING_BYTES, 400);
+async function listingBody(request, limit = MAX_LISTING_BYTES) {
+  requireOk(request.body && Number(request.headers.get('Content-Length')) <= limit, 400);
   const reader = request.body.getReader();
-  const bytes = new Uint8Array(MAX_LISTING_BYTES);
+  const bytes = new Uint8Array(limit);
   let length = 0;
   try {
     for (;;) {
@@ -142,8 +143,23 @@ async function stream(request, headers, drive, file) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    if (!env.ONYX_PUSH_KV || !env.FCM_SERVICE_ACCOUNT_JSON) return;
+    try {
+      const key = await hmacKey(env.HMAC_BASE_KEY);
+      await scanTitles(env, driveClient(env, ctx), file => describe(file, '', key));
+    } catch {
+      // Never propagate provider responses or request data into Cron logs.
+      throw new Error('Catalog push sync failed');
+    }
+  },
   async fetch(request, env, ctx) {
-    return protectedFetch(request, env, ['POST', 'GET', 'HEAD'], async (url, headers) => {
+    return protectedFetch(request, env, ['POST', 'GET', 'HEAD'], async (url, headers, uid) => {
+      if (url.pathname === '/api/push/register' || url.pathname === '/api/push/unregister') {
+        requireOk(request.method === 'POST', 405);
+        requireOk(!url.search, 400);
+        return pushRegistration(env, uid, await listingBody(request, 4096), url.pathname.endsWith('/register'), headers);
+      }
       const drive = driveClient(env, ctx);
       const key = await hmacKey(env.HMAC_BASE_KEY);
       const aes = await crypto.subtle.importKey('raw', utf8(binding(env.CRYPTO_BASE_KEY)),

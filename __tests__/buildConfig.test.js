@@ -32,6 +32,10 @@ test('CI config round-trips values and separates JS, vault and signing inputs', 
     const js = fs.readFileSync(path.join(dir, 'src/auth/firebaseConfig.js'), 'utf8');
     expect(js).toContain(config.FIREBASE_API_KEY);
     expect(js).toContain(config.FIREBASE_PROJECT_ID);
+    expect(js).not.toContain(config.FIREBASE_ANDROID_API_KEY);
+    const sdk = JSON.parse(fs.readFileSync(path.join(dir, ".onyx-build/firebase.json"), "utf8"));
+    expect(sdk.FIREBASE_ANDROID_API_KEY).toBe(config.FIREBASE_ANDROID_API_KEY);
+    expect(sdk.FIREBASE_ANDROID_APP_ID).toBe(config.FIREBASE_ANDROID_APP_ID);
     for (const [name, value] of Object.entries(config)) {
       if (!name.startsWith('FIREBASE_')) expect(js).not.toContain(value);
     }

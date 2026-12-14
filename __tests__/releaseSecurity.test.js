@@ -188,3 +188,14 @@ test.each([
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(message);
 });
+
+test('only the permission-protected SDK receiver may accept external FCM delivery', () => {
+  const receiver = '<receiver xmlns:android="http://schemas.android.com/apk/res/android" android:exported="true" ' +
+    'android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver" android:permission="com.google.android.c2dm.permission.SEND">' +
+    '<intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/></intent-filter></receiver>';
+  expect(verify({component: receiver}).status).toBe(0);
+  for (const component of [receiver.replace('permission.SEND', 'permission.RECEIVE'),
+    receiver.replace('com.google.firebase.iid.FirebaseInstanceIdReceiver', '.OnyxMessagingService')]) {
+    expect(verify({component}).status).not.toBe(0);
+  }
+});

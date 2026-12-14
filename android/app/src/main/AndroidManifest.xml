@@ -66,6 +66,15 @@
         <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/debug_clip_paths" />
       </provider>
 
+      <!-- Existing sign-in uses REST. Do not expose the SDK's unused browser login routes. -->
+      <activity android:name="com.google.firebase.auth.internal.GenericIdpActivity" tools:node="remove" />
+      <activity android:name="com.google.firebase.auth.internal.RecaptchaActivity" tools:node="remove" />
+      <service android:name=".OnyxMessagingService" android:exported="false">
+        <intent-filter>
+          <action android:name="com.google.firebase.MESSAGING_EVENT" />
+        </intent-filter>
+      </service>
+
       <activity android:name=".NotificationEntryActivity" android:exported="false"
         android:theme="@android:style/Theme.NoDisplay" android:noHistory="true" />
       <receiver android:name=".DownloadActionReceiver" android:exported="false" />

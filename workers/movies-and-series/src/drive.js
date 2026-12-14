@@ -11,7 +11,7 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function assertion(account) {
+export async function assertion(account, scope = 'https://www.googleapis.com/auth/drive.readonly') {
   const pem = binding(account.private_key).replace(/-----[\w ]+-----|\s/g, '');
   const key = await crypto.subtle.importKey('pkcs8', Uint8Array.from(atob(pem), c => c.charCodeAt(0)),
     {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['sign']);
@@ -19,7 +19,7 @@ async function assertion(account) {
   const encode = value => base64url(encoder.encode(JSON.stringify(value)));
   const payload = encode({alg: 'RS256', typ: 'JWT'}) + '.' + encode({
     iss: binding(account.client_email), aud: TOKEN_URL, iat: now, exp: now + 3600,
-    scope: 'https://www.googleapis.com/auth/drive.readonly',
+    scope,
   });
   const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(payload));
   return payload + '.' + base64url(new Uint8Array(signature));
@@ -178,15 +178,18 @@ export function driveClient(env, ctx) {
   }
 
   async function list(parent, filter, pageToken) {
+    const batch = Array.isArray(parent);
+    const parents = batch ? parent : [parent];
+    const clause = parents.map(id => "'" + driveId(id) + "' in parents").join(' or ');
     const params = new URLSearchParams({
-      includeItemsFromAllDrives: 'true', supportsAllDrives: 'true', pageSize: '100',
-      fields: 'nextPageToken,files(' + FIELDS + ')', orderBy: 'folder,name,modifiedTime desc',
-      q: "'" + driveId(parent) + "' in parents and trashed = false and name != '.password' " +
+      includeItemsFromAllDrives: 'true', supportsAllDrives: 'true', pageSize: batch ? '1000' : '100',
+      fields: 'nextPageToken,incompleteSearch,files(' + FIELDS + (batch ? ',parents)' : ')'), orderBy: 'folder,name,modifiedTime desc',
+      q: (batch ? '(' + clause + ')' : clause) + " and trashed = false and name != '.password' " +
         "and mimeType != 'application/vnd.google-apps.shortcut'" + filter,
     });
     if (pageToken) params.set('pageToken', pageToken);
     const result = await (await google(FILES + '?' + params)).json();
-    requireOk(Array.isArray(result.files));
+    requireOk(!result.incompleteSearch && Array.isArray(result.files));
     return result;
   }
 
@@ -235,5 +238,5 @@ export function driveClient(env, ctx) {
     }, id);
   }
 
-  return {roots, resolve, directory, media};
+  return {roots, resolve, directory, media, children: (parents, cursor) => list(parents, '', cursor)};
 }

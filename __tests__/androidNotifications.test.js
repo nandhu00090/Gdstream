@@ -13,11 +13,21 @@ it('routes notifications only through immutable private components and sanitizes
   expect(central).toContain('BigPictureStyle');
   for (const name of ['OnyxNotifications', 'UpdateCheckWorker', 'ArchiveStreamService', 'DownloadForegroundService', 'PlaybackNotificationModule']) {
     const source = native(name);
-    expect(source).not.toMatch(/FLAG_MUTABLE|Bearer |WorkerAccess\.bearer|\.workers\.dev|Log\.|DebugLogger\.log\(.*(?:title|url|poster)/i);
+    // Match an embedded authorization literal, not a scoped provider variable.
+    expect(source).not.toMatch(/FLAG_MUTABLE|["'`]Bearer\s|WorkerAccess\.bearer|\.workers\.dev|Log\.|DebugLogger\.log\(.*(?:title|url|poster)/i);
+    expect(source).not.toMatch(/(?:putExtra|setContent(?:Text|Title)|setSubText|addAction|\.log)\([^\n]*(?:bearer|authorization|idToken|refreshToken|\.token\b)/i);
     const calls = source.split('PendingIntent.get').slice(1);
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) expect(call.split('\n').slice(0, 2).join(' ')).toMatch(/FLAGS|FLAG_IMMUTABLE/);
   }
   expect(native('DownloadEngineModule')).toContain('now - lastNotice < 1000L');
   expect(native('UpdateDownloadWorker')).toMatch(/UpdateRepo\.verify[\s\S]*UpdateNotifications\.offer\(ctx, release, downloaded = true\)/);
+});
+
+it('keeps messaging private and removes only the obsolete channels at startup', () => {
+  const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+  expect(manifest).toMatch(/<service android:name="\.OnyxMessagingService" android:exported="false">\s*<intent-filter>\s*<action android:name="com.google.firebase.MESSAGING_EVENT"/);
+  expect(native('OnyxNotifications')).toContain('obsoleteChannels.forEach { manager.deleteNotificationChannel(it) }');
+  expect(native('OnyxMessagingService')).not.toMatch(/Log\.|DebugLogger\.|putExtra\(|println\(/);
+  expect(native('SecurityVaultModule')).toContain('PushSync.signedOut(reactContext)');
 });

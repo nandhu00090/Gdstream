@@ -19,6 +19,7 @@ function keyFor(value: string) {
 export function titleKeys(entry: StudioEntry) {
   const keys = new Set<string>();
   for (const file of [entry.item, ...(entry.item._versions || []), ...entry.episodes]) {
+    if (file._folderId) keys.add(keyFor('id:' + file._folderId));
     if (file.id) keys.add(keyFor('id:' + file.id));
     keys.add(keyFor((file._parentPath || entry.item._parentPath || '/0:/') + encodeLibraryName(file.name)));
   }
@@ -73,6 +74,16 @@ export function useLibraryNotifications(scope: string, ready: boolean, refresh: 
         const old = await AsyncStorage.getItem(storage);
         if (cancelled) return;
         const {snapshot, added} = catalogDiff(old, latest.current.library);
+        // Claim every alias, including the silent baseline. A background push
+        // and a foreground refresh can arrive in either order.
+        if (bridge.claimCatalogTitles) {
+          const ids = (JSON.parse(snapshot) as string[]).join(',');
+          const claimed: string = await bridge.claimCatalogTitles(ids);
+          const fresh = new Set(claimed.split(','));
+          for (let i = added.length - 1; i >= 0; i--) {
+            if (!titleKeys(added[i]).every(key => fresh.has(key))) added.splice(i, 1);
+          }
+        }
         if (old !== snapshot) await AsyncStorage.setItem(storage, snapshot);
         if (cancelled) return;
         processed.current = batch;

@@ -6081,6 +6081,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (!cancelled()) onCatalogCardPress(item);
     }
   };
+  const noticeRetry = useRef<object | null>(null);
   const noticesUnlocked = vaultReady && !securityCompromised && appInForeground && homeVisible !== false &&
     !profileNavigation.covered && !profileNavigation.revealingHome && (!profiled || !!activeProfile) &&
     !updateModalOpen && !playMode && !filterSheet.visible && !qualityPicker.visible && !specsPicker.visible &&
@@ -6108,6 +6109,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         const entry = library.find(title => titleKeys(title).includes(action.target));
         if (!entry) {
           if (loading || syncingCatalog || !catalogSettled) return false;
+          // A push can arrive before a warm Home has seen the new listing.
+          if (noticeRetry.current !== action) {
+            noticeRetry.current = action;
+            void fetchDirectory('/0:/', true);
+            return false;
+          }
           ToastAndroid.show('Title no longer available', ToastAndroid.SHORT);
           return true;
         }

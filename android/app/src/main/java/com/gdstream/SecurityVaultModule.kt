@@ -312,6 +312,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun syncPushSession(sealed: String) {
+        runCatching { PushSync.signedIn(reactContext, sealed) }
+    }
+
+    @ReactMethod
     fun setAuthToken(token: String?, promise: Promise) {
         try {
             val wasAuthenticated = WorkerAccess.authenticated
@@ -319,6 +324,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val seed = verifyCertificateAndEnv()
                 if (seed == 0x5A3C9E71) WorkerAccess.trust(nSync(1, seed))
             }
+            if (token == null) runCatching { PushSync.signedOut(reactContext) }
             WorkerAccess.setToken(token)
             if (wasAuthenticated && !WorkerAccess.authenticated) {
                 directoryReads.values.forEach { it.cancel() }

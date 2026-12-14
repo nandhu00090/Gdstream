@@ -32,6 +32,8 @@ internal object WorkerAccess {
         matches(target.protocol, target.host, target.port, target.userInfo)
     }.getOrDefault(false)
 
+    fun pushEndpoint() = origin?.resolve("/api/push/")?.toASCIIString()?.takeIf { authenticated && isWorker(it) }
+
     fun setToken(value: String?) { token = value?.takeIf { it.isNotBlank() } }
     internal fun bearer() = "Bearer " + (token ?: throw IOException("Sign in to access the library"))
 

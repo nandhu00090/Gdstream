@@ -31,3 +31,10 @@ it('uses paths if no ID exists and deduplicates episodes and editions', () => {
   expect(diff.added).toEqual([another]);
   expect(titleNotice(diff.added, {title: 'Show', image: 'https://example.invalid/file'})[3]).toBe('');
 });
+
+it('resolves a push for a promoted movie folder using the original Drive folder selector', () => {
+  const folder = movie('Film');
+  const film = movie('Film.1080p.mkv');
+  film.item._folderId = folder.item.id;
+  expect(titleKeys(film)[0]).toBe(titleKeys(folder)[0]);
+});

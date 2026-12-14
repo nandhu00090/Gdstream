@@ -43,6 +43,7 @@ internal object OnyxNotifications {
     fun register(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        obsoleteChannels.forEach { manager.deleteNotificationChannel(it) }
         manager.createNotificationChannels(NoticeChannel.values().map {
             val importance = if (it.high) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW
             NotificationChannel(it.id, it.label, importance).apply {
@@ -78,12 +79,12 @@ internal object OnyxNotifications {
             .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).build()
     }
 
-    private fun artwork(name: String): Bitmap? {
+    private fun artwork(name: String, transport: OkHttpClient = client): Bitmap? {
         val leaf = noticeArtwork(name) ?: return null
         if (name.contains("://") && !name.startsWith("https://" + BuildConfig.TMDB_PROXY_HOST + "/t/p/") &&
             !name.startsWith("https://image.tmdb.org/t/p/")) return null
         val request = Request.Builder().url("https://" + BuildConfig.TMDB_PROXY_HOST + "/t/p/w500/" + leaf).build()
-        return client.newCall(request).execute().use { response ->
+        return transport.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val bytes = response.peekBody(2_097_153L).bytes()
             if (bytes.size > 2_097_152) return null
@@ -92,6 +93,29 @@ internal object OnyxNotifications {
             if (bounds.outWidth !in 1..1024 || bounds.outHeight !in 1..1024) return null
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }
+    }
+
+    // Never install a background credential into the global playback session.
+    fun pushArt(title: PushTitle, bearer: String, deadline: Long): Bitmap? {
+        val access = TmdbAccess(BuildConfig.TMDB_PROXY_HOST) { bearer }
+        fun transport(): OkHttpClient {
+            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+            check(remaining > 0)
+            return OkHttpClient.Builder().addInterceptor(access).addNetworkInterceptor(access.redirectGuard)
+                .followRedirects(false).followSslRedirects(false).callTimeout(remaining, TimeUnit.MILLISECONDS).build()
+        }
+        val type = if (title.series) "tv" else "movie"
+        val url = okhttp3.HttpUrl.Builder().scheme("https").host(BuildConfig.TMDB_PROXY_HOST)
+            .addPathSegments("3/search/$type").addQueryParameter("query", title.title)
+        if (title.year.isNotEmpty()) url.addQueryParameter(if (title.series) "first_air_date_year" else "year", title.year)
+        val request = Request.Builder().url(url.build()).header("Authorization", bearer).build()
+        val path = transport().newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val item = org.json.JSONObject(response.peekBody(524288).string()).getJSONArray("results").optJSONObject(0)
+                ?: return null
+            noticeArtwork(item.optString("backdrop_path")) ?: noticeArtwork(item.optString("poster_path")) ?: return null
+        }
+        return artwork(path, transport())
     }
 
     fun loadPoster(image: String, ready: (Bitmap) -> Unit) {
@@ -117,21 +141,27 @@ internal object OnyxNotifications {
         artExecutor.execute {
             if (epoch != generation || !stillValid()) return@execute
             val image = runCatching { artwork(poster) }.getOrNull()
-            val details = open(ctx, if (saved) "savedDetails" else "details", key)
-            val play = open(ctx, if (saved) "savedPlay" else "play", key)
-            val card = builder(ctx, if (saved) NoticeChannel.COMPLETE else NoticeChannel.TITLES)
-                .setContentTitle(noticeText(title, "Onyx")).setContentText(noticeText(subtitle, "Open Onyx"))
-                .setSubText(if (saved) "Download complete" else "New on Onyx")
-                .setContentIntent(details).setAutoCancel(true)
-                .addAction(android.R.drawable.ic_media_play, "Play Now", play)
-                .addAction(R.drawable.ic_update_status, "Details", details)
-            if (image != null) {
-                card.setLargeIcon(image)
-                if (!saved) card.setStyle(NotificationCompat.BigPictureStyle().bigPicture(image))
-            }
             if (epoch == generation && WorkerAccess.authenticated && stillValid()) runCatching {
-                if (saved) manager.notify(key, DOWNLOAD, card.build()) else manager.notify(NEW, card.build())
+                publish(ctx, key, title, subtitle, image, saved)
             }
         }
+    }
+
+    fun publish(ctx: Context, key: String, title: String, subtitle: String, image: Bitmap?, saved: Boolean) {
+        val manager = NotificationManagerCompat.from(ctx)
+        if (!manager.areNotificationsEnabled()) return
+        val details = open(ctx, if (saved) "savedDetails" else "details", key)
+        val play = open(ctx, if (saved) "savedPlay" else "play", key)
+        val card = builder(ctx, if (saved) NoticeChannel.COMPLETE else NoticeChannel.TITLES)
+            .setContentTitle(noticeText(title, "Onyx")).setContentText(noticeText(subtitle, "Open Onyx"))
+            .setSubText(if (saved) "Download complete" else "New on Onyx")
+            .setContentIntent(details).setAutoCancel(true)
+            .addAction(android.R.drawable.ic_media_play, "Play Now", play)
+            .addAction(R.drawable.ic_update_status, "Details", details)
+        if (image != null) {
+            card.setLargeIcon(image)
+            if (!saved) card.setStyle(NotificationCompat.BigPictureStyle().bigPicture(image))
+        }
+        if (saved) manager.notify(key, DOWNLOAD, card.build()) else manager.notify(NEW, card.build())
     }
 }

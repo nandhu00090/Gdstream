@@ -47,8 +47,15 @@ android {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
         buildConfigField "String", "TMDB_PROXY_HOST", groovy.json.JsonOutput.toJson(proxyHost.group(1))
-        versionCode 301
-        versionName "2.0.1"
+        versionCode 302
+        versionName "2.0.2"
+
+        // FirebaseInitProvider needs these resources before a background FCM cold start.
+        def firebase = new groovy.json.JsonSlurper().parse(new File(localConfig, "firebase.json"))
+        resValue "string", "google_app_id", firebase.FIREBASE_ANDROID_APP_ID
+        resValue "string", "gcm_defaultSenderId", firebase.FIREBASE_ANDROID_APP_ID.split(":")[1]
+        resValue "string", "google_api_key", firebase.FIREBASE_ANDROID_API_KEY
+        resValue "string", "project_id", firebase.FIREBASE_PROJECT_ID
     }
     signingConfigs {
         debug {
@@ -80,6 +87,9 @@ android {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:34.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-auth")
     implementation("androidx.palette:palette:1.0.0")
     implementation("androidx.work:work-runtime:2.10.5")
     implementation("com.facebook.react:react-android")

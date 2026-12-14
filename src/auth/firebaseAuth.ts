@@ -75,6 +75,7 @@ async function persist(version: number, session: Session) {
   check(version);
   if (!sealed?.startsWith('enc:v1:')) throw new Error('Could not secure the saved session.');
   await AsyncStorage.setItem(SESSION_KEY, sealed);
+  return sealed;
 }
 
 function loadSession(version: number) {
@@ -132,10 +133,11 @@ export async function signOut() {
 
 async function save(version: number, session: Session) {
   return write(version, async () => {
-    await persist(version, session);
+    const sealed = await persist(version, session);
     check(version);
     await nativeToken(session.idToken);
     check(version);
+    NativeModules.SecurityVault.syncPushSession?.(sealed);
     return session;
   });
 }

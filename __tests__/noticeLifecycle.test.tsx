@@ -77,3 +77,21 @@ it('routes media controls through the player clock and drops stale commands on c
   await act(async () => tree.update(<Player id="2"/>));
   expect(native.update).toHaveBeenCalledTimes(1);
 });
+
+it('suppresses a foreground alert if FCM already claimed the new title during a cold start', async () => {
+  const notifyTitles = jest.fn();
+  const claimCatalogTitles = jest.fn().mockResolvedValue('');
+  NativeModules.AppUpdater = {claimCatalogTitles, notifyTitles};
+  function Gate({revision}: {revision: number}) {
+    const entries = ['One', 'Two'].slice(0, revision)
+      .map((name, i) => ({key: name, item: {name}, series: false, upload: i, episodes: []}));
+    useLibraryNotifications('push-account', true, revision, entries, e => ({title: e.key}), () => true);
+    return null;
+  }
+  await act(async () => { tree = Renderer.create(<Gate revision={1}/>); });
+  await act(async () => { jest.advanceTimersByTime(2500); });
+  await act(async () => tree.update(<Gate revision={2}/>));
+  await act(async () => { jest.advanceTimersByTime(2500); });
+  expect(claimCatalogTitles).toHaveBeenCalledTimes(2);
+  expect(notifyTitles).not.toHaveBeenCalled();
+});

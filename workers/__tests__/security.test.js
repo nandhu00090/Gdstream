@@ -491,3 +491,125 @@ test('listing caps bytes during streaming even without Content-Length', async ()
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(upstream).not.toHaveBeenCalled();
 });
+
+function pushStore() {
+  const state = new Map();
+  env.ONYX_PUSH_KV = {
+    get: async key => JSON.parse(state.get(key) || 'null'),
+    put: async (key, value) => { state.set(key, value); },
+  };
+  return env.ONYX_PUSH_KV;
+}
+
+const pushCall = (verb, device, jwt = valid) => call(drive, '/api/push/' + verb,
+  {method: 'POST', jwt, body: JSON.stringify(device)});
+
+test.each(['register', 'unregister'])('push %s requires an allowlisted signed subject and a bounded body', async verb => {
+  const kv = pushStore();
+  const device = {deviceId: random(), token: random()};
+  expect((await pushCall(verb, device, null)).status).toBe(401);
+  expect((await pushCall(verb, device, token({sub: random()}))).status).toBe(403);
+  for (const bad of [{}, {...device, uid: user}, {...device, token: 'bad'}, {...device, token: 'a'.repeat(5000)}]) {
+    expect((await pushCall(verb, bad)).status).toBe(400);
+  }
+  expect(await kv.get('push:' + user)).toBeNull();
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+test('push rotates one installation, bounds devices and ignores stale unregister', async () => {
+  const kv = pushStore();
+  const device = {deviceId: random(), token: random()};
+  const rotated = {...device, token: random()};
+  for (let i = 0; i < 9; i++) await pushCall('register', {deviceId: random(), token: random()});
+  for (const d of [device, rotated, rotated]) expect((await pushCall('register', d)).status).toBe(200);
+  await pushCall('unregister', device);
+  expect(await kv.get('push:' + user)).toHaveLength(8);
+  await pushCall('unregister', rotated);
+  expect(await kv.get('push:' + user)).toHaveLength(7);
+});
+
+test('push jobs are inert without KV or credentials', async () => {
+  await drive.scheduled({}, {...env, FCM_SERVICE_ACCOUNT_JSON: '{}'}, {});
+  expect((await pushCall('register', {deviceId: random(), token: random()})).status).toBe(503);
+  pushStore();
+  await drive.scheduled({}, env, {});
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+test.each(['UNREGISTERED', 'INVALID_ARGUMENT'])('Cron silently seeds and prunes %s only for allowed recipients', async code => {
+  const kv = pushStore();
+  const stale = {deviceId: random(), token: random()};
+  const good = {deviceId: 'device-test', token: random()};
+  for (const item of [stale, good]) await pushCall('register', item);
+  await kv.put('push:' + random(), JSON.stringify([{deviceId: random(), token: random()}]));
+  env.FCM_SERVICE_ACCOUNT_JSON = JSON.stringify({project_id: project, client_email: random(),
+    private_key: privateKey.export({type: 'pkcs8', format: 'pem'})});
+  const initial = [{name: 'Initial.mkv', id: random()}];
+  const files = [];
+  const sent = [];
+  const real = global.fetch;
+  global.fetch = async (url, init) => {
+    if (url === 'https://oauth2.googleapis.com/token' && init.body.has('assertion')) {
+      const claims = JSON.parse(Buffer.from(init.body.get('assertion').split('.')[1], 'base64url'));
+      expect(claims.scope).toBe('https://www.googleapis.com/auth/firebase.messaging');
+      expect(init.redirect).toBe('manual');
+      return Response.json({access_token: random()});
+    }
+    return real(url, init);
+  };
+  upstream.mockImplementation((url, init) => {
+    if (url.hostname === 'www.googleapis.com') {
+      return Response.json(url.searchParams.has('pageToken') ? {files} : {files: initial, nextPageToken: 'next'});
+    }
+    expect(url.hostname).toBe('fcm.googleapis.com');
+    expect(init.redirect).toBe('manual');
+    const {message} = JSON.parse(init.body);
+    sent.push(message);
+    if (message.token === stale.token) return Response.json({error: {details: [
+      {'@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: code}]}}, {status: 400});
+    return Response.json({});
+  });
+  const sync = () => drive.scheduled({}, env, {waitUntil() {}});
+  await sync();
+  expect(sent).toHaveLength(0);
+  expect(await kv.get('catalog_snapshot')).toHaveLength(1);
+  files.push({name: 'Movie.2026.2160p.DV.mkv', id: random()}, {name: 'https://example.invalid/file.mkv', id: random()});
+  await sync();
+  await sync();
+  expect(sent).toHaveLength(2);
+  expect(await kv.get('push:' + user)).toHaveLength(1);
+  const message = sent.find(m => m.token === good.token);
+  expect(message.android.priority).toBe('HIGH');
+  expect(message.notification).toBeUndefined();
+  expect(message.data).toMatchObject({type: 'new_titles', installation: 'adf84c9a7fa59296', count: '1'});
+  const [title] = JSON.parse(message.data.titles);
+  expect(title).toMatchObject({title: 'Movie', year: '2026', quality: '4K • DV', id: expect.stringMatching(/^[a-f0-9]{16}$/)});
+  for (const secret of [valid, files[0].id, good.token, env.WORKER_SHIELD_TOKEN, 'https:'])
+    expect(JSON.stringify(message.data).includes(secret)).toBe(false);
+  env.FIREBASE_ALLOWED_UIDS = JSON.stringify([]);
+  files.push({name: 'Other.mkv', id: random()});
+  await sync();
+  expect(sent).toHaveLength(2);
+});
+
+test('Cron batches subfolders, flattens collections, and retains a complete snapshot on a failed page', async () => {
+  const kv = pushStore();
+  env.FCM_SERVICE_ACCOUNT_JSON = '{}';
+  const folder = 'application/vnd.google-apps.folder';
+  const show = {name: 'Show', id: random(), mimeType: folder};
+  const group = {name: 'Collection', id: random(), mimeType: folder};
+  const one = {name: 'One.mp4', id: random(), parents: [group.id]};
+  const two = {name: 'Two.mkv', id: random(), parents: [group.id]};
+  const episode = {name: 'Show S01E01.mp4', id: random(), parents: [show.id]};
+  let complete = true;
+  upstream.mockImplementation(url => url.searchParams.get('fields').includes('parents')
+    ? Response.json({files: [one, two, episode], incompleteSearch: !complete})
+    : Response.json({files: [show, group]}));
+  await drive.scheduled({}, env, {});
+  expect(upstream).toHaveBeenCalledTimes(3);
+  const baseline = await kv.get('catalog_snapshot');
+  expect(baseline).toHaveLength(3);
+  complete = false;
+  await expect(drive.scheduled({}, env, {})).rejects.toThrow('Catalog push sync failed');
+  expect(await kv.get('catalog_snapshot')).toEqual(baseline);
+});

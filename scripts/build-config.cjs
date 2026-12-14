@@ -59,6 +59,8 @@ function writeFirebase() {
 function writeAndroid() {
   const config = read(required);
   const output = path.join(root, '.onyx-build');
+  writePrivate(path.join(output, 'firebase.json'), JSON.stringify(Object.fromEntries(
+    ['FIREBASE_PROJECT_ID', 'FIREBASE_ANDROID_APP_ID', 'FIREBASE_ANDROID_API_KEY'].map(name => [name, config[name]]))));
   const slots = ['WORKER_BASE_URL', 'WORKER_SHIELD_TOKEN']
     .map(name => Buffer.from(config[name], 'utf8'));
   const mask = createHash('sha256').update(Buffer.concat(slots)).digest();

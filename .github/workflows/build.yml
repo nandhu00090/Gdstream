@@ -88,6 +88,8 @@ jobs:
       - name: Validate private build configuration
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_ANDROID_APP_ID: ${{ secrets.FIREBASE_ANDROID_APP_ID }}
+          FIREBASE_ANDROID_API_KEY: ${{ secrets.FIREBASE_ANDROID_API_KEY }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
           WORKER_SHIELD_TOKEN: ${{ secrets.WORKER_SHIELD_TOKEN }}

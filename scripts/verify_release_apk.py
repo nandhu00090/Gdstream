@@ -17,6 +17,9 @@ DOMAINS = {"root", "file", "database", "sharedpref", "external",
 COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
 # AndroidX merges these platform-only entry points into the release manifest.
 PROTECTED = {
+    # Only Play services holds the signature permission to deliver FCM broadcasts.
+    ("receiver", "com.google.firebase.iid.FirebaseInstanceIdReceiver"):
+        ("com.google.android.c2dm.permission.SEND", {"com.google.android.c2dm.intent.RECEIVE"}),
     ("service", "androidx.work.impl.background.systemjob.SystemJobService"):
         ("android.permission.BIND_JOB_SERVICE", set()),
     ("receiver", "androidx.work.impl.diagnostics.DiagnosticsReceiver"):
