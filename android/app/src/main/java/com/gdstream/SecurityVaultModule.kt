@@ -849,7 +849,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val nextMethod = if (code == 307 || code == 308) method else "GET"
                 return executePinnedPost(next, bodyBytes, contentType, shieldToken, session, nextMethod, redirects + 1)
             }
-            if (session != null && (code == 429 || code >= 500)) throw java.io.IOException("Directory HTTP $code")
+            if (session != null && code !in 200..299) throw java.io.IOException("Directory HTTP $code")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             if (stream == null) return ""
             return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
@@ -926,6 +926,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             ?: ""
                         curPage++
                     }
+                    // The merged response retains page one's cursor. Only the final
+                    // cursor can establish absence for Continue Watching cleanup.
+                    rootObj.put("listingComplete", pageIndex == 0 && nextToken.isEmpty())
                     promise.resolve(rootObj.toString())
                     return@submit
                 } catch (_: org.json.JSONException) { throw java.io.IOException("Invalid directory response") }

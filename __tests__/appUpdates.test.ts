@@ -11,6 +11,13 @@ test.each([
   expect(compareVersions(String(a), String(b))).toBe(expected);
 });
 
+it('offers the 2.0.0 APK as an upgrade from 1.9.109', () => {
+  const apkUrl = 'https://github.com/nandhu00090/onyx-releases/releases/download/v2.0.0/Onyx-v2.0.0.apk';
+  expect(compareVersions('1.9.109', 'v2.0.0')).toBe(-1);
+  expect(parseUpdatePayload({...payload, currentVersion: '1.9.109', latestVersion: 'v2.0.0', apkUrl}))
+    .toMatchObject({latestVersion: '2.0.0', updateAvailable: true, apkUrl});
+});
+
 it('parses the native release response and formats GitHub notes', () => {
   expect(parseUpdatePayload(payload)).toEqual({...payload, latestVersion: '1.10'});
   expect(releaseHighlights(payload.releaseNotes)).toEqual(['Highlights', 'Improved seeking', 'Playback fixes']);

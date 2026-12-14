@@ -1,3 +1,4 @@
+import {watchRecord} from '../continueWatching';
 import {FlashList} from '@shopify/flash-list';
 import {catalogRowMetrics} from '../src/components/catalogLayout';
 import {writeDebugLog} from '../src/utils/debugMode';
@@ -1099,6 +1100,8 @@ test('the minimal hub shows the installed version and leaves sound and diagnosti
     expect(remember().props.accessibilityState.checked).toBe(true);
     await pressLabel('Device & Display Specs');
     expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeDefined();
+    expect(renderedText(renderer.root.findByProps({testID: 'swipe-sheet'}))).not.toContain('Check for Updates');
+    expect(renderer.root.findAllByProps({focusId: 'diagnostics_update'})).toHaveLength(0);
     await pressControl('diagnostics_close');
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });
     expect(renderer.root.findAllByProps({focusId: 'logs_copy'})).toHaveLength(0);
@@ -1392,6 +1395,67 @@ test('Android Back closes overlays and returns to Home before starting the two-s
       expect(prompt()).toBeUndefined();
     } finally { intro.exitAppCompletely = complete; }
   } finally { sub.mockRestore(); exit.mockRestore(); }
+}, 20000);
+
+test.each(['movie', 'series', 'TV movie'])('Continue Watching hold opens %s details and consumes the release click', async kind => {
+  const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(kind === 'TV movie');
+  const series = kind === 'series';
+  const file = {name: series ? 'Crest.S01E02.1080p.mkv' : 'North.2024.mkv', id: 'tracked', mimeType: 'video/x-matroska'};
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  const folder = {name: 'Crest', mimeType: 'application/vnd.google-apps.folder'};
+  listing.mockImplementation(async (path: string) => JSON.stringify({listingComplete: true, data: {
+    files: series && path === '/0:/' ? [folder] : [file],
+  }}));
+  try {
+    const row = watchRecord(file, series ? '/0:/Crest/' : '/0:/', 'https://library', {}, 80, 800, 1)!;
+    await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+    await mount();
+    const card = renderer.root.findByProps({focusId: 'cw_play_0'}).props;
+    if (kind === 'TV movie') {
+      await Renderer.act(async () => card.onFocus());
+      await Renderer.act(async () => {
+        DeviceEventEmitter.emit('onHWKeyEvent', {eventType: 'select', eventKeyAction: 0});
+        jest.advanceTimersByTime(350);
+        DeviceEventEmitter.emit('onHWKeyEvent', {eventType: 'select', eventKeyAction: 1});
+      });
+    } else {
+      await Renderer.act(async () => { card.onPressIn(); card.onLongPress(); });
+    }
+    await Renderer.act(async () => card.onPress());
+    const action = renderer.root.findByProps({focusId: series ? 'series_start' : 'detail_play_btn'});
+    expect(renderedText(action)).toContain(series ? 'Continue S1 E2' : 'Resume');
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  } finally { listing.mockImplementation(original); tv.mockRestore(); }
+}, 20000);
+
+test('Sync Catalog prunes only missing Drive cards and persists the deletion through restart', async () => {
+  const file = {name: 'North.2024.mkv', mimeType: 'video/x-matroska'};
+  const row = watchRecord(file, '/0:/', 'https://library', {}, 80, 800, 1)!;
+  const local = watchRecord({name: 'Local.mkv', localPath: '/Download/Local.mkv'}, '/0:/', '', {}, 24, 200, 2)!;
+  const key = 'gdstream.userData.test-user.watchHistory';
+  await AsyncStorage.setItem(key, JSON.stringify([row, local]));
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const page = (files: any[], listingComplete = true) => JSON.stringify({listingComplete, data: {files}});
+  list.mockResolvedValueOnce(page([file]));
+  await mount();
+  const count = () => renderer.root.findAll(n => /^cw_play_\d+$/.test(n.props.focusId)).length;
+  expect(count()).toBe(2);
+  const other = {...file, name: 'Other.mkv'};
+  const error = JSON.stringify({error: 'offline', listingComplete: true, data: {files: [other]}});
+  for (const [response, expected] of [[error, 2], [page([]), 2], [page([other], false), 2], [page([other]), 1]] as const) {
+    list.mockResolvedValueOnce(response);
+    await refreshFromHub();
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(count()).toBe(expected);
+  }
+  const stored = JSON.parse((await AsyncStorage.getItem(key))!);
+  expect(stored).toContainEqual(expect.objectContaining({mediaKey: row.mediaKey, deleted: true}));
+  await Renderer.act(async () => renderer.unmount());
+  list.mockResolvedValueOnce(page([file]));
+  await mount();
+  expect(count()).toBe(1);
+  expect(renderer.root.findByProps({focusId: 'cw_play_0'}).props.accessibilityLabel).toContain('Local');
 }, 20000);
 
 test('Removing the last card clamps a scrolled Continue Watching rail without moving an in-bounds offset', async () => {
@@ -3730,6 +3794,18 @@ test('switching profiles swaps the visible Home history and My List without reop
     await Renderer.act(async()=>store.switchActiveProfile(first));
     expect(grid()).toContain('Example.2009.iso');
     expect(listing.mock.calls.length).toBe(before);
+
+    await pressControl('dock_all');
+    listing.mockResolvedValueOnce(JSON.stringify({listingComplete: true, data: {files: [
+      {name: 'Replacement.mkv', mimeType: 'video/x-matroska'},
+    ]}}));
+    await refreshFromHub();
+    expect(historyCards()).toHaveLength(0);
+    expect(store.getSnapshot().activeProfile?.continueWatching).toContainEqual(
+      expect.objectContaining({mediaKey: 'movie', deleted: true}));
+    await Renderer.act(async () => store.switchActiveProfile(second));
+    await Renderer.act(async () => store.switchActiveProfile(first));
+    expect(historyCards()).toHaveLength(0);
   } finally { hook.mockRestore(); }
 });
 

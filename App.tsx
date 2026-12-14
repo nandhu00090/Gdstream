@@ -10,7 +10,7 @@ import {
 import Video from 'react-native-video';
 import {SafeAreaInsetsContext, SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
 import {CloudDocument, isContinuable, progressPercent, sameWatchTitle, type WatchEntry, type MyListEntry} from './src/auth/cloudSync';
-import {archiveRows, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
+import {archiveRows, historyCatalog, historyKey, resolveContinueWatching, watchRecord} from './continueWatching';
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, resolveCatalogCard, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
@@ -331,15 +331,15 @@ const copyTextSafely = (value: string) => {
   return false;
 };
 
-const PROFILE_HOLD_MS = 350;
+const SELECT_HOLD_MS = 350;
 
 // TV Select reports down/up separately from the native click. Listen only
-// while the avatar owns focus, leaving directional navigation to Android.
-function useAvatarSelect(active: boolean, switchProfile: () => void) {
+// while the control owns focus, leaving directional navigation to Android.
+function useSelectHold(active: boolean, onHold: () => void) {
   const [focused, setFocused] = useState(false);
   const held = useRef(false);
-  const open = useRef(switchProfile);
-  open.current = switchProfile;
+  const open = useRef(onHold);
+  open.current = onHold;
   useEffect(() => {
     if (!Platform.isTV || !active || !focused) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -347,7 +347,11 @@ function useAvatarSelect(active: boolean, switchProfile: () => void) {
       if (eventType !== 'select') return;
       if (eventKeyAction === 0 && timer === undefined) {
         held.current = false;
-        timer = setTimeout(() => { held.current = true; open.current(); }, PROFILE_HOLD_MS);
+        timer = setTimeout(() => {
+          if (held.current) return;
+          held.current = true;
+          open.current();
+        }, SELECT_HOLD_MS);
       } else if (eventKeyAction === 1) {
         clearTimeout(timer);
         timer = undefined;
@@ -893,14 +897,15 @@ function ContinueWatchingRail<T extends {id: string}>({data, renderItem, reduced
 
 const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
   id, idx, title, subtitle, target, still, showBackdrop, parentBackdrop, historyBackdrop, detailBackdrops,
-  showPoster, parentPoster, historyPoster, cwPct, vaultReady, resume, remove,
+  showPoster, parentPoster, historyPoster, cwPct, vaultReady, resume, details, remove,
 }: {
   id: string; idx: number; title: string; subtitle: string; target: string; still?: string;
   showBackdrop?: string; parentBackdrop?: string; historyBackdrop?: string; detailBackdrops?: string[];
   showPoster?: string; parentPoster?: string; historyPoster?: string; cwPct: number; vaultReady: boolean;
-  resume: (id: string) => void; remove: (id: string) => void;
+  resume: (id: string) => void; details: (id: string) => void; remove: (id: string) => void;
 }) {
-  const resumeCard = useCallback(() => resume(id), [resume, id]);
+  const home = useContext(ActiveLayerContext) === 'home';
+  const select = useSelectHold(home && vaultReady, () => details(id));
   const removeCard = useCallback(() => remove(id), [remove, id]);
   return (
     <View style={styles.cwCard}>
@@ -929,7 +934,19 @@ const ContinueWatchingCard = React.memo(function ContinueWatchingCard({
         focusId={`cw_play_${idx}`}
         catalog mediaCard style={styles.cwAction} accessibilityLabel={`Resume ${title}`}
         disabled={!vaultReady}
-        onPress={resumeCard}>
+        accessibilityHint="Hold to view details"
+        {...select.focusProps}
+        delayLongPress={SELECT_HOLD_MS}
+        onPressIn={() => { select.held.current = false; }}
+        onLongPress={() => {
+          if (select.held.current) return;
+          select.held.current = true;
+          details(id);
+        }}
+        onPress={() => {
+          if (select.held.current) { select.held.current = false; return; }
+          resume(id);
+        }}>
         <View style={styles.cwImageWrap}>
           <ContinueWatchingArt itemKey={id} target={target} still={still}
             landscapes={[showBackdrop, parentBackdrop, historyBackdrop, ...(detailBackdrops || [])]}
@@ -1132,6 +1149,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const latestDownloads = useRef(downloads);
+  const [downloadsReady, setDownloadsReady] = useState(!DownloadEngine?.getDownloads);
   const [completedDownloads, setCompletedDownloads] = useState<DownloadItem[]>([]);
   const [activeHdrMode, setActiveHdrMode] = useState<'dv' | 'hdr' | 'sdr'>('dv');
   const [hdrCaps, setHdrCaps] = useState<DeviceHdrCaps | null | undefined>(() =>
@@ -1934,6 +1952,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (downloadIds && [...downloadIds].some(id => !nextIds.has(id))) {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       }
+      if (!downloadIds) setDownloadsReady(true);
       downloadIds = nextIds;
       const previous = latestDownloads.current;
       latestDownloads.current = list;
@@ -3285,7 +3304,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setHeaderFocusUnlocked(false);
       const rawTarget = lastHomeCardIdRef.current || 'card_0';
       const targetIdx = parseInt(rawTarget.replace('card_', ''), 10);
-      const validId = rawTarget === 'featured_details' && hasFeatured ? rawTarget :
+      const validId = rootHistoryVisible && /^cw_play_\d+$/.test(rawTarget) && Number(rawTarget.slice(8)) < continueWatchingItems.length ? rawTarget :
+        rawTarget === 'featured_details' && hasFeatured ? rawTarget :
         (!isNaN(targetIdx) && targetIdx < homeDisplayedFiles.length) ? rawTarget : 'card_0';
 
       requestInitialScreenFocus(validId);
@@ -3540,9 +3560,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const catalogMounted = useRef(true);
   useEffect(() => { catalogMounted.current = true; return () => { catalogMounted.current = false; }; }, []);
 
-  const requestRawDirectory = (path: string, refreshAt?: number) => {
+  const requestDirectoryPage = (path: string, refreshAt?: number) => {
     const key = uid + ':' + directoryKey(path) + (refreshAt === undefined ? '' : '/refresh');
-    return catalogRequest<any[]>(key, async signal => {
+    return catalogRequest(key, async signal => {
       if (!catalogMounted.current) throw new Error('Catalog closed');
       const id = String(++directoryAttempt);
       const abort = () => SecurityVault.cancelDirectoryRequest(id);
@@ -3550,14 +3570,41 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       try {
         const url = refreshAt === undefined ? path : `${path}${path.includes('?') ? '&' : '?'}_t=${refreshAt}`;
         const raw = await SecurityVault.securePostDirectory(url, 0, id);
-        const files = JSON.parse(raw)?.data?.files;
+        const page = JSON.parse(raw);
+        const files = page?.data?.files;
         if (!Array.isArray(files)) throw new Error('Invalid folder listing');
-        return files.map(file => ({...file, _parentPath: path}));
+        return {
+          files: files.map(file => ({...file, _parentPath: path})),
+          complete: page.listingComplete === true && !page.error && !page.data.error &&
+            !page.incompleteSearch && !page.data.incompleteSearch,
+        };
       } finally {
         signal.removeEventListener('abort', abort);
       }
     });
   };
+
+  const requestRawDirectory = async (path: string, refreshAt?: number) =>
+    (await requestDirectoryPage(path, refreshAt)).files;
+
+  const [freshCatalog, setFreshCatalog] = useState<{at: number; missing: ReturnType<typeof historyCatalog>}>();
+  useEffect(() => {
+    const missing = freshCatalog?.missing;
+    if (!missing || !downloadsReady) return;
+    const candidates = historyRows.filter(row => isContinuable(row) && row.updatedAt <= freshCatalog.at);
+    if (!candidates.length) return;
+    let cancelled = false;
+    const saved = new Set(completedDownloads.map(task => encodeLibraryName(task.fileName)));
+    void Promise.all(candidates.map(row => missing(row, saved))).then(absent => {
+      if (cancelled) return;
+      // Use the normal local/cloud merge path. A newer watch always wins over
+      // an in-flight folder lookup, even if it finishes before React rerenders.
+      const stale = candidates.filter((row, i) => absent[i] && history.rows.includes(row));
+      if (stale.length) history.update(stale.map(row => ({...row, deleted: true,
+        updatedAt: Math.max(Date.now(), row.updatedAt + 1)})), true);
+    }).catch(() => { /* Uncertain catalog data must never remove progress. */ });
+    return () => { cancelled = true; };
+  }, [freshCatalog, historyRows, history, downloadsReady, completedDownloads]);
 
   const [bitmapOnlyDisc, setBitmapOnlyDisc] = useState('');
   const pgsHint = bitmapOnlyDisc && bitmapOnlyDisc === selectedFile?.link && !externalSubtitle
@@ -3618,6 +3665,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const { baseUrl } = vaultRef.current;
     if (!baseUrl) { setLoading(false); setFolderLoading(false); return; }
     const isRoot = path === '/0:/';
+    if (isRoot) setFreshCatalog(undefined);
     archiveListing.current = null;
     const generation = ++directoryRequest.current;
     const current = () => generation === directoryRequest.current;
@@ -3650,8 +3698,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     else setFolderLoading(!seriesViews.has(key));
 
     try {
-      const refreshAt = isPullRefresh ? Date.now() : undefined;
-      const listing = requestRawDirectory(path, refreshAt).then(files => ({files}), error => ({error}));
+      const startedAt = Date.now();
+      const refreshAt = isPullRefresh ? startedAt : undefined;
+      const listing = requestDirectoryPage(path, refreshAt).catch(error => ({error}));
       const [raw] = await Promise.all([
         seriesViews.has(key) || (isPullRefresh && isRoot && homeFilesRef.current.length) ? null : AsyncStorage.getItem(key).catch(() => null),
         titleCache.hydrate(), titleArtwork.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(),
@@ -3767,6 +3816,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         setActiveSeason(null);
         setSeriesParentTitle('');
         setHomeFiles(incomingFiles);
+        setFreshCatalog({at: startedAt, missing: historyCatalog(result, child => requestDirectoryPage(child, refreshAt))});
       } else {
         if (inspectArchive) {
           try {
@@ -3977,6 +4027,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return true;
   };
 
+  const resolveHistoryFile = async (row: WatchEntry) => {
+    const file = await resolveContinueWatching(row, vaultRef.current.baseUrl, (url, size) =>
+      withArchiveTimeout((row.playlistId || row.vobGroup || row.selectedTitleId) && SecurityVault.listSavedIsoTitle
+        ? SecurityVault.listSavedIsoTitle(url, size, row.playlistId || '', row.vobGroup || '', String(row.selectedTitleId || ''))
+        : SecurityVault.listZipMediaEntries(url, size)));
+    file._historyHdrFlags = row.hdrFlags;
+    file.metadata = {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl};
+    return file;
+  };
+
   const resumeFromHistory = async (row: WatchEntry) => {
     stopIntroSound();
     const request = ++archiveOpenRequestRef.current;
@@ -3984,13 +4044,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setPlayMode('resuming');
     openFile({name: row.fileName, isoPending: true});
     try {
-      const file = await resolveContinueWatching(row, vaultRef.current.baseUrl, (url, size) =>
-        withArchiveTimeout((row.playlistId || row.vobGroup || row.selectedTitleId) && SecurityVault.listSavedIsoTitle
-          ? SecurityVault.listSavedIsoTitle(url, size, row.playlistId || '', row.vobGroup || '', String(row.selectedTitleId || ''))
-          : SecurityVault.listZipMediaEntries(url, size)));
+      const file = await resolveHistoryFile(row);
       if (request !== archiveOpenRequestRef.current) return;
-      file._historyHdrFlags = row.hdrFlags;
-      file.metadata = {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl};
       setVersionGroup([file]);
       openFile(file);
       resumePosition.current = row.positionMs / 1000;
@@ -6033,14 +6088,46 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         || info.resolution || (format.hasDV ? 'DV' : format.hasHDR ? 'HDR' : format.hasHLG ? 'HLG' : undefined),
       details: selectHeroCard};
   }, [metadataMap, folderClassifications, mediaInfoMap, selectHeroCard]);
-  const historyActions = useRef({resume: resumeFromHistory, remove: removeContinueWatchingItem, items: continueWatchingItems});
+  const openHistoryDetails = async (row: WatchEntry) => {
+    navigationHaptics.selection();
+    const parent = row.filePath?.slice(0, row.filePath.lastIndexOf('/') + 1);
+    const source = {name: row.fileName, id: row.trackFileId, _parentPath: parent};
+    const entry = parent?.startsWith('/0:/') ? library.find(title => currentTitle(title, source)) : undefined;
+    if (entry?.series) return openHeroDetails(entry);
+    if (entry && row.mediaType === 'direct') {
+      const editions = entry.item._versions?.length ? entry.item._versions : [entry.item];
+      const file = editions.find((item: any) => (row.trackFileId && item.id === row.trackFileId) ||
+        historyKey(item, entry.item._parentPath || '/0:/') === row.mediaKey);
+      if (file) { selectEdition(file, editions); return; }
+    }
+    // A local file, saved disc title or archive member may have no grid card.
+    // Resolve the exact recorded source, without entering the resume path.
+    const request = ++heroRequest.current;
+    try {
+      const file = await resolveHistoryFile(row);
+      if (request !== heroRequest.current) return;
+      setVersionGroup([file]);
+      openFile(file);
+    } catch (error) {
+      if (request === heroRequest.current)
+        Alert.alert('Continue Watching', playbackErrorMessage(error, 'Could not open this title.'));
+    }
+  };
+  const historyActions = useRef({resume: resumeFromHistory, details: openHistoryDetails, remove: removeContinueWatchingItem, items: continueWatchingItems});
   React.useLayoutEffect(() => {
-    historyActions.current = {resume: resumeFromHistory, remove: removeContinueWatchingItem, items: continueWatchingItems};
+    historyActions.current = {resume: resumeFromHistory, details: openHistoryDetails, remove: removeContinueWatchingItem, items: continueWatchingItems};
   });
   const resumeCard = useCallback((id: string) => {
     const {resume, items} = historyActions.current;
     const item = items.find(candidate => candidate.id === id);
     if (item) void resume(item._history);
+  }, []);
+  const detailsCard = useCallback((id: string) => {
+    const {details, items} = historyActions.current;
+    const index = items.findIndex(candidate => candidate.id === id);
+    if (index < 0) return;
+    lastHomeCardIdRef.current = 'cw_play_' + index;
+    void details(items[index]._history);
   }, []);
   const removeCard = useCallback((id: string) => {
     const {remove, items} = historyActions.current;
@@ -6069,8 +6156,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       subtitle={[row.episodeLabel, formatRemainingLabel(cwSec, cwDur)].filter(Boolean).join(' • ')}
       cwPct={cwPct} showBackdrop={show?.backdrop_path} parentBackdrop={parentMeta?.backdrop} historyBackdrop={row.backdropUrl}
       detailBackdrops={parentMeta?.detailBackdrops} showPoster={show?.poster_path} parentPoster={parentMeta?.poster}
-      historyPoster={row.posterUrl} vaultReady={vaultReady} resume={resumeCard} remove={removeCard} />;
-  }, [describeEpisode, episodeRevision, metadataMap, vaultReady, resumeCard, removeCard]);
+      historyPoster={row.posterUrl} vaultReady={vaultReady} resume={resumeCard} details={detailsCard} remove={removeCard} />;
+  }, [describeEpisode, episodeRevision, metadataMap, vaultReady, resumeCard, detailsCard, removeCard]);
   const renderContinueWatching = useCallback(() => {
     if (!rootHistoryVisible || !home.hasHistory) return null;
     // If the last entry disappears above the viewport, retain only its measured space.
@@ -6113,7 +6200,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     navigationHaptics.selection();
     profileNavigation.openProfiles(false);
   };
-  const avatarSelect = useAvatarSelect(catalogActive && headerFocusUnlocked &&
+  const avatarSelect = useSelectHold(catalogActive && headerFocusUnlocked &&
     (currentActiveLayer === 'home' || currentActiveLayer === 'folder'), switchFromAvatar);
 
   if (securityCompromised) {
@@ -6206,7 +6293,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </FocusableButton>
         <FocusableButton focusId="hdr_profile" catalog {...actionFeedback} glowBorderRadius={20}
           accessibilityRole="button" accessibilityLabel="Profile & Settings" isHeaderControl style={styles.headerIconBtn}
-          accessibilityHint="Hold to switch profiles" delayLongPress={PROFILE_HOLD_MS}
+          accessibilityHint="Hold to switch profiles" delayLongPress={SELECT_HOLD_MS}
           {...avatarSelect.focusProps} onLongPress={switchFromAvatar}
           onPress={() => {
             if (avatarSelect.held.current) { avatarSelect.held.current = false; return; }
@@ -6377,7 +6464,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics} show={setStudioPage}
         directLogout={studioRoot.current === 'logout'}
         control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
-        check={updates.supported ? () => closeStudioThen(() => { if (hubOpen) closeHub(); updates.check(); }) : undefined}
         confirm={() => closeStudioThen(onLogout)} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser

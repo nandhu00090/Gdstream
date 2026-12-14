@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.0]
+
+- Tap a Continue Watching card to resume or hold it to open movie or series details.
+- Catalog sync clears deleted Drive titles from Continue Watching while keeping offline entries.
+- Check for Updates now lives in one place under Profile & Settings → Library & System.
+
 ## [1.9.109]
 
 - Routed metadata and artwork exclusively through the authenticated proxy and removed legacy library login credentials.

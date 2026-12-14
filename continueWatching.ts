@@ -80,3 +80,47 @@ export async function resolveContinueWatching(row: WatchEntry, base: string,
   if (!file) throw new Error('The saved disc is unavailable.');
   return {...file, _historyKey: row.mediaKey, _trackSeriesKey: row.trackSeriesKey, _archiveSiblings: iso ? undefined : entries};
 }
+
+// Only complete, non-empty network listings can prove a Drive path is gone.
+// Keep the raw names here, before editions, seasons and UI filters collapse rows.
+type ListingFile = {name: string; id?: string; mimeType?: string};
+export type HistoryListing = {files: ListingFile[]; complete: boolean};
+
+function indexListing({files, complete}: HistoryListing) {
+  if (!complete || !files.length || !files.every(file => typeof file?.name === 'string' && file.name.trim())) return;
+  const names = new Map<string, ListingFile>();
+  const ids = new Set<string>();
+  for (const file of files) {
+    names.set(encodeLibraryName(file.name), file);
+    if (file.id) ids.add(file.id);
+  }
+  return {names, ids};
+}
+
+export function historyCatalog(root: HistoryListing, read: (path: string) => Promise<HistoryListing>) {
+  const first = indexListing(root);
+  if (!first) return;
+  // Share reads across episodes and late profile hydration for this refresh only.
+  const folders = new Map<string, Promise<ReturnType<typeof indexListing>>>();
+  return async (row: WatchEntry, downloads: Set<string>) => {
+    if (!row.filePath?.startsWith('/0:/') || /^(?:file|content):/i.test(row.streamUrl)) return false;
+    const parts = row.filePath.slice(4).split('/').map(encodeLibraryName);
+    if (parts.some(part => !part || part === '.' || part === '..') ||
+        downloads.has(encodeLibraryName(row.fileName)) || downloads.has(parts[parts.length - 1])) return false;
+    let listing = first;
+    let path = '/0:/';
+    for (const [i, name] of parts.entries()) {
+      if (row.trackFileId && listing.ids.has(row.trackFileId)) return false;
+      const file = listing.names.get(name);
+      if (!file) return true;
+      // A ZIP/RAR member or ISO title is identified by its outer Drive file.
+      if (i === parts.length - 1 || !file.mimeType?.includes('folder')) return false;
+      path += name + '/';
+      if (!folders.has(path)) folders.set(path, read(path).then(indexListing).catch(() => undefined));
+      const child = await folders.get(path);
+      if (!child) return false;
+      listing = child;
+    }
+    return false;
+  };
+}

@@ -90,7 +90,7 @@ function Logs({control, instant}: Pick<Props, 'control' | 'instant'>) {
   </ChoiceModal>;
 }
 
-function Specs({caps, version, check, logout, control, instant}: Pick<Props, 'caps' | 'version' | 'check' | 'control' | 'instant'> & {
+function Specs({caps, version, logout, control, instant}: Pick<Props, 'caps' | 'version' | 'control' | 'instant'> & {
   logout: () => void;
 }) {
   const model = [caps?.manufacturer, caps?.model].filter(Boolean).join(' ');
@@ -109,9 +109,7 @@ function Specs({caps, version, check, logout, control, instant}: Pick<Props, 'ca
     </>}>
     <View style={styles.sections}>
       <View style={[styles.inset, styles.summary]}>
-        <View style={styles.summaryHead}><Text style={styles.appName}>{version ? 'Onyx v' + version : 'Onyx'}</Text>
-          {check && <Action focusId="diagnostics_update" label="Check for Updates" text="Check for Updates" onPress={() => { navigationHaptics.selection(); check(); }} />}
-        </View>
+        <Text style={styles.appName}>{version ? 'Onyx v' + version : 'Onyx'}</Text>
         {!!model && <Text selectable style={styles.model}>{model}</Text>}
         {!!android && <Text style={styles.note}>{android}</Text>}
         {!caps && <Text style={styles.note}>{caps === undefined ? 'Checking display…' : 'Device information unavailable.'}</Text>}
@@ -159,15 +157,15 @@ function LogoutConfirmation({control, confirm, instant, directLogout}: Pick<Prop
 type Props = {
   instant?: boolean; directLogout?: boolean;
   page: StudioPage; show: (page: StudioPage) => void; control: ReturnType<typeof useChoiceModal>;
-  caps: DeviceHdrCaps | null | undefined; version: string; check?: () => void; confirm: () => void;
+  caps: DeviceHdrCaps | null | undefined; version: string; confirm: () => void;
 };
-export function StudioDiagnostics({page, show, control, caps, version, check, confirm, directLogout, instant}: Props) {
+export function StudioDiagnostics({page, show, control, caps, version, confirm, directLogout, instant}: Props) {
   if (page === 'logout') {
     return <LogoutConfirmation control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
   }
   return page === 'logs'
     ? <Logs control={control} instant={instant}/>
-    : <Specs caps={caps} version={version} check={check} logout={() => show('logout')} control={control} instant={instant}/>;
+    : <Specs caps={caps} version={version} logout={() => show('logout')} control={control} instant={instant}/>;
 }
 
 const styles = StyleSheet.create({
@@ -186,7 +184,7 @@ const styles = StyleSheet.create({
   scroll: {flexShrink: 1}, sections: {gap: 12}, console: {padding: 12, gap: 5},
   inset: {backgroundColor: '#06070A', borderWidth: 1, borderColor: border, borderRadius: 14},
   line: {fontFamily: 'monospace', fontSize: 12, lineHeight: 18, color: '#DBDEE6'}, timestamp: {color: '#8990A0'},
-  summary: {padding: 14, gap: 5}, summaryHead: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between'},
+  summary: {padding: 14, gap: 5},
   appName: {fontFamily: 'PlusJakartaSans-Bold', fontSize: 16, color: '#FFF'},
   model: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 14, color: '#ECEEF2'},
   note: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, color: '#A8AFBC'},
