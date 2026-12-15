@@ -1,5 +1,5 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import {ActivityIndicator, Alert, Animated, AppState, NativeModules, Platform, View} from 'react-native';
+import {ActivityIndicator, Alert, Animated, AppState, DeviceEventEmitter, NativeModules, Platform, View} from 'react-native';
 import {bindTmdbSession} from './tmdbSession';
 import {stopIntroSound} from '../startupSound';
 import {nativeMotion, useReducedMotion} from '../components/OnyxGlass';
@@ -37,6 +37,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   const operation = useRef(0);
   const working = useRef(false);
   const session = useRef<Session | null>(null);
+  const failures = useRef(0);
   const due = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const active = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
@@ -47,7 +48,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     working.current = true;
     setBusy(true);
     clearTimeout(timer.current);
-    if (!session.current || session.current.expiresAt <= Date.now()) setGate({status: 'checking'});
+    if (!session.current) setGate({status: 'checking'});
     try {
       const device = await getDeviceId();
       if (version !== operation.current) return;
@@ -55,7 +56,10 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
       if (version !== operation.current) return;
       session.current = verified;
       if (verified) {
-        due.current = Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
+        failures.current = verified.retryVerification ? Math.min(5, failures.current + 1) : 0;
+        due.current = failures.current
+          ? Date.now() + 2500 * 2 ** failures.current + Math.random() * 1000
+          : Math.min(Date.now() + REFRESH_MS, verified.expiresAt - 60_000);
         setGate({status: 'authenticated', session: verified});
         if (active.current) timer.current = setTimeout(verify, Math.max(1000, due.current - Date.now()));
       } else setGate({status: 'login'});
@@ -74,6 +78,10 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   useEffect(() => {
     // The Android transport checks the Worker rollout before releasing credentials.
     const unbind = Platform.OS === 'android' ? bindTmdbSession(() => session.current, verify) : undefined;
+    // The Android foreground service keeps time while React timers are suspended.
+    const renewal = DeviceEventEmitter.addListener('OnyxPlaybackRenewal', () => {
+      if (session.current) void verify();
+    });
     void verify();
     const sub = AppState.addEventListener('change', state => {
       active.current = state === 'active';
@@ -84,7 +92,7 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
         else timer.current = setTimeout(verify, due.current - Date.now());
       }
     });
-    return () => { unbind?.(); ++operation.current; working.current = false; clearTimeout(timer.current); sub.remove(); };
+    return () => { renewal.remove(); unbind?.(); ++operation.current; working.current = false; clearTimeout(timer.current); sub.remove(); };
   }, [verify]);
 
   async function login() {

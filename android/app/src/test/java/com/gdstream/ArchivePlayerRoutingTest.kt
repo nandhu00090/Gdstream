@@ -135,7 +135,7 @@ class ArchivePlayerRoutingTest {
         val player = VideoPlayerModule(reactContext)
         val registryField = SecurityVaultModule::class.java.getDeclaredField("archiveEntryRegistry").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        val entries = registryField.get(security) as java.util.concurrent.ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+        val entries = registryField.get(security) as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
         val target = SecurityVaultModule.ArchiveEntryTarget(
             id = "dvd_intent",
             archiveUrl = "http://127.0.0.1:1/never-fetch",

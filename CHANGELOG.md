@@ -1,5 +1,12 @@
 # Onyx release notes
 
+## [2.0.11]
+
+- External playback renews access in the background and ignores delayed launches and Stop actions from older sessions.
+- Temporary network failures keep verified sessions available, with local playback for up to 24 hours after token expiry.
+- Disconnecting headphones pauses playback. Calls and brief audio interruptions respect your pause and volume settings.
+- Archive registrations and ZIP indexes now evict older entries to limit memory and disk use.
+
 ## [2.0.10]
 
 - Player startup prepares playback resources in the background and defers Watch Next artwork until the stream loads.

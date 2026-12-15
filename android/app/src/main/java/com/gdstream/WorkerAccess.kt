@@ -10,8 +10,13 @@ import java.net.URL
 /** Only the origin obtained from the native vault may receive the Firebase ID token. */
 internal object WorkerAccess {
     @Volatile private var origin: URI? = null
-    @Volatile private var token: String? = null
-    val authenticated: Boolean get() = token != null
+    val session = PlaybackRenewal()
+    val authenticated: Boolean get() = session.valid
+    fun beforeRange(url: String): PlaybackRenewal.Revision {
+        val version = session.version
+        if (isWorker(url) && !authenticated) session.awaitReplacement(version)
+        return session.version
+    }
 
     fun trust(base: String) {
         val uri = URI(base)
@@ -34,8 +39,8 @@ internal object WorkerAccess {
 
     fun pushEndpoint() = origin?.resolve("/api/push/")?.toASCIIString()?.takeIf { authenticated && isWorker(it) }
 
-    fun setToken(value: String?) { token = value?.takeIf { it.isNotBlank() } }
-    internal fun bearer() = "Bearer " + (token ?: throw IOException("Sign in to access the library"))
+    fun setToken(value: String?) = session.publish(value, Long.MAX_VALUE, if (value.isNullOrBlank()) 0 else Long.MAX_VALUE)
+    internal fun bearer() = session.bearer()
 
     fun authorize(connection: HttpURLConnection) {
         if (isWorker(connection.url.toExternalForm())) connection.setRequestProperty("Authorization", bearer())
@@ -50,4 +55,71 @@ internal object WorkerAccess {
     }
 
     val interceptor = Interceptor { chain -> chain.proceed(authorize(chain.request())) }
+}
+
+/** A service heartbeat and concurrent range failures share one JS refresh. Never
+ * wait under a monitor or on the main looper. Logout breaks every outstanding wait. */
+internal class PlaybackRenewal(private val clock: () -> Long = System::currentTimeMillis) {
+    @Volatile var request: (() -> Unit)? = null
+    class Revision(val account: Any = Any())
+    @Volatile var version = Revision()
+        private set
+    private var token: String? = null
+    private var expiry = 0L
+    private var localUntil = 0L
+    private var nextAttempt = 0L
+    private var pending: java.util.concurrent.CountDownLatch? = null
+
+    val established get() = synchronized(this) { localUntil > 0 }
+    val localAccess get() = synchronized(this) { clock() < localUntil }
+    val valid get() = synchronized(this) { token != null && clock() < expiry }
+    @Synchronized fun bearer(): String {
+        if (!valid) throw IOException("Sign in to access the library")
+        return "Bearer $token"
+    }
+    @Synchronized fun publish(value: String?, expiresAt: Long, offlineUntil: Long) {
+        val fresh = value?.takeIf { it.isNotBlank() }
+        if (offlineUntil == 0L) {
+            version = Revision()
+            nextAttempt = 0
+        } else if (token != fresh) {
+            version = Revision(version.account)
+            if (fresh != null && expiresAt > clock() + 120_000) nextAttempt = 0
+        }
+        token = fresh
+        expiry = expiresAt
+        localUntil = offlineUntil
+        pending?.countDown()
+        pending = null
+    }
+
+    fun heartbeat() {
+        val due = synchronized(this) { localAccess && expiry - clock() <= 120_000 }
+        if (due) begin(version)
+    }
+
+    private fun begin(expected: Revision): java.util.concurrent.CountDownLatch? {
+        val send: () -> Unit
+        val latch = synchronized(this) {
+            if (expected != version || !localAccess) return null
+            if (clock() < nextAttempt) return pending
+            send = request ?: return null
+            nextAttempt = clock() + 15_000
+            java.util.concurrent.CountDownLatch(1).also { pending = it }
+        }
+        runCatching { send() }.onFailure { latch.countDown() }
+        return latch
+    }
+
+    fun awaitReplacement(expected: Revision) {
+        try {
+            begin(expected)?.await(12, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.InterruptedIOException("Playback renewal interrupted")
+        }
+        synchronized(this) {
+            if (expected.account !== version.account || expected === version || !valid) throw IOException("Playback authorization unavailable")
+        }
+    }
 }

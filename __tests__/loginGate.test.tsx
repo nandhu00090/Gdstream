@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import { AccessibilityInfo, Animated, AppState, NativeModules, Platform, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, DeviceEventEmitter, NativeModules, Platform, StyleSheet, Text, View } from 'react-native';
 import {GlassSurface} from '../src/components/GlassSurface';
 import {PasswordSpill, type SpillControl} from '../src/components/PasswordSpill';
 import {LaunchLockup} from '../src/components/OnyxLogo';
@@ -206,6 +206,17 @@ test('reduced motion masks pasted input immediately and completes verified feedb
   expect(login.mock.lastCall?.[1]).toBe('a long pasted phrase!');
   expect(tree.root.findByProps({testID: 'login-checkmark'})).toBeDefined();
   await act(async () => { jest.advanceTimersByTime(180); });
+  expect(entered).toHaveBeenCalledTimes(1);
+});
+
+test('foreground bridge can renew while app timers are suspended, coalescing parallel requests', async () => {
+  verify.mockImplementation(async () => fresh());
+  await mount();
+  await act(async () => onState('background'));
+  await act(async () => {
+    for (let i = 0; i < 6; i++) DeviceEventEmitter.emit('OnyxPlaybackRenewal');
+  });
+  expect(verify).toHaveBeenCalledTimes(2);
   expect(entered).toHaveBeenCalledTimes(1);
 });
 

@@ -7,3 +7,14 @@ internal class ArchiveBridgeLifetime(private val now: () -> Long = { System.nano
     @Synchronized fun transferred(bytes: Long) { if (bytes > 0) lastTransfer = now() }
     @Synchronized fun canStop(): Boolean = now() - lastTransfer >= 120_000
 }
+
+/** Resolve/probe outside the lock. Dispatch only while still the most recent request. */
+internal class ExternalLaunch {
+    private var revision = 0L
+    @Synchronized fun next() = ++revision
+    @Synchronized fun dispatch(ticket: Long, launch: () -> Unit): Boolean {
+        if (ticket != revision) return false
+        launch()
+        return true
+    }
+}

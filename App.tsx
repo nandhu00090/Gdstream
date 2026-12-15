@@ -685,10 +685,10 @@ const PlayerLevelHud = React.memo(function PlayerLevelHud({sample, leftInset, ri
   return <PlayerLevelIndicator {...level} leftInset={leftInset} rightInset={rightInset} />;
 });
 
-function VolumeVideo({level, externalTrack, ...props}: React.ComponentPropsWithRef<typeof Video> & {
-  level: PlayerValue<number>; externalTrack?: {uri: string; syncMs: number};
+function VolumeVideo({level, ducked, externalTrack, ...props}: React.ComponentPropsWithRef<typeof Video> & {
+  level: PlayerValue<number>; ducked?: boolean; externalTrack?: {uri: string; syncMs: number};
 }) {
-  const volume = Math.min(1, React.useSyncExternalStore(level.subscribe, level.snapshot));
+  const volume = Math.min(1, React.useSyncExternalStore(level.subscribe, level.snapshot)) * (ducked ? 0.2 : 1);
   const track = useMemo(() => externalTrack
     ? {type: 'external', value: JSON.stringify({...externalTrack, volume})} : props.selectedAudioTrack,
     [externalTrack, volume, props.selectedAudioTrack]);
@@ -1259,6 +1259,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [navigationReady, onHomeReady, uid]);
   const [selectedFile, setSelectedFile] = useState<any>(null);
   const [playMode, setPlayMode] = useState<string | null>(null);
+  const externalRequest = useRef(0);
+  const cancelExternal = useCallback(() => {
+    ++externalRequest.current;
+    VideoPlayerManager?.cancelExternalLaunch?.();
+    setPlayMode(old => old === 'external' ? null : old);
+  }, []);
+  React.useLayoutEffect(() => () => cancelExternal(), [activeTab, profileId, cancelExternal]);
   const appInForeground = useIsAppActive();
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground);
   // Keep the originating Detail mounted. Play in App opens a different, local file above Downloads.
@@ -1617,7 +1624,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setShowControls(true);
     lastPlayerActivityRef.current = Date.now();
   }, []);
-  const [isPaused, setIsPaused] = useState(false);
+  const [userPaused, setIsPaused] = useState(false);
+  const [interruption, setInterruption] = useState<'pause' | 'duck' | null>(null);
+  const isPaused = userPaused || interruption === 'pause';
   const [isVideoBuffering, setIsVideoBuffering] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(IS_TV);
   const [playbackRate, setPlaybackRate] = useState(1.0);
@@ -1685,7 +1694,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false}), [playbackIdentity]);
   const activeTrackSession = useRef(trackSession);
-  React.useLayoutEffect(() => { activeTrackSession.current = trackSession; }, [trackSession]);
+  React.useLayoutEffect(() => { activeTrackSession.current = trackSession; setInterruption(null); }, [trackSession]);
   const [audioTracks, setAudioTracks] = useState<PlayerTrack[]>([]);
   const [textTracks, setTextTracks] = useState<PlayerTrack[]>([]);
   const [selectedAudio, setSelectedAudio] = useState<any>(undefined);
@@ -2262,6 +2271,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         closeInternalPlayer();
         return true;
       } else if (downloadsOnTop) {
+        cancelExternal();
         setActiveTab('catalog');
         return true;
       } else if (selectedFile) {
@@ -2409,12 +2419,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const standaloneSources = useRef(new Map<string, Promise<string>>());
   const resolvePlaybackUrl = useCallback(async (file: any, rejectedUrl?: string) => {
+    if (file.archiveFormat === 'ISO' && file.link) {
+      if (!file.outerUrl || !SecurityVault?.hasArchiveRegistration ||
+          await SecurityVault.hasArchiveRegistration(file.link)) return file.link;
+      const rows = JSON.parse(await SecurityVault.listSavedIsoTitle(file.outerUrl, Number(file.outerSize || 0),
+        file.playlistId || '', file.vobGroup || '', String(file.selectedTitleId || '')));
+      if (rows.length !== 1 || !rows[0].link || (file.innerName && file.innerName !== rows[0].name))
+        throw new Error('Could not restore the selected disc title.');
+      return rows[0].link;
+    }
     const candidate = getStreamUrl(file);
     const listedUrl = /^(file|content):/i.test(candidate) ? await checkedLocalUrl(file, candidate) : candidate;
     if (isArchiveMember(file) && !/^(file|content):/i.test(listedUrl)) {
       return resolveArchiveMember(file, vaultRef.current.baseUrl, (source, size, path) => rejectedUrl
         ? SecurityVault.reregisterArchiveMember(source, size, path, rejectedUrl)
-        : SecurityVault.listZipMediaEntries(source, size));
+        : SecurityVault.listArchiveForMember
+          ? SecurityVault.listArchiveForMember(source, size, path)
+          : SecurityVault.listZipMediaEntries(source, size));
     }
     const signedDisc = !file?.isZipEntry && /\/download\.aspx(?:[?#]|$)/i.test(listedUrl) &&
       (/\.(m2ts|vob)$/i.test(file?.name || '') || /mp2t/i.test(file?.mimeType || ''));
@@ -2433,7 +2454,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!pending) {
       pending = SecurityVault.resolveStandaloneDisc(url, name, Number(file?.size || 0), originalLanguage) as Promise<string>;
       standaloneSources.current.set(key, pending);
-      pending.catch(() => standaloneSources.current.delete(key));
+      // Only deduplicate concurrent probes. An idle handle can be evicted natively.
+      const done = () => standaloneSources.current.delete(key);
+      pending.then(done, done);
     }
     try { return await pending; } catch (error) {
       if (namedDisc) throw error;
@@ -2903,6 +2926,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
   const closeDetails = () => {
+    cancelExternal();
     archiveOpenRequestRef.current++;
     setOpeningIso(false);
     setIsoInspectionError(false);
@@ -2915,6 +2939,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const openZipArchiveFile = async (zipItem: any, basePathOverride?: string, playOnOpen = false, editions: any[] = []) => {
+    cancelExternal();
     directoryRequest.current++;
     const requestId = ++archiveOpenRequestRef.current;
     lastFolderCardIdRef.current = 'fcard_0';
@@ -3615,7 +3640,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (!IS_TV || ![23, 66, 62].includes(keyCode)) lockControl.current?.wake();
         return;
       }
-      if (keyCode === 85 || keyCode === 126 || keyCode === 127) { setIsPaused(p => !p); return; }
+      if (keyCode === 85 || keyCode === 126 || keyCode === 127) { setIsPaused(p => keyCode === 85 ? !p : keyCode === 127); return; }
       if (keyCode === 89) { triggerStepSeek(false); return; }
       if (keyCode === 90) { triggerStepSeek(true); return; }
       if (activeMenu) return;
@@ -3991,6 +4016,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const openFile = (file: any) => {
+    cancelExternal();
     resumePosition.current = null;
     switchingEpisode.current = false;
     lastCheckpointMs.current = -Infinity;
@@ -4038,6 +4064,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
+    cancelExternal();
     if (!file || file.isoPending || preparingFile.current?.file === file) return;
     playbackOwner.current = scope;
     stopIntroSound();
@@ -4145,6 +4172,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode) => {
+    cancelExternal();
     if (!fileToPlay || fileToPlay.isoPending) return;
     if (/\.iso$/i.test(fileToPlay.name || '') && !fileToPlay.isZipEntry) { void openZipArchiveFile(fileToPlay); return; }
     const info = parseMediaFilename(fileToPlay.name, false);
@@ -4191,10 +4219,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const info = parseMediaFilename(file.name, false);
     const meta = metadataMap[file.name];
     const movie = file.archiveFormat === 'ISO' && /\.m2ts$/i.test(file.innerName || '');
-    const url = movie
-      ? `${file.link}?offline=m2ts#${file.outerSize || 0}:${encodeURIComponent(file.outerUrl)}`
-      : getRemoteDownloadUrl(file);
     try {
+      const url = movie
+        ? `${await resolvePlaybackUrl(file)}?offline=m2ts#${file.outerSize || 0}:${encodeURIComponent(file.outerUrl)}`
+        : getRemoteDownloadUrl(file);
       await DownloadEngine?.startDownload(url, file.innerName || file.name, info.cleanTitle, displayArtwork(meta?.poster, 'poster') || '');
     } catch {
       Alert.alert('Error', 'Could not start download!');
@@ -4208,6 +4236,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const selectEdition = (file: any, editions: any[], play = false) => {
+    cancelExternal();
     if (!file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name)) {
       void openZipArchiveFile(file, file._parentPath, play, editions);
       return;
@@ -4307,23 +4336,30 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const openInExternalPlayer = async (targetFile = selectedFile, vlc = false) => {
     if (!targetFile || targetFile.isoPending) return;
+    cancelExternal();
+    const ticket = externalRequest.current;
+    const stale = () => ticket !== externalRequest.current;
     stopIntroSound();
     mediaInspection.current?.abort();
     closeInternalPlayer(false);
-    setPlayMode('external'); // Suppress metadata probes while the external player owns the stream.
-    // Commit the paused/unmounted native view before handing the proxy to the external app.
+    setPlayMode('external');
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     try {
+      if (stale()) return;
       await SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
-      // Pass the registered ISO entry to native so the chooser and VLC use its CLPI playlist.
-      const url = targetFile.archiveFormat === 'ISO' && targetFile.link
-        ? targetFile.link : await resolvePlaybackUrl(targetFile);
-      await discoverDiscSubtitles(targetFile);
+      if (stale()) return;
+      const url = await resolvePlaybackUrl(targetFile);
+      if (stale()) return;
+      await discoverDiscSubtitles(targetFile.archiveFormat === 'ISO' ? {...targetFile, link: url} : targetFile);
+      if (stale()) return;
       const picked = targetFile === selectedFile ? externalSubtitle : null;
       await SecurityVault?.setExternalSubtitle?.(url, picked?.name ?? null, picked?.content ?? null);
-      if (vlc) await VideoPlayerManager.playVideoInVlc(url);
-      else if (await VideoPlayerManager.playVideo(url, 'Open with external player') === false) setPlayMode(null);
+      if (stale()) return;
+      const launched = vlc ? await VideoPlayerManager.playVideoInVlc(url)
+        : await VideoPlayerManager.playVideo(url, 'Open with external player');
+      if (!stale() && launched === false) setPlayMode(null);
     } catch (error) {
+      if (stale()) return;
       setPlayMode(null);
       if (error instanceof MissingDownload) {
         ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
@@ -5104,13 +5140,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               ],
             },
           ]}>
-        <VolumeVideo level={volumeRef} externalTrack={externalTrack}
+        <VolumeVideo level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
           key={playbackIdentity}
           ref={videoRef}
           source={playbackSource}
           style={styles.videoPlayer}
           resizeMode={resizeMode}
-          paused={isPaused}
+          paused={userPaused}
+          onAudioBecomingNoisy={() => {
+            if (activeTrackSession.current !== trackSession) return;
+            setInterruption(null);
+            setIsPaused(true);
+          }}
+          onAudioFocusChanged={({hasAudioFocus, focusChange}: {hasAudioFocus: boolean; focusChange?: number}) => {
+            if (activeTrackSession.current !== trackSession) return;
+            // Native holds transport during transient loss. Don't feed that pause
+            // back as user intent or a headset disconnect could resume on gain.
+            if (hasAudioFocus) setInterruption(null);
+            else if (focusChange === -3) setInterruption('duck');
+            else if (focusChange === -2) setInterruption('pause');
+            else { setInterruption(null); setIsPaused(true); }
+          }}
           muted={isExternalAudioSelected}
           disableFocus={separateAudioPlayer}
           rate={playbackRate}
@@ -5178,7 +5228,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </PlayerViewport>
 
         {separateAudioPlayer && !!externalAudio && (
-          <VolumeVideo level={volumeRef}
+          <VolumeVideo level={volumeRef} ducked={interruption === 'duck'}
             key={externalAudio.uri}
             ref={externalAudioRef}
             source={{ uri: externalAudio.uri }}
@@ -5448,6 +5498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 onPress={() => {
                   if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer) {
                     stopIntroSound();
+                    cancelExternal();
                     SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
                   }
                 }}>
@@ -5661,7 +5712,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // 🔥 3. DOWNLOADS TAB OVERLAY 🔥
   const playDownload = async (item: DownloadItem, external: boolean, detailsOnly = false) => {
-    if (!item.filePath || !await checkDownload(item.filePath)) {
+    cancelExternal();
+    const ticket = externalRequest.current;
+    const present = item.filePath && await checkDownload(item.filePath);
+    if (ticket !== externalRequest.current) return;
+    if (!item.filePath || !present) {
       ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
       return;
     }
@@ -5681,7 +5736,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <View style={[styles.downloadsOverlayScreen, downloadsOverDetail && {zIndex: 51}]}>
         <View style={styles.topHeaderBar}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <FocusableButton catalog accessibilityLabel={downloadsOverDetail ? 'Back to details' : 'Back to catalog'} focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => setActiveTab('catalog')}>
+            <FocusableButton catalog accessibilityLabel={downloadsOverDetail ? 'Back to details' : 'Back to catalog'} focusId="dl_back_btn" style={styles.headerIconBtn} onPress={() => { cancelExternal(); setActiveTab('catalog'); }}>
               <Icon name="arrow-back" size={22} color="white" />
             </FocusableButton>
             <Text style={styles.headerTitle}>Downloads</Text>

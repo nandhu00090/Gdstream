@@ -16,77 +16,84 @@ import android.os.PowerManager
 class ArchiveStreamService : Service() {
     companion object {
         private const val NOTIFICATION = 8802
-        private val lifetime = ArchiveBridgeLifetime()
-        fun start(context: Context) {
-            lifetime.launched()
+        private const val OWNER = "generation"
+        fun start(context: Context, generation: Long) {
             DebugLogger.log("ARCHIVE_BRIDGE_START", "Starting mediaPlayback foreground service")
-            val intent = Intent(context, ArchiveStreamService::class.java)
+            val intent = Intent(context, ArchiveStreamService::class.java).putExtra(OWNER, generation)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
         }
         fun setAppForeground(value: Boolean) {
             DebugLogger.log("ARCHIVE_BRIDGE_ACTIVITY", "appForeground=$value; active streams retain bridge")
         }
-        fun bytesTransferred(bytes: Long) = lifetime.transferred(bytes)
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var owner = 0L
+    private var lastStart = 0
     private val checkIdle = object : Runnable {
         override fun run() {
-            if (lifetime.canStop()) shutdown("120-second external media inactivity deadline expired", true) else handler.postDelayed(this, 1000)
+            val bridge = ArchiveProxyStreams.external
+            if (bridge == null || bridge.generation != owner || bridge.lifetime.canStop()) {
+                shutdown()
+                return
+            }
+            WorkerAccess.session.heartbeat()
+            handler.postDelayed(this, 1000)
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
+        val requested = intent?.getLongExtra(OWNER, 0L) ?: 0L
+        if (intent?.action == "STOP" || requested != ArchiveProxyStreams.external?.generation) {
+            if (owner == 0L || owner == requested) shutdown()
+            return START_NOT_STICKY
+        }
+        owner = requested
+        handler.removeCallbacks(checkIdle)
         DebugLogger.initialize(applicationContext)
         try {
-            val stop = PendingIntent.getService(this, 0, Intent(this, ArchiveStreamService::class.java)
-                .setAction("STOP"), OnyxNotifications.FLAGS)
+            val stop = PendingIntent.getService(this, owner.toInt(), Intent(this, ArchiveStreamService::class.java)
+                .putExtra(OWNER, owner).setAction("STOP"), OnyxNotifications.FLAGS)
             val notification = OnyxNotifications.builder(this, NoticeChannel.PLAYBACK)
                 .setContentTitle("Onyx").setContentText("Streaming to external player").setOngoing(true)
                 .setContentIntent(OnyxNotifications.open(this, "home")).addAction(0, "Stop", stop).build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else startForeground(NOTIFICATION, notification)
-            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+            if (wakeLock == null) wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GDStream::ArchivePlayback").apply {
                     setReferenceCounted(false)
                     @Suppress("WakelockTimeout")
                     acquire() // Released by service destruction / explicit Stop, including long BD50 playback.
                 }
             @Suppress("DEPRECATION")
-            wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+            if (wifiLock == null) wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
                 .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "GDStream::ArchiveWifi").apply { acquire() }
             handler.postDelayed(checkIdle, 1000)
             DebugLogger.log("ARCHIVE_BRIDGE_READY", "Foreground service and playback locks active")
         } catch (error: Exception) {
             DebugLogger.log("ARCHIVE_BRIDGE_ERR", isoFailureDetails(error))
-            stopSelf()
+            shutdown()
         }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "STOP") shutdown("notification Stop")
-        // A restarted process cannot resurrect its old loopback registrations; do not advertise one.
         return START_NOT_STICKY
     }
 
-    private var resumableShutdown = false
-    private fun shutdown(reason: String, resumable: Boolean = false) {
-        resumableShutdown = resumable
-        SecurityVaultModule.stopArchiveStreams(reason, resumable)
-        stopSelf()
+    private fun shutdown() {
+        handler.removeCallbacks(checkIdle)
+        SecurityVaultModule.releaseExternal(owner)
+        stopSelfResult(lastStart)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        shutdown("GDStream removed from Recents")
+        shutdown()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        SecurityVaultModule.stopArchiveStreams("playback service destroyed", resumableShutdown)
+        SecurityVaultModule.releaseExternal(owner)
         handler.removeCallbacks(checkIdle)
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } finally {
             if (wakeLock?.isHeld == true) wakeLock?.release()

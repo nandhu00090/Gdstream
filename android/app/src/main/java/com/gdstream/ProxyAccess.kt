@@ -34,6 +34,8 @@ internal class ProxyAccess(private val clock: () -> Long = System::nanoTime) {
     private var playing: String? = null
     private val transfers = mutableSetOf<Download>()
 
+    @Synchronized fun inUse() = playing != null || transfers.isNotEmpty()
+
     @Synchronized fun probeToken(): String {
         if (probe == null || clock() >= expires) {
             probe = generate()

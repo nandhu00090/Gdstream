@@ -542,20 +542,25 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     @ReactMethod
     fun playVideoInVlc(url: String, promise: Promise) = launchVideo(url, null, promise)
 
+    private val externalLaunch = ExternalLaunch()
+    @ReactMethod
+    fun cancelExternalLaunch() { externalLaunch.next() }
+
     private fun launchVideo(url: String, chooserTitle: String?, promise: Promise) {
+        val ticket = externalLaunch.next()
         fun failed(error: Exception) {
             DebugLogger.log("ARCHIVE_EXTERNAL_ERR", isoFailureDetails(error))
             try { stopExternalStreamBridge() } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
             promise.reject("E_EXTERNAL_PLAYER", error)
         }
-        fun launch(player: String?) {
+        fun dispatch(resolved: Uri, player: String?) {
             var local: String? = null
             try {
-                var uri = resolvePlayableUri(SecurityVaultModule.externalPlayerUrl(url, player))
+                var uri = resolved
                 if (uri.host == "127.0.0.1" || uri.host == "localhost") {
                     local = SecurityVaultModule.preparePlayerUrl(uri.toString())
                     uri = Uri.parse(local)
-                    ArchiveStreamService.start(reactApplicationContext)
+                    ArchiveStreamService.start(reactApplicationContext, ArchiveProxyStreams.claimExternal(local))
                     SecurityVaultModule.prefetchExternalLaunch(uri.toString())
                 }
                 val intent = externalVideoIntent(uri)
@@ -570,6 +575,18 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             }
         }
 
+        fun launch(player: String?) {
+            val resolved = try {
+                resolvePlayableUri(SecurityVaultModule.externalPlayerUrl(url, player))
+            } catch (error: Exception) {
+                if (!externalLaunch.dispatch(ticket) { failed(error) }) promise.resolve(false)
+                return
+            }
+            val sent = externalLaunch.dispatch(ticket) {
+                dispatch(resolved, player)
+            }
+            if (!sent) promise.resolve(false)
+        }
         val player = if (chooserTitle == null) "org.videolan.vlc" else null
         // Registering a protected direct file can require a remote size probe.
         if (WorkerAccess.isWorker(url)) java.util.concurrent.ForkJoinPool.commonPool().execute { launch(player) }

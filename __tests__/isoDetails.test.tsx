@@ -6,7 +6,7 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
+import { Alert, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -425,6 +425,35 @@ test('X removes outer and persisted inner progress and remains removed after rem
   expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}).findAllByType(Text).map(n => n.props.children))).toBe('Play');
 });
 
+test('ducking respects the selected volume and gain never undoes an unplug or permanent pause', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {id: 'focus', name: 'Focus.2025.mkv', mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const player = () => renderer.root.findByType('Video' as any).props;
+  const focus = (change: number) => Renderer.act(async () =>
+    player().onAudioFocusChanged({hasAudioFocus: change === 1, focusChange: change}));
+  const normal = player().volume;
+  await focus(-3);
+  expect(player().volume).toBeCloseTo(normal * 0.2);
+  await focus(1);
+  expect(player().volume).toBe(normal);
+  await focus(-2);
+  expect(renderer.root.findByProps({focusId: 'player_play_btn'}).props.accessibilityLabel).toBe('Play');
+  await focus(1);
+  expect(player().paused).toBe(false);
+  await focus(-2);
+  await Renderer.act(async () => player().onAudioBecomingNoisy());
+  await focus(1);
+  expect(player().paused).toBe(true);
+  await pressControl('player_play_btn');
+  await focus(-1);
+  await focus(1);
+  expect(player().paused).toBe(true);
+});
+
 test('playback clock updates the HUD without reconciling the player or Home, checkpoints history and saves pause and exit', async () => {
   const name = 'Clock.2025.1080p.mkv';
   const file = {id: 'clock', name, mimeType: 'video/x-matroska'};
@@ -551,6 +580,11 @@ test('selecting SAF audio mutes the primary and forwards URI, offset and volume 
   expect(primary.props.volume).toBe(0);
   expect(primary.props.selectedAudioTrack.type).toBe('external');
   expect(JSON.parse(primary.props.selectedAudioTrack.value)).toEqual({uri, syncMs: 0, volume: 0.8});
+  await Renderer.act(async () => primary.props.onAudioFocusChanged({hasAudioFocus: false, focusChange: -3}));
+  expect(JSON.parse(primary.props.selectedAudioTrack.value).volume).toBeCloseTo(0.16);
+  expect(primary.props.volume).toBe(0);
+  await Renderer.act(async () => primary.props.onAudioFocusChanged({hasAudioFocus: true, focusChange: 1}));
+  expect(JSON.parse(primary.props.selectedAudioTrack.value).volume).toBe(0.8);
 });
 
 test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabilities and keeps external playback available (%s)', async support => {
@@ -2035,6 +2069,49 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   expect(renderer.root.findAllByProps({children: 'Fit to Screen'})).toHaveLength(0);
   expect(picture.props.resizeMode).toBe('contain');
   expect(picture.props.subtitleStyle).toBe(normal);
+});
+
+test.each([true, false])('Back cancels a delayed external handoff (success=%s)', async succeeds => {
+  await mount();
+  await pressControl('card_0');
+  let finish!: () => void;
+  NativeModules.SecurityVault.stopArchivePlayback.mockImplementationOnce(() =>
+    new Promise((resolve, reject) => { finish = () => succeeds ? resolve(true) : reject(new Error('late')); }));
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  try {
+    await Renderer.act(async () => {
+      renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.onPress();
+      jest.advanceTimersByTime(32);
+    });
+    expect(finish).toBeDefined();
+    await pressControl('detail_back_btn');
+    await Renderer.act(async () => finish());
+    expect(NativeModules.VideoPlayerManager.playVideo).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  } finally { alert.mockRestore(); }
+});
+
+test('an evicted disc handle is rebound from its original title before handoff', async () => {
+  const vault = NativeModules.SecurityVault;
+  const row = {name: 'feature.m2ts', link: 'http://127.0.0.1:99/zip/old/feature.m2ts', playlistId: '00001'};
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([row]));
+  await mount();
+  await pressControl('card_0');
+  const link = row.link.replace('/old/', '/new/');
+  vault.hasArchiveRegistration = jest.fn().mockResolvedValue(false);
+  vault.listSavedIsoTitle = jest.fn().mockResolvedValue(JSON.stringify([{...row, link}]));
+  try {
+    await Renderer.act(async () => {
+      renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.onPress();
+      jest.advanceTimersByTime(32);
+    });
+    expect(vault.listSavedIsoTitle).toHaveBeenCalledWith(expect.any(String), expect.any(Number), '00001', '', '');
+    expect(NativeModules.VideoPlayerManager.playVideo).toHaveBeenCalledWith(link, expect.any(String));
+    expect(vault.registerFolderSubtitles).toHaveBeenCalledWith(link, expect.any(Array));
+  } finally {
+    delete vault.hasArchiveRegistration;
+    delete vault.listSavedIsoTitle;
+  }
 });
 
 test('external DVD chooser gets the virtual VOB after ISO resolution', async () => {

@@ -8,6 +8,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkerAccessTest {
+    @Test fun sixRangesShareBackgroundRefreshAndLogoutInvalidatesWaiters() {
+        var now = 1L
+        val auth = PlaybackRenewal { now }
+        auth.publish("before", 200_000, 400_000)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        auth.request = { calls.incrementAndGet() }
+        auth.heartbeat()
+        assertEquals(0, calls.get())
+        now = 100_000
+        auth.heartbeat()
+        val version = auth.version
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val readers = List(6) { pool.submit<String> { auth.awaitReplacement(version); auth.bearer() } }
+            auth.publish("after", 300_000, 400_000)
+            readers.forEach { assertEquals("Bearer after", it.get(2, java.util.concurrent.TimeUnit.SECONDS)) }
+            assertEquals(1, calls.get())
+            now = 310_000
+            assertTrue(auth.localAccess)
+            assertThrows(IOException::class.java) { auth.bearer() }
+            auth.request = { auth.publish(null, 0, 0); auth.publish("different", 500_000, 600_000) }
+            val stale = auth.version
+            assertThrows(IOException::class.java) { auth.awaitReplacement(stale) }
+            assertThrows(IOException::class.java) { auth.awaitReplacement(stale) }
+        } finally { pool.shutdownNow() }
+    }
+
     private fun connection(url: String) = object : HttpURLConnection(URL(url)) {
         override fun connect() {}
         override fun disconnect() {}

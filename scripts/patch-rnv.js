@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { patchAudioFocus } = require('./patch-audio-focus');
 const { patchPlayerLifecycle } = require('./patch-player-lifecycle');
 const { patchIsoPlayer } = require('./patch-iso-player');
 
@@ -158,6 +159,12 @@ fs.writeFileSync(eventSpec, schema.replace(trackEvent, `$1
     channelCount?: Int32;
     isDefault?: boolean;
     forced?: boolean;`));
+patchOnce(eventSpec, '  hasAudioFocus: boolean;', '  hasAudioFocus: boolean;\n  focusChange?: Int32;');
+patchOnce(emitterFile, 'onAudioFocusChanged: (hasFocus: Boolean) -> Unit',
+  'onAudioFocusChanged: (hasFocus: Boolean, focusChange: Int) -> Unit');
+patchOnce(emitterFile, 'onAudioFocusChanged = { hasFocus ->', 'onAudioFocusChanged = { hasFocus, focusChange ->');
+patchOnce(emitterFile, 'putBoolean("hasAudioFocus", hasFocus)',
+  'putBoolean("hasAudioFocus", hasFocus)\n                    putInt("focusChange", focusChange)');
 patchOnce(trackFile, 'class Track {', 'class Track {\n    var sourceFormat: androidx.media3.common.Format? = null');
 for (const kind of ['audio', 'text']) {
   const start = '    private fun ' + kind + 'TracksToArray';
@@ -238,7 +245,7 @@ for (const file of targets) {
 
     
     content = content.replace('                    try { com.gdstream.VideoPlayerModule.attachAudioSession(player.getAudioSessionId()); } catch (Exception ignored) {}', '');
-    content = patchPlayerLifecycle(patchIsoPlayer(content));
+    content = patchAudioFocus(patchPlayerLifecycle(patchIsoPlayer(content)));
     content = content.replace(/^( +)Track (track|textTrack) = new Track\(\);(?!\n *\2\.setSourceFormat)/gm,
       '$1Track $2 = new Track();\n$1$2.setSourceFormat(format);');
     fs.writeFileSync(file, content, 'utf8');

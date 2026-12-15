@@ -5,7 +5,6 @@ import com.facebook.react.bridge.ReactApplicationContext
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -66,7 +65,7 @@ class ArchiveProxyTest {
                 compression, stored.size.toLong(), plain.size.toLong(), 0L, 128L
             )
             @Suppress("UNCHECKED_CAST")
-            val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+            val registry = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
             registry[target.id] = target
             val handler = SecurityVaultModule::class.java.getDeclaredMethod("handleArchiveProxyClient", Socket::class.java)
                 .apply { isAccessible = true }
@@ -142,7 +141,7 @@ class ArchiveProxyTest {
                         }
                     }
                     @Suppress("UNCHECKED_CAST")
-                    val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+                    val registry = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
                     registry["disc"] = SecurityVaultModule.ArchiveEntryTarget("disc",
                         "http://127.0.0.1:${origin.localPort}/download.aspx?expiry=1&mac=fixture", "feature.ts", "ISO", 0,
                         payload.size.toLong(), payload.size.toLong(), 0, segments = listOf(base to payload.size.toLong()))
@@ -177,7 +176,7 @@ class ArchiveProxyTest {
         try {
             val name = "Movie + Tamil.m2ts"
             @Suppress("UNCHECKED_CAST")
-            val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+            val registry = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
             registry["disc"] = SecurityVaultModule.ArchiveEntryTarget("disc", "http://127.0.0.1:1/must-not-open", name,
                 "ISO", 0, 41_400_000_000L, 41_400_000_000L, 0, segments = listOf(1L to 41_400_000_000L))
             val handler = SecurityVaultModule::class.java.getDeclaredMethod("handleArchiveProxyClient", Socket::class.java).apply { isAccessible = true }
@@ -230,7 +229,7 @@ class ArchiveProxyTest {
             val key = SecurityVaultModule::class.java.getDeclaredMethod("extractArchiveCacheKey", String::class.java, Double::class.java)
                 .apply { isAccessible = true }.invoke(module, source, 4096.0) as String
             @Suppress("UNCHECKED_CAST")
-            val disk = field(module, "zipDiskCache") as ConcurrentHashMap<String, String>
+            val disk = module.javaClass.getDeclaredMethod("getZipDiskCache").apply { isAccessible = true }.invoke(module) as ZipIndexCache
             disk[key] = blob.toString()
             return JSONArray(restore.invoke(module, blob.toString(), source) as String).getJSONObject(0)
         }
@@ -316,7 +315,7 @@ class ArchiveProxyTest {
             assertEquals("http://127.0.0.1:$activePort/zip/disc/Movie.m2ts", ProxyAccess.path(restored.getString("link"), null))
             assertEquals("ISO", restored.getString("archiveFormat"))
             @Suppress("UNCHECKED_CAST")
-            val registry = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+            val registry = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
             assertNotNull(registry["disc"]!!.hls)
             val direct = restored.getString("link")
             val master = "http://127.0.0.1:$activePort/hls/disc/${registry.getValue("disc").access.probeToken()}/index.m3u8"
@@ -349,7 +348,7 @@ class ArchiveProxyTest {
             0, rawSize, exposedSize, 0, 0, listOf(0L to rawSize), true,
             BluRayProfile(9995_000_000L, emptyList(), emptyList()))
         @Suppress("UNCHECKED_CAST")
-        val entries = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+        val entries = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
         entries[target.id] = target
         ArchiveProxyStreams.registry.resume()
         var cancelled = false
@@ -467,7 +466,7 @@ class ArchiveProxyTest {
         val handler = SecurityVaultModule::class.java.getDeclaredMethod("handleArchiveProxyClient", Socket::class.java)
             .apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        val entries = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+        val entries = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
         // A sparse first block serves startup and the small probe locally. The next two
         // origin GETs remain stalled until the proxy disconnects them on a seek.
         entries[id] = SecurityVaultModule.ArchiveEntryTarget(id, "http://127.0.0.1:${origin.localPort}/download.aspx",
@@ -549,7 +548,7 @@ class ArchiveProxyTest {
         val module = SecurityVaultModule(mock(ReactApplicationContext::class.java))
         val pool = Executors.newSingleThreadExecutor()
         @Suppress("UNCHECKED_CAST")
-        val entries = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+        val entries = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
         entries["persistent"] = SecurityVaultModule.ArchiveEntryTarget("persistent", "http://unused/", "movie.m2ts", "ISO",
             0, 192000, 188000, 0, 0, listOf(-1L to 192000L), true)
         ArchiveProxyStreams.registry.resume()
@@ -610,7 +609,7 @@ class ArchiveProxyTest {
             dvdEncoderOverride = DvdProxy.Encoder("c2.test.avc", 0)
         )
         @Suppress("UNCHECKED_CAST")
-        val entries = field(module, "archiveEntryRegistry") as ConcurrentHashMap<String, SecurityVaultModule.ArchiveEntryTarget>
+        val entries = field(module, "archiveEntryRegistry") as RegistrationCache<SecurityVaultModule.ArchiveEntryTarget>
         entries[target.id] = target
         ArchiveProxyStreams.registry.resume()
         try {

@@ -13,8 +13,12 @@ export interface Session {
   refreshToken: string;
   expiresAt: number;
   deviceId?: string;
+  retryVerification?: boolean;
 }
 
+// Only previously verified device sessions get a bounded local-only grace period.
+const LOCAL_GRACE_MS = 24 * 60 * 60_000;
+class TemporaryFailure extends Error {}
 class InvalidSession extends Error {}
 class FirebaseError extends Error {
   constructor(readonly status: number, readonly code: string, readonly reason?: string) { super(code); }
@@ -25,12 +29,16 @@ async function request(url: string, options: RequestInit = {}) {
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
+    if (response.status === 401 || response.status === 403)
+      throw new FirebaseError(response.status, 'ACCESS_DENIED');
+    if ([408, 429].includes(response.status) || response.status >= 500)
+      throw new TemporaryFailure('Firebase is temporarily unavailable.');
     const data = await response.json();
     if (!response.ok) throw new FirebaseError(response.status, String(data?.error?.message || ''), data?.error?.status);
     return data;
   } catch (error) {
-    if (error instanceof FirebaseError) throw error;
-    throw new Error('Could not reach Firebase. Check your connection and retry.');
+    if (error instanceof FirebaseError || error instanceof InvalidSession || error instanceof TemporaryFailure) throw error;
+    throw new TemporaryFailure('Could not reach Firebase. Check your connection and retry.');
   } finally {
     clearTimeout(timeout);
   }
@@ -38,7 +46,9 @@ async function request(url: string, options: RequestInit = {}) {
 
 function explain(error: unknown): Error {
   if (!(error instanceof FirebaseError)) return error instanceof Error ? error : new Error('Verification failed.');
-  switch (error.code.split(' : ')[0]) {
+  if (error.status === 401 || error.status === 403)
+    return new InvalidSession('Account access denied. Sign in again.');
+  switch (error.code.split(' : ')[0].toUpperCase()) {
     case 'USER_DISABLED': return new InvalidSession('This account has been disabled. Contact admin.');
     case 'USER_NOT_FOUND': case 'INVALID_REFRESH_TOKEN': case 'TOKEN_EXPIRED': case 'INVALID_GRANT':
       return new InvalidSession('Your session has expired. Sign in again.');
@@ -62,6 +72,12 @@ function write<T>(version: number, action: () => Promise<T>) {
 }
 function nativeToken(token: string | null): Promise<void> {
   return NativeModules.SecurityVault.setAuthToken(token);
+}
+async function publish(session: Session) {
+  const vault = NativeModules.SecurityVault;
+  if (vault.publishPlaybackSession) {
+    await vault.publishPlaybackSession(session.idToken || null, session.expiresAt, session.expiresAt + LOCAL_GRACE_MS);
+  } else await nativeToken(session.idToken || null);
 }
 async function clear(version: number, forget: boolean) {
   return write(version, async () => {
@@ -98,7 +114,11 @@ function loadSession(version: number) {
     check(version);
     // Migrate before the network request. A storage failure leaves the original
     // record available for retry, without publishing an unverified native token.
-    if (!encrypted) await persist(version, session);
+    if (!encrypted) {
+      // Plaintext migration alone cannot establish a verified device binding.
+      delete session.deviceId;
+      await persist(version, session);
+    }
     check(version);
     return session;
   });
@@ -135,7 +155,7 @@ async function save(version: number, session: Session) {
   return write(version, async () => {
     const sealed = await persist(version, session);
     check(version);
-    await nativeToken(session.idToken);
+    await publish(session);
     check(version);
     NativeModules.SecurityVault.syncPushSession?.(sealed);
     return session;
@@ -259,8 +279,9 @@ export function verifyAndRefreshSession(deviceId: string): Promise<Session | nul
 }
 
 async function refresh(version: number, deviceId: string) {
+  let previous: Session | null = null;
   try {
-    const previous = await loadSession(version);
+    previous = await loadSession(version);
     check(version);
     if (!previous) { await clear(version, false); return null; }
     const data = await renew(previous.refreshToken);
@@ -268,13 +289,23 @@ async function refresh(version: number, deviceId: string) {
     if (data.user_id !== previous.uid) throw new InvalidSession('Account changed. Sign in again.');
     const session = sessionFrom(data.user_id, previous.username, data.id_token, data.refresh_token, data.expires_in);
     // Keep a rotated refresh token even when the subsequent Firestore read is temporarily offline.
-    if (session.refreshToken !== previous.refreshToken)
-      await write(version, () => persist(version, {...previous, refreshToken: session.refreshToken}));
+    if (session.refreshToken !== previous.refreshToken) {
+      const rotated = {...previous, refreshToken: session.refreshToken};
+      await write(version, () => persist(version, rotated));
+    }
     session.deviceId = deviceId;
     await deviceLock(session, deviceId, 'verify', '', version);
     return await save(version, session);
   } catch (error) {
     const reason = explain(error);
+    if (reason instanceof TemporaryFailure && previous && deviceId && previous.deviceId === deviceId &&
+        Number.isFinite(previous.expiresAt) && Date.now() < previous.expiresAt + LOCAL_GRACE_MS) {
+      const cached = {...previous, retryVerification: true,
+        idToken: Date.now() < previous.expiresAt ? previous.idToken : ''};
+      await write(version, () => publish(cached));
+      check(version);
+      return cached;
+    }
     if (version === epoch) await clear(version, reason instanceof InvalidSession);
     throw reason;
   }

@@ -60,6 +60,7 @@ internal class ProxyStreamRegistry {
     private val stopped = LinkedHashSet<String>()
     @Volatile private var accepting = true
 
+    fun reading(id: String) = synchronized(lock) { active.values.any { it.streamId == id } }
     fun resume() { synchronized(lock) { accepting = true } }
     fun checkActive() { if (!accepting) throw InterruptedIOException("Archive playback stopped") }
 
@@ -127,6 +128,24 @@ internal object ArchiveProxyStreams {
     private var access: ProxyAccess? = null
     private var playerOwner: Any? = null
 
+    class External(val generation: Long) {
+        val lifetime = ArchiveBridgeLifetime()
+    }
+    private var serial = System.nanoTime()
+    @Volatile var external: External? = null
+        private set
+
+    @Synchronized fun claimExternal(url: String): Long {
+        check(url == preparedUrl && playerOwner == null)
+        return External(++serial).also { external = it }.generation
+    }
+    @Synchronized fun transferClock(id: String, token: String): ArchiveBridgeLifetime? =
+        external?.lifetime?.takeIf { preparedEntry == id && access?.authorize(token) == ProxyAccess.Kind.PLAYBACK }
+
+    @Synchronized fun releaseExternal(generation: Long, cleanup: (String) -> Unit) {
+        if (external?.generation == generation) preparedUrl?.let { stop(it, cleanup) }
+    }
+
     fun ownsEntry(id: String) = lastPlayback == id
 
     fun skipMediaProbe(url: String): Boolean =
@@ -135,6 +154,7 @@ internal object ArchiveProxyStreams {
     @Synchronized fun prepare(url: String, grant: ProxyAccess? = null): String {
         registry.resume()
         val next = streamId(url)
+        external = null
         val previous = lastPlayback
         access?.stop()
         access = grant
@@ -152,6 +172,7 @@ internal object ArchiveProxyStreams {
     @Synchronized fun bindPlayer(url: String, cleanup: (String) -> Unit): AutoCloseable? {
         val id = streamId(url) ?: return null
         if (preparedEntry != id || preparedUrl != url) return null
+        external = null
         access?.rebind(url)
         // RNV can release and recreate a view while the same title is still selected.
         lastPlayback = id
@@ -166,6 +187,7 @@ internal object ArchiveProxyStreams {
     @Synchronized fun stop(url: String, cleanup: (String) -> Unit = {}) {
         val id = streamId(url) ?: return
         if (preparedUrl != url) return
+        external = null
         preparedEntry = null
         preparedUrl = null
         release(id, cleanup)
@@ -182,6 +204,7 @@ internal object ArchiveProxyStreams {
         cleanup(id)
     }
     @Synchronized fun stopAll(reason: String) {
+        external = null
         access?.stop()
         access = null
         preparedUrl = null

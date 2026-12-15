@@ -125,11 +125,11 @@ test.each(['USER_DISABLED','TOKEN_EXPIRED','INVALID_REFRESH_TOKEN','DEVICE_CHANG
   expect(native.mock.calls).toEqual([[null]]);
   expect(await verifyAndRefreshSession('tv')).toBeNull();
 });
-test('offline lock check retains rotated refresh credentials for retry but withholds playback', async () => {
+test('offline lock check retains rotated refresh credentials and keeps the previously verified session', async () => {
   await signedIn();
   next(200, renewed); transport.mockRejectedValueOnce(new Error('offline'));
-  await expect(verifyAndRefreshSession('tv')).rejects.toThrow('connection');
-  expect(native.mock.calls).toEqual([[null]]);
+  await expect(verifyAndRefreshSession('tv')).resolves.toMatchObject({idToken: 'first', retryVerification: true});
+  expect(native.mock.calls).toEqual([['first']]);
   next(200, renewed); next(200, lock('tv')); next(200,{});
   await verifyAndRefreshSession('tv');
   expect(transport.mock.calls[2][1].body).toContain('refresh_token=rotated');
@@ -220,4 +220,37 @@ test('only shares the sealed verified session with the push registration bridge'
   await signOut();
   expect(native).toHaveBeenLastCalledWith(null);
   expect(sync).toHaveBeenCalledTimes(1);
+});
+
+test.each([408, 429, 503])('HTTP %i keeps same-device access and never republishes expired tokens', async status => {
+  await signedIn();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3601000);
+  const publish = NativeModules.SecurityVault.publishPlaybackSession = jest.fn();
+  try {
+    next(status, {});
+    await expect(verifyAndRefreshSession('tv')).resolves.toMatchObject({idToken: '', retryVerification: true});
+    expect(publish).toHaveBeenCalledWith(null, expect.any(Number), expect.any(Number));
+    expect(native).not.toHaveBeenCalled();
+    next(200, renewed); next(200, lock('tv')); next(200,{});
+    await expect(verifyAndRefreshSession('tv')).resolves.toMatchObject({idToken: 'second'});
+  } finally { clock.mockRestore(); }
+});
+
+test.each([401,403])('HTTP %i invalidates the saved session even without a JSON reason', async status => {
+  await signedIn(); next(status, {});
+  await expect(verifyAndRefreshSession('tv')).rejects.toThrow();
+  expect(native).toHaveBeenCalledWith(null);
+  expect(await AsyncStorage.getItem(sessionKey)).toBeNull();
+});
+
+test('an offline session cannot cross devices or outlive the grace period', async () => {
+  await signedIn();
+  transport.mockRejectedValueOnce(new Error('offline'));
+  await expect(verifyAndRefreshSession('different')).rejects.toThrow('connection');
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 26 * 3600000);
+  try {
+    transport.mockRejectedValueOnce(new Error('offline'));
+    await expect(verifyAndRefreshSession('tv')).rejects.toThrow('connection');
+    expect(native).toHaveBeenLastCalledWith(null);
+  } finally { clock.mockRestore(); }
 });

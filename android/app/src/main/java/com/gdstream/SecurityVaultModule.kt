@@ -197,7 +197,22 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private val youtubeStreamRegistry = ConcurrentHashMap<String, YoutubeProxyTarget>()
     private val youtubeChunkCache = ConcurrentHashMap<String, ByteArray>()
     private val youtubeChunkInflight = ConcurrentHashMap<String, java.util.concurrent.Future<ByteArray?>>()
-    private val archiveEntryRegistry = ConcurrentHashMap<String, ArchiveEntryTarget>()
+    private class MemberRequest(val source: String, val name: String)
+    private val requestedMembers = ConcurrentHashMap.newKeySet<MemberRequest>()
+    private val archiveEntryRegistry = RegistrationCache<ArchiveEntryTarget>(
+        capacity = 512, budget = minOf(24L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 16),
+        weight = { entry ->
+            2048L + 2L * (entry.archiveUrl.length + entry.fileName.length) +
+                64L * ((entry.segments?.size ?: 0) + entry.dvdSegments.size) +
+                48L * (entry.bluRay?.points?.size ?: 0) + (entry.dvdSequenceHeader?.size ?: 0)
+        },
+        pinned = { entry ->
+            entry.access.inUse() || ArchiveProxyStreams.ownsEntry(entry.id) ||
+                ArchiveProxyStreams.registry.reading(entry.id) || offlineStreams.reading(entry.id) ||
+                requestedMembers.any { it.source == entry.archiveUrl && it.name == entry.fileName }
+        },
+        evicted = { folderSubtitles.remove(it) }
+    )
     // Disk indexes describe bytes. Only this proxy instance can issue a live member handle.
     private val memberNamespace = java.util.UUID.randomUUID().toString()
 
@@ -267,6 +282,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         @Volatile private var archiveFormat: ((String) -> String?)? = null
         internal fun isIsoStream(url: String): Boolean =
             ArchiveProxyStreams.streamId(url)?.let { archiveFormat?.invoke(it) } == "ISO"
+        @Volatile private var cleanupExternal: (String) -> Unit = {}
+        internal fun releaseExternal(owner: Long) = ArchiveProxyStreams.releaseExternal(owner, cleanupExternal)
         internal fun stopArchiveStreams(reason: String, resumable: Boolean = false) {
             ArchiveProxyStreams.stopAll(reason)
             IsoRangeReader.cancelAll(reason)
@@ -324,16 +341,23 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun setAuthToken(token: String?, promise: Promise) {
+    fun setAuthToken(token: String?, promise: Promise) =
+        updateSession(token, Long.MAX_VALUE, if (token == null) 0L else Long.MAX_VALUE, promise)
+
+    @ReactMethod
+    fun publishPlaybackSession(token: String?, expiry: Double, localUntil: Double, promise: Promise) =
+        updateSession(token, expiry.toLong(), localUntil.toLong(), promise)
+
+    private fun updateSession(token: String?, expiry: Long, localUntil: Long, promise: Promise) {
         try {
-            val wasAuthenticated = WorkerAccess.authenticated
-            if (token != null && !wasAuthenticated) {
+            val wasAuthenticated = WorkerAccess.session.established
+            if (localUntil > 0 && !wasAuthenticated) {
                 val seed = verifyCertificateAndEnv()
                 if (seed == 0x5A3C9E71) WorkerAccess.trust(nSync(1, seed))
             }
-            if (token == null) runCatching { PushSync.signedOut(reactContext) }
-            WorkerAccess.setToken(token)
-            if (wasAuthenticated && !WorkerAccess.authenticated) {
+            if (localUntil == 0L) runCatching { PushSync.signedOut(reactContext) }
+            WorkerAccess.session.publish(token, expiry, localUntil)
+            if (wasAuthenticated && localUntil == 0L) {
                 directoryReads.values.forEach { it.cancel() }
                 stopArchiveStreams("signed out")
                 runCatching { reactContext.stopService(android.content.Intent(reactContext, ArchiveStreamService::class.java)) }
@@ -344,10 +368,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     loginGeneration++
                     directFiles.clear()
                     archiveEntryRegistry.clear()
+                    folderSubtitles.clear()
+                    externalSubtitle = null
                     youtubeStreamRegistry.clear()
                 }
                 (reactContext.getNativeModule("DownloadEngine") as? DownloadEngineModule)?.pauseForSignOut()
-            } else if (!wasAuthenticated && WorkerAccess.authenticated) {
+            } else if (!wasAuthenticated && WorkerAccess.session.localAccess) {
                 ArchiveProxyStreams.registry.resume()
                 offlineStreams.resume()
             }
@@ -369,6 +395,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 IsoDiscPolicy(Runtime.getRuntime().maxMemory(), memory?.isLowRamDevice != false, television), ioExecutor)
         }
         DebugLogger.initialize(reactContext)
+        WorkerAccess.session.request = {
+            if (reactContext.hasActiveReactInstance()) reactContext.getJSModule(
+                com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java
+            ).emit("OnyxPlaybackRenewal", null)
+        }
+        cleanupExternal = ::stopEntry
         registeredEntry = archiveEntryRegistry::get
         directFileUrl = ::registerDirectFile
         archiveFormat = { id -> archiveEntryRegistry[id]?.archiveFormat }
@@ -425,7 +457,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val uri = java.net.URI(url)
             val id = ArchiveProxyStreams.streamId(url)
             val port = ensureArchiveProxyRunning()
-            val active = archiveEntryRegistry[id]
+            val active = id?.let { archiveEntryRegistry[it] }
             val link = if (active?.isBdavM2ts == true) "http://127.0.0.1:$port${uri.rawPath}" else {
                 val descriptor = uri.rawFragment.orEmpty()
                 val source = java.net.URLDecoder.decode(descriptor.substringAfter(':'), "UTF-8")
@@ -626,7 +658,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val link = row.getString("url") ?: return@mapNotNull null
                     if (matches(title) && android.net.Uri.parse(link).scheme in setOf("http", "https")) FolderSubtitle(title, link) else null
                 }
-                folderSubtitles[entry.id] = found.distinctBy { it.url }.sortedBy { it.name }
+                val subtitles = found.distinctBy { it.url }.sortedBy { it.name }
+                synchronized(archiveEntryRegistry) {
+                    if (archiveEntryRegistry[entry.id]?.access === entry.access) folderSubtitles[entry.id] = subtitles
+                }
                 val profile = entry.bluRay
                 promise.resolve(found.isEmpty() && profile?.sidecars.isNullOrEmpty() && profile?.streams?.any { it.type == 0x90 } == true)
             } catch (error: Exception) { promise.reject("BLURAY_SIDECARS", error) }
@@ -1050,13 +1085,16 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         fun connect() = rangeConnections.open(urlStr, rangeHeader, session = session)
         fun close(conn: HttpURLConnection) = if (session == null) conn.disconnect() else session.disconnect(conn)
         ensureVaultSessionReady(session)
+        val revision = WorkerAccess.beforeRange(urlStr)
         var conn = connect()
         val cType = (conn.contentType ?: "").lowercase(Locale.ROOT)
         var code = conn.responseCode
         if (expiredDownloadStatus(code)) return conn
         // Retry once with the latest Firebase token published by the app.
         if (code == 401 || cType.contains("text/html")) {
+            val renew = code == 401 && WorkerAccess.isWorker(conn.url.toString())
             close(conn)
+            if (renew) WorkerAccess.session.awaitReplacement(revision)
             ensureVaultSessionReady(session)
             conn = connect()
             code = conn.responseCode
@@ -1127,10 +1165,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     private fun openLibraryIsoRange(url: String, from: Long, to: Long, session: IsoReadSession): HttpURLConnection {
         session.checkActive()
         ensureVaultSessionReady(session)
+        val revision = WorkerAccess.beforeRange(url)
         var conn = rangeConnections.openIsoRange(url, from, to, session)
         if (conn.responseCode == 401) {
             session.log("ISO_UPSTREAM_AUTH", "HTTP=401 physical=$from-$to; retrying with current session once")
+            val renew = WorkerAccess.isWorker(conn.url.toString())
             session.disconnect(conn)
+            if (renew) WorkerAccess.session.awaitReplacement(revision)
             ensureVaultSessionReady(session)
             conn = rangeConnections.openIsoRange(url, from, to, session)
         }
@@ -1208,7 +1249,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         val name = android.net.Uri.parse(url).lastPathSegment.orEmpty().ifEmpty { "video" }
         val generation = synchronized(directFiles) {
             check(WorkerAccess.authenticated) { "Sign in to access the library" }
-            directFiles[url]?.let { return local(it, name) }
+            directFiles[url]?.takeIf { archiveEntryRegistry[it] != null }?.let { return local(it, name) }
             loginGeneration
         }
         val size = detectRemoteFileSize(url)
@@ -1216,8 +1257,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         synchronized(directFiles) {
             check(WorkerAccess.authenticated && generation == loginGeneration) { "Session changed" }
             val id = directFiles.getOrPut(url) { java.util.UUID.randomUUID().toString() }
-            archiveEntryRegistry.putIfAbsent(id, ArchiveEntryTarget(id, url, name, "DIRECT", 0, size, size, 0, dataStartOffset = 0))
-            if (directFiles.size > 128) archiveEntryRegistry.remove(directFiles.remove(directFiles.keys.first()))
+            archiveEntryRegistry.computeIfAbsent(id) { ArchiveEntryTarget(id, url, name, "DIRECT", 0, size, size, 0, dataStartOffset = 0) }
+            if (directFiles.size > 128) directFiles.remove(directFiles.keys.first())
             return local(id, name)
         }
     }
@@ -1285,13 +1326,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun proxyOutput(socket: Socket): java.io.OutputStream = object : java.io.OutputStream() {
+    private fun proxyOutput(socket: Socket, clock: ArchiveBridgeLifetime? = null): java.io.OutputStream = object : java.io.OutputStream() {
         private val output = socket.getOutputStream()
         private val counter = HttpBodyCounter()
         override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
         override fun write(bytes: ByteArray, offset: Int, length: Int) {
             output.write(bytes, offset, length)
-            ArchiveStreamService.bytesTransferred(counter.bodyBytes(bytes, offset, length).toLong())
+            clock?.transferred(counter.bodyBytes(bytes, offset, length).toLong())
         }
         override fun flush() = output.flush()
     }
@@ -1361,7 +1402,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             // Check every request, including OPTIONS and subsequent keep-alive ranges,
             // before reading any metadata or opening an upstream connection.
             val partsPath = path.substringBefore('?').split('/')
-            if (partsPath.size != 5 || partsPath.first().isNotEmpty() || !WorkerAccess.authenticated) return forbidden()
+            if (partsPath.size != 5 || partsPath.first().isNotEmpty() || !WorkerAccess.session.localAccess) return forbidden()
             val (_, route, entryId, token, resource) = partsPath
             val entry = archiveEntryRegistry[entryId]
             val access = when (route) {
@@ -1437,7 +1478,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
             // Close the gap between initial authorization and socket registration.
             if (archiveEntryRegistry[entryId]?.access !== access || access.authorize(token) != kind ||
-                !WorkerAccess.authenticated) return forbidden()
+                !WorkerAccess.session.localAccess) return forbidden()
             session.checkActive()
             // prepare() cancels already registered sockets. Check after registration to
             // also catch extractor requests that arrived concurrently with the handoff.
@@ -1458,7 +1499,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 else -> "video/x-matroska"
             }
 
-            val out = BufferedOutputStream(proxyOutput(socket), 65536)
+            val clock = if (kind == ProxyAccess.Kind.PLAYBACK) ArchiveProxyStreams.transferClock(entryId, token) else null
+            val out = BufferedOutputStream(proxyOutput(socket, clock), 65536)
             if (entry.archiveFormat == "ISO") {
                 clientWatch = IsoClientWatch(socket, session, ioExecutor, connection.input)
                 session.log("ISO_PROXY_SOURCE", "$requestDetails url=${safeStreamUrl(entry.archiveUrl)}")
@@ -1946,9 +1988,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
     private val isoDiskCache by lazy { IsoIndexDiskCache(java.io.File(reactContext.cacheDir, "iso-index"), java.io.File(reactContext.filesDir, "iso-index")) }
 
-    private val zipDiskCache = ConcurrentHashMap<String, String>()
-    private val zipDiskLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val zipDiskWriteLock = Any()
+    private val zipDiskCache by lazy {
+        // Do not parse the unbounded legacy index. The source archive is unchanged.
+        java.io.File(reactContext.filesDir, "gdstream_zip_index_v2.json").delete()
+        ZipIndexCache(java.io.File(reactContext.cacheDir, "archive-index"))
+    }
     private val zipInflightMap = ConcurrentHashMap<String, MutableList<Promise>>()
 
     /** Resolve history aliases from local indexes without opening/scanning the disc or starting playback. */
@@ -1959,7 +2003,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val aliases = linkedSetOf(url, url.substringBefore('#'))
                 archiveEntryRegistry.values.filter { it.archiveFormat == "ISO" && it.archiveUrl.substringBefore('#') == url.substringBefore('#') }
                     .forEach { aliases.add(it.id); aliases.add(it.fileName) }
-                ensureZipDiskCacheLoaded()
                 val blobs = listOfNotNull(isoDiskCache.get(url, size.toLong()), zipDiskCache[extractArchiveCacheKey(url, size)])
                 for (blob in blobs) {
                     val root = JSONObject(blob)
@@ -1985,36 +2028,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         return "member-v3-" + archiveDigest(source)
     }
 
-    @Synchronized
-    private fun ensureZipDiskCacheLoaded() {
-        if (!zipDiskLoaded.compareAndSet(false, true)) return
-        try {
-            val file = java.io.File(reactContext.filesDir, "gdstream_zip_index_v2.json")
-            if (file.exists() && file.length() > 2L) {
-                val rootObj = JSONObject(file.readText(Charsets.UTF_8))
-                val keys = rootObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = rootObj.optString(k, "")
-                    if (k.startsWith("member-v3-") && v.isNotEmpty()) zipDiskCache[k] = v
-                }
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private fun saveZipDiskCacheAsync() {
-        ioExecutor.submit {
-            synchronized(zipDiskWriteLock) {
-                try {
-                    val obj = JSONObject()
-                    for ((k, v) in zipDiskCache) obj.put(k, v)
-                    val tmp = java.io.File(reactContext.filesDir, "gdstream_zip_index_v2.tmp")
-                    val dest = java.io.File(reactContext.filesDir, "gdstream_zip_index_v2.json")
-                    tmp.writeText(obj.toString(), Charsets.UTF_8)
-                    tmp.renameTo(dest)
-                } catch (_: Throwable) {}
-            }
-        }
+    @ReactMethod
+    fun hasArchiveRegistration(url: String, promise: Promise) {
+        promise.resolve(archiveEntry(url) != null)
     }
 
     private fun restoreArchiveFromDisk(cachedBlob: String, freshUrl: String): String? {
@@ -2122,7 +2138,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (target.archiveFormat == "ISO") item.put("archiveFormat", "ISO")
             }
             if (hasIso) {
-                archiveEntryRegistry.putAll(restoredTargets)
+                restoredTargets.forEach { (id, value) -> archiveEntryRegistry[id] = value }
                 appendDebugLog("ISO_CACHE_RESTORE", "entries=${restoredTargets.size} port=$activePort source=${safeStreamUrl(freshUrl)}; signed redirect locations are not cached")
             }
             items.toString()
@@ -2141,7 +2157,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val item = arr.optJSONObject(i) ?: continue
                 item.remove("link")
                 val id = item.optString("id", "")
-                val t = archiveEntryRegistry[id] ?: continue
+                val t = archiveEntryRegistry[id] ?: return // Never persist a partial listing.
                 if (variant.isNotEmpty()) archiveEntryRegistry.replace(id, t, t.copy(indexVariant = variant))
                 targetsArr.put(JSONObject().apply {
                     put("id", t.id)
@@ -2183,7 +2199,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     isoDiskCache.put(sourceUrl, sourceSize, root.toString(), variant)
                 } else {
                     zipDiskCache[cacheKey] = root.toString()
-                    saveZipDiskCacheAsync()
                 }
             }
         } catch (_: Throwable) {}
@@ -2215,6 +2230,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     fun listZipMediaEntries(zipUrl: String, fileSizeHint: Double, promise: Promise) =
         listArchive(zipUrl, fileSizeHint, null, promise)
 
+    // A large season pack may exceed the idle handle limit. Keep the selected
+    // member live during indexing, even when it appears at the start of the list.
+    @ReactMethod
+    fun listArchiveForMember(source: String, size: Double, path: String, promise: Promise) =
+        listArchive(source, size, null, promise, path)
+
     @ReactMethod
     fun reregisterArchiveMember(source: String, size: Double, path: String, rejectedUrl: String, promise: Promise) {
         listArchive(source, size, null, object : Promise by promise {
@@ -2237,98 +2258,110 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     promise.resolve(rows.toString())
                 } catch (error: Exception) { promise.reject("E_ZIP", error) }
             }
-        })
+        }, path)
     }
 
-    private fun listArchive(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise) {
+    private fun listArchive(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise,
+                            memberPath: String? = null) {
         ArchiveProxyStreams.registry.resume()
         ioExecutor.submit {
-            ensureZipDiskCacheLoaded()
-            val hintedName = try { java.net.URLDecoder.decode(zipUrl.substringAfter("#name=", ""), "UTF-8") } catch (_: IllegalArgumentException) { "" }
-            val iso = zipUrl.substringBefore('#').substringBefore('?').endsWith(".iso", true) || hintedName.endsWith(".iso", true)
-            val sourceSize = try {
-                if (iso && fileSizeHint <= 0) isoDiskCache.lastKnownSize(zipUrl) ?: discSize(zipUrl, library = true) else fileSizeHint.toLong()
-            } catch (error: Exception) {
-                promise.reject("E_ISO_SIZE", error.message, error)
-                return@submit
+            val request = memberPath?.let { MemberRequest(zipUrl, it.substringAfterLast('/')) }
+            if (request != null) requestedMembers.add(request)
+            try {
+                readIndex(zipUrl, fileSizeHint, selection, promise, memberPath)
+            } finally {
+                if (request != null) requestedMembers.remove(request)
             }
-            val variant = selection?.variant.orEmpty()
-            val cacheKey = if (iso) IsoIndexDiskCache.key(zipUrl, sourceSize, variant) else extractArchiveCacheKey(zipUrl, fileSizeHint)
-            val cachedBlob = if (!iso) zipDiskCache[cacheKey] else isoDiskCache.get(zipUrl, sourceSize, variant)
-                ?: selection?.let { wanted -> isoDiskCache.get(zipUrl, sourceSize)?.takeIf(wanted::matches) }
-            if (!cachedBlob.isNullOrEmpty()) {
-                val restoredJson = restoreArchiveFromDisk(cachedBlob, zipUrl)
-                if (!restoredJson.isNullOrEmpty()) {
-                    promise.resolve(restoredJson)
-                    return@submit
-                }
-            }
-
-            var isLeader = false
-            zipInflightMap.compute(cacheKey) { _, existing ->
-                if (existing == null) {
-                    isLeader = true
-                    java.util.Collections.synchronizedList(mutableListOf(promise))
-                } else {
-                    existing.add(promise)
-                    existing
-                }
-            }
-            if (!isLeader) return@submit
-
-            val proxyPromise = object : Promise {
-                override fun resolve(value: Any?) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    if (value is String && value.startsWith("[") && value.length > 2) {
-                        persistArchiveToDisk(cacheKey, value, zipUrl, sourceSize, variant)
-                    }
-                    for (p in list) p.resolve(value)
-                }
-                override fun reject(code: String?, message: String?) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", message)
-                }
-                override fun reject(code: String?, throwable: Throwable?) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", throwable)
-                }
-                override fun reject(code: String?, message: String?, throwable: Throwable?) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", message, throwable)
-                }
-                override fun reject(throwable: Throwable) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(throwable)
-                }
-                override fun reject(throwable: Throwable, userInfo: com.facebook.react.bridge.WritableMap) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(throwable, userInfo)
-                }
-                override fun reject(code: String?, userInfo: com.facebook.react.bridge.WritableMap) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", userInfo)
-                }
-                override fun reject(code: String?, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", throwable, userInfo)
-                }
-                override fun reject(code: String?, message: String?, userInfo: com.facebook.react.bridge.WritableMap) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", message, userInfo)
-                }
-                override fun reject(code: String?, message: String?, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap?) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(code ?: "E_ZIP", message, throwable, userInfo)
-                }
-                @Deprecated("Deprecated in React Native")
-                override fun reject(message: String) {
-                    val list = zipInflightMap.remove(cacheKey) ?: listOf(promise)
-                    for (p in list) p.reject(message)
-                }
-            }
-
-            scanZipMediaEntriesUncached(zipUrl, sourceSize.toDouble(), selection, proxyPromise)
         }
+    }
+
+    private fun readIndex(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise,
+                          memberPath: String?) {
+        val hintedName = try { java.net.URLDecoder.decode(zipUrl.substringAfter("#name=", ""), "UTF-8") } catch (_: IllegalArgumentException) { "" }
+        val iso = zipUrl.substringBefore('#').substringBefore('?').endsWith(".iso", true) || hintedName.endsWith(".iso", true)
+        val sourceSize = try {
+            if (iso && fileSizeHint <= 0) isoDiskCache.lastKnownSize(zipUrl) ?: discSize(zipUrl, library = true) else fileSizeHint.toLong()
+        } catch (error: Exception) {
+            promise.reject("E_ISO_SIZE", error.message, error)
+            return
+        }
+        val variant = selection?.variant.orEmpty()
+        val cacheKey = if (iso) IsoIndexDiskCache.key(zipUrl, sourceSize, variant) else extractArchiveCacheKey(zipUrl, fileSizeHint)
+        val cachedBlob = if (!iso) zipDiskCache[cacheKey] else isoDiskCache.get(zipUrl, sourceSize, variant)
+            ?: selection?.let { wanted -> isoDiskCache.get(zipUrl, sourceSize)?.takeIf(wanted::matches) }
+        if (!cachedBlob.isNullOrEmpty()) {
+            val restoredJson = restoreArchiveFromDisk(cachedBlob, zipUrl)
+            if (!restoredJson.isNullOrEmpty()) {
+                promise.resolve(restoredJson)
+                return
+            }
+        }
+
+        val flight = if (memberPath == null) cacheKey else "$cacheKey:$memberPath"
+        var isLeader = false
+        zipInflightMap.compute(flight) { _, existing ->
+            if (existing == null) {
+                isLeader = true
+                java.util.Collections.synchronizedList(mutableListOf(promise))
+            } else {
+                existing.add(promise)
+                existing
+            }
+        }
+        if (!isLeader) return
+
+        val proxyPromise = object : Promise {
+            override fun resolve(value: Any?) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                if (value is String && value.startsWith("[") && value.length > 2) {
+                    persistArchiveToDisk(cacheKey, value, zipUrl, sourceSize, variant)
+                }
+                for (p in list) p.resolve(value)
+            }
+            override fun reject(code: String?, message: String?) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", message)
+            }
+            override fun reject(code: String?, throwable: Throwable?) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", throwable)
+            }
+            override fun reject(code: String?, message: String?, throwable: Throwable?) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", message, throwable)
+            }
+            override fun reject(throwable: Throwable) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(throwable)
+            }
+            override fun reject(throwable: Throwable, userInfo: com.facebook.react.bridge.WritableMap) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(throwable, userInfo)
+            }
+            override fun reject(code: String?, userInfo: com.facebook.react.bridge.WritableMap) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", userInfo)
+            }
+            override fun reject(code: String?, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", throwable, userInfo)
+            }
+            override fun reject(code: String?, message: String?, userInfo: com.facebook.react.bridge.WritableMap) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", message, userInfo)
+            }
+            override fun reject(code: String?, message: String?, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap?) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(code ?: "E_ZIP", message, throwable, userInfo)
+            }
+            @Deprecated("Deprecated in React Native")
+            override fun reject(message: String) {
+                val list = zipInflightMap.remove(flight) ?: listOf(promise)
+                for (p in list) p.reject(message)
+            }
+        }
+
+        scanZipMediaEntriesUncached(zipUrl, sourceSize.toDouble(), selection, proxyPromise)
     }
 
     private fun scanZipMediaEntriesUncached(zipUrl: String, fileSizeHint: Double, selection: DiscSelection?, promise: Promise) {
