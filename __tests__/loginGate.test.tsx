@@ -63,6 +63,19 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => tree?.unmount()); jest.restoreAllMocks(); jest.useRealTimers(); });
 
+test('a silently skipped startup cue starts the visual intro without waiting for the safety timer', async () => {
+  const cue = jest.spyOn(startupSound, 'playColdStartIntro').mockResolvedValueOnce(undefined);
+  verify.mockResolvedValueOnce(fresh());
+  await mount(true);
+  expect(cue).toHaveBeenCalledTimes(1);
+  expect(stages.has(1220)).toBe(true);
+  await act(async () => markHomeReady('uid', 'profiles'));
+  await finishIntro();
+  await act(async () => jest.advanceTimersByTime(100));
+  await finishStage(500);
+  expect(tree.root.findByProps({children: "Who's Watching?"})).toBeTruthy();
+});
+
 test('the splash finishes if the sound preference is slow, and drops the late cue', async () => {
   let revealing!: () => boolean;
   let finishRead!: () => void;

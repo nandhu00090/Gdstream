@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.9]
+
+- The startup theme stays quiet in Silent, Vibrate and Do Not Disturb modes, or when media volume is zero.
+
 ## [2.0.8]
 
 - Push alerts prefer English or Tamil title artwork, with Tamil first for Tamil originals.

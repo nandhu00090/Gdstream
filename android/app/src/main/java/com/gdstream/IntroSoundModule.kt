@@ -1,6 +1,8 @@
 package com.gdstream
 
+import android.app.NotificationManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
@@ -34,8 +36,26 @@ class IntroSoundModule(private val context: ReactApplicationContext) :
         } catch (_: Exception) { }
     }
 
+    private fun deviceAllowsIntro(): Boolean {
+        return try {
+            val audio = context.getSystemService(AudioManager::class.java) ?: return false
+            // The interruption filter is available from API 23 (Onyx requires API 24).
+            val notifications = context.getSystemService(NotificationManager::class.java) ?: return false
+            shouldPlayIntroSound(
+                audio.ringerMode,
+                audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                notifications.currentInterruptionFilter
+            )
+        } catch (_: RuntimeException) {
+            // Keep the optional cue silent if the device cannot report its sound policy.
+            false
+        }
+    }
+
     @ReactMethod
     fun playIntroSound() {
+        // Read system services on the async native module queue, off the splash UI thread.
+        if (!deviceAllowsIntro()) return
         UiThreadUtil.runOnUiThread {
             release()
             if (context.lifecycleState != LifecycleState.RESUMED) return@runOnUiThread
