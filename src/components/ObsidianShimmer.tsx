@@ -1,5 +1,5 @@
 import React, {createContext, useContext, useEffect, useMemo, useState} from 'react';
-import {Animated, Easing, Platform, StyleSheet, View} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, View, type StyleProp, type ViewStyle} from 'react-native';
 import {useReducedMotion} from './OnyxGlass';
 
 function shimmerClock() {
@@ -40,7 +40,15 @@ export const ObsidianShimmer = React.memo(function ObsidianShimmer({hero = false
   </View>;
 });
 
+// Clip the shared native sweep to each reserved slot, including round portraits.
+export function ShimmerBlock({style, testID}: {style: StyleProp<ViewStyle>; testID?: string}) {
+  return <View testID={testID} style={[s.block, style]} pointerEvents="none" importantForAccessibility="no-hide-descendants">
+    <ObsidianShimmer/>
+  </View>;
+}
+
 const s = StyleSheet.create({
+  block: {overflow: 'hidden', borderRadius: 8},
   surface: {...StyleSheet.absoluteFill, overflow: 'hidden', backgroundColor: '#0D1018',
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.05)'},
   sheen: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(105deg, transparent 18%, rgba(255,255,255,0.075) 50%, transparent 82%)'},

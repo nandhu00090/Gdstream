@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.8]
+
+- Push alerts prefer English or Tamil title artwork, with Tamil first for Tamil originals.
+- Profile and notification loading screens now preview the upcoming layout. Details keeps badges on one line and reserves space for cast portraits.
+
 ## [2.0.7]
 
 - New series alerts use episode metadata and matching TV backdrops.

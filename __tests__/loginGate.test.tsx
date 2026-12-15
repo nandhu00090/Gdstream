@@ -261,8 +261,14 @@ test('slow profile routing cannot hold the logo at center after the X glint', as
   expect(stages.has(500)).toBe(true);
   await finishStage(500);
   expect(tree.root.findByProps({testID: 'home-logo-flight'})).toBeDefined();
+  const loading = tree.root.findByProps({testID: 'profile-hydration'});
+  expect(loading.props.pointerEvents).toBe('none');
+  expect(loading.findAllByType(View).filter(view => view.props.testID === 'profile-avatar-skeleton')).toHaveLength(3);
+  await act(async () => jest.advanceTimersByTime(3500));
+  expect(tree.root.findByProps({testID: 'profile-hydration'})).toBeTruthy();
   expect(tree.root.findAllByProps({children: "Who's Watching?"})).toHaveLength(0);
   await act(async () => markHomeReady('uid', 'profiles'));
+  expect(tree.root.findAllByProps({testID: 'profile-hydration'})).toHaveLength(0);
   expect(tree.root.findAllByProps({children: "Who's Watching?"}).length).toBeGreaterThan(0);
   expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
   expect(stages.has(500)).toBe(false);

@@ -202,6 +202,18 @@ test('TMDB ignores caller credentials, injects the binding and isolates image re
   expect(upstream.mock.calls[1][1].headers.has('Authorization')).toBe(false);
 });
 
+test.each(['movie', 'tv'])('TMDB accepts localized %s notification image queries', async kind => {
+  const path = '/3/' + kind + '/123/images';
+  upstream.mockResolvedValueOnce(Response.json({backdrops: []}));
+  const result = await call(tmdb, path + '?include_image_language=en%2Cta%2Cnull');
+  expect(result.status).toBe(200);
+  const [url, init] = upstream.mock.calls[0];
+  expect(url.pathname).toBe(path);
+  expect(url.searchParams.get('include_image_language')).toBe('en,ta,null');
+  expect(init.redirect).toBe('manual');
+  expect(init.headers.has('Authorization')).toBe(false);
+});
+
 test('TMDB denies arbitrary destinations, traversal, redirects, unsupported methods and cross-site access', async () => {
   for (const path of ['//other.example', '/3/https://other.example', '/3/../private', '/3/%252e%252e/private',
     '/3/movie/1?url=http://127.0.0.1', '/t/p/w500/localhost/1.jpg', '/3/movie/1?target=http://10.0.0.1']) {

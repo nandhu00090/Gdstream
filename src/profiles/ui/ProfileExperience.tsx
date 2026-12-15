@@ -1,6 +1,6 @@
+import {ProfileSkeleton} from './ProfileSkeleton';
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   BackHandler,
   Platform,
@@ -43,11 +43,7 @@ type LaunchProps = {
 };
 export function ProfileExperience(props: LaunchProps) {
   const { isHydratingProfiles } = useProfiles();
-  if (isHydratingProfiles) return (
-    <View style={[s.page, styles.spotlight]} testID="profile-hydration">
-      <ActivityIndicator accessibilityLabel="Loading profiles" color="#FFFFFF" />
-    </View>
-  );
+  if (isHydratingProfiles) return props.visible ? <ProfileSkeleton/> : null;
   return <ProfileRoutes {...props} />;
 }
 function ProfileRoutes({ children, visible, onReady }: LaunchProps) {

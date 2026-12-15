@@ -18,6 +18,7 @@ import {GlassSurface} from './src/components/GlassSurface';
 import {useReducedMotion} from './src/components/OnyxGlass';
 import {navigationHaptics} from './src/utils/navigationHaptics';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
+import {ProfileSkeleton} from './src/profiles/ui/ProfileSkeleton';
 import {ProfileExperience, type ProfileNavigation} from './src/profiles/ui/ProfileExperience';
 import {ProfileHub} from './src/profiles/ui/ProfileHub';
 import {Portrait} from './src/profiles/ui/ProfileControls';
@@ -47,7 +48,7 @@ import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases, localReleaseDay} from './src/components/heroReleases';
 import {FlashList} from '@shopify/flash-list';
 import {CachedPosterImage} from './src/components/CachedPosterImage';
-import {CatalogArtMotion, ObsidianShimmer} from './src/components/ObsidianShimmer';
+import {CatalogArtMotion, ObsidianShimmer, ShimmerBlock} from './src/components/ObsidianShimmer';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
@@ -591,6 +592,45 @@ const FocusableButton = ({
 const SourceCopyButton = (props: TactileSpringPressableProps) =>
   <FocusableButton {...props} catalog focusId="detail_source_btn" accessibilityRole="button" accessibilityLabel="Copy source filename" />;
 
+// Use the same hero, poster and action measurements as the destination,
+// including the landscape height limit on TV.
+function detailHeroHeight(width: number, height: number) {
+  return Math.min(width * 9 / 16, height * 0.62, 240);
+}
+
+function NotificationDetailsSkeleton() {
+  const {width, height} = useWindowDimensions();
+  return <View testID="opening-notification" style={styles.noticeCover} accessible accessibilityRole="progressbar"
+    accessibilityLabel="Opening">
+    <CatalogArtMotion active>
+      <ShimmerBlock testID="notice-hero" style={[styles.detailHero, {height: detailHeroHeight(width, height), borderRadius: 0}]}/>
+      <View style={styles.detailContent}>
+        <View style={styles.detailHeaderRow}>
+          <ShimmerBlock testID="notice-poster" style={styles.detailPosterThumb}/>
+          <View style={{flex: 1}}>
+            <ShimmerBlock style={{width: '86%', height: 24}}/>
+            <View style={[styles.detailMetaRow, styles.detailMetaViewport]}>
+              {[42, 46, 38].map(size => <ShimmerBlock key={size} style={{width: size, height: 18}}/>)}
+            </View>
+          </View>
+        </View>
+        <View style={styles.detailActionButtons}>
+          <ShimmerBlock testID="notice-play" style={styles.primaryPlayButton}/>
+          <View style={styles.detailActionRow}>
+            {[0, 1, 2, 3].map(index => <ShimmerBlock key={index} style={styles.detailActionPill}/>)}
+          </View>
+        </View>
+        <View style={{marginTop: 22, gap: 12}}>
+          <ShimmerBlock style={{height: 13}}/>
+          <ShimmerBlock style={{height: 13, width: '72%'}}/>
+          <ShimmerBlock style={{height: 12, width: 98, marginTop: 12}}/>
+          <ShimmerBlock style={{height: 54, borderRadius: 14}}/>
+        </View>
+      </View>
+    </CatalogArtMotion>
+  </View>;
+}
+
 function DetailSynopsis({text}: {text: string}) {
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1007,7 +1047,7 @@ const AccountBootstrap = (props: AccountProps) => {
     {navigation => <AccountLibrary key={props.uid} {...props} homeVisible={props.homeVisible !== false && (!navigation.covered || navigation.revealingHome)}
       profileNavigation={navigation} accountTracks={accountTracks} titleCache={titleCache} accountLegacy={settings.legacy}
       initialViewMode={settings.initialViewMode}/>}
-  </ProfileExperience> : null;
+  </ProfileExperience> : props.homeVisible !== false ? <ProfileSkeleton/> : null;
 };
 
 const NO_HISTORY: WatchEntry[] = [];
@@ -1402,7 +1442,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setSubsExpanded(false);
   }, [selectedFile?.name]);
 
-  const [openDetails, setOpenDetails] = useState<{file: any; meta?: MediaMetadata; data?: TitleDetails}>();
+  const [openDetails, setOpenDetails] = useState<{file: any; meta?: MediaMetadata; data?: TitleDetails; complete?: boolean}>();
   const [trailerState, setTrailerState] = React.useState<{
     loading: boolean;
     available: boolean;
@@ -1439,6 +1479,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       let tmdbYtVideos: Array<{ key: string; lang: string; name?: string; official?: boolean; type?: string }> = [];
       let imdbId = '';
       try {
+        if (!searchTitle) setOpenDetails({file: selectedFile, complete: true});
         if (searchTitle) {
           const kind = isSeriesEp ? 'tv' : 'movie';
           const cached = titleMeta(selectedFile, metadataMap);
@@ -1453,9 +1494,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               if (!cancelled) setOpenDetails({file: selectedFile, meta});
             }).catch(() => undefined);
           if (cancelled) return;
+          setOpenDetails({file: selectedFile, meta: resolved?.meta, data: resolved?.details, complete: true});
           if (resolved?.meta.tmdbId) {
             const {meta, details} = resolved;
-            setOpenDetails({file: selectedFile, meta, data: details});
             const editions = !isSeriesEp && currentEntry && !currentEntry.series ? currentEntry.item._versions || [] : [];
             const aliases = editionCacheKeys([selectedFile, ...editions]);
             if (isSeriesEp) {
@@ -5282,7 +5323,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(resolved?.data?.summary?.overview);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
-    const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
+    const heroHeight = detailHeroHeight(width, height);
     const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const dlTask = recorded && recorded.status !== 'missing' ? {...recorded, status: recorded.status} : undefined;
     const isFav = !!watchlist[selectedFile.name];
@@ -5306,7 +5347,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       outputRange: [6, 0],
       extrapolate: 'clamp',
     });
-    const pendingMetadata = trailerState.loading && !resolved?.data;
+    const pendingMetadata = !resolved?.complete && !isoInspectionError && !!selectedFile.name;
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
@@ -5356,14 +5397,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   {selectedEpisode?.code ? `${selectedEpisode?.code} • ` : ''}{selectedMeta.episodeTitle}
                 </Text>
               )}
-              <View testID="detail-meta-row" style={styles.detailMetaRow}>
+              <ScrollView testID="detail-meta-row" horizontal showsHorizontalScrollIndicator={false} focusable={false}
+                style={styles.detailMetaViewport} contentContainerStyle={styles.detailMetaRow}>
                 {!rating && pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}
                 {!!displayYear && <Text style={styles.detailYearText}>{displayYear}</Text>}
                 {!!info.seasonEpisode && <MicroPill label={info.seasonEpisode} />}
                 {rating > 0 && <MicroPill label={'★ ' + rating.toFixed(1)} amber />}
                 {!!effectiveResolution && <MicroPill label={effectiveResolution} />}
                 {topChips.map(label => <MicroPill key={label} label={label} />)}
-              </View>
+              </ScrollView>
             </View>
           </StaggeredSection>
 
@@ -5456,7 +5498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DeferredDetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+          <DeferredDetailDiscovery loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={resolved?.data} Button={FocusableButton} open={selectRelated} />
           <DetailAbout meta={meta} data={resolved?.data} />
         </View>
@@ -6540,9 +6582,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </AnimationActiveProvider>
       </ActiveLayerContext.Provider>
       </CatalogSurface>
-      {openingNotice && <View testID="opening-notification" style={styles.noticeCover}>
-        <StudioSpinner centered caption="Opening title…"/>
-      </View>}
+      {openingNotice && <NotificationDetailsSkeleton/>}
       {!openingNotice && canExitHome && !updateBannerVisible && activeCategory === 'all' &&
         <HomeExitPrompt key={activeProfile?.id} bottom={dockInsets.bottom} reduced={reduceChromeMotion}/>}
 
@@ -6594,7 +6634,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
   concealedCatalog: {opacity: 0},
   catalogViewport: { flex: 1 },
-  noticeCover: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07080C', alignItems: 'center', justifyContent: 'center'},
+  noticeCover: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07080C', overflow: 'hidden'},
   fixedCatalogHeader: {position: 'absolute', zIndex: 1, left: 0, top: 0, right: 0, paddingTop: homeHeaderTop},
   headerScrim: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0.50), rgba(7,8,12,0))'},
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
@@ -6675,7 +6715,8 @@ const styles = StyleSheet.create({
   detailPosterThumb: {width: IS_TV ? 112 : 88, aspectRatio: 2 / 3, borderRadius: 12, backgroundColor: '#17161E', elevation: 5, boxShadow: '0 5px 14px rgba(0,0,0,0.38)'},
   detailTitle: {color: '#F8F5F8', fontSize: IS_TV ? 32 : 26, lineHeight: IS_TV ? 37 : 31, letterSpacing: -0.6, fontWeight: '800'},
   detailBadgeSkeleton: {width: 48, height: 18, borderRadius: 6, backgroundColor: '#171A22'},
-  detailMetaRow: {minHeight: IS_TV ? 20 : 43, alignContent: 'center', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 9},
+  detailMetaViewport: {flexGrow: 0, minHeight: 24, marginTop: 9},
+  detailMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 5},
   detailYearText: { color: '#B0BAC9', fontSize: 14, fontWeight: '700' },
   detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: IS_TV ? 25 : 23},
   detailActionButtons: {marginTop: 22, gap: 9},

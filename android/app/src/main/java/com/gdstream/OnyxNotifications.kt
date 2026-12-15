@@ -99,19 +99,29 @@ internal object OnyxNotifications {
     // Never install a background credential into the global playback session.
     fun pushArt(title: PushTitle, bearer: String, deadline: Long): Pair<String, Bitmap?>? {
         val access = TmdbAccess(BuildConfig.TMDB_PROXY_HOST) { bearer }
-        fun transport(): OkHttpClient {
+        // Reuse one connection pool and one deadline across search, images and download.
+        val http = OkHttpClient.Builder().addInterceptor(access).addNetworkInterceptor(access.redirectGuard)
+            .followRedirects(false).followSslRedirects(false).build()
+        fun transport(budget: Long): OkHttpClient {
             val remaining = deadline - android.os.SystemClock.elapsedRealtime()
             check(remaining > 0)
-            return OkHttpClient.Builder().addInterceptor(access).addNetworkInterceptor(access.redirectGuard)
-                .followRedirects(false).followSslRedirects(false).callTimeout(remaining, TimeUnit.MILLISECONDS).build()
+            return http.newBuilder().callTimeout(minOf(remaining, budget), TimeUnit.MILLISECONDS).build()
         }
-        val request = Request.Builder().url(title.searchUrl(BuildConfig.TMDB_PROXY_HOST))
-            .header("Authorization", bearer).build()
-        val hit = transport().newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            title.match(org.json.JSONObject(response.peekBody(524288).string()).getJSONArray("results"))
-        } ?: return null
-        val image = hit.backdrop?.let { runCatching { artwork(it, transport(), landscape = true) }.getOrNull() }
+        fun metadata(url: okhttp3.HttpUrl, budget: Long): org.json.JSONObject? {
+            val request = Request.Builder().url(url).header("Authorization", bearer).build()
+            return transport(budget).newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                org.json.JSONObject(response.peekBody(1_048_576L).string())
+            }
+        }
+        val host = BuildConfig.TMDB_PROXY_HOST
+        val hit = metadata(title.searchUrl(host), 5000)?.optJSONArray("results")?.let { title.match(it) }
+            ?: return null
+        val path = runCatching {
+            hit.imagesUrl(host, title.series)?.let { metadata(it, 1500) }
+                ?.optJSONArray("backdrops")?.let { hit.notificationBackdrop(it) }
+        }.getOrNull() ?: hit.backdrop
+        val image = path?.let { runCatching { artwork(it, transport(5000), landscape = true) }.getOrNull() }
         return hit.year to image
     }
 

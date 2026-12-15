@@ -44,6 +44,36 @@ class PushPolicyTest {
         assertEquals("New movie • 2026 • 4K", movie.subtitle(1))
     }
 
+    @Test fun pushPrefersLocalizedWideTitleArtThenVotesAndResolution() {
+        val match = PushTitle(id, "Ice Cream Man", "2026", "", false).match(org.json.JSONArray("""
+            [{"id":123,"title":"Ice Cream Man","release_date":"2026-01-01","original_language":"ta","backdrop_path":"/default.jpg"}]
+        """))!!
+        for (series in listOf(true, false)) {
+            val url = match.imagesUrl("proxy.example", series)!!
+            assertEquals(if (series) "/3/tv/123/images" else "/3/movie/123/images", url.encodedPath)
+            assertEquals("en,ta,null", url.queryParameter("include_image_language"))
+        }
+        val frames = org.json.JSONArray("""
+            [{"iso_639_1":null,"width":3840,"height":2160,"vote_average":10,"file_path":"/neutral.jpg"},
+             {"iso_639_1":"en","width":1920,"height":1080,"vote_average":9,"file_path":"/english.jpg"},
+             {"iso_639_1":"ta","width":3840,"height":2160,"vote_average":5,"file_path":"/lower.jpg"},
+             {"iso_639_1":"ta","width":1280,"height":720,"vote_average":7,"file_path":"/small.jpg"},
+             {"iso_639_1":"ta","width":1920,"height":1080,"vote_average":7,"file_path":"/tamil.jpg"}]
+        """)
+        assertEquals("tamil.jpg", match.notificationBackdrop(frames))
+        assertEquals("english.jpg", match.copy(originalLanguage = "fr").notificationBackdrop(frames))
+        val tamilOnly = org.json.JSONArray().put(frames.get(0)).put(frames.get(4))
+        assertEquals("tamil.jpg", match.copy(originalLanguage = "en").notificationBackdrop(tamilOnly))
+        val englishOnly = org.json.JSONArray().put(frames.get(0)).put(frames.get(1))
+        assertEquals("english.jpg", match.notificationBackdrop(englishOnly))
+        val rejected = org.json.JSONArray("""[
+          {"iso_639_1":"ta","width":500,"height":750,"file_path":"/portrait.jpg"},
+          {"iso_639_1":"en","width":1920,"height":1080,"file_path":"/bad.svg"},
+          {"iso_639_1":"fr","width":1920,"height":1080,"file_path":"/other.jpg"}]""")
+        assertEquals("default.jpg", match.notificationBackdrop(rejected))
+        assertEquals("neutral.jpg", match.notificationBackdrop(rejected.put(frames.get(0))))
+    }
+
     @Test fun catalogAndPushShareOnePersistentClaim() {
         val first = TitleHistory("")
         assertEquals(listOf(id), first.record(listOf(id, id)))

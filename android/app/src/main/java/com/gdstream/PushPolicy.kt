@@ -36,7 +36,36 @@ internal fun PushTitle.searchUrl(host: String): HttpUrl {
 internal fun isPushBackdrop(width: Int, height: Int) =
     height > 0 && width.toDouble() / height in 1.74..1.82
 
-internal data class PushMatch(val year: String, val backdrop: String?)
+internal data class PushMatch(
+    val year: String, val backdrop: String?, val id: Long = 0, val originalLanguage: String = ""
+) {
+    fun imagesUrl(host: String, series: Boolean): HttpUrl? {
+        if (id <= 0) return null
+        return HttpUrl.Builder().scheme("https").host(host).addPathSegment("3")
+            .addPathSegment(if (series) "tv" else "movie").addPathSegment(id.toString())
+            .addPathSegment("images").addQueryParameter("include_image_language", "en,ta,null").build()
+    }
+
+    // BigPictureStyle has no separate title overlay. Prefer localized art
+    // before vote score and resolution, independently of the Home carousel.
+    fun notificationBackdrop(images: JSONArray): String? {
+        val preferred = if (originalLanguage == "ta") "ta" else "en"
+        data class Frame(val leaf: String, val priority: Int, val score: Double, val width: Int)
+        return (0 until images.length()).asSequence().mapNotNull { index ->
+            val row = images.optJSONObject(index) ?: return@mapNotNull null
+            val width = row.optInt("width")
+            if (!isPushBackdrop(width, row.optInt("height"))) return@mapNotNull null
+            val leaf = noticeArtwork(row.optString("file_path")) ?: return@mapNotNull null
+            val priority = when {
+                row.optString("iso_639_1") == preferred -> 2
+                row.optString("iso_639_1") in listOf("en", "ta") -> 1
+                row.has("iso_639_1") && row.isNull("iso_639_1") -> 0
+                else -> return@mapNotNull null
+            }
+            Frame(leaf, priority, row.optDouble("vote_average", 0.0), width)
+        }.maxWithOrNull(compareBy<Frame>({ it.priority }, { it.score }, { it.width }))?.leaf ?: backdrop
+    }
+}
 
 internal fun PushTitle.match(results: JSONArray): PushMatch? {
     val field = if (series) "name" else "title"
@@ -51,7 +80,8 @@ internal fun PushTitle.match(results: JSONArray): PushMatch? {
             .take(4).takeIf { it.matches(Regex("(19|20)[0-9]{2}")) }.orEmpty()
         if (year.isNotEmpty() && released != year) continue
         // TMDB's search backdrop is landscape. Never substitute portrait poster art.
-        return PushMatch(released, noticeArtwork(row.optString("backdrop_path")))
+        return PushMatch(released, noticeArtwork(row.optString("backdrop_path")),
+            row.optLong("id", 0L), row.optString("original_language", ""))
     }
     return null
 }

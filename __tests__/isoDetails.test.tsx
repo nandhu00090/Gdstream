@@ -847,7 +847,14 @@ test('a cold series notification covers Home through sync and reserves controls 
   try {
     await mount();
     await Renderer.act(async () => { jest.advanceTimersByTime(3500); });
-    expect(StyleSheet.flatten(find('opening-notification').props.style).backgroundColor).toBe('#07080C');
+    const cover = find('opening-notification');
+    expect(StyleSheet.flatten(cover.props.style).backgroundColor).toBe('#07080C');
+    expect(cover.findAllByType(ActivityIndicator)).toHaveLength(0);
+    expect(cover.findAllByProps({testID: 'studio-spinner'})).toHaveLength(0);
+    expect(cover.findAllByType(Text)).toHaveLength(0);
+    for (const slot of ['notice-hero', 'notice-poster', 'notice-play']) {
+      expect(find(slot).findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
+    }
     expect(renderer.root.findAllByProps({importantForAccessibility: 'no-hide-descendants', pointerEvents: 'none'})
       .some(layer => layer.findAllByProps({focusId: 'hdr_brand'}).length)).toBe(true);
     await Renderer.act(async () => finishCatalog());
@@ -861,7 +868,10 @@ test('a cold series notification covers Home through sync and reserves controls 
     expect(heights()).toEqual(reserved);
     expect(renderedText(find('series-actions'))).toContain('Start S1 E1');
     expect(renderedText(find('series-season-header'))).toContain('Season 01');
-    expect(renderedText(find('series-metadata'))).toContain('4K');
+    const badges = find('series-metadata');
+    expect(badges.props.horizontal).toBe(true);
+    expect(StyleSheet.flatten(badges.props.contentContainerStyle).flexWrap).toBe('nowrap');
+    expect(renderedText(badges)).toContain('4K');
     expect(renderer.root.findAllByProps({testID: 'series-play-skeleton'})).toHaveLength(0);
   } finally {
     finishCatalog(); finishEpisodes();
@@ -886,9 +896,12 @@ test('notification Details hydrates a punctuated movie before Home has credits o
     const images = {backdrops: [{file_path: '/english-wide.jpg', iso_639_1: 'en', width: 1920, height: 1080}], posters: [], logos: []};
     const cast = Array.from({length: 15}, (_, i) => ({id: i + 1, name: 'Actor ' + i, profile_path: '/cast' + i + '.jpg', order: i}));
     const requests: string[] = [];
+    let finishCredits!: () => void;
+    const credits = new Promise<void>(resolve => { finishCredits = resolve; });
     globalThis.fetch = jest.fn(async url => {
       const uri = String(url);
       requests.push(uri);
+      if (uri.includes('/movie/99101?append_to_response=credits,images')) await credits;
       const result = uri.includes('/search/movie?query=The%20Fantastic%20Four%20First%20Steps') ? {results: [movie]} :
         uri.includes('/movie/99101/images') ? {id: movie.id, ...images} :
         uri.includes('/movie/99101?') ? {...movie, images, overview: 'Four explorers defend Earth.', credits: {cast}} : {};
@@ -898,6 +911,23 @@ test('notification Details hydrates a punctuated movie before Home has credits o
     await Renderer.act(async () => DeviceEventEmitter.emit('LibraryNotification'));
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });
     expect(requests.some(uri => uri.includes('/movie/99101?append_to_response=credits,images'))).toBe(true);
+    const placeholders = renderer.root.findByProps({testID: 'cast-loading'});
+    const avatars = placeholders.findAllByType(View).filter(view => view.props.testID === 'cast-placeholder');
+    expect(avatars.length).toBe(4);
+    for (const avatar of avatars) {
+      expect(avatar.findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
+    }
+    const reserve = StyleSheet.flatten(placeholders.props.style).minHeight;
+    expect(reserve).toBeGreaterThan(0);
+    const chips = () => renderer.root.findByProps({testID: 'detail-meta-row'}).props;
+    expect(chips().horizontal).toBe(true);
+    expect(StyleSheet.flatten(chips().contentContainerStyle).flexWrap).toBe('nowrap');
+    const rowHeight = StyleSheet.flatten(chips().style).minHeight;
+    await Renderer.act(async () => finishCredits());
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(StyleSheet.flatten(chips().style).minHeight).toBe(rowHeight);
+    expect(renderer.root.findAllByProps({testID: 'cast-placeholder'})).toHaveLength(0);
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'cast-loaded'}).props.style).minHeight).toBe(reserve);
     const screen = renderedText(renderer.toJSON());
     expect(screen).toContain(movie.title);
     expect(screen).toContain('★ 7.5');

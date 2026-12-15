@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {playColdStartIntro} from '../startupSound';
 import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
 import LottieView from 'lottie-react-native';
+import {ProfileSkeleton} from '../profiles/ui/ProfileSkeleton';
 import {LaunchLockup} from './OnyxLogo';
 import {HomeLogoFlight} from './HomeLogoFlight';
 export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
@@ -79,6 +80,7 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
             autoPlay loop={false} resizeMode="contain" renderMode="AUTOMATIC"
             style={{position: 'absolute', left: 18, top: -48, width: 180, height: 180}}/>}/>
       </View>
+      {docked && !route && <ProfileSkeleton/>}
     </Animated.View>}
   </HomeLogoFlight>;
 }

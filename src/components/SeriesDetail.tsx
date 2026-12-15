@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, Image, LayoutAnimation, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Animated, Easing, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
@@ -165,9 +165,6 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
-  // Phone badges usually wrap once when Drive supplies codecs and audio.
-  // Keep the same two 24dp rows and gap before and after inspection.
-  const chipHeight = width - insets.left - insets.right < 520 ? 54 : 24;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
@@ -195,14 +192,16 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
         </View>
         <View style={[s.controls, gutters]}>
-          <View testID="series-metadata" style={[s.chips, {minHeight: chipHeight}]}>{chips.map(label => {
-            const gold = label.startsWith('★') || label === '4K';
-            return <View key={label} style={[s.chip, gold && s.goldChip]}>
-              <Text style={[s.chipText, gold && s.goldText]}>{label}</Text>
-            </View>;
-          })}
+          <ScrollView testID="series-metadata" horizontal focusable={false} showsHorizontalScrollIndicator={false}
+            style={s.chipViewport} contentContainerStyle={s.chips}>
+            {chips.map(label => {
+              const gold = label.startsWith('★') || label === '4K';
+              return <View key={label} style={[s.chip, gold && s.goldChip]}>
+                <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
+              </View>;
+            })}
             {emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
-          </View>
+          </ScrollView>
           <View testID="series-actions" style={s.actions}>
             {action ? <View style={s.primary}>
               <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
@@ -289,7 +288,8 @@ const s = StyleSheet.create({
   placeholder: {backgroundColor: '#171A22', height: 12, borderRadius: 8},
   badgeSkeleton: {width: 90, height: 22, borderRadius: 6, backgroundColor: '#171A22'},
   synopsisSkeleton: {height: 82, paddingTop: 5, gap: 10},
-  chips: {flexDirection: 'row', alignContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: 6},
+  chipViewport: {flexGrow: 0, minHeight: 24},
+  chips: {flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6},
   chip: {paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.06)'},
   chipText: {fontFamily: bold, fontVariant: ['tabular-nums'], fontSize: 11, lineHeight: 16, color: '#E6E5EA'},
   goldChip: {backgroundColor: 'rgba(216,177,106,0.10)', borderColor: 'rgba(216,177,106,0.28)'}, goldText: {color: '#F1D299'},

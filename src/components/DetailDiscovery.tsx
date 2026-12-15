@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {FlatList, Image, StyleSheet, Text, View} from 'react-native';
+import {ShimmerBlock} from './ObsidianShimmer';
 import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -11,7 +12,7 @@ import type {StudioEntry} from './studioCatalog';
 import {playerTrackLanguage} from './playerTrackLabel';
 
 type DiscoveryProps = {
-  file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
+  loading?: boolean; file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
   open: (entry: StudioEntry) => void; Button: React.ComponentType<any>;
 };
 const railWindow = {initialNumToRender: 5, maxToRenderPerBatch: 4, windowSize: 5, removeClippedSubviews: false} as const;
@@ -32,7 +33,7 @@ const CastCard = React.memo(function CastCard({person, index, Button}: {person: 
           <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>}
       </View>
       <Text numberOfLines={2} style={s.name}>{person.name}</Text>
-      {!!person.character && <Text numberOfLines={2} style={s.role}>{person.character}</Text>}
+      {!!person.character && <Text numberOfLines={2} style={[s.role, s.character]}>{person.character}</Text>}
     </Button>
   </StaggeredSection>;
 });
@@ -74,10 +75,23 @@ export function DeferredDetailDiscovery(props: DiscoveryProps) {
     const frame = requestAnimationFrame(() => setReady(true));
     return () => cancelAnimationFrame(frame);
   }, []);
-  return ready ? <DetailDiscovery {...props} /> : null;
+  return ready ? <DetailDiscovery {...props} /> : props.loading ? <CastSkeleton/> : null;
 }
 
-export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button}: DiscoveryProps) {
+function CastSkeleton() {
+  return <View testID="cast-loading" pointerEvents="none" style={[s.section, s.castSection]}>
+    <Text accessibilityRole="header" style={s.heading}>CAST &amp; CREW</Text>
+    <ShimmerBlock style={s.creditPlaceholder}/>
+    <View style={[s.rail, s.placeholderRail]}>
+      {[0, 1, 2, 3].map(index => <View key={index} style={s.person}>
+        <View testID="cast-placeholder" style={s.portrait}><ShimmerBlock style={StyleSheet.absoluteFill}/></View>
+        <ShimmerBlock style={s.namePlaceholder}/>
+      </View>)}
+    </View>
+  </View>;
+}
+
+export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button, loading}: DiscoveryProps) {
   const related = useMemo(() => similarLibrary(library, file, meta, data, metadata), [library, file, meta, data, metadata]);
   const people = useMemo(() => castMembers(mergeCast(meta.cast, data?.cast)), [meta.cast, data?.cast]);
   const creator = data?.creators?.join(', ');
@@ -90,7 +104,8 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
     return <RelatedCard entry={item} index={index} name={name} image={displayArtwork(m.poster || m.backdrop, 'poster')} Button={Button} open={open} />;
   }, [Button, metadata, open]);
   return <>
-    {(!!people.length || !!creator || !!director) && <View style={s.section}>
+    {loading && !people.length ? <CastSkeleton/> :
+      (!!people.length || !!creator || !!director) && <View testID="cast-loaded" style={[s.section, !!people.length && s.castSection]}>
       <Text accessibilityRole="header" style={s.heading}>CAST &amp; CREW</Text>
       {!!(creator || director) && <Text style={s.credit}>{creator ? 'Created by  ' + creator : 'Directed by  ' + director}</Text>}
       {!!people.length && <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
@@ -105,6 +120,11 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
 });
 const s = StyleSheet.create({
   section: {marginTop: 24, gap: 9},
+  // Allow two lines each for name and role, plus the director and heading.
+  castSection: {minHeight: 214},
+  placeholderRail: {flexDirection: 'row', gap: 10, overflow: 'hidden'},
+  creditPlaceholder: {width: 164, height: 26, borderRadius: 13},
+  namePlaceholder: {width: 60, height: 12},
   heading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
   credit: {color: '#E6E7EA', fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, alignSelf: 'flex-start', paddingHorizontal: 12,
     paddingVertical: 5, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.07)'},
@@ -113,7 +133,8 @@ const s = StyleSheet.create({
   portrait: {width: 68, height: 68, borderRadius: 34, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)',
     backgroundColor: '#171920', alignItems: 'center', justifyContent: 'center', marginBottom: 3},
   initials: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 20, color: '#D6D8DD'},
-  name: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, color: 'white', textAlign: 'center'},
+  name: {lineHeight: 16, fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, color: 'white', textAlign: 'center'},
+  character: {lineHeight: 14},
   role: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 11, color: 'rgba(255,255,255,0.62)', textAlign: 'center'},
   recommendation: {width: 104, gap: 6, borderRadius: 10},
   art: {width: '100%', aspectRatio: 2/3, borderRadius: 10, overflow: 'hidden', backgroundColor: '#181A22', alignItems: 'center', justifyContent: 'center'},
