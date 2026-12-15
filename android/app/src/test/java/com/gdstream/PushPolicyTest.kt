@@ -18,6 +18,32 @@ class PushPolicyTest {
         assertNull(pushBatch(data + ("type" to "other"), device))
     }
 
+    @Test fun seriesUsesTvSearchAndMatchingLandscapeOnly() {
+        assertTrue(isPushBackdrop(500, 281))
+        assertFalse(isPushBackdrop(500, 750))
+        for (type in listOf("series", "tv")) {
+            val payload = """[{"title":"Vision_Quest","id":"$id","quality":"4K","year":"2026","mediaType":"$type"}]"""
+            val show = pushBatch(data + ("titles" to payload), device)!!.titles.single()
+            val url = show.searchUrl("proxy.example")
+            assertEquals("/3/search/tv", url.encodedPath)
+            assertEquals("Vision Quest", url.queryParameter("query"))
+            assertEquals("2026", url.queryParameter("first_air_date_year"))
+            assertEquals("New series • 2026 • 4K", show.subtitle(1))
+            val hits = org.json.JSONArray("""[
+                {"name":"VisionQuest Interview","first_air_date":"2026-01-01","backdrop_path":"/wrong.jpg"},
+                {"name":"VisionQuest","first_air_date":"1985-01-01","backdrop_path":"/old.jpg"},
+                {"name":"VisionQuest","first_air_date":"2026-01-01","backdrop_path":"/wide.jpg"}]""")
+            assertEquals(PushMatch("2026", "wide.jpg"), show.match(hits))
+            val unknown = show.copy(year = "")
+            val posterOnly = unknown.match(org.json.JSONArray("""[{"name":"VisionQuest","first_air_date":"2026-01-01","poster_path":"/poster.jpg"}]"""))
+            assertNull(posterOnly?.backdrop)
+            assertEquals("New series • 2026 • 4K", unknown.subtitle(1, posterOnly?.year))
+        }
+        val movie = pushBatch(data, device)!!.titles.single()
+        assertEquals("/3/search/movie", movie.searchUrl("proxy.example").encodedPath)
+        assertEquals("New movie • 2026 • 4K", movie.subtitle(1))
+    }
+
     @Test fun catalogAndPushShareOnePersistentClaim() {
         val first = TitleHistory("")
         assertEquals(listOf(id), first.record(listOf(id, id)))

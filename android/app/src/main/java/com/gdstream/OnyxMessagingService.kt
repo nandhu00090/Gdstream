@@ -167,13 +167,11 @@ internal object PushSync {
         }
         val count = batch.count - (batch.ids.size - fresh.size)
         val title = if (count > 1) "$count new titles added" else first.title
-        val subtitle = listOf(if (count > 1) first.title else if (first.series) "New series" else "New movie",
-            first.year, first.quality).filter { it.isNotEmpty() }.joinToString(" • ")
         val end = SystemClock.elapsedRealtime() + 5000
         val art = runCatching { OnyxNotifications.pushArt(first, owner.bearer(), end) }.getOrNull()
         synchronized(this) {
             if (store.getString("device", null) == owner.device)
-                OnyxNotifications.publish(ctx, first.id, title, subtitle, art, false)
+                OnyxNotifications.publish(ctx, first.id, title, first.subtitle(count, art?.first), art?.second, false)
         }
     }
 }

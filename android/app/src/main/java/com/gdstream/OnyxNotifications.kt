@@ -79,7 +79,7 @@ internal object OnyxNotifications {
             .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).build()
     }
 
-    private fun artwork(name: String, transport: OkHttpClient = client): Bitmap? {
+    private fun artwork(name: String, transport: OkHttpClient = client, landscape: Boolean = false): Bitmap? {
         val leaf = noticeArtwork(name) ?: return null
         if (name.contains("://") && !name.startsWith("https://" + BuildConfig.TMDB_PROXY_HOST + "/t/p/") &&
             !name.startsWith("https://image.tmdb.org/t/p/")) return null
@@ -91,12 +91,13 @@ internal object OnyxNotifications {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth !in 1..1024 || bounds.outHeight !in 1..1024) return null
+            if (landscape && !isPushBackdrop(bounds.outWidth, bounds.outHeight)) return null
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }
     }
 
     // Never install a background credential into the global playback session.
-    fun pushArt(title: PushTitle, bearer: String, deadline: Long): Bitmap? {
+    fun pushArt(title: PushTitle, bearer: String, deadline: Long): Pair<String, Bitmap?>? {
         val access = TmdbAccess(BuildConfig.TMDB_PROXY_HOST) { bearer }
         fun transport(): OkHttpClient {
             val remaining = deadline - android.os.SystemClock.elapsedRealtime()
@@ -104,18 +105,14 @@ internal object OnyxNotifications {
             return OkHttpClient.Builder().addInterceptor(access).addNetworkInterceptor(access.redirectGuard)
                 .followRedirects(false).followSslRedirects(false).callTimeout(remaining, TimeUnit.MILLISECONDS).build()
         }
-        val type = if (title.series) "tv" else "movie"
-        val url = okhttp3.HttpUrl.Builder().scheme("https").host(BuildConfig.TMDB_PROXY_HOST)
-            .addPathSegments("3/search/$type").addQueryParameter("query", title.title)
-        if (title.year.isNotEmpty()) url.addQueryParameter(if (title.series) "first_air_date_year" else "year", title.year)
-        val request = Request.Builder().url(url.build()).header("Authorization", bearer).build()
-        val path = transport().newCall(request).execute().use { response ->
+        val request = Request.Builder().url(title.searchUrl(BuildConfig.TMDB_PROXY_HOST))
+            .header("Authorization", bearer).build()
+        val hit = transport().newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            val item = org.json.JSONObject(response.peekBody(524288).string()).getJSONArray("results").optJSONObject(0)
-                ?: return null
-            noticeArtwork(item.optString("backdrop_path")) ?: noticeArtwork(item.optString("poster_path")) ?: return null
-        }
-        return artwork(path, transport())
+            title.match(org.json.JSONObject(response.peekBody(524288).string()).getJSONArray("results"))
+        } ?: return null
+        val image = hit.backdrop?.let { runCatching { artwork(it, transport(), landscape = true) }.getOrNull() }
+        return hit.year to image
     }
 
     fun loadPoster(image: String, ready: (Bitmap) -> Unit) {

@@ -165,6 +165,9 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
+  // Phone badges usually wrap once when Drive supplies codecs and audio.
+  // Keep the same two 24dp rows and gap before and after inspection.
+  const chipHeight = width - insets.left - insets.right < 520 ? 54 : 24;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
@@ -192,19 +195,21 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
         </View>
         <View style={[s.controls, gutters]}>
-          {chips.length > 0 && <View testID="series-metadata" style={s.chips}>{chips.map(label => {
+          <View testID="series-metadata" style={[s.chips, {minHeight: chipHeight}]}>{chips.map(label => {
             const gold = label.startsWith('★') || label === '4K';
             return <View key={label} style={[s.chip, gold && s.goldChip]}>
               <Text style={[s.chipText, gold && s.goldText]}>{label}</Text>
             </View>;
-          })}</View>}
-          <View style={s.actions}>
-            {!!action && <View style={s.primary}>
+          })}
+            {emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
+          </View>
+          <View testID="series-actions" style={s.actions}>
+            {action ? <View style={s.primary}>
               <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
                 accessibilityRole="button" onPress={() => { navigationHaptics.selection(); start(action); }}>
                 <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
               </Button>
-            </View>}
+            </View> : emptyLoading && <View testID="series-play-skeleton" pointerEvents="none" style={[s.primary, s.placeholder, s.playSkeleton]}/>}
             {listAction && <View style={s.listAction}>{listAction}</View>}
           </View>
           {!!overview && <View>
@@ -222,8 +227,12 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
               <Icon name={expandedText ? 'expand-less' : 'expand-more'} size={16} color="#D4D4DC"/>
             </Button>}
           </View>}
-          <View style={s.selector}>
-            {seasons.length > 1 ? <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="f_season" style={s.pick} focusedStyle={s.focus}
+          {!overview && pending && <View pointerEvents="none" style={s.synopsisSkeleton}>
+            <View style={[s.placeholder, s.longBar]}/><View style={[s.placeholder, s.shortBar]}/>
+          </View>}
+          <View testID="series-season-header" style={s.selector}>
+            {!active && emptyLoading ? <View testID="series-season-skeleton" pointerEvents="none" style={s.badgeSkeleton}/> :
+             seasons.length > 1 ? <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="f_season" style={s.pick} focusedStyle={s.focus}
               accessibilityRole="button" accessibilityState={{expanded}} onPress={() => toggle(!expanded)}>
               <Text style={s.name}>{active && seasonLabel(active.number)}</Text>
               <Animated.View style={{transform: [{rotate: reveal.interpolate({inputRange: [0, 1], outputRange: ['0deg', '180deg']})}]}}>
@@ -277,9 +286,12 @@ const s = StyleSheet.create({
   cover: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
   gradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, transparent 65%, rgba(8,8,11,0.2) 85%, #08080B 100%)'},
   heading: {fontFamily: bold, fontSize: 29, color: '#FFF', paddingBottom: 8},
-  chips: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6},
+  placeholder: {backgroundColor: '#171A22', height: 12, borderRadius: 8},
+  badgeSkeleton: {width: 90, height: 22, borderRadius: 6, backgroundColor: '#171A22'},
+  synopsisSkeleton: {height: 82, paddingTop: 5, gap: 10},
+  chips: {flexDirection: 'row', alignContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: 6},
   chip: {paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.06)'},
-  chipText: {fontFamily: bold, fontVariant: ['tabular-nums'], fontSize: 11, color: '#E6E5EA'},
+  chipText: {fontFamily: bold, fontVariant: ['tabular-nums'], fontSize: 11, lineHeight: 16, color: '#E6E5EA'},
   goldChip: {backgroundColor: 'rgba(216,177,106,0.10)', borderColor: 'rgba(216,177,106,0.28)'}, goldText: {color: '#F1D299'},
   measure: {position: 'absolute', left: 0, right: 0, opacity: 0},
   synopsis: {color: '#D4D4DC', fontFamily: medium, fontSize: 14, lineHeight: 21},
@@ -287,7 +299,8 @@ const s = StyleSheet.create({
   more: {...(!Platform.isTV && {borderWidth: 0, borderColor: 'transparent'}), alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
   moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
   controls: {paddingVertical: 8, gap: 12},
-  actions: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  actions: {minHeight: 55, flexDirection: 'row', alignItems: 'center', gap: 8},
+  playSkeleton: {height: 46, borderRadius: 26},
   primary: {flex: 1}, listAction: {width: 84, minHeight: 55},
   play: {width: '100%', borderRadius: 26, backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 6, minHeight: 46, alignItems: 'center', justifyContent: 'center'},
   playFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},

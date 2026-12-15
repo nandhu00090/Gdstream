@@ -238,5 +238,12 @@ export function driveClient(env, ctx) {
     }, id);
   }
 
-  return {roots, resolve, directory, media, children: (parents, cursor) => list(parents, '', cursor)};
+  // Root IDs carry no type or stable positional convention. Only Cron needs
+  // the display name to recognize a library dedicated to TV shows.
+  async function rootName(root) {
+    const response = await google(FILES + '/' + driveId(root) + '?fields=name&supportsAllDrives=true');
+    return (await response.json()).name || '';
+  }
+
+  return {roots, rootName, resolve, directory, media, children: (parents, cursor) => list(parents, '', cursor)};
 }

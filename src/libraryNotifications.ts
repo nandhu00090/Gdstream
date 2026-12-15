@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {encodeLibraryName} from '../archivePlayback';
@@ -57,7 +57,7 @@ export function titleNotice(added: StudioEntry[], card: Presentation) {
 export type LibraryRoute = {kind: 'details' | 'play' | 'savedDetails' | 'savedPlay' | 'downloads' | 'resume' | 'cancel' | 'home'; target: string};
 
 export function useLibraryNotifications(scope: string, ready: boolean, refresh: number | undefined,
-  library: StudioEntry[], describe: (entry: StudioEntry) => Presentation, route: (action: LibraryRoute) => boolean) {
+  library: StudioEntry[], describe: (entry: StudioEntry) => Presentation, route: (action: LibraryRoute) => boolean | 'opening', destinationReady = false) {
   const bridge = Platform.OS === 'android' ? NativeModules.AppUpdater : undefined;
   const latest = useRef({library, describe});
   latest.current = {library, describe};
@@ -93,19 +93,57 @@ export function useLibraryNotifications(scope: string, ready: boolean, refresh: 
     return () => { cancelled = true; clearTimeout(timer); };
   }, [scope, ready, refresh, library.length, bridge]);
 
-  const [pending, setPending] = useState<{scope: string; action: LibraryRoute}>();
-  useEffect(() => {
-    if (!ready || !bridge?.consumeLibraryIntent) return;
-    const consume = () => {
-      void bridge.consumeLibraryIntent().then((action: LibraryRoute | null) => {
+  // Detect the tap during the avatar dock. Only consume it after profile/PIN
+  // and session checks, since other intents can also control downloads.
+  const [preview, setPreview] = useState(false);
+  const [pending, setPending] = useState<{scope: string; action: LibraryRoute; opening?: boolean}>();
+  useLayoutEffect(() => {
+    if (!bridge?.consumeLibraryIntent) return;
+    let active = true;
+    const consume = async () => {
+      try {
+        if (!ready) {
+          const incoming = await bridge.hasPendingTitleIntent?.();
+          if (active) setPreview(!!incoming);
+          return;
+        }
+        const action: LibraryRoute | null = await bridge.consumeLibraryIntent();
         if (action) setPending({scope, action});
-      }).catch(() => {});
+      } catch { /* An unavailable bridge cannot block navigation. */ }
+      finally { if (active && ready) setPreview(false); }
     };
     const sub = DeviceEventEmitter.addListener('LibraryNotification', consume);
-    consume();
-    return () => sub.remove();
+    void consume();
+    return () => { active = false; sub.remove(); };
   }, [scope, ready, bridge]);
+
+  // A stalled bridge or a failed vault initialization must not leave a cover
+  // up indefinitely. This timer does not consume a locked profile's intent.
   useEffect(() => {
-    if (pending && (pending.scope !== scope || (ready && route(pending.action)))) setPending(undefined);
-  }, [scope, pending, ready, route]);
+    if (!preview) return;
+    const timer = setTimeout(() => setPreview(false), 20000);
+    return () => clearTimeout(timer);
+  }, [preview]);
+
+  const current = pending?.scope === scope ? pending : undefined;
+  useEffect(() => {
+    if (!pending) return;
+    if (!current || pending.opening) {
+      if (!current || destinationReady) setPending(undefined);
+    } else if (ready) {
+      const result = route(pending.action);
+      if (result === 'opening') setPending({...pending, opening: true});
+      else if (result) setPending(undefined);
+    }
+  }, [current, pending, ready, route, destinationReady]);
+  const action = current?.action;
+  const title = action && ['details', 'play', 'savedDetails', 'savedPlay'].includes(action.kind);
+  useEffect(() => {
+    if (!title) return;
+    // Bound catalog waits even on a stalled folder listing. Discard the
+    // pending navigation so late syncs cannot redirect a user browsing Home.
+    const timer = setTimeout(() => setPending(value => value?.action === action ? undefined : value), 20000);
+    return () => clearTimeout(timer);
+  }, [action, title]);
+  return preview || (!!title && !(current?.opening && destinationReady));
 }

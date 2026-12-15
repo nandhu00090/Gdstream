@@ -1,6 +1,7 @@
 package com.gdstream
 
 import org.json.JSONArray
+import okhttp3.HttpUrl
 
 internal val obsoleteChannels = listOf("gdstream_archive_playback", "gdstream_update_downloads", "gdstream_updates", "gdstream_download_channel")
 private val selector = Regex("[0-9a-f]{16}")
@@ -17,6 +18,44 @@ internal fun pushSelector(value: String): String {
 }
 
 internal data class PushTitle(val id: String, val title: String, val year: String, val quality: String, val series: Boolean)
+internal fun PushTitle.subtitle(count: Int, matchedYear: String? = null) =
+    listOf(if (count > 1) title else if (series) "New series" else "New movie",
+        year.ifBlank { matchedYear.orEmpty() }, quality).filter { it.isNotEmpty() }.joinToString(" • ")
+
+private fun searchName(value: String) = value.replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+
+internal fun PushTitle.searchUrl(host: String): HttpUrl {
+    val url = HttpUrl.Builder().scheme("https").host(host)
+        .addPathSegments(if (series) "3/search/tv" else "3/search/movie")
+        .addQueryParameter("query", searchName(title))
+    if (year.isNotEmpty()) url.addQueryParameter(if (series) "first_air_date_year" else "year", year)
+    return url.build()
+}
+
+// Permit rounding when TMDB resizes the landscape frame to a thumbnail.
+internal fun isPushBackdrop(width: Int, height: Int) =
+    height > 0 && width.toDouble() / height in 1.74..1.82
+
+internal data class PushMatch(val year: String, val backdrop: String?)
+
+internal fun PushTitle.match(results: JSONArray): PushMatch? {
+    val field = if (series) "name" else "title"
+    val wanted = searchName(title).replace(" ", "")
+    if (wanted.isEmpty()) return null
+    for (i in 0 until results.length()) {
+        val row = results.optJSONObject(i) ?: continue
+        if (listOf(field, "original_$field").none {
+                searchName(row.optString(it)).replace(" ", "").equals(wanted, ignoreCase = true)
+            }) continue
+        val released = row.optString(if (series) "first_air_date" else "release_date")
+            .take(4).takeIf { it.matches(Regex("(19|20)[0-9]{2}")) }.orEmpty()
+        if (year.isNotEmpty() && released != year) continue
+        // TMDB's search backdrop is landscape. Never substitute portrait poster art.
+        return PushMatch(released, noticeArtwork(row.optString("backdrop_path")))
+    }
+    return null
+}
+
 internal data class TitleBatch(val titles: List<PushTitle>, val ids: List<String>, val count: Int)
 
 internal fun pushBatch(data: Map<String, String>, device: String): TitleBatch? = runCatching {
@@ -32,7 +71,12 @@ internal fun pushBatch(data: Map<String, String>, device: String): TitleBatch? =
         val title = noticeText(row.getString("title"), "")
         require(title.isNotEmpty() && row.getString("id") == ids[i])
         val year = row.optString("year").takeIf { it.matches(Regex("(19|20)[0-9]{2}")) }.orEmpty()
-        PushTitle(ids[i], title, year, noticeText(row.optString("quality"), "").take(30), row.optBoolean("series"))
+        val series = when (row.optString("mediaType").lowercase()) {
+            "series", "tv" -> true
+            "movie" -> false
+            else -> row.optBoolean("series") // Older deliveries used only this flag.
+        }
+        PushTitle(ids[i], title, year, noticeText(row.optString("quality"), "").take(30), series)
     }
     TitleBatch(titles, ids, count)
 }.getOrNull()

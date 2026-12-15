@@ -824,6 +824,52 @@ function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
   });
 }
 
+test('a cold series notification covers Home through sync and reserves controls during episode inspection', async () => {
+  const old = NativeModules.AppUpdater;
+  const show = {name: 'VisionQuest.S01.2026', id: 'vision', mimeType: 'application/vnd.google-apps.folder'};
+  const target = require('../src/libraryNotifications').titleKeys({item: show, episodes: []})[0];
+  const consume = jest.fn().mockResolvedValue(null).mockResolvedValueOnce({kind: 'details', target});
+  NativeModules.AppUpdater = {consumeLibraryIntent: consume, hasPendingTitleIntent: async () => true};
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  let finishCatalog!: () => void, finishEpisodes!: () => void;
+  const catalog = new Promise<void>(resolve => { finishCatalog = resolve; });
+  const episodes = new Promise<void>(resolve => { finishEpisodes = resolve; });
+  listing.mockImplementation(async (path: string) => {
+    const root = path === '/0:/';
+    await (root ? catalog : episodes);
+    return JSON.stringify({data: {files: root ? [show] : Array.from({length: 8}, (_, i) =>
+      ({name: 'VisionQuest.S01E0' + (i + 1) + '.2160p.WEB-DL.DDP5.1.Atmos.mkv', mimeType: 'video/x-matroska'}))}});
+  });
+  const find = (testID: string) => renderer.root.findByProps({testID});
+  const heights = () => ['series-metadata', 'series-actions', 'series-season-header']
+    .map(id => StyleSheet.flatten(find(id).props.style).minHeight);
+  try {
+    await mount();
+    await Renderer.act(async () => { jest.advanceTimersByTime(3500); });
+    expect(StyleSheet.flatten(find('opening-notification').props.style).backgroundColor).toBe('#07080C');
+    expect(renderer.root.findAllByProps({importantForAccessibility: 'no-hide-descendants', pointerEvents: 'none'})
+      .some(layer => layer.findAllByProps({focusId: 'hdr_brand'}).length)).toBe(true);
+    await Renderer.act(async () => finishCatalog());
+    expect(renderer.root.findAllByProps({testID: 'opening-notification'})).toHaveLength(0);
+    const reserved = heights();
+    expect(reserved).toEqual([expect.any(Number), 55, 44]);
+    for (const slot of ['play', 'badge', 'season']) {
+      expect(find('series-' + slot + '-skeleton').props.pointerEvents).toBe('none');
+    }
+    await Renderer.act(async () => finishEpisodes());
+    expect(heights()).toEqual(reserved);
+    expect(renderedText(find('series-actions'))).toContain('Start S1 E1');
+    expect(renderedText(find('series-season-header'))).toContain('Season 01');
+    expect(renderedText(find('series-metadata'))).toContain('4K');
+    expect(renderer.root.findAllByProps({testID: 'series-play-skeleton'})).toHaveLength(0);
+  } finally {
+    finishCatalog(); finishEpisodes();
+    listing.mockImplementation(original);
+    NativeModules.AppUpdater = old;
+  }
+}, 30000);
+
 test('notification Details hydrates a punctuated movie before Home has credits or a backdrop', async () => {
   const old = NativeModules.AppUpdater;
   const file = {name: 'The.Fantastic_Four- First Steps.2025.2160p.mkv', id: 'first-steps', mimeType: 'video/x-matroska', size: 1000};

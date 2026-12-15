@@ -95,3 +95,24 @@ it('suppresses a foreground alert if FCM already claimed the new title during a 
   expect(claimCatalogTitles).toHaveBeenCalledTimes(2);
   expect(notifyTitles).not.toHaveBeenCalled();
 });
+
+it.each(['play', 'details'])('previews a %s tap during profile docking without consuming it, and times out safely', async kind => {
+  const consume = jest.fn().mockResolvedValueOnce({kind, target: 'demo'}).mockResolvedValue(null);
+  NativeModules.AppUpdater = {hasPendingTitleIntent: async () => true, consumeLibraryIntent: consume};
+  const route = jest.fn(() => false);
+  let covered = false;
+  function Gate({ready}: {ready: boolean}) {
+    covered = useLibraryNotifications('current', ready, undefined, [], entry => ({title: entry.key}), route);
+    return null;
+  }
+  await act(async () => { tree = Renderer.create(<Gate ready={false}/>); });
+  expect(covered).toBe(true);
+  expect(consume).not.toHaveBeenCalled();
+  await act(async () => tree.update(<Gate ready/>));
+  expect(covered).toBe(true);
+  expect(route).toHaveBeenCalledTimes(1);
+  await act(async () => { jest.advanceTimersByTime(20000); });
+  expect(covered).toBe(false);
+  await act(async () => tree.update(<Gate ready/>));
+  expect(route).toHaveBeenCalledTimes(1);
+});

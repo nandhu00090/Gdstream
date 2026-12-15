@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.7]
+
+- New series alerts use episode metadata and matching TV backdrops.
+- Notification taps show a loading screen while Onyx finds the title. Details reserves space for playback controls, badges and season labels.
+
 ## [2.0.6]
 
 - Home ranks each series by the newest season in your library, falling back to its premiere when a season cannot be matched.

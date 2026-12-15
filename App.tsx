@@ -5306,6 +5306,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       outputRange: [6, 0],
       extrapolate: 'clamp',
     });
+    const pendingMetadata = trailerState.loading && !resolved?.data;
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
@@ -5344,8 +5345,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
         <View style={styles.detailContent}>
           <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
-            {!!poster && <View style={styles.detailPosterThumb}>
-              <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
+            {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
+              {poster ? <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
+                : <ObsidianShimmer/>}
             </View>}
             <View style={{flex: 1}}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
@@ -5354,7 +5356,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   {selectedEpisode?.code ? `${selectedEpisode?.code} • ` : ''}{selectedMeta.episodeTitle}
                 </Text>
               )}
-              <View style={styles.detailMetaRow}>
+              <View testID="detail-meta-row" style={styles.detailMetaRow}>
+                {!rating && pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}
                 {!!displayYear && <Text style={styles.detailYearText}>{displayYear}</Text>}
                 {!!info.seasonEpisode && <MicroPill label={info.seasonEpisode} />}
                 {rating > 0 && <MicroPill label={'★ ' + rating.toFixed(1)} amber />}
@@ -6119,7 +6122,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const catalogSettled = useMemo(() => inspectedHeroFolders === homeFiles ||
     homeFiles.every(file => !file.mimeType?.includes('folder') || checkedFolderPaths.current.has(folderPathForItem(file))),
     [inspectedHeroFolders, homeFiles, folderPathForItem, folderClassifications]);
-  useLibraryNotifications(JSON.stringify([uid, profileId]), noticesUnlocked,
+  const openingNotice = useLibraryNotifications(JSON.stringify([uid, profileId]), noticesUnlocked,
     freshCatalog?.missing && catalogSettled && catalogActive && !isInsideFolder ? freshCatalog.at : undefined, library, entry => {
       const card = studioCard(entry);
       const file = detailsTarget(entry) || entry.item;
@@ -6151,7 +6154,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (action.kind === 'details') void openHeroDetails(entry);
         else if (entry.series && !entry.episodes.length && !catalogSettled) return false;
         else studioCard(entry).play();
-        return true;
+        return 'opening';
       }
       if (!downloadsOnTop) { setActiveTab('downloads'); return false; }
       if (action.kind === 'savedDetails' || action.kind === 'savedPlay') {
@@ -6161,7 +6164,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         else ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
       }
       return true;
-    });
+    }, !!selectedFile || !!playMode || inSeries || inCollection || (isInsideFolder && !folderLoading) || showHdrChoiceModal);
   const heroDetailsRef = useRef({library, open: openHeroDetails});
   React.useLayoutEffect(() => { heroDetailsRef.current = {library, open: openHeroDetails}; });
   const selectHeroCard = useCallback((key: string) => {
@@ -6311,7 +6314,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
-  const isCatalogCovered = !catalogActive || updateModalOpen;
+  const isCatalogCovered = !catalogActive || updateModalOpen || openingNotice;
   const showHomeDock = onCatalogRoute && (homeVisible !== false || profileNavigation.covered) &&
     !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
@@ -6537,7 +6540,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </AnimationActiveProvider>
       </ActiveLayerContext.Provider>
       </CatalogSurface>
-      {canExitHome && !updateBannerVisible && activeCategory === 'all' &&
+      {openingNotice && <View testID="opening-notification" style={styles.noticeCover}>
+        <StudioSpinner centered caption="Opening title…"/>
+      </View>}
+      {!openingNotice && canExitHome && !updateBannerVisible && activeCategory === 'all' &&
         <HomeExitPrompt key={activeProfile?.id} bottom={dockInsets.bottom} reduced={reduceChromeMotion}/>}
 
       {filterSheet.visible && <FocusLayerContext.Provider value="catalogFilters">
@@ -6588,6 +6594,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
   concealedCatalog: {opacity: 0},
   catalogViewport: { flex: 1 },
+  noticeCover: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07080C', alignItems: 'center', justifyContent: 'center'},
   fixedCatalogHeader: {position: 'absolute', zIndex: 1, left: 0, top: 0, right: 0, paddingTop: homeHeaderTop},
   headerScrim: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0.50), rgba(7,8,12,0))'},
   seriesFolderOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0B0C10', zIndex: 20 },
@@ -6664,10 +6671,11 @@ const styles = StyleSheet.create({
   detailBackTopBtn: { position: 'absolute', top: 40, left: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   detailFavTopBtn: { position: 'absolute', top: 40, right: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   detailContent: {width: '100%', maxWidth: 980, alignSelf: 'center', paddingHorizontal: IS_TV ? 32 : 18, marginTop: -65},
-  detailHeaderRow: {flexDirection: 'row', alignItems: 'flex-end', gap: IS_TV ? 20 : 14},
+  detailHeaderRow: {minHeight: IS_TV ? 168 : 132, flexDirection: 'row', alignItems: 'flex-end', gap: IS_TV ? 20 : 14},
   detailPosterThumb: {width: IS_TV ? 112 : 88, aspectRatio: 2 / 3, borderRadius: 12, backgroundColor: '#17161E', elevation: 5, boxShadow: '0 5px 14px rgba(0,0,0,0.38)'},
   detailTitle: {color: '#F8F5F8', fontSize: IS_TV ? 32 : 26, lineHeight: IS_TV ? 37 : 31, letterSpacing: -0.6, fontWeight: '800'},
-  detailMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 9},
+  detailBadgeSkeleton: {width: 48, height: 18, borderRadius: 6, backgroundColor: '#171A22'},
+  detailMetaRow: {minHeight: IS_TV ? 20 : 43, alignContent: 'center', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 9},
   detailYearText: { color: '#B0BAC9', fontSize: 14, fontWeight: '700' },
   detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: IS_TV ? 25 : 23},
   detailActionButtons: {marginTop: 22, gap: 9},

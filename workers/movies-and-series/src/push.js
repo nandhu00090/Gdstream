@@ -39,38 +39,58 @@ function selector(value) {
   return [a, b].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
 }
 
-function titleInfo(file) {
-  const folder = file.mimeType === 'application/vnd.google-apps.folder';
+const words = name => name.replace(/[._]/g, ' ').trim();
+const isSeriesRoot = name => /^(?:tv|tv shows?|(?:web |tv )?series|shows?)$/i.test(words(name));
+const seasonMarker = /\b(?:complete\s+series|(?:web|tv|mini)[ -]*series|season\s*[-:]?\s*\d{1,2}|s\d{1,2}(?:\s*e\d{1,3})?|(?:ep(?:isode)?|e)\s*[-:]?\s*\d{1,3}|\d{1,2}x\d{1,3})\b/i;
+const isSeason = file => seasonMarker.test(words(file.name));
+const isFolder = file => file.mimeType === 'application/vnd.google-apps.folder';
+const extras = file => /^(extras?|subs?|subtitles?|artwork|samples?|trailers?)$/i.test(file.name);
+
+const videoFile = file => !isFolder(file) && /\.(?:mkv|mp4|avi|mov|iso|zip|rar|m2ts|webm|ts|m4v)$/i.test(file.name)
+  && !/\b(?:trailer|sample)\b/i.test(words(file.name));
+
+// Even a long, underscore-delimited episode filename must contribute season
+// evidence. Only these bounded fields can be inherited by its public title.
+function badges(clean) {
+  const year = clean.match(/(?:^|\D)((?:19|20)\d{2})(?!\d)/)?.[1] || '';
+  const quality = [/2160p|\b4k\b|uhd/i.test(clean) ? '4K' : clean.match(/1080p|720p/i)?.[0],
+    /dolby[ -]?vision|\bdv\b/i.test(clean) ? 'DV' : clean.match(/HDR10\+?|HDR/i)?.[0]].filter(Boolean).join(' • ');
+  return {year, quality};
+}
+
+function titleInfo(file, seriesRoot = false) {
+  const folder = isFolder(file);
   const name = file.name;
-  if (typeof name !== 'string' || (!folder && !/\.(?:mkv|mp4|avi|mov|iso|zip|rar|m2ts|webm|ts|m4v)$/i.test(name))) return;
+  if (typeof name !== 'string' || (!folder && !videoFile(file))) return;
   if (/\b(?:sample|trailer)\b|:\/\/|workers\.dev|authorization|cookie|bearer|x-gd-shield|token|password|api[_-]?key|ya29\.|eyJ|[\w-]{36,}|[\\/\x00-\x1f@%=]/i.test(name)) return;
-  const year = name.match(/(?:^|\D)((?:19|20)\d{2})(?!\d)/)?.[1] || '';
-  const quality = [/2160p|\b4k\b|uhd/i.test(name) ? '4K' : name.match(/1080p|720p/i)?.[0],
-    /dolby[ .-]?vision|\bdv\b/i.test(name) ? 'DV' : name.match(/HDR10\+?|HDR/i)?.[0]].filter(Boolean).join(' • ');
-  const clean = (folder ? name : name.replace(/\.[^.]+$/, '')).replace(/[._]/g, ' ').trim();
-  const label = clean.split(/\s+[(\[]?(?:(?:19|20)\d{2}\b|s\d{1,2}(?:e\d+)?\b|2160p|1080p|720p|4k\b|uhd\b)/i)[0];
-  const title = Array.from(label || clean).slice(0, 72).join('').trim();
+  const clean = words(folder ? name : name.replace(/\.[^.]+$/, ''));
+  const label = clean.split(seasonMarker)[0].split(/\s+[(\[]?(?:(?:19|20)\d{2}\b|2160p|1080p|720p|4k\b|uhd\b|web[- ]?dl\b)/i)[0];
+  const title = Array.from(label.replace(/[\s([:-]+$/, '') || clean).slice(0, 72).join('').trim();
   if (!title) return;
-  return {title, year, quality, series: folder || /s\d+e\d+/i.test(name)};
+  return {title, ...badges(clean), series: seriesRoot || isSeason(file)};
 }
 
 async function catalog(drive, describe) {
   const rows = new Map();
   const folders = new Map();
-  const isFolder = file => file.mimeType === 'application/vnd.google-apps.folder';
-  const children = new Map();
   const queue = [];
-  const enqueue = file => {
-    if (!folders.has(file.id) && !/^(extras?|subs?|subtitles?|artwork|samples?|trailers?)$/i.test(file.name)) {
-      folders.set(file.id, file);
-      children.set(file.id, []);
+  const enqueue = (file, seriesRoot, show) => {
+    if (!folders.has(file.id) && !extras(file)) {
+      folders.set(file.id, {file, seriesRoot, show, children: []});
       queue.push(file.id);
     }
   };
   const add = async (file, info) => {
     if (!info || !file.id) return;
     const id = selector('id:' + (await describe(file)).id);
-    rows.set(id, {id, ...info, time: Date.parse(file.modifiedTime) || 0});
+    const row = {id, ...info, mediaType: info.series ? 'series' : 'movie', time: Date.parse(file.modifiedTime) || 0};
+    rows.set(id, row);
+    return row;
+  };
+  const inherit = (show, info) => {
+    if (!info || !show) return;
+    show.year ||= info.year;
+    if (!show.quality || (info.quality.startsWith('4K') && !show.quality.startsWith('4K'))) show.quality = info.quality;
   };
   async function pages(read, accept) {
     let cursor = '';
@@ -84,32 +104,44 @@ async function catalog(drive, describe) {
     } while (cursor);
   }
   for (const root of drive.roots) {
+    const seriesRoot = isSeriesRoot(await drive.rootName(root));
     await pages(cursor => drive.directory(root, '', cursor), file =>
-      isFolder(file) ? enqueue(file) : add(file, titleInfo(file)));
+      isFolder(file) ? enqueue(file, seriesRoot) : add(file, titleInfo(file, seriesRoot)));
   }
-  // Batch folder lookups rather than issuing one subrequest per show. Like
-  // studioLibrary, flatten collections but keep a single target for a series.
+  // One selector per show, including nested season directories. Keep batching
+  // child listings so reading the episode metadata doesn't cost a call per title.
   while (queue.length) {
     const batch = queue.splice(0, 40);
     await pages(cursor => drive.children(batch, cursor), file => {
       for (const parent of file.parents || []) {
-        if (batch.includes(parent)) children.get(parent).push(file);
+        if (batch.includes(parent)) folders.get(parent).children.push(file);
       }
     });
     for (const parent of batch) {
-      const folder = folders.get(parent);
-      const files = children.get(parent);
-      children.delete(parent);
-      const videos = files.filter(f => !isFolder(f) && titleInfo(f));
-      const subs = files.filter(f => isFolder(f) && !/^(extras?|subs?|subtitles?|artwork|samples?|trailers?)$/i.test(f.name));
-      if (files.some(f => /\b(?:season[ ._-]*\d+|s\d{1,2}(?:e\d+)?|ep?\d{1,3})\b/i.test(f.name))) {
-        await add(folder, titleInfo(folder));
-      } else if (!subs.length && videos.length && new Set(videos.map(f => titleInfo(f).title.toLowerCase())).size === 1) {
-        const info = titleInfo(folder);
-        const video = titleInfo(videos[0]);
-        if (info) await add(folder, {...info, series: false, year: info.year || video.year, quality: video.quality || info.quality});
+      const record = folders.get(parent);
+      const {file: folder, seriesRoot, children: files} = record;
+      record.children = [];
+      const videos = files.filter(videoFile);
+      const subs = files.filter(f => isFolder(f) && !extras(f));
+      if (!record.show && isSeriesRoot(folder.name)) {
+        for (const sub of subs) enqueue(sub, true);
+        for (const file of videos) await add(file, titleInfo(file, true));
+        continue;
+      }
+      const numbered = videos.filter(f => /^\d{1,3}(?:[\s._-]|$)/.test(f.name));
+      const series = seriesRoot || isSeason(folder) || subs.some(isSeason) || videos.some(isSeason) ||
+        (numbered.length > 1 && numbered.length === videos.length);
+      if (record.show || series) {
+        const show = record.show || await add(folder, titleInfo(folder, true));
+        if (!show) continue;
+        for (const child of [...subs, ...videos]) inherit(show, badges(words(child.name)));
+        for (const sub of subs) enqueue(sub, true, show);
+      } else if (!subs.length && videos.length && videos.every(f => titleInfo(f)) &&
+          new Set(videos.map(f => titleInfo(f).title.toLowerCase())).size === 1) {
+        const movie = await add(folder, titleInfo(folder));
+        for (const file of videos) inherit(movie, titleInfo(file));
       } else {
-        subs.forEach(enqueue);
+        for (const sub of subs) enqueue(sub, false);
         for (const file of videos) await add(file, titleInfo(file));
       }
     }
@@ -150,9 +182,19 @@ export async function scanTitles(env, drive, describe) {
   const rows = await catalog(drive, describe);
   const previous = await kv.get('catalog_snapshot', 'json');
   if (!rows.length && previous?.length) return;
-  const seen = new Set(Array.isArray(previous) ? previous : []);
+  // v2.0.6 stored bare selectors. Upgrading a row's type never announces it again.
+  const seen = new Map((Array.isArray(previous) ? previous : []).map(row =>
+    typeof row === 'string' ? [row, {id: row}] : [row.id, row]));
   const added = rows.filter(row => !seen.has(row.id));
-  const snapshot = [...new Set([...rows.map(r => r.id), ...seen])].slice(0, Math.max(rows.length, 20000));
+  const changed = rows.some(row => seen.get(row.id)?.mediaType !== row.mediaType);
+  const snapshot = rows.map(({id, mediaType}) => {
+    seen.delete(id);
+    return {id, mediaType};
+  });
+  for (const old of seen.values()) {
+    if (snapshot.length >= 20000) break;
+    snapshot.push(old);
+  }
   if (Array.isArray(previous) && added.length && allowed.length) {
     const account = JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON);
     const project = binding(env.FIREBASE_PROJECT_ID);
@@ -186,5 +228,5 @@ export async function scanTitles(env, drive, describe) {
     requireOk(!failed);
   }
   // Commit only after a complete scan. Retries are idempotent on the device.
-  if (added.length || !Array.isArray(previous)) await kv.put('catalog_snapshot', JSON.stringify(snapshot));
+  if (changed || !Array.isArray(previous)) await kv.put('catalog_snapshot', JSON.stringify(snapshot));
 }

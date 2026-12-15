@@ -97,6 +97,11 @@ class AppUpdaterModule(private val ctx: ReactApplicationContext) : ReactContextB
         }
     }
 
+    // Peek during profile selection without consuming a route or running download controls.
+    @ReactMethod fun hasPendingTitleIntent(promise: Promise) {
+        promise.resolve(OnyxNotifications.pending.get()?.kind in setOf("details", "play", "savedDetails", "savedPlay"))
+    }
+
     @ReactMethod fun consumeLibraryIntent(promise: Promise) {
         val route = OnyxNotifications.pending.get()
         if (!WorkerAccess.authenticated || route == null || route.isUpdate || !OnyxNotifications.pending.compareAndSet(route, null)) {

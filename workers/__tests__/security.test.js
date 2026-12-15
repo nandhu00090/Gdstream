@@ -546,6 +546,7 @@ test.each(['UNREGISTERED', 'INVALID_ARGUMENT'])('Cron silently seeds and prunes 
     private_key: privateKey.export({type: 'pkcs8', format: 'pem'})});
   const initial = [{name: 'Initial.mkv', id: random()}];
   const files = [];
+  const children = [];
   const sent = [];
   const real = global.fetch;
   global.fetch = async (url, init) => {
@@ -559,6 +560,10 @@ test.each(['UNREGISTERED', 'INVALID_ARGUMENT'])('Cron silently seeds and prunes 
   };
   upstream.mockImplementation((url, init) => {
     if (url.hostname === 'www.googleapis.com') {
+      const fields = url.searchParams.get('fields');
+      if (fields === 'name') return Response.json({name: 'Library'});
+      if (fields.includes('parents')) return Response.json({files: children.filter(file =>
+        url.searchParams.get('q').includes(file.parents[0]))});
       return Response.json(url.searchParams.has('pageToken') ? {files} : {files: initial, nextPageToken: 'next'});
     }
     expect(url.hostname).toBe('fcm.googleapis.com');
@@ -583,13 +588,30 @@ test.each(['UNREGISTERED', 'INVALID_ARGUMENT'])('Cron silently seeds and prunes 
   expect(message.notification).toBeUndefined();
   expect(message.data).toMatchObject({type: 'new_titles', installation: 'adf84c9a7fa59296', count: '1'});
   const [title] = JSON.parse(message.data.titles);
-  expect(title).toMatchObject({title: 'Movie', year: '2026', quality: '4K • DV', id: expect.stringMatching(/^[a-f0-9]{16}$/)});
+  expect(title).toMatchObject({title: 'Movie', mediaType: 'movie', series: false, year: '2026', quality: '4K • DV', id: expect.stringMatching(/^[a-f0-9]{16}$/)});
   for (const secret of [valid, files[0].id, good.token, env.WORKER_SHIELD_TOKEN, 'https:'])
     expect(JSON.stringify(message.data).includes(secret)).toBe(false);
+  // Upgrade the old bare-ID snapshot without re-announcing earlier titles.
+  await kv.put('catalog_snapshot', JSON.stringify((await kv.get('catalog_snapshot')).map(row => row.id)));
+  const show = {name: 'VisionQuest', id: random(), mimeType: 'application/vnd.google-apps.folder'};
+  files.push(show);
+  const season = {...show, name: 'Season 1', id: random(), parents: [show.id]};
+  const nested = code === 'UNREGISTERED';
+  if (nested) children.push(season);
+  for (let i = 1; i <= 8; i++) children.push({
+    name: 'VisionQuest_S01E0' + i + '_2026_4K_WEB-DL_DDP_Atmos.mkv', id: random(), parents: [nested ? season.id : show.id],
+  });
+  await sync();
+  await sync();
+  expect(sent).toHaveLength(3);
+  const [series] = JSON.parse(sent[2].data.titles);
+  expect(sent[2].data.count).toBe('1');
+  expect(series).toMatchObject({title: 'VisionQuest', year: '2026', quality: '4K', mediaType: 'series', series: true});
+  expect(await kv.get('catalog_snapshot')).toContainEqual({id: series.id, mediaType: 'series'});
   env.FIREBASE_ALLOWED_UIDS = JSON.stringify([]);
   files.push({name: 'Other.mkv', id: random()});
   await sync();
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(3);
 });
 
 test('Cron batches subfolders, flattens collections, and retains a complete snapshot on a failed page', async () => {
@@ -606,10 +628,29 @@ test('Cron batches subfolders, flattens collections, and retains a complete snap
     ? Response.json({files: [one, two, episode], incompleteSearch: !complete})
     : Response.json({files: [show, group]}));
   await drive.scheduled({}, env, {});
-  expect(upstream).toHaveBeenCalledTimes(3);
+  expect(upstream).toHaveBeenCalledTimes(5); // Two names, two listings, one batched child lookup.
   const baseline = await kv.get('catalog_snapshot');
   expect(baseline).toHaveLength(3);
   complete = false;
   await expect(drive.scheduled({}, env, {})).rejects.toThrow('Catalog push sync failed');
   expect(await kv.get('catalog_snapshot')).toEqual(baseline);
+});
+
+test('Cron distinguishes a series root from a multi-quality movie folder regardless of root order', async () => {
+  const kv = pushStore();
+  env.FCM_SERVICE_ACCOUNT_JSON = '{}';
+  const folder = 'application/vnd.google-apps.folder';
+  const film = {name: 'Feature (2026)', id: random(), mimeType: folder};
+  const show = {name: 'VisionQuest', id: random(), mimeType: folder};
+  upstream.mockImplementation(url => {
+    const fields = url.searchParams.get('fields');
+    if (fields === 'name') return Response.json({name: url.pathname.endsWith('/first') ? 'TV Shows' : 'Movies'});
+    if (fields.includes('parents')) return Response.json({files: [
+      ...['1080p', '4K'].map(tag => ({name: 'Feature.2026.' + tag + '.mkv', parents: [film.id], id: random()})),
+      ...['Pilot', 'Return'].map(name => ({name: name + '.mkv', parents: [show.id], id: random()})),
+    ]});
+    return Response.json({files: [url.searchParams.get('q').includes('first') ? show : film]});
+  });
+  await drive.scheduled({}, env, {});
+  expect((await kv.get('catalog_snapshot')).map(row => row.mediaType).sort()).toEqual(['movie', 'series']);
 });
