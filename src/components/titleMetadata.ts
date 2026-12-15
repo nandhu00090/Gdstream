@@ -1,10 +1,11 @@
-import {metadataBackdrop} from './tmdbBackdrops';
+import {displayArtwork} from './imageSizing';
+import {distinctBackdrop, metadataBackdrop} from './tmdbBackdrops';
 import {isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} from '../../mediaClassification';
 
 export interface Person {id: number; name: string; character: string; profileUrl?: string; photo?: string}
-type CastEntry = string | Partial<Person>;
+type CastEntry = string | (Partial<Person> & {profile_path?: string | null});
 export interface DiscoveryMeta {
-  backdropCheckedAt?: number; detailsRefreshAfter?: number; detailsFetchedAt?: number; sparseDetails?: boolean; detailBackdrops?: string[];
+  creditsChecked?: boolean; backdropCheckedAt?: number; detailsRefreshAfter?: number; detailsFetchedAt?: number; sparseDetails?: boolean; detailBackdrops?: string[];
   effectiveReleaseDate?: string; ottReleaseDate?: string | null; popularity?: number;
   tmdbId?: number; mediaType?: 'tv' | 'movie'; originalLanguage?: string; genreIds?: number[];
   title?: string; overview?: string; rating?: string; voteAverage?: number; year?: string; poster?: string; backdrop?: string;
@@ -22,7 +23,7 @@ export function castMembers(cast?: DiscoveryMeta['cast']): Person[] {
     const person = typeof row === 'string' ? {name: row} : row;
     const name = person?.name?.trim();
     return name ? [{id: person.id ?? -(i + 1), name, character: person.character || '',
-      profileUrl: person.profileUrl || person.photo}] : [];
+      profileUrl: person.profileUrl || person.photo || displayArtwork(person.profile_path, 'avatar')}] : [];
   });
 }
 
@@ -31,17 +32,36 @@ export function titleRating(meta?: DiscoveryMeta) {
   return Number.isFinite(score) && score > 0 ? score : 0;
 }
 
-export function incompleteTitle(meta?: DiscoveryMeta) {
-  if (!meta?.tmdbId || !titleRating(meta) || !realOverview(meta.overview) || !meta.director?.trim()) return true;
+export function incompleteTitle(meta?: DiscoveryMeta, checkBackdrop = true) {
+  if (!meta?.tmdbId || (checkBackdrop && !metadataBackdrop(meta)) || !titleRating(meta) || !realOverview(meta.overview) || !meta.director?.trim()) return true;
   const cast = castMembers(meta.cast);
   return !cast.length || cast.some(p => !p.profileUrl);
 }
 
 export function needsTitleDetails(meta?: DiscoveryMeta, explicit = false) {
   if (!meta?.tmdbId || !(Number(meta.detailsRefreshAfter) > Date.now())) return true;
+  // Older sparse rows may be IMDb initials or incomplete TMDB lookups. Recheck
+  // them once on upgrade, then retain the short TTL for genuinely sparse credits.
+  const incomplete = incompleteTitle(meta);
+  if (!meta.creditsChecked && meta.poster && incomplete) return true;
   // Background scans may reuse a recently checked, genuinely sparse TMDB response.
   // A user opening Details or refreshing Home can always retry the missing fields.
-  return incompleteTitle(meta) && (explicit || !meta.sparseDetails || !meta.detailsFetchedAt);
+  return incomplete && (explicit || !meta.sparseDetails || !meta.detailsFetchedAt);
+}
+
+// Prefer billed credits to a suggestion's names, even when the suggestion arrives last.
+export function mergeCast(previous: DiscoveryMeta['cast'], incoming: DiscoveryMeta['cast']) {
+  if (!previous || previous === incoming) return incoming;
+  if (!incoming) return previous;
+  const old = castMembers(previous), next = castMembers(incoming);
+  const billed = (people: Person[]) => people.some(p => p.id > 0 || p.profileUrl || p.character);
+  const useOld = billed(old) !== billed(next) ? billed(old) : old.length > next.length;
+  const [primary, other] = useOld ? [old, next] : [next, old];
+  return primary.map(person => {
+    if (person.profileUrl) return person;
+    const match = other.find(p => person.id > 0 && p.id > 0 ? p.id === person.id : p.name === person.name);
+    return match?.profileUrl ? {...person, profileUrl: match.profileUrl} : person;
+  });
 }
 
 const empty: DiscoveryMeta = {};
@@ -54,23 +74,17 @@ export function mergeTitleMetadata(previous: DiscoveryMeta | undefined, incoming
   if ((base.tmdbId && best.tmdbId && base.tmdbId !== best.tmdbId) ||
       (base.mediaType && best.mediaType && base.mediaType !== best.mediaType)) return best;
   const score = titleRating(best) || titleRating(base);
-  let cast = best.cast || base.cast;
-  if (base.cast && best.cast) {
-    const old = castMembers(base.cast);
-    const next = castMembers(best.cast);
-    if (old.some(person => person.profileUrl)) {
-      cast = next.some(person => person.profileUrl) ? next.map(person => person.profileUrl ? person :
-        {...person, profileUrl: old.find(p => (person.id > 0 && p.id === person.id) || p.name === person.name)?.profileUrl}) : base.cast;
-    }
-  }
+  const cast = mergeCast(base.cast, best.cast);
   // Credits and worldwide artwork refresh independently. An older Details summary may arrive last.
   const art = (base.backdropCheckedAt || 0) > (best.backdropCheckedAt || 0) ? base : best;
   const otherArt = art === base ? best : base;
-  return {...base, ...best, backdropCheckedAt: art.backdropCheckedAt,
-    backdrop: metadataBackdrop(art) || metadataBackdrop(otherArt) || art.backdrop || otherArt.backdrop, cast, director: best.director || base.director,
+  const distinct = (path?: string) => distinctBackdrop(path, base.poster, best.poster);
+  const stills = art.detailBackdrops?.filter(distinct);
+  return {...base, ...best, poster: best.poster || base.poster, backdropCheckedAt: art.backdropCheckedAt,
+    backdrop: distinct(metadataBackdrop(art)) || distinct(metadataBackdrop(otherArt)), cast, director: best.director || base.director,
     runtimeMinutes: best.runtimeMinutes || base.runtimeMinutes, genres: best.genres?.length ? best.genres : base.genres,
     overview: realOverview(best.overview) || realOverview(base.overview), rating: score ? score.toFixed(1) : undefined, voteAverage: score || undefined,
-    detailBackdrops: art.detailBackdrops?.length ? art.detailBackdrops : otherArt.detailBackdrops};
+    detailBackdrops: stills?.length ? stills : otherArt.detailBackdrops?.filter(distinct)};
 }
 
 export function titleMeta(file: any, map: Record<string, DiscoveryMeta>): DiscoveryMeta {

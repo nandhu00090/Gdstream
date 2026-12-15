@@ -4,6 +4,7 @@ import {catalogJson} from '../../catalogRequests';
 import {titleArtwork} from './tmdbArtwork';
 import {uploadTime, type StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
+import {metadataBackdrop} from './tmdbBackdrops';
 import {titleMeta, titleRating, type DiscoveryMeta} from './titleMetadata';
 
 const DAY = 86400000;
@@ -155,7 +156,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     const age = (now - date) / DAY;
     const backdrop = (releaseKey && artwork?.get(releaseKey)) || (release?.backdropPath
       ? tmdbImageUrl(release.backdropPath, 'w780')
-      : (meta.backdrop !== meta.poster && meta.backdrop) || meta.detailBackdrops?.find(Boolean));
+      : metadataBackdrop(meta));
     // Even without a source tag a recent TMDB movie can rank by its release day. Only WEB editions use a Drive date.
     const datedMovie = recentMovie && !!releaseKey && !!backdrop && !!standard;
     const tier = (digital || webDrop || datedMovie) && age >= 0 && age <= 60 ? 1 : age >= 0 && age <= 548 ? 2 : 3;

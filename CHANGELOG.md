@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.3]
+
+- Home and Details prefer widescreen TMDB backdrops and refresh incomplete artwork automatically.
+- Details opened from notifications now match filenames with punctuation and load the synopsis, cast portraits and full credits for the top 12 actors.
+
 ## [2.0.2]
 
 - Receive new movie and series alerts in the background, with poster art and shortcuts to Play Now or Details.

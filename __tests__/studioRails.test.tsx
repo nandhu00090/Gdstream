@@ -233,6 +233,12 @@ test('Hero shows the approved logo, falls back on PNG failure and keeps titled b
     expect(image('tamil.png')).toBeUndefined();
     expect(title()).toBeUndefined();
     expect(vignette()).toHaveLength(0);
+    card.image = 'landscape.jpg';
+    snapshot = {...art, heroBackdropUrl: 'poster.jpg', heroBackdropIsTextless: false};
+    await act(async () => tree.update(render()));
+    expect(image('landscape.jpg')).toBeDefined();
+    expect(image('poster.jpg')).toBeUndefined();
+    card.image = 'old-poster.jpg';
     snapshot = undefined;
     await act(async () => tree.update(render()));
     expect(image('old-poster.jpg')).toBeDefined();

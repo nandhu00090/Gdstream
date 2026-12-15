@@ -824,6 +824,43 @@ function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
   });
 }
 
+test('notification Details hydrates a punctuated movie before Home has credits or a backdrop', async () => {
+  const old = NativeModules.AppUpdater;
+  const file = {name: 'The.Fantastic_Four- First Steps.2025.2160p.mkv', id: 'first-steps', mimeType: 'video/x-matroska', size: 1000};
+  const target = require('../src/libraryNotifications').titleKeys({item: file, episodes: []})[0];
+  const consume = jest.fn().mockResolvedValue(null);
+  NativeModules.AppUpdater = {consumeLibraryIntent: consume};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  try {
+    await mount();
+    const movie = {id: 99101, title: 'The Fantastic Four: First Steps', release_date: '2025-07-25',
+      poster_path: '/vertical.jpg', backdrop_path: '/landscape.jpg', original_language: 'en'};
+    const images = {backdrops: [{file_path: '/english-wide.jpg', iso_639_1: 'en', width: 1920, height: 1080}], posters: [], logos: []};
+    const cast = Array.from({length: 15}, (_, i) => ({id: i + 1, name: 'Actor ' + i, profile_path: '/cast' + i + '.jpg', order: i}));
+    const requests: string[] = [];
+    globalThis.fetch = jest.fn(async url => {
+      const uri = String(url);
+      requests.push(uri);
+      const result = uri.includes('/search/movie?query=The%20Fantastic%20Four%20First%20Steps') ? {results: [movie]} :
+        uri.includes('/movie/99101/images') ? {id: movie.id, ...images} :
+        uri.includes('/movie/99101?') ? {...movie, images, overview: 'Four explorers defend Earth.', credits: {cast}} : {};
+      return new Response(JSON.stringify(result), {status: 200});
+    });
+    consume.mockResolvedValueOnce({kind: 'details', target});
+    await Renderer.act(async () => DeviceEventEmitter.emit('LibraryNotification'));
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(requests.some(uri => uri.includes('/movie/99101?append_to_response=credits,images'))).toBe(true);
+    const screen = renderedText(renderer.toJSON());
+    expect(screen).toContain(movie.title);
+    expect(screen).toContain('Four explorers defend Earth.');
+    expect(renderer.root.findByProps({testID: 'backdrop-incoming'}).props.source.uri).toContain('/english-wide.jpg');
+    const people = renderer.root.findAllByType(FlatList).find(list => list.props.data?.[0]?.name === 'Actor 0');
+    expect(people?.props.data).toHaveLength(12);
+    expect(people?.findAllByProps({testID: 'cast-avatar'})[0].props.source.uri).toBe(TMDB_IMAGES + '/w185/cast0.jpg');
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  } finally { NativeModules.AppUpdater = old; }
+}, 20000);
+
 test.each(['play', 'details', 'savedPlay', 'savedDetails'])('notification %s opens the correct movie through the live app', async kind => {
   const old = NativeModules.AppUpdater;
   const {titleKeys} = require('../src/libraryNotifications');

@@ -6,6 +6,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
+import {distinctBackdrop} from './tmdbBackdrops';
 import {heroTextCache} from './heroTextDetection';
 
 export interface HeroCard {
@@ -22,7 +23,8 @@ interface SlideProps {
 
 const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
   const art = useTitleArtwork(props.target || '', undefined, false, props.warm);
-  const image = displayArtwork(art?.heroBackdropUrl || props.fallback, 'hero', props.large);
+  const landscape = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl);
+  const image = displayArtwork(landscape || props.fallback || art?.posterUrl, 'hero', props.large);
   const logo = art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
   const ambient = React.useContext(HeroAmbientSource);
   useEffect(() => {

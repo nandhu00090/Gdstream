@@ -4,7 +4,7 @@ import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
 import {displayArtwork} from './imageSizing';
-import {castMembers, type Person} from './titleMetadata';
+import {castMembers, mergeCast, realOverview, type Person} from './titleMetadata';
 import {catalogTitle} from './CatalogArt';
 import {similarLibrary, titleMeta, type DiscoveryMeta, type TitleDetails} from './titleDiscovery';
 import type {StudioEntry} from './studioCatalog';
@@ -28,8 +28,8 @@ const CastCard = React.memo(function CastCard({person, index, Button}: {person: 
     <Button catalog touchScaleOnly focusId={'detail_cast_' + index} accessibilityRole="text"
       accessibilityLabel={[person.name, person.character].filter(Boolean).join(', ')} style={s.person}>
       <View style={s.portrait}>
-        <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>
-        {!!photo && photo !== failed && <CachedPosterImage uri={photo} imageTestID="cast-avatar" onError={() => setFailed(photo)}/>}
+        {photo && photo !== failed ? <CachedPosterImage uri={photo} imageTestID="cast-avatar" onError={() => setFailed(photo)}/> :
+          <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>}
       </View>
       <Text numberOfLines={2} style={s.name}>{person.name}</Text>
       {!!person.character && <Text numberOfLines={2} style={s.role}>{person.character}</Text>}
@@ -49,6 +49,26 @@ const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, 
   </Button>;
 });
 
+export function DetailAbout({meta, data, children}: React.PropsWithChildren<Pick<DiscoveryProps, 'meta' | 'data'>>) {
+  const overview = realOverview(meta.overview) || realOverview(data?.summary?.overview);
+  const director = meta.director || data?.directors?.join(', ');
+  const minutes = meta.runtimeMinutes || data?.runtimeMinutes;
+  const about = [
+    ['Director', director], ['Genres', (meta.genres?.length ? meta.genres : data?.genres.map(g => g.name))?.join(', ')], ['Released', data?.released || meta.year],
+    ['Runtime', minutes && [Math.floor(minutes / 60) > 0 && Math.floor(minutes / 60) + 'h',
+      minutes % 60 > 0 && minutes % 60 + 'm'].filter(Boolean).join(' ')],
+    ['Language', data?.languageName || playerTrackLanguage({language: data?.language || meta.originalLanguage})],
+  ].filter((row): row is string[] => !!row[1]);
+  if (!about.length && !overview && !children) return null;
+  return <View style={s.section}>
+    <Text accessibilityRole="header" style={s.heading}>ABOUT</Text>
+    {children || (overview && <Text style={s.value}>{overview}</Text>)}
+    <View style={s.about}>{about.map(([label, value]) => <View key={label} style={s.cell}>
+      <Text style={s.role}>{label}</Text><Text style={s.value}>{value}</Text>
+    </View>)}</View>
+  </View>;
+}
+
 // Leave the opening frame to the backdrop, version selector and Play button.
 export function DeferredDetailDiscovery(props: DiscoveryProps) {
   const [ready, setReady] = useState(false);
@@ -61,19 +81,9 @@ export function DeferredDetailDiscovery(props: DiscoveryProps) {
 
 export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button}: DiscoveryProps) {
   const related = useMemo(() => similarLibrary(library, file, meta, data, metadata), [library, file, meta, data, metadata]);
-  const people = useMemo(() => castMembers(meta.cast || data?.cast), [meta.cast, data?.cast]);
-  const {creator, director, about} = useMemo(() => {
-    const creator = data?.creators?.join(', ');
-    const director = meta.director || data?.directors?.join(', ');
-    const minutes = meta.runtimeMinutes || data?.runtimeMinutes;
-    const about = [
-      ['Director', director], ['Genres', (meta.genres || data?.genres.map(g => g.name))?.join(', ')], ['Released', data?.released || meta.year],
-      ['Runtime', minutes && [Math.floor(minutes / 60) > 0 && Math.floor(minutes / 60) + 'h',
-        minutes % 60 > 0 && minutes % 60 + 'm'].filter(Boolean).join(' ')],
-      ['Language', data?.languageName || playerTrackLanguage({language: data?.language || meta.originalLanguage})],
-    ].filter((row): row is string[] => !!row[1]);
-    return {creator, director, about};
-  }, [meta, data]);
+  const people = useMemo(() => castMembers(mergeCast(meta.cast, data?.cast)), [meta.cast, data?.cast]);
+  const creator = data?.creators?.join(', ');
+  const director = meta.director || data?.directors?.join(', ');
   const renderPerson = useCallback(({item, index}: {item: Person; index: number}) =>
     <CastCard person={item} index={index} Button={Button} />, [Button]);
   const renderRelated = useCallback(({item, index}: {item: StudioEntry; index: number}) => {
@@ -92,12 +102,6 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
       <Text accessibilityRole="header" style={s.heading}>MORE LIKE THIS</Text>
       <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={related} keyExtractor={relatedKey} renderItem={renderRelated} getItemLayout={posterLayout} ItemSeparatorComponent={gap} />
-    </View>}
-    {!!about.length && <View style={s.section}>
-      <Text accessibilityRole="header" style={s.heading}>ABOUT</Text>
-      <View style={s.about}>{about.map(([label, value]) => <View key={label} style={s.cell}>
-        <Text style={s.role}>{label}</Text><Text style={s.value}>{value}</Text>
-      </View>)}</View>
     </View>}
   </>;
 });

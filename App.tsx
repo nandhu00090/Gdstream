@@ -47,7 +47,7 @@ import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases} from './src/components/heroReleases';
 import {FlashList} from '@shopify/flash-list';
 import {CachedPosterImage} from './src/components/CachedPosterImage';
-import {CatalogArtMotion} from './src/components/ObsidianShimmer';
+import {CatalogArtMotion, ObsidianShimmer} from './src/components/ObsidianShimmer';
 import {ContinueWatchingArt} from './src/components/ContinueWatchingArt';
 import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
@@ -70,7 +70,7 @@ import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnos
 import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
-import {DeferredDetailDiscovery} from './src/components/DetailDiscovery';
+import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
 import {detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
@@ -594,7 +594,7 @@ const SourceCopyButton = (props: TactileSpringPressableProps) =>
 function DetailSynopsis({text}: {text: string}) {
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  return <View style={styles.synopsis}>
+  return <View>
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={styles.synopsisMeasure}>
       <Text style={styles.detailOverview} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
@@ -1402,7 +1402,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setSubsExpanded(false);
   }, [selectedFile?.name]);
 
-  const [openDetails, setOpenDetails] = useState<{file: any; data?: TitleDetails}>();
+  const [openDetails, setOpenDetails] = useState<{file: any; meta?: MediaMetadata; data?: TitleDetails}>();
   const [trailerState, setTrailerState] = React.useState<{
     loading: boolean;
     available: boolean;
@@ -1446,11 +1446,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             (cached.mediaType === kind && cached.tmdbId) || selectedFile.tmdbId;
           const previous: MediaMetadata = id ? {...cached, tmdbId: id, mediaType: kind} : cached;
           // Keep the independent trailer resolver available during metadata outages.
-          const resolved = await resolveTitleMetadata(kind, metadataEnabled, searchTitle, year, effectiveLangCode, previous, 'explicit', titleCache).catch(() => undefined);
+          // A notification can open Details before Home has hydrated this title.
+          // Display the match immediately, but persist only the resolved metadata.
+          const resolved = await resolveTitleMetadata(kind, metadataEnabled, searchTitle, year, effectiveLangCode,
+            previous, 'explicit', titleCache, meta => {
+              if (!cancelled) setOpenDetails({file: selectedFile, meta});
+            }).catch(() => undefined);
           if (cancelled) return;
           if (resolved?.meta.tmdbId) {
             const {meta, details} = resolved;
-            if (!cancelled) setOpenDetails({file: selectedFile, data: details});
+            setOpenDetails({file: selectedFile, meta, data: details});
             const editions = !isSeriesEp && currentEntry && !currentEntry.series ? currentEntry.item._versions || [] : [];
             const aliases = editionCacheKeys([selectedFile, ...editions]);
             if (isSeriesEp) {
@@ -2336,7 +2341,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           title: match.l,
           mediaType: isTvQuery ? 'tv' : 'movie',
           poster: rawImg.replace(/\._V1_.*\.jpg$/i, '._V1_QL75_UX500_.jpg'),
-          backdrop: rawImg.replace(/\._V1_.*\.jpg$/i, '._V1_QL75_UX1000_.jpg'),
           year: match.y ? String(match.y) : explicitYear,
           cast: match.s || undefined,
         };
@@ -2692,8 +2696,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }
       const explicit = !!refreshAttempts && !refreshAttempts.checked.has(cacheKey);
       if (!explicit && Date.now() < (retryMetadataAfter.current.get(itemKey) || 0)) continue;
-      const reuseMetadata = isUsableCachedMetadata(known, info) && (!vaultReady || Boolean(known.poster &&
-        (explicit ? !incompleteTitle(known) : !needsTitleDetails(known))));
       let repair: BackdropRepair | undefined;
       if (explicit && refreshAttempts.home && !isInsideFolder && vaultReady) {
         const target = artworkTarget(known, isFolder || !!info.seasonNum, info.searchTitle, info.year);
@@ -2702,6 +2704,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         const reason = titleArtwork.backdropRepairReason(target, known) || (missingSeriesImage ? 'missing' : undefined);
         if (reason) repair = {at: refreshAttempts.at, reason};
       }
+      // A manual artwork repair already fetches the worldwide backdrops.
+      // Reuse complete credits even when that title is missing a landscape.
+      const reuseMetadata = isUsableCachedMetadata(known, info) && (!vaultReady || Boolean(known.poster &&
+        (explicit ? !incompleteTitle(known, !repair) : !needsTitleDetails(known))));
       if (reuseMetadata && !repair) {
         fetchedKeysRef.current.add(itemKey);
         continue;
@@ -5242,14 +5248,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const renderDetailOverlay = () => {
     if (!selectedFile || (playMode !== null && playMode !== 'external')) return null;
     const info = selectedFileInfo!;
-    const meta = playingArt;
+    const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
+    const meta = mergeTitleMetadata(playingArt, resolved?.meta);
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
     const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
     const poster = displayArtwork(detailArt?.posterUrl || meta?.poster, 'poster');
-    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || detailArt?.heroBackdropUrl || meta?.backdrop || poster;
+    const landscape = (uri?: string | null) => distinctBackdrop(uri, detailArt?.posterUrl, meta.poster);
+    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || landscape(detailArt?.heroBackdropUrl)
+      || landscape(metadataBackdrop(meta)) || poster;
+    const artworkStills = detailArt?.detailBackdrops.filter(landscape);
+    const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
@@ -5304,10 +5315,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
           }]}>
             <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-              stills={detailArt?.detailBackdrops.length ? detailArt.detailBackdrops : meta.detailBackdrops} fallback={bannerImage || undefined} active={detailActive}
+              stills={stills} fallback={bannerImage || undefined} active={detailActive}
               height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
-              <View style={styles.detailBackdropPlaceholder}><Text style={styles.placeholderMonogram}>
-                {detailHeaderTitle.charAt(0).toUpperCase()}</Text></View>
+              <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
             </DetailBackdrops>
           </Animated.View>
           <View pointerEvents="none" style={styles.detailHeroShade} />
@@ -5400,7 +5410,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Text>}
           </StaggeredSection>
 
-          {!!synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
+          <DetailAbout meta={meta} data={resolved?.data}>
+            {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
+          </DetailAbout>
           {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
               onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
@@ -5425,7 +5437,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
           <DeferredDetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
-            data={openDetails?.file === selectedFile ? openDetails?.data : undefined} Button={FocusableButton} open={selectRelated} />
+            data={resolved?.data} Button={FocusableButton} open={selectRelated} />
         </View>
         </Animated.ScrollView>
         <View style={styles.detailStickyBar} pointerEvents="box-none">
@@ -6146,7 +6158,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const classification = file._studioInfo || folderClassifications[(file._parentPath || '/0:/') + encodeLibraryName(file.name) + '/'];
     const format = file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? info;
     return {key: entry.key, title: catalogTitle(meta.title, classification?.title || info.cleanTitle),
-      image: meta.backdrop || meta.poster, year: meta.year || info.year || classification?.year,
+      image: metadataBackdrop(meta) || meta.poster, year: meta.year || info.year || classification?.year,
       resolution: highestResolutionLabel(file, mediaInfoMap) || highestResolutionLabel({_versions: entry.episodes}, mediaInfoMap)
         || info.resolution || (format.hasDV ? 'DV' : format.hasHDR ? 'HDR' : format.hasHLG ? 'HLG' : undefined),
       details: selectHeroCard};
@@ -6629,8 +6641,6 @@ const styles = StyleSheet.create({
   detailStickyBackBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(12, 14, 20, 0.72)', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: 'rgba(255, 255, 255, 0.14)' },
   detailStickyTitle: { flex: 1, color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
   detailHero: {width: '100%', backgroundColor: '#07070B', overflow: 'hidden'},
-  detailBackdropPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#181D29' },
-  placeholderMonogram: { color: 'rgba(229, 9, 20, 0.35)', fontSize: 84, fontWeight: '900' },
   detailHeroShade: {...StyleSheet.absoluteFill,
     backgroundImage: 'linear-gradient(180deg, rgba(7,7,11,0.4) 0%, rgba(7,7,11,0.04) 28%, rgba(7,7,11,0.18) 52%, rgba(7,7,11,0.76) 82%, #07070B 100%)'},
   detailBackTopBtn: { position: 'absolute', top: 40, left: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
@@ -6656,7 +6666,6 @@ const styles = StyleSheet.create({
   episodeSection: {marginTop: 14},
   detailNextEpisode: {flexDirection: 'row', gap: 10, alignItems: 'center', padding: 13, borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(235,227,241,0.2)', backgroundColor: '#191820'},
-  synopsis: {marginTop: 19},
   synopsisMeasure: {position: 'absolute', left: 0, right: 0, opacity: 0},
   synopsisToggle: {...(!IS_TV && {borderWidth: 0, borderColor: 'transparent'}), minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
   miSubPrimary: {backgroundColor: 'rgba(99,40,53,0.23)', borderColor: 'rgba(226,122,145,0.42)'},

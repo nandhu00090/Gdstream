@@ -33,10 +33,12 @@ test('language, landscape geometry, resolution, votes and unique paths select re
     ...Array.from({length: 6}, (_, n) => asset('scene' + n + '.jpg', null, 1280, 720, n))];
   const pick = (backdrops: typeof scenes) => selectArtwork({...artwork, backdrops}, 'ta');
   expect(pick(scenes)).toEqual(pick([...scenes].reverse()));
-  expect(pick(scenes).heroBackdropIsTextless).toBe(true);
-  expect(pick(scenes).heroBackdropUrl).toBe(cdn + 'w1280/large.jpg');
+  expect(pick(scenes).heroBackdropIsTextless).toBe(false);
+  expect(pick(scenes).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
+  expect(pick([frame, best]).heroBackdropIsTextless).toBe(true);
+  expect(pick([frame, best]).heroBackdropUrl).toBe(cdn + 'w1280/large.jpg');
   expect(pick(scenes).detailBackdrops.map(url => url.split('/').pop())).toEqual([
-    'frame.jpg', 'scene5.jpg', 'scene4.jpg', 'scene3.jpg', 'scene2.jpg', 'scene1.jpg']);
+    'large.jpg', 'frame.jpg', 'scene5.jpg', 'scene4.jpg', 'scene3.jpg', 'scene2.jpg']);
   expect(pick([en, ta]).heroBackdropIsTextless).toBe(false);
   expect(pick([asset('haiku.jpg', 'ta-IN')]).heroBackdropIsTextless).toBe(false);
   expect(pick([en, ta]).heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
@@ -48,8 +50,8 @@ test('language, landscape geometry, resolution, votes and unique paths select re
   expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
 });
 
-test('Watch Next retains a titled landscape separately from the textless Hero and records a missing alternative', () => {
-  expect(selectArtwork(artwork, 'ta')).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', watchBackdropUrl: cdn + 'w780/tamil.jpg'});
+test('Watch Next retains the original-language title independently of the English Hero and records a missing alternative', () => {
+  expect(selectArtwork(artwork, 'ta')).toMatchObject({heroBackdropUrl: cdn + 'w1280/english.jpg', watchBackdropUrl: cdn + 'w780/tamil.jpg'});
   expect(selectArtwork({...artwork, backdrops: [frame, en]}, 'ta').watchBackdropUrl).toBe(cdn + 'w780/english.jpg');
   expect(selectArtwork({...artwork, backdrops: [frame, asset('promo.jpg', 'xx-XX')]}, 'ta').watchBackdropUrl).toBeNull();
 });
@@ -120,8 +122,8 @@ test.each(['movie', 'tv'] as const)('repairs legacy %s artwork once, shares the 
   const cache = new TitleArtworkCache();
   const [first, second] = await Promise.all([cache.load(target, true), cache.load(target, true)]);
   expect(first).toEqual(second);
-  expect(first).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', logoUrl: cdn + 'w500/title.png',
-    detailBackdrops: [cdn + 'w1280/english.jpg', cdn + 'w1280/tamil.jpg']});
+  expect(first).toMatchObject({heroBackdropUrl: cdn + 'w1280/english.jpg', logoUrl: cdn + 'w500/title.png',
+    detailBackdrops: [cdn + 'w1280/frame.jpg', cdn + 'w1280/tamil.jpg']});
   const boot = new TitleArtworkCache();
   await boot.hydrate();
   expect(boot.snapshot(target)).toEqual(first);
@@ -272,4 +274,14 @@ test('uses the title backdrop path before a poster only after the worldwide imag
   const none = {...artwork, backdrops: []};
   expect(selectArtwork(none, 'ta', '/poster.jpg', '/fallback.jpg').detailBackdrops).toEqual([cdn + 'w1280/fallback.jpg']);
   expect(selectArtwork(none, 'ta', '/poster.jpg', cdn + 'w1280/poster.jpg').detailBackdrops).toEqual([]);
+});
+
+test('a fresh legacy portrait-only cache heals automatically and retains the primary landscape if image lists are empty', async () => {
+  const id = 719, target = artworkTarget({tmdbId: id, poster: '/poster.jpg', backdrop: '/wide.jpg', originalLanguage: 'en'}, false);
+  const empty = {backdrops: [], posters: [poster], logos: []};
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/' + id, JSON.stringify({at: Date.now(), art: selectArtwork(empty)}));
+  request.mockResolvedValue({id, ...empty});
+  const cache = new TitleArtworkCache();
+  expect((await cache.load(target, true))?.heroBackdropUrl).toBe(cdn + 'w1280/wide.jpg');
+  expect(request).toHaveBeenCalled();
 });

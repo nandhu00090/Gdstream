@@ -26,7 +26,7 @@ type Kind = 'movie' | 'tv';
 function titleSummary(raw: any, mediaType: Kind): DiscoveryMeta {
   const date = raw.release_date || raw.first_air_date;
   const art = raw.images && selectArtwork({backdrops: raw.images.backdrops || [], posters: raw.images.posters || [],
-    logos: raw.images.logos || []}, raw.original_language, raw.poster_path);
+    logos: raw.images.logos || []}, raw.original_language, raw.poster_path, raw.backdrop_path);
   const summary: DiscoveryMeta = {
     title: raw.title || raw.name, tmdbId: raw.id, mediaType, originalLanguage: raw.original_language,
     year: date?.slice(0, 4), effectiveReleaseDate: date, popularity: raw.popularity,
@@ -44,7 +44,8 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   const names = (rows: any[]): string[] => [...new Set<string>(rows.map(r => r.name).filter(Boolean))];
   const data: TitleDetails = {
     runtimeMinutes: raw.runtime || raw.episode_run_time?.[0] || raw.last_episode_to_air?.runtime || undefined,
-    cast: (raw.credits?.cast || []).filter((c: any) => c.id && c.name).slice(0, 24).map((c: any) => ({
+    cast: (raw.credits?.cast || []).filter((c: any) => c.id && c.name)
+      .sort((a: any, b: any) => (a.order ?? Infinity) - (b.order ?? Infinity)).slice(0, 12).map((c: any) => ({
       id: c.id, name: c.name, character: c.character || '', profileUrl: displayArtwork(c.profile_path, 'avatar'),
     })),
     videos: (raw.videos?.results || []).filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser')),
@@ -64,6 +65,7 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   summary.runtimeMinutes = data.runtimeMinutes;
   if (type === 'tv' || Array.isArray(raw.release_dates?.results)) summary.ottReleaseDate = release.ottReleaseDate || null;
   summary.detailsFetchedAt = Date.now();
+  summary.creditsChecked = true;
   summary.sparseDetails = incompleteTitle(summary);
   // Automatically revisit sparse responses sooner during background scans.
   summary.detailsRefreshAfter = Date.now() + (summary.sparseDetails ? 1 : 7) * 86400000;
@@ -164,7 +166,7 @@ export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean,
   const id = cached?.tmdbId || hit?.id || artId;
   if (!id) return;
   let searchMeta = hit ? titleSummary(hit, kind) : undefined;
-  if (searchMeta?.poster && !cached?.poster) onMatch?.(mergeTitleMetadata(cached, searchMeta));
+  if (searchMeta?.poster || searchMeta?.backdrop) onMatch?.(mergeTitleMetadata(cached, searchMeta));
   const detailMode = mode === 'explicit' && incompleteTitle(cached) ? 'reload' : mode === 'explicit' ? 'explicit' : 'background';
   let details = languageOnly ? undefined : await loadTitleDetails(kind, id, metadataEnabled, detailMode, cache, hit?.original_language || cached?.originalLanguage);
   const summary = details?.summary;

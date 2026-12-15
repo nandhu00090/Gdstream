@@ -4,7 +4,7 @@ import Renderer, {act} from 'react-test-renderer';
 import {FlatList, Pressable, Image, Text} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
-import {DetailDiscovery} from '../src/components/DetailDiscovery';
+import {DetailAbout, DetailDiscovery} from '../src/components/DetailDiscovery';
 import {editionCacheKeys, mergeCatalogMetadata, titleMeta} from '../src/components/titleMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 import {detailsTarget, loadTitleDetails, resolveTitleMetadata} from '../src/components/titleDiscovery';
@@ -32,8 +32,11 @@ test('cast portraits, monograms, credits and About render; recommendations open 
   const open = jest.fn();
   const Button = (props: React.ComponentProps<typeof Pressable>) => <Pressable {...props} />;
   const data = await loadTitleDetails('movie', 93, true);
-  const render = (library: StudioEntry[]) => <DetailDiscovery file={film.item} meta={film.item.metadata} data={data}
-    library={library} metadata={{}} Button={Button} open={open} />;
+  const render = (library: StudioEntry[]) => <>
+    <DetailAbout meta={film.item.metadata} data={data} />
+    <DetailDiscovery file={film.item} meta={{...film.item.metadata, cast: 'Old A, Old B'}} data={data}
+      library={library} metadata={{}} Button={Button} open={open} />
+  </>;
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(render([film, unrelated, genreMatch, unplayable, recommended])); });
@@ -47,6 +50,9 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     expect(tree.root.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
     await act(async () => { portrait.props.onLoad(); portrait.props.onLoadEnd(); });
     expect(tree.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
+    expect(labels()).not.toContain('TB');
+    await act(async () => portrait.props.onError());
+    expect(labels()).toContain('TB');
     const cards = tree.root.findAllByType(Button).filter(n => n.props.accessibilityRole === 'button');
     expect(cards.map(n => n.props.accessibilityLabel)).toEqual(['Details • Also Here', 'Details • In Library']);
     cards[0].props.onPress!({} as any);
@@ -188,4 +194,32 @@ test('offline Details recovers canonical legacy portraits ahead of an embedded i
   }, 'explicit');
   expect(result?.meta).toMatchObject({rating: '3.0', overview: 'Full synopsis', director: 'Sundar C',
     cast: [{name: 'Nayanthara', profileUrl: '/canonical.jpg'}], runtimeMinutes: 144});
+});
+
+test('movie search sends normalized words and year first, retaining the official TMDB title', async () => {
+  const result = {id: 9339, title: 'The Fantastic Four: First Steps', release_date: '2025-07-25'};
+  const api = jest.mocked(catalogJson).mockReset().mockResolvedValue({results: [result]});
+  expect(await searchTmdbTitle('movie', true, 'The.Fantastic_Four- First Steps', '2025')).toEqual(result);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api.mock.calls[0][0]).toContain('query=The%20Fantastic%20Four%20First%20Steps&year=2025');
+});
+
+test('background hydration repairs a fresh sparse portrait and preserves rich fields after a partial response', async () => {
+  const id = 9653;
+  const summary = {tmdbId: id, title: 'Star', mediaType: 'movie', poster: '/w342/portrait.jpg', backdrop: '/w780/portrait.jpg',
+    cast: 'Actor A, Actor B', sparseDetails: true, detailsFetchedAt: Date.now(), detailsRefreshAfter: Date.now() + 86400000};
+  jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(JSON.stringify({data: {summary, cast: []}}));
+  const cast = Array.from({length: 14}, (_, i) => ({id: i + 1, name: 'Actor ' + i, profile_path: '/face' + i + '.jpg', order: i})).reverse();
+  const api = jest.mocked(catalogJson).mockReset().mockResolvedValueOnce({id, title: 'Star', overview: 'A voyage.',
+    runtime: 112, vote_average: 7.5, genres: [{id: 37, name: 'Western'}], backdrop_path: '/wide.jpg',
+    credits: {cast, crew: [{job: 'Director', name: 'Director'}]}, images: {backdrops: []}});
+  const full = await loadTitleDetails('movie', id, true);
+  expect(full?.summary).toMatchObject({overview: 'A voyage.', genres: ['Western'], runtimeMinutes: 112, voteAverage: 7.5,
+    backdrop: TMDB_IMAGES + '/w1280/wide.jpg'});
+  expect(full?.cast).toHaveLength(12);
+  expect(full?.cast[0].profileUrl).toBe(TMDB_IMAGES + '/w185/face0.jpg');
+  expect(api.mock.calls[0][0]).toContain('append_to_response=credits,images');
+  const partial = mergeCatalogMetadata({film: full!.summary!}, {film: {tmdbId: id, cast: [full!.cast[0]],
+    poster: '/portrait.jpg', backdrop: '/original/portrait.jpg', detailsFetchedAt: Date.now() + 1}});
+  expect(partial.film).toMatchObject({cast: full!.cast, overview: 'A voyage.', backdrop: full!.summary!.backdrop});
 });

@@ -40,9 +40,9 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '',
   };
   const lang = imageLanguage(original);
   const backdrops = images.backdrops.filter(validPath).filter(isLandscape).sort((a, b) =>
-    preference(a, [null, 'en', lang]) - preference(b, [null, 'en', lang]) ||
     Number(cinematic(b)) - Number(cinematic(a)) ||
-    area(b) - area(a) || votes(a, b) || byPath(a, b));
+    preference(a, ['en', null, lang]) - preference(b, ['en', null, lang]) ||
+    votes(a, b) || area(b) - area(a) || byPath(a, b));
   const paths = [...new Set(backdrops.map(a => url('w1280', a)!))];
   const posters = images.posters.filter(validPath).filter(portrait).sort((a, b) =>
     Number(!a.iso_639_1) - Number(!b.iso_639_1) ||
@@ -90,7 +90,7 @@ function storageId([kind, id, title, year]: Target) {
 }
 export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
 type RepairReport = {language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
-type SavedArtwork = {at: number; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
+type SavedArtwork = {at: number; landscapeChecked?: boolean; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
   if (!Number.isFinite(row?.at)) return false;
@@ -165,6 +165,8 @@ export class TitleArtworkCache {
                 row.at = -Infinity;
               }
             }
+            // Recheck legacy poster-only and failed lookups once, keeping offline art visible.
+            if (!row.landscapeChecked && !landscapeUrl(art)) row.at = -Infinity;
             const identity = key.slice(prefix.length);
             this.saved.set(identity, row);
             const backdrop = landscapeUrl(art);
@@ -211,7 +213,7 @@ export class TitleArtworkCache {
         ' detailsBackdrop=' + (report.detailsBackdrop || 'none') + (failed ? ' result=request-failed' : ''));
     };
     const request = this.fetch(fields, metadataEnabled, forWatchNext, repair, report).then(result => {
-      const row: SavedArtwork = {at: Date.now(), ...result};
+      const row: SavedArtwork = {at: Date.now(), landscapeChecked: true, ...result};
       const backdrop = landscapeUrl(row.art);
       if (backdrop && fields[1] && (repair || old?.backdropCheckedAt)) row.backdropCheckedAt = repair?.at ?? row.at;
       this.saved.set(key, row);
@@ -291,7 +293,7 @@ export class TitleArtworkCache {
       posters: [...filtered.posters, ...worldwide.posters], logos: [...filtered.logos, ...worldwide.logos]} : filtered;
     report.source = worldwide ? 'worldwide' : 'details';
     report.backdrops = worldwide?.backdrops.length ?? partial?.backdrops.length;
-    const fallback = distinctBackdrop(detailsBackdrop, detail?.poster_path, poster) || (worldwide && !repair ? backdrop : undefined);
+    const fallback = distinctBackdrop(detailsBackdrop, detail?.poster_path, poster) || distinctBackdrop(backdrop, detail?.poster_path, poster);
     const art = selectArtwork(images, lang, preferred, fallback);
     if (!worldwide) {
       if (!landscapeUrl(art)) throw new Error('Worldwide images unavailable');
