@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.5]
+
+- Read the expandable synopsis directly below the playback actions. About keeps the title information at the bottom of Details.
+- Home pairs textless widescreen backdrops with transparent TMDB logos when available and refreshes older artwork automatically.
+- Featured titles follow movie release dates and the latest aired TV episodes. Recently Added still follows Drive uploads.
+
 ## [2.0.4]
 
 - Match titles with spelled-out numbers and TV season subtitles more reliably, restoring missing ratings, cast photos, overviews and widescreen artwork.

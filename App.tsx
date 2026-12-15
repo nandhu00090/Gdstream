@@ -594,7 +594,7 @@ const SourceCopyButton = (props: TactileSpringPressableProps) =>
 function DetailSynopsis({text}: {text: string}) {
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  return <View>
+  return <View style={{marginTop: 16}}>
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={styles.synopsisMeasure}>
       <Text style={styles.detailOverview} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
@@ -5275,7 +5275,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       || landscape(metadataBackdrop(meta)) || poster;
     const artworkStills = detailArt?.detailBackdrops.filter(landscape);
     const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
-    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview);
+    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(resolved?.data?.summary?.overview);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = Math.min(240, Math.max(210, width * 9 / 16), height * 0.62);
     const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
@@ -5424,6 +5424,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Text>}
           </StaggeredSection>
 
+          {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
           {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
               onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
@@ -5449,9 +5450,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
           <DeferredDetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={resolved?.data} Button={FocusableButton} open={selectRelated} />
-          <DetailAbout meta={meta} data={resolved?.data}>
-            {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
-          </DetailAbout>
+          <DetailAbout meta={meta} data={resolved?.data} />
         </View>
         </Animated.ScrollView>
         <View style={styles.detailStickyBar} pointerEvents="box-none">

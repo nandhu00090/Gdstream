@@ -40,9 +40,15 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '',
     return index < 0 ? langs.length : index;
   };
   const lang = imageLanguage(original);
+  const logo = images.logos.filter(validPath).filter(png).sort((a, b) =>
+    preference(a, ['en', lang]) - preference(b, ['en', lang]) ||
+    votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
+  // Choose a matching pair. A tagged image already carries the title.
+  const languages = logo ? [null, 'en', lang] : ['en', lang];
   const backdrops = images.backdrops.filter(validPath).filter(isLandscape).sort((a, b) =>
     Number(cinematic(b)) - Number(cinematic(a)) ||
-    preference(a, ['en', null, lang]) - preference(b, ['en', null, lang]) ||
+    (!logo ? Number(a.iso_639_1 === null) - Number(b.iso_639_1 === null) : 0) ||
+    preference(a, languages) - preference(b, languages) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b));
   const paths = [...new Set(backdrops.map(a => url('w1280', a)!))];
   const posters = images.posters.filter(validPath).filter(portrait).sort((a, b) =>
@@ -50,9 +56,6 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '',
     preference(a, [lang, 'en']) - preference(b, [lang, 'en']) ||
     Number(b.file_path === primaryPoster) - Number(a.file_path === primaryPoster) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b));
-  const logo = images.logos.filter(validPath).filter(png).sort((a, b) =>
-    preference(a, [lang, 'ta', 'en']) - preference(b, [lang, 'ta', 'en']) ||
-    votes(a, b) || area(b) - area(a) || byPath(a, b))[0];
   const posterUrl = url('w500', posters[0]) || (/^\/[\w.-]+$/.test(primaryPoster) ? tmdbImageUrl(primaryPoster, 'w500') : null);
   const fallback = distinctBackdrop(primaryBackdrop, primaryPoster, posterUrl);
   if (!paths.length && fallback) paths.push(tmdbImageUrl(fallback, 'w1280'));
@@ -92,13 +95,13 @@ function storageId([kind, id, title, year]: Target) {
 }
 export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
 type RepairReport = {errors: string[]; language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
-type SavedArtwork = {at: number; landscapeChecked?: boolean; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
+type SavedArtwork = {at: number; heroPairChecked?: boolean; landscapeChecked?: boolean; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
   if (!Number.isFinite(row?.at)) return false;
   const art = row.art;
   return art === null || (Array.isArray(art?.detailBackdrops) && art.detailBackdrops.every((uri: unknown) => typeof uri === 'string')
-    && ['heroBackdropUrl', 'posterUrl', 'logoUrl'].every(field => art[field] === null || typeof art[field] === 'string'));
+    && (art.logoUrl == null || typeof art.logoUrl === 'string') && ['heroBackdropUrl', 'posterUrl'].every(field => art[field] === null || typeof art[field] === 'string'));
 }
 
 function landscapeUrl(art: TitleArtwork | null) {
@@ -156,7 +159,9 @@ export class TitleArtworkCache {
             if (art) {
               if (art.heroBackdropUrl) art.heroBackdropUrl = tmdbImageUrl(art.heroBackdropUrl);
               if (art.posterUrl) art.posterUrl = tmdbImageUrl(art.posterUrl);
-              if (art.logoUrl) art.logoUrl = tmdbImageUrl(art.logoUrl);
+              art.logoUrl = art.logoUrl ? tmdbImageUrl(art.logoUrl) : null;
+              // Re-select legacy titled images once, preserving the cached fallback offline.
+              if (!row.heroPairChecked && (!art.heroBackdropIsTextless || !art.logoUrl)) row.at = -Infinity;
               if (art.watchBackdropUrl) art.watchBackdropUrl = tmdbImageUrl(art.watchBackdropUrl);
               art.detailBackdrops = art.detailBackdrops.map(uri => tmdbImageUrl(uri));
               const hasRatio = art.logoAspectRatio === null || (Number.isFinite(art.logoAspectRatio) && art.logoAspectRatio > 0);
@@ -217,7 +222,7 @@ export class TitleArtworkCache {
         (report.errors.length ? ' ' + report.errors.join(' ') : ''));
     };
     const request = this.fetch(fields, metadataEnabled, forWatchNext, repair, report).then(result => {
-      const row: SavedArtwork = {at: Date.now(), landscapeChecked: true, ...result};
+      const row: SavedArtwork = {at: Date.now(), landscapeChecked: true, heroPairChecked: true, ...result};
       const backdrop = landscapeUrl(row.art);
       if (backdrop && fields[1] && (repair || old?.backdropCheckedAt)) row.backdropCheckedAt = repair?.at ?? row.at;
       this.saved.set(key, row);
@@ -302,7 +307,7 @@ export class TitleArtworkCache {
     report.language = lang;
     const preferred = detail?.poster_path || poster;
     const selected = selectArtwork(filtered, lang, preferred);
-    if (!repair && selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
+    if (!repair && selected.heroBackdropIsTextless && selected.detailBackdrops.length === 6 && selected.logoUrl && filtered.posters.some(p => validPath(p) && portrait(p) && p.iso_639_1)
         && (!lang || langs.includes(lang)) && (!forWatchNext || selected.watchBackdropUrl)) {
       return {art: {...selected, watchBackdropUrl: selected.watchBackdropUrl || undefined}, resolvedId: id};
     }

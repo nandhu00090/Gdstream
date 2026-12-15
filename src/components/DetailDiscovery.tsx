@@ -4,7 +4,7 @@ import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
 import {displayArtwork} from './imageSizing';
-import {castMembers, mergeCast, realOverview, type Person} from './titleMetadata';
+import {castMembers, mergeCast, type Person} from './titleMetadata';
 import {catalogTitle} from './CatalogArt';
 import {similarLibrary, titleMeta, type DiscoveryMeta, type TitleDetails} from './titleDiscovery';
 import type {StudioEntry} from './studioCatalog';
@@ -49,8 +49,7 @@ const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, 
   </Button>;
 });
 
-export function DetailAbout({meta, data, children}: React.PropsWithChildren<Pick<DiscoveryProps, 'meta' | 'data'>>) {
-  const overview = realOverview(meta.overview) || realOverview(data?.summary?.overview);
+export function DetailAbout({meta, data}: Pick<DiscoveryProps, 'meta' | 'data'>) {
   const director = meta.director || data?.directors?.join(', ');
   const minutes = meta.runtimeMinutes || data?.runtimeMinutes;
   const about = [
@@ -59,10 +58,9 @@ export function DetailAbout({meta, data, children}: React.PropsWithChildren<Pick
       minutes % 60 > 0 && minutes % 60 + 'm'].filter(Boolean).join(' ')],
     ['Language', data?.languageName || playerTrackLanguage({language: data?.language || meta.originalLanguage})],
   ].filter((row): row is string[] => !!row[1]);
-  if (!about.length && !overview && !children) return null;
+  if (!about.length) return null;
   return <View style={s.section}>
     <Text accessibilityRole="header" style={s.heading}>ABOUT</Text>
-    {children || (overview && <Text style={s.value}>{overview}</Text>)}
     <View style={s.about}>{about.map(([label, value]) => <View key={label} style={s.cell}>
       <Text style={s.role}>{label}</Text><Text style={s.value}>{value}</Text>
     </View>)}</View>

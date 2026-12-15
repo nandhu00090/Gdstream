@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useSyncExternalStore} from 'react';
-import {heroCandidates, heroEnrichmentPlan, heroReleases, selectHero} from './heroReleases';
+import {heroCandidates, heroEnrichmentPlan, heroReleases, localReleaseDay, selectHero} from './heroReleases';
 import {HeroCarousel, type HeroCard} from './StudioRails';
 import type {StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -11,7 +11,7 @@ type Props = Omit<React.ComponentProps<typeof HeroCarousel>, 'cards'> & {
 };
 
 export function FeaturedHero({deferBackground, reportFiles, inView, library, metadata, metadataEnabled, makeCard, ...carousel}: Props) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localReleaseDay();
   const candidates = useMemo(() => heroCandidates(library, metadata), [library, metadata]);
   const releases = useSyncExternalStore(carousel.active ? heroReleases.subscribe : inactiveSubscription, heroReleases.snapshot);
   const backdrops = useSyncExternalStore(carousel.active ? titleArtwork.subscribe : inactiveSubscription, titleArtwork.getHeroBackdrops);

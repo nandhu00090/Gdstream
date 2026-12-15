@@ -25,7 +25,7 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
   const art = useTitleArtwork(props.target || '', undefined, false, props.warm);
   const landscape = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl);
   const image = displayArtwork(landscape || props.fallback || art?.posterUrl, 'hero', props.large);
-  const logo = art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
+  const logo = landscape && art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
   const ambient = React.useContext(HeroAmbientSource);
   useEffect(() => {
     if (!props.warm) return;
@@ -39,14 +39,12 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
 
 function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo}:
   SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
-  const backdrop = art?.heroBackdropUrl;
-  const unverified = art?.unverifiedTextlessBackdrop;
-  const checkLogo = !!(logo && backdrop && unverified !== undefined);
-  const [cachedVerdict] = useState(() => backdrop ? heroTextCache.cachedVerdict(backdrop) : undefined);
+  const backdrop = art?.heroBackdropIsTextless && distinctBackdrop(art.heroBackdropUrl, art.posterUrl);
   const [decision, setDecision] = useState(() => {
-    if (!art?.heroBackdropIsTextless || unverified || (logo && !checkLogo)) return 'hide';
-    if (!logo || cachedVerdict === false) return 'show';
-    return cachedVerdict ? 'hide' : 'pending';
+    if (!backdrop) return 'hide';
+    const baked = heroTextCache.cachedVerdict(backdrop);
+    if (baked) return 'hide';
+    return !logo || baked === false ? 'show' : 'pending';
   });
   // A remembered load avoids replaying the entrance. Still wait for both native
   // views to display their bitmaps: Fresco can evict a decoded image between visits.
@@ -54,26 +52,28 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   const [backdropReady, setBackdropReady] = useState(!image);
   const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed'>('loading');
   useEffect(() => {
-    if (!warm || !checkLogo || !backdrop || (cachedVerdict !== undefined && (!unverified || cachedVerdict))) return;
+    if (!warm || !backdrop || decision !== 'pending') return;
     let live = true;
-    void heroTextCache.check(backdrop, title, !!unverified).then(baked => {
-      if (live) setDecision(current => current === 'pending' ? (baked === false ? 'show' : 'hide') : current);
+    // A zero vote count says nothing about text. Respect a positive OCR result,
+    // otherwise use TMDB's explicit No Language tag even on devices without OCR.
+    void heroTextCache.check(backdrop, title, false).then(baked => {
+      if (live) setDecision(baked ? 'hide' : 'show');
     });
     return () => { live = false; };
-  }, [warm, checkLogo, backdrop, title, unverified, cachedVerdict]);
+  }, [warm, backdrop, title, decision]);
 
-  const [lateFallback, setLateFallback] = useState<'text' | 'omit'>();
+  const [timedOut, setTimedOut] = useState(false);
   const waitingForArtwork = !!(target && image && art === undefined);
   const titleReady = !waitingForArtwork && decision !== 'pending' && !(decision === 'show' && logo && logoState === 'loading');
-  const ready = backdropReady && (titleReady || !!lateFallback);
+  const ready = backdropReady && (titleReady || timedOut);
   // A slow scan or PNG must not leave a decoded backdrop hidden indefinitely.
-  // Keep the fallback for this visit. The next visit can use the finished scan and PNG.
+  // Let a late clean scan reveal the logo on this visit without hiding the image again.
   useEffect(() => {
-    if (!selected) { setLateFallback(undefined); return; }
+    if (!selected) { setTimedOut(false); return; }
     if (!warm || !backdropReady || ready) return;
-    const timeout = setTimeout(() => setLateFallback(decision === 'show' ? 'text' : 'omit'), 1250);
+    const timeout = setTimeout(() => setTimedOut(true), 1250);
     return () => clearTimeout(timeout);
-  }, [warm, selected, backdropReady, ready, decision]);
+  }, [warm, selected, backdropReady, ready]);
   const wasReady = useRef(ready);
   React.useLayoutEffect(() => {
     const entering = ready && !wasReady.current;
@@ -107,15 +107,15 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
           <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
             onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }} onError={() => setBackdropReady(true)}/>
         </Animated.View>}
-        {decision === 'show' && lateFallback !== 'omit' && <>
+        {decision === 'show' && <>
           <View pointerEvents="none" style={s.vignette} />
           <Animated.View testID={'hero-title-plane-' + slot} pointerEvents="none" style={[s.content, motion?.front]}>
             <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
               transform: [{translateY: reveal.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
-              {(!logo || logoState === 'failed' || lateFallback === 'text') && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-              {!!logo && logoState !== 'failed' && lateFallback !== 'text' && <Image accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
+              {(!logo || logoState === 'failed' || (timedOut && logoState === 'loading')) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+              {!!logo && logoState !== 'failed' && <Image accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
                 onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }} onError={() => setLogoState('failed')}
-                style={{position: 'absolute', left: 0, bottom: 0, width: logoWidth, height: logoWidth / ratio,
+                style={{position: 'absolute', left: 0, bottom: 0, opacity: logoState === 'loaded' ? 1 : 0, width: logoWidth, height: logoWidth / ratio,
                   filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}}/>}
             </Animated.View>
           </Animated.View>

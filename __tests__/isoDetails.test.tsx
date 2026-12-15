@@ -827,10 +827,12 @@ function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
 test('notification Details hydrates a punctuated movie before Home has credits or a backdrop', async () => {
   const old = NativeModules.AppUpdater;
   const file = {name: 'The.Fantastic_Four- First Steps.2025.2160p.mkv', id: 'first-steps', mimeType: 'video/x-matroska', size: 1000};
+  const similar = [99102, 99103].map(id => ({...file, id: String(id), name: 'Related.' + id + '.2024.mkv',
+    metadata: {tmdbId: id, mediaType: 'movie', originalLanguage: 'en'}}));
   const target = require('../src/libraryNotifications').titleKeys({item: file, episodes: []})[0];
   const consume = jest.fn().mockResolvedValue(null);
   NativeModules.AppUpdater = {consumeLibraryIntent: consume};
-  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file, ...similar]}}));
   try {
     await mount();
     const movie = {id: 99101, title: 'The Fantastic 4: First Steps', vote_average: 7.5, release_date: '2025-07-25',
@@ -853,7 +855,9 @@ test('notification Details hydrates a punctuated movie before Home has credits o
     const screen = renderedText(renderer.toJSON());
     expect(screen).toContain(movie.title);
     expect(screen).toContain('★ 7.5');
-    const headings = ['MEDIAINFO', 'CAST & CREW', 'ABOUT', 'Four explorers defend Earth.'];
+    const headings = ['External', 'Four explorers defend Earth.', 'MEDIAINFO', 'CAST & CREW', 'MORE LIKE THIS', 'ABOUT', 'Released'];
+    expect(screen.slice(screen.indexOf('ABOUT'))).not.toContain('Four explorers defend Earth.');
+    expect(screen).not.toContain('SYNOPSIS');
     for (const heading of headings) expect(screen).toContain(heading);
     const positions = headings.map(heading => screen.indexOf(heading));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -2034,7 +2038,7 @@ test('a warm homepage renders its last listing while the worker is still pending
   expect(brand.props.accessibilityState.busy).toBe(false);
 });
 
-test('Home updates the featured title from TMDB digital dates while a newly uploaded classic keeps the first grid slot', async () => {
+test('Home updates featured metadata from TMDB release dates while a newly uploaded classic keeps the first grid slot', async () => {
   jest.setSystemTime(new Date('2026-12-05T12:00:00Z'));
   const files = [
     {name: 'Mumbai.Express.2005.mkv', id: 'classic', modifiedTime: '2026-12-05', mimeType: 'video/x-matroska'},
@@ -2055,7 +2059,7 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     if (!match) return {};
     await waiting;
     const date = match[1] === '65001' ? '2026-12-02' : '2005-04-15';
-    return {id: Number(match[1]), genres: [{name: 'Science Fiction'}, {name: 'Fantasy'}],
+    return {id: Number(match[1]), release_date: date, genres: [{name: 'Science Fiction'}, {name: 'Fantasy'}],
       release_dates: {results: [{iso_3166_1: 'IN', release_dates: [{type: 4, release_date: date, certification: 'U/A 13+'}]}]}};
   });
   try {
@@ -2063,7 +2067,7 @@ test('Home updates the featured title from TMDB digital dates while a newly uplo
     const grid = renderer.root.findAllByType(FlatList)[0];
     const originalData = grid.props.data;
     const play = renderer.root.findByProps({focusId: 'featured_details'});
-    expect(play.props.accessibilityLabel).toMatch(/Mumbai Express/i);
+    expect(play.props.accessibilityLabel).toMatch(/December Feature/i);
     expect(originalData[0].id).toBe('classic');
     expect(api.mock.calls.filter(([url]) => String(url).includes('append_to_response=release_dates'))).toHaveLength(2);
     const scroll = jest.spyOn(grid.instance, 'scrollToOffset');
@@ -2103,7 +2107,7 @@ test('Home renders the unrated Summer Holidays Hero with certification, genres a
   } finally { foreground.mockRestore(); api.mockRestore(); }
 }, 20000);
 
-test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against eight later TMDB premieres (release type %i)', async type => {
+test.each([4, 3])('Home Refresh keeps Summer Holidays below eight later TMDB premieres despite a new upload (release type %i)', async type => {
   jest.setSystemTime(new Date('2026-12-06T12:00:00Z'));
   const title = 'Summer Holidays';
   const name = 'Summer.Holidays.2026.2160p.AMZN.WEB-DL.MULTI.DDP5.1.H.265-JeRi.mkv';
@@ -2157,10 +2161,9 @@ test.each([4, 3])('Home Refresh ranks the exact Summer Holidays upload against e
     const fresh = {...summer, createdTime: '2026-12-06T10:00:00Z', modifiedTime: '2026-12-06T11:00:00Z'};
     await Renderer.act(async () => { finishRefresh(JSON.stringify({data: {files: [...files.slice(0, -1), fresh]}})); });
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });
-    expect(cards().map(c => c.title)).toEqual([title, ...rivals.slice(0, 6).map(f => details(Number(f.id)).title)]);
-    expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • ' + title);
-    expect(renderer.root.findByProps({testID: 'hero-metadata'}).findAllByType(Text).map(n => n.props.children))
-      .toEqual(['U/A 7+', '2026 • Comedy • Drama', '4K']);
+    expect(cards().map(c => c.title)).toEqual(rivals.slice(0, 7).map(f => details(Number(f.id)).title));
+    expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel)
+      .toBe('Details • ' + details(Number(rivals[0].id)).title);
     if (type === 3) {
       expect(grid.props.data[0].id).toBe(classic.id);
       await Renderer.act(async () => { grid.props.onScroll({nativeEvent: {contentOffset: {y: 0}}}); });
@@ -3545,7 +3548,7 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
   try {
     const cards = () => renderer.root.findByType(require('../src/components/StudioRails').HeroCarousel).props.cards as {title: string; rating: number}[];
     await mount();
-    expect(cards().some(c => c.title === title)).toBe(false);
+    expect(cards()[0]).toMatchObject({title, rating: 0});
     const card = () => renderer.root.findByProps({focusId: 'card_' + renderer.root.findAllByType(FlatList)[0].props.data.findIndex((f: any) => f.id === 'film')});
     const open = async () => { await Renderer.act(async () => card().props.onPress()); };
     live = true;

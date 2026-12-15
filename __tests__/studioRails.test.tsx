@@ -266,25 +266,57 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
   try {
     await act(async () => { tree = Renderer.create(content); });
     expect(image(url)).toBeDefined();
+    if (kind === 'unavailable') {
+      expect(image(logo)).toBeDefined();
+      return;
+    }
     expect(image(logo)).toBeUndefined();
     expect(tree.root.findAllByType(Text).some(n => n.props.children === title)).toBe(false);
     await act(async () => { finish({hasText: kind === 'baked', blocks: kind === 'baked' ? ['SUMMER HOLIDAYS'] : [], maxTextHeightRatio: 0.02}); });
-    if (kind === 'clean') {
+    if (kind !== 'baked') {
       expect(image(logo)).toBeDefined();
       await act(async () => { image(url)!.props.onLoad!({} as any); });
       expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220}));
       await act(async () => { image(logo)!.props.onLoad!({} as any); });
       expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 220}));
     } else expect(image(logo)).toBeUndefined();
-    if (kind === 'unavailable') return;
-    if (kind !== 'unverified') expect(detect).toHaveBeenCalledWith(TMDB_IMAGES + '/w780/' + kind + '.jpg');
+    expect(detect).toHaveBeenCalledWith(TMDB_IMAGES + '/w780/' + kind + '.jpg');
     const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
-    expect(rows).toContainEqual({url, hasBakedTitle: kind !== 'clean'});
+    expect(rows).toContainEqual({url, hasBakedTitle: kind === 'baked'});
     await act(async () => tree.unmount());
     await act(async () => { tree = Renderer.create(content); });
-    expect(await new HeroTextCache().check(url, title, false)).toBe(kind !== 'clean');
-    expect(detect).toHaveBeenCalledTimes(kind === 'unverified' ? 0 : 1);
+    expect(await new HeroTextCache().check(url, title, false)).toBe(kind === 'baked');
+    expect(detect).toHaveBeenCalledTimes(1);
   } finally { await act(async () => tree?.unmount()); hook.mockReset(); timing.mockRestore(); motion.mockRestore(); delete NativeModules.HeroTextDetector; }
+});
+
+test('a slow clean scan can reveal a logo after the backdrop timeout without doubling the fallback title', async () => {
+  jest.useFakeTimers();
+  const hook = jest.mocked(useTitleArtwork);
+  const url = TMDB_IMAGES + '/w1280/slow.jpg', logo = TMDB_IMAGES + '/w500/slow.png';
+  hook.mockReturnValue({heroBackdropUrl: url, heroBackdropIsTextless: true, detailBackdrops: [url], posterUrl: null,
+    logoUrl: logo, logoAspectRatio: 3, unverifiedTextlessBackdrop: false});
+  let finish!: (value: unknown) => void;
+  const scan = new Promise(resolve => { finish = resolve; });
+  NativeModules.HeroTextDetector = {detectTextInImage: () => scan};
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel active={false} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}
+      cards={[{key: 'slow', title: 'Slow', details: jest.fn()}]} />); });
+    const image = (uri: string) => tree.root.findAllByType(Image).find(n => (n.props.source as any)?.uri === uri);
+    await act(async () => image(url)!.props.onLoad!({} as any));
+    await act(async () => { jest.advanceTimersByTime(1300); });
+    expect(image(logo)).toBeUndefined();
+    await act(async () => finish({hasText: false, blocks: [], maxTextHeightRatio: 0}));
+    await act(async () => image(logo)!.props.onLoad!({} as any));
+    expect(StyleSheet.flatten(image(logo)!.props.style)?.opacity).toBe(1);
+    expect(tree.root.findAllByType(Text).some(n => n.props.children === 'Slow')).toBe(false);
+  } finally {
+    await act(async () => tree?.unmount());
+    hook.mockReset();
+    delete NativeModules.HeroTextDetector;
+    jest.useRealTimers();
+  }
 });
 
 test('an existing direct-CDN OCR verdict applies across proxied Hero and thumbnail sizes after restart', async () => {
