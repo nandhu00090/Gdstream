@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.4]
+
+- Match titles with spelled-out numbers and TV season subtitles more reliably, restoring missing ratings, cast photos, overviews and widescreen artwork.
+- Find the expandable synopsis and title information in About at the bottom of Details, below MediaInfo and Cast & Crew.
+
 ## [2.0.3]
 
 - Home and Details prefer widescreen TMDB backdrops and refresh incomplete artwork automatically.

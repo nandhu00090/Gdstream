@@ -172,6 +172,16 @@ describe('TMDB movie matching and cache invalidation', () => {
     expect(match?.release_date).toBe('2018-10-04');
   });
 
+  test('numeric aliases respect movie year, and a season year cannot choose between two older series', () => {
+    const movie = {id: 1001, title: 'The Fantastic 4: First Steps', release_date: '2025-07-25'};
+    expect(selectBestTmdbMovieMatch([movie], 'The Fantastic Four: First Steps', '2015')).toBeNull();
+    const show = {id: 1002, name: 'C.B. Strike', first_air_date: '2017-08-27'};
+    const title = 'C B Strike: Troubled Blood';
+    expect(selectBestTmdbTvMatch([show], title, '2022', true)).toEqual(show);
+    expect(selectBestTmdbTvMatch([show, {...show, id: 1003, first_air_date: '2008-01-01'}], title, '2022', true)).toBeNull();
+    expect(selectBestTmdbTvMatch([show], 'C B Strike', '2022', true)).toBeNull();
+  });
+
   test('separates movie and tv cache keys and detects stale cached TV entries', () => {
     const movieInfo = parseMediaFilename('96 - 2018', false);
     const tvInfo = parseMediaFilename('96 - 2018', true);

@@ -1,6 +1,6 @@
 import {displayArtwork} from './imageSizing';
 import {distinctBackdrop, metadataBackdrop} from './tmdbBackdrops';
-import {isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} from '../../mediaClassification';
+import {validTmdbId, isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} from '../../mediaClassification';
 
 export interface Person {id: number; name: string; character: string; profileUrl?: string; photo?: string}
 type CastEntry = string | (Partial<Person> & {profile_path?: string | null});
@@ -33,13 +33,13 @@ export function titleRating(meta?: DiscoveryMeta) {
 }
 
 export function incompleteTitle(meta?: DiscoveryMeta, checkBackdrop = true) {
-  if (!meta?.tmdbId || (checkBackdrop && !metadataBackdrop(meta)) || !titleRating(meta) || !realOverview(meta.overview) || !meta.director?.trim()) return true;
+  if (!validTmdbId(meta?.tmdbId) || (checkBackdrop && !metadataBackdrop(meta)) || !titleRating(meta) || !realOverview(meta.overview) || !meta.director?.trim()) return true;
   const cast = castMembers(meta.cast);
   return !cast.length || cast.some(p => !p.profileUrl);
 }
 
 export function needsTitleDetails(meta?: DiscoveryMeta, explicit = false) {
-  if (!meta?.tmdbId || !(Number(meta.detailsRefreshAfter) > Date.now())) return true;
+  if (!validTmdbId(meta?.tmdbId) || !(Number(meta.detailsRefreshAfter) > Date.now())) return true;
   // Older sparse rows may be IMDb initials or incomplete TMDB lookups. Recheck
   // them once on upgrade, then retain the short TTL for genuinely sparse credits.
   const incomplete = incompleteTitle(meta);

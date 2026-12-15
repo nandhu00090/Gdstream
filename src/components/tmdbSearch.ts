@@ -2,6 +2,19 @@ import {TMDB_API} from '../../tmdbEndpoints';
 import {catalogJson} from '../../catalogRequests';
 import {buildTvSearchQueries, selectBestTmdbMovieMatch, selectBestTmdbTvMatch, sequelSearchQueries} from '../../mediaClassification';
 
+// Only emit fixed codes and numeric HTTP statuses. Transport messages can contain URLs.
+export function tmdbFailureCode(error: unknown) {
+  const status = (error as {status?: unknown} | null)?.status;
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) return 'HTTP_' + status;
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  if (error instanceof Error) {
+    if (error.message === 'Catalog request timed out') return 'TIMEOUT';
+    if (error.name === 'AbortError') return 'ABORTED';
+    if (error.message === 'Incomplete TMDB search') return 'INVALID_SEARCH';
+  }
+  return 'NETWORK_ERROR';
+}
+
 export async function searchTmdbTitle(kind: 'tv' | 'movie', metadataEnabled: boolean, title: string, year = '', language = '', mode?: 'reload') {
   if (!metadataEnabled) return null;
   // File systems often substitute a dash for a subtitle colon. Try the words first,

@@ -1,3 +1,4 @@
+import {resolveTitleMetadata} from '../src/components/titleDiscovery';
 import {catalogJson} from '../catalogRequests';
 import {bindTmdbSession} from '../src/auth/tmdbSession';
 import {TMDB_API, TMDB_IMAGES} from '../tmdbEndpoints';
@@ -178,4 +179,62 @@ test('refresh failure is sanitized and cannot trigger the direct fallback', asyn
   fetchMock.mockResolvedValue(response(401));
   await expect(catalogJson(proxy + season)).rejects.toThrow('Metadata request returned HTTP 401');
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('first search accepts a numeric subtitle match and fetches full details through the authenticated proxy', async () => {
+  const hit = {id: 617126, title: 'The Fantastic 4: First Steps', release_date: '2025-07-23'};
+  fetchMock.mockResolvedValueOnce(response(200, {results: [
+    {...hit, id: 3, title: 'Fantastic Neighbors', popularity: 999}, hit,
+  ]})).mockResolvedValueOnce(response(200, {...hit, vote_average: 7.7, overview: 'Four heroes.',
+    images: {backdrops: [{file_path: '/wide.jpg', width: 1920, height: 1080, iso_639_1: 'en'}]},
+    credits: {cast: [{id: 9, name: 'Actor', profile_path: '/actor.jpg'}], crew: [{name: 'Director', job: 'Director'}]}}));
+  const result = await resolveTitleMetadata('movie', true, 'The Fantastic Four- First Steps', '2025', 'en',
+    {tmdbId: -1, cast: 'One, Two', poster: '/poster.jpg'}, 'explicit');
+  expect(result?.meta).toMatchObject({tmdbId: hit.id, rating: '7.7', director: 'Director', overview: 'Four heroes.',
+    backdrop: TMDB_IMAGES + '/w1280/wide.jpg', cast: [{profileUrl: TMDB_IMAGES + '/w185/actor.jpg'}]});
+  expect(urls()).toHaveLength(2);
+  expect(urls()[0]).toContain('/search/movie?query=The%20Fantastic%20Four%20First%20Steps&year=2025');
+  expect(urls()[1]).toContain('/movie/617126?append_to_response=credits,images,');
+  expect(urls()[1]).toContain('include_image_language=null,en');
+  for (const [url, init] of fetchMock.mock.calls) {
+    expect(url.startsWith(proxy + '/')).toBe(true);
+    expect(init.headers.Authorization).toBe('Bearer initial');
+    expect(init.headers.Origin).toBeUndefined();
+  }
+});
+
+test('a stale TV ID can recover the parent series despite initials, season subtitle and season year', async () => {
+  const hit = {id: 97204, name: 'Strike', first_air_date: '2017-08-27'};
+  fetchMock.mockImplementation(async (uri: string) => {
+    if (uri.includes('/tv/97203?')) return response(404);
+    if (uri.includes('/search/tv?')) return response(200, {results: uri.includes('query=Strike') ? [hit] : []});
+    return response(200, {...hit, vote_average: 8.3, overview: 'A detective investigates.', backdrop_path: '/strike.jpg',
+      created_by: [{name: 'Creator'}], credits: {cast: [{id: 1, name: 'Detective', profile_path: '/portrait.jpg'}]}});
+  });
+  const result = await resolveTitleMetadata('tv', true, 'C B Strike- Troubled Blood', '2022', '', {
+    mediaType: 'tv', tmdbId: 97203, poster: '/stale.jpg', detailsRefreshAfter: Date.now() + 100000,
+  }, 'explicit');
+  expect(result?.meta).toMatchObject({tmdbId: hit.id, rating: '8.3', director: 'Creator', overview: 'A detective investigates.',
+    backdrop: TMDB_IMAGES + '/w780/strike.jpg', cast: [{profileUrl: TMDB_IMAGES + '/w185/portrait.jpg'}]});
+  expect(urls().every(url => url.startsWith(proxy + '/'))).toBe(true);
+});
+
+test('manual artwork repair distinguishes unmatched search, HTTP and transport failures without logging credentials', async () => {
+  const log = jest.spyOn(require('../src/utils/debugMode'), 'writeDebugLog').mockImplementation(() => {});
+  const cache = new TitleArtworkCache();
+  try {
+    const target = artworkTarget({title: 'Missing'}, false);
+    fetchMock.mockResolvedValueOnce(response(200, {results: []}));
+    await cache.load(target, true, false, {at: 1, reason: 'missing'});
+    expect(log).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR', expect.stringContaining('search=NO_MATCH'));
+    fetchMock.mockResolvedValueOnce(response(403));
+    await cache.load(target, true, false, {at: 2, reason: 'missing'});
+    expect(log).toHaveBeenCalledWith('TMDB_BACKDROP_REPAIR', expect.stringContaining('search=HTTP_403'));
+    fetchMock.mockResolvedValueOnce(response(503)).mockRejectedValueOnce(new TypeError('private transport message'));
+    await cache.load(artworkTarget({tmdbId: 98204}, false), true, false, {at: 3, reason: 'missing'});
+    const lines = JSON.stringify(log.mock.calls);
+    expect(lines).toContain('details=HTTP_503');
+    expect(lines).toContain('images=NETWORK_ERROR');
+    expect(lines).not.toMatch(/private transport message|Bearer|https:/);
+  } finally { log.mockRestore(); }
 });

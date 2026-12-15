@@ -833,7 +833,7 @@ test('notification Details hydrates a punctuated movie before Home has credits o
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   try {
     await mount();
-    const movie = {id: 99101, title: 'The Fantastic Four: First Steps', release_date: '2025-07-25',
+    const movie = {id: 99101, title: 'The Fantastic 4: First Steps', vote_average: 7.5, release_date: '2025-07-25',
       poster_path: '/vertical.jpg', backdrop_path: '/landscape.jpg', original_language: 'en'};
     const images = {backdrops: [{file_path: '/english-wide.jpg', iso_639_1: 'en', width: 1920, height: 1080}], posters: [], logos: []};
     const cast = Array.from({length: 15}, (_, i) => ({id: i + 1, name: 'Actor ' + i, profile_path: '/cast' + i + '.jpg', order: i}));
@@ -852,7 +852,11 @@ test('notification Details hydrates a punctuated movie before Home has credits o
     expect(requests.some(uri => uri.includes('/movie/99101?append_to_response=credits,images'))).toBe(true);
     const screen = renderedText(renderer.toJSON());
     expect(screen).toContain(movie.title);
-    expect(screen).toContain('Four explorers defend Earth.');
+    expect(screen).toContain('★ 7.5');
+    const headings = ['MEDIAINFO', 'CAST & CREW', 'ABOUT', 'Four explorers defend Earth.'];
+    for (const heading of headings) expect(screen).toContain(heading);
+    const positions = headings.map(heading => screen.indexOf(heading));
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(renderer.root.findByProps({testID: 'backdrop-incoming'}).props.source.uri).toContain('/english-wide.jpg');
     const people = renderer.root.findAllByType(FlatList).find(list => list.props.data?.[0]?.name === 'Actor 0');
     expect(people?.props.data).toHaveLength(12);

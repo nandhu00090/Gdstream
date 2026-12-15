@@ -174,10 +174,10 @@ export class EpisodeMetadataCache {
     }).catch(() => {});
   }
 
-  async resolve(show: SeriesIdentity, metadataEnabled: boolean) {
+  async resolve(show: SeriesIdentity, metadataEnabled: boolean, mode?: 'reload') {
     await this.hydrate();
     const key = showKey(show), cached = this.show(show);
-    if (cached && (fresh(cached) || !metadataEnabled)) {
+    if (cached && ((!mode && fresh(cached)) || !metadataEnabled)) {
       if (this.shows.get(key) !== cached) {
         this.rememberShow(key, cached);
         await AsyncStorage.setItem(PREFIX + key, JSON.stringify(cached)).catch(() => {});
@@ -185,15 +185,15 @@ export class EpisodeMetadataCache {
       return cached.hit;
     }
     if (!metadataEnabled) return;
-    return this.single(key + ':' + (show.tmdbId || ''), async () => {
+    return this.single(key + ':' + (show.tmdbId || '') + (mode || ''), async () => {
       let hit: Show['hit'] | undefined;
       if (show.tmdbId) {
         hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId);
         if (hit?.id !== show.tmdbId) return cached?.hit;
       } else {
-        hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language);
+        hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language, mode);
       }
-      if (!hit?.id) return cached?.hit;
+      if (!hit?.id) return mode ? undefined : cached?.hit;
       const old = cached?.hit.id === hit.id ? cached.hit : undefined;
       const record: Show = {at: Date.now(), hit: {id: hit.id, name: hit.name || old?.name,
         original_name: hit.original_name || old?.original_name, original_language: hit.original_language || old?.original_language,
@@ -204,7 +204,7 @@ export class EpisodeMetadataCache {
       this.changed();
       await AsyncStorage.setItem(PREFIX + key, JSON.stringify(record)).catch(() => {});
       return record.hit;
-    }).catch(() => cached?.hit);
+    }).catch(() => mode ? undefined : cached?.hit);
   }
 
   private warm(season: Season) {

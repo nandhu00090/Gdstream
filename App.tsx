@@ -118,7 +118,7 @@ import {
   prepareCatalogItems, selectCatalogItems, processCatalogItems,
   metadataCacheKey,
   legacyMetadataCacheKeys,
-  isUsableCachedMetadata,
+  isUsableCachedMetadata, validTmdbId,
   isQualityOnlyTitle,
 } from './mediaClassification';
 
@@ -2730,13 +2730,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         })).then(async meta => {
           if (!job.repair) return meta;
           meta ??= known;
-          const target = artworkTarget(meta, !!(info.isFolder || info.seasonNum), info.searchTitle, info.year);
+          const target = artworkTarget(meta, !!(info.isFolder || info.seasonNum || info.seasonEpisode), info.searchTitle, info.year);
           const art = await titleArtwork.load(target, vaultReady, false, job.repair);
+          const kind = meta.mediaType || (info.isFolder || info.seasonNum || info.seasonEpisode ? 'tv' : 'movie');
+          // An old IMDb suggestion can supply a better search title than the filename.
+          // If artwork found the ID first, fetch credits and rating during this same repair.
+          if (!validTmdbId(meta.tmdbId)) {
+            const id = titleArtwork.resolvedId(kind, meta.title || info.searchTitle, meta.year || info.year);
+            if (id) {
+              const match = await resolveTitleMetadata(kind, vaultReady, meta.title || info.searchTitle,
+                meta.year || info.year, info.langCode, {...meta, mediaType: kind, tmdbId: id}, 'explicit', titleCache);
+              if (match) {
+                meta = match.meta;
+                titleCache.save(cacheKey, meta);
+                if (meta.tmdbId !== id) return meta;
+              }
+            }
+          }
           const backdrop = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
           if (!art || !backdrop) return meta;
-          const kind = meta.mediaType || (info.isFolder || info.seasonNum ? 'tv' : 'movie');
-          const id = meta.tmdbId || titleArtwork.resolvedId(kind, meta.title || info.searchTitle, meta.year || info.year);
-          const updated = {...meta, mediaType: kind, tmdbId: id, backdrop, detailBackdrops: art.detailBackdrops, backdropCheckedAt: job.repair.at};
+          const id = meta.tmdbId;
+          const updated = {...meta, mediaType: kind, backdrop, detailBackdrops: art.detailBackdrops, backdropCheckedAt: job.repair.at};
           titleCache.repairBackdropAliases(updated);
           titleCache.save(cacheKey, updated);
           const path = tmdbImagePath(backdrop);
@@ -5410,9 +5424,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Text>}
           </StaggeredSection>
 
-          <DetailAbout meta={meta} data={resolved?.data}>
-            {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
-          </DetailAbout>
           {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
               onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
@@ -5438,6 +5449,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
           <DeferredDetailDiscovery file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={resolved?.data} Button={FocusableButton} open={selectRelated} />
+          <DetailAbout meta={meta} data={resolved?.data}>
+            {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
+          </DetailAbout>
         </View>
         </Animated.ScrollView>
         <View style={styles.detailStickyBar} pointerEvents="box-none">

@@ -466,6 +466,16 @@ export const isUsableCachedMetadata = (cached: any, info: ParsedMediaInfo): bool
   return true;
 };
 
+// A season subtitle can carry the season's year rather than the show's first air year.
+function seriesBase(title: string) {
+  return title.trim().match(/^(.+?)(?:\s*:\s*|\s*[-–—]\s+).+$/)?.[1].trim();
+}
+
+function withoutInitials(base: string) {
+  // International listings sometimes omit a leading pair of initials (C.B. Strike → Strike).
+  return base.replace(/^(?:[A-Za-z][.\s]+){2,}(?=[A-Za-z]{4})/, '');
+}
+
 export const buildTvSearchQueries = (searchTitle: string): string[] => {
   const trimmed = String(searchTitle || '').trim();
   if (!trimmed) return [];
@@ -482,12 +492,12 @@ export const buildTvSearchQueries = (searchTitle: string): string[] => {
     q.replace(/\b([A-Za-z](?:\s+[A-Za-z])+)\b/g, m => m.split(/\s+/).join(''));
 
   push(trimmed);
-  const sepMatch = trimmed.match(/^(.+?)(?:\s*:\s*|\s+[-–—]\s+)(.+)$/);
-  if (sepMatch && sepMatch[1].trim().length >= 2) {
-    const base = sepMatch[1].trim();
+  const base = seriesBase(trimmed);
+  if (base && base.length >= 2) {
     push(base);
     push(dotInitials(base));
     push(joinInitials(base));
+    push(withoutInitials(base));
   }
   push(dotInitials(trimmed));
   push(joinInitials(trimmed));
@@ -509,32 +519,56 @@ function sequelSearchTitle(title: string) {
     .replace(/\s+(?:part\s+)?(ii|iii|iv|v|vi|vii|viii|ix|x|\d+)$/i, (_, n: string) => ' ' + (sequelNumbers[n.toLowerCase()] || n));
 }
 
+const numberWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const numberPattern = new RegExp('\\b(?:' + numberWords.join('|') + ')\\b', 'gi');
+
+function numberedTitle(title: string) {
+  return title.replace(numberPattern, word => String(numberWords.indexOf(word.toLowerCase())));
+}
+
 export function sequelSearchQueries(title: string) {
   const spaced = sequelSearchTitle(title);
   const roman = spaced.replace(/ (\d+)$/, (suffix, n: string) => {
     const numeral = Object.keys(sequelNumbers).find(key => sequelNumbers[key] === n);
     return numeral ? ' ' + numeral.toUpperCase() : suffix;
   });
-  return [title, spaced, roman];
+  return [title, spaced, roman, numberedTitle(title)];
 }
 
 function titleIdentity(title: string) {
   return sequelSearchTitle(title).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 
+export function validTmdbId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 function matchTitle(results: any[], kind: 'movie' | 'tv', title: string, year: string, lang: string) {
-  const variants = (kind === 'tv' ? [title, ...buildTvSearchQueries(title)] : [title]).map(titleIdentity).filter(Boolean);
+  const forms = kind === 'tv' ? [title, ...buildTvSearchQueries(title)] : [title];
+  const variants = forms.map(titleIdentity).filter(Boolean);
+  const numbers = forms.map(name => titleIdentity(numberedTitle(name))).filter(Boolean);
+  const parent = kind === 'tv' ? seriesBase(title) : undefined;
+  const parents = parent ? [parent, withoutInitials(parent)].map(titleIdentity) : [];
   const targetYear = Number(year);
-  const ranked = results.flatMap(hit => {
-    if (!hit?.id || (hit.media_type && hit.media_type !== kind)) return [];
-    const names = [hit.title, hit.original_title, hit.name, hit.original_name].filter(Boolean).map(titleIdentity);
-    const variant = variants.findIndex(v => names.includes(v));
+  let ranked = results.flatMap(hit => {
+    if (!validTmdbId(hit?.id) || (hit.media_type && hit.media_type !== kind)) return [];
+    const labels = [hit.title, hit.original_title, hit.name, hit.original_name].filter(Boolean);
+    const names = labels.map(titleIdentity);
+    let variant = variants.findIndex(v => names.includes(v));
+    if (variant < 0) {
+      const numbered = labels.map(name => titleIdentity(numberedTitle(name)));
+      if (numbers.some(v => numbered.includes(v))) variant = variants.length;
+    }
     if (variant < 0) return [];
     const actual = Number((hit.release_date || hit.first_air_date || '').slice(0, 4));
     const distance = targetYear && actual ? Math.abs(targetYear - actual) : 0;
-    if (distance > 1) return [];
-    return [{hit, variant, distance: targetYear && !actual ? 2 : distance}];
+    if (distance > 1 && !(actual < targetYear && parents.some(name => names.includes(name)))) return [];
+    return [{hit, variant, seasonYear: distance > 1, distance: targetYear && !actual ? 2 : distance}];
   });
+  // A later season year cannot disambiguate multiple series with the same name.
+  if (parent && new Set(ranked.map(row => row.hit.id)).size > 1) {
+    ranked = ranked.filter(row => !row.seasonYear);
+  }
   ranked.sort((a, b) => a.variant - b.variant || a.distance - b.distance ||
     Number(b.hit.original_language === lang) - Number(a.hit.original_language === lang) ||
     (b.hit.popularity || 0) - (a.hit.popularity || 0) || a.hit.id - b.hit.id);

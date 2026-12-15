@@ -6,7 +6,8 @@ import {writeDebugLog} from '../utils/debugMode';
 import {catalogJson} from '../../catalogRequests';
 import {distinctBackdrop, imageFilename, imageLanguage, isLandscape, metadataBackdrop, selectSeriesBackdrops} from './tmdbBackdrops';
 import {episodeMetadata} from './episodeMetadata';
-import {searchTmdbTitle} from './tmdbSearch';
+import {validTmdbId} from '../../mediaClassification';
+import {searchTmdbTitle, tmdbFailureCode} from './tmdbSearch';
 import type {DiscoveryMeta} from './titleDiscovery';
 
 interface Asset {
@@ -80,16 +81,17 @@ function repairImageSet(raw: any): Images | undefined {
 export function artworkTarget(meta: DiscoveryMeta | undefined, series: boolean, title = '', year = '') {
   const kind: Kind = meta?.mediaType || (series ? 'tv' : 'movie');
   const name = meta?.title || title;
-  if (!meta?.tmdbId && !name) return '';
+  const id = validTmdbId(meta?.tmdbId) ? meta.tmdbId : 0;
+  if (!id && !name) return '';
   const poster = tmdbImagePath(meta?.poster || '') || '';
-  return JSON.stringify([kind, meta?.tmdbId || 0, name.trim(), meta?.year || year, imageLanguage(meta?.originalLanguage), poster, metadataBackdrop(meta || {}) || '']);
+  return JSON.stringify([kind, id, name.trim(), meta?.year || year, imageLanguage(meta?.originalLanguage), poster, metadataBackdrop(meta || {}) || '']);
 }
 type Target = [Kind, number, string, string, string, string, string?];
 function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
 export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
-type RepairReport = {language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
+type RepairReport = {errors: string[]; language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
 type SavedArtwork = {at: number; landscapeChecked?: boolean; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
 function validSavedArtwork(row: any): row is SavedArtwork {
@@ -136,7 +138,8 @@ export class TitleArtworkCache {
     if (backdrop) return {backdrop, detailBackdrops: row.art.detailBackdrops, backdropCheckedAt: row.backdropCheckedAt};
   }
   resolvedId(kind: Kind, title: string, year: string) {
-    return this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
+    const id = this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
+    return validTmdbId(id) ? id : undefined;
   }
   hydrate() {
     return this.boot ??= (async () => {
@@ -166,7 +169,7 @@ export class TitleArtworkCache {
               }
             }
             // Recheck legacy poster-only and failed lookups once, keeping offline art visible.
-            if (!row.landscapeChecked && !landscapeUrl(art)) row.at = -Infinity;
+            if (!art || (!row.landscapeChecked && !landscapeUrl(art))) row.at = -Infinity;
             const identity = key.slice(prefix.length);
             this.saved.set(identity, row);
             const backdrop = landscapeUrl(art);
@@ -185,7 +188,7 @@ export class TitleArtworkCache {
     const fields: Target = JSON.parse(target), key = storageId(fields);
     const refreshAt = repair?.at;
     const old = this.saved.get(key);
-    if (!fields[1] && old?.resolvedId && (this.saved.has(fields[0] + '/' + old.resolvedId) || refreshAt !== undefined)) {
+    if (!fields[1] && validTmdbId(old?.resolvedId) && (this.saved.has(fields[0] + '/' + old.resolvedId) || refreshAt !== undefined)) {
       fields[1] = old.resolvedId;
       return this.load(JSON.stringify(fields), metadataEnabled, forWatchNext, repair);
     }
@@ -203,14 +206,15 @@ export class TitleArtworkCache {
       if ((this.lastRefresh.get(key) ?? -Infinity) >= refreshAt) return old?.art || null;
       this.lastRefresh.set(key, refreshAt);
     }
-    const report: RepairReport = {language: fields[4]};
+    const report: RepairReport = {errors: [], language: fields[4]};
     const log = (art: TitleArtwork | null, failed = false) => {
       if (!repair) return;
       writeDebugLog('TMDB_BACKDROP_REPAIR',
         'title=' + fields[2].replace(/[\r\n]/g, ' ').slice(0, 100) + ' reason=' + repair.reason +
         ' original_language=' + (report.language || 'unknown') + ' backdrops=' + (report.backdrops ?? 'unavailable') +
         ' chosen=' + (imageFilename(landscapeUrl(art)) || 'none') + ' source=' + (report.source || 'unavailable') +
-        ' detailsBackdrop=' + (report.detailsBackdrop || 'none') + (failed ? ' result=request-failed' : ''));
+        ' detailsBackdrop=' + (report.detailsBackdrop || 'none') + (failed ? ' result=request-failed' : '') +
+        (report.errors.length ? ' ' + report.errors.join(' ') : ''));
     };
     const request = this.fetch(fields, metadataEnabled, forWatchNext, repair, report).then(result => {
       const row: SavedArtwork = {at: Date.now(), landscapeChecked: true, ...result};
@@ -237,7 +241,8 @@ export class TitleArtworkCache {
       this.listeners.forEach(fn => fn());
       stageTmdbRecord(prefix + key, row);
       return row.art;
-    }).catch(() => {
+    }).catch(error => {
+      if (!report.errors.length) report.errors.push((fields[1] ? 'artwork=' : 'search=') + tmdbFailureCode(error));
       log(old?.art ?? null, true);
       this.retry.set(key, Date.now() + 15 * 60000);
       return old?.art || null;
@@ -249,10 +254,16 @@ export class TitleArtworkCache {
   private async fetch([kind, id, title, year, original, poster, backdrop]: Target, metadataEnabled: boolean, forWatchNext: boolean, repair: BackdropRepair | undefined, report: RepairReport): Promise<Omit<SavedArtwork, 'at'>> {
     if (!id) {
       const hit = await searchTmdbTitle(kind, metadataEnabled, title, year, original, repair ? 'reload' : undefined);
-      if (!hit?.id) return {art: null};
+      if (!hit?.id) {
+        report.errors.push('search=NO_MATCH');
+        return {art: null};
+      }
       const canonical: Target = [kind, hit.id, title, year, imageLanguage(hit.original_language) || original, hit.poster_path || poster, hit.backdrop_path || backdrop];
       const art = await this.load(JSON.stringify(canonical), metadataEnabled, forWatchNext, repair);
-      if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) throw new Error('Title artwork unavailable');
+      if (!art || Date.now() - (this.saved.get(storageId(canonical))?.at ?? -Infinity) >= ttl) {
+        report.errors.push('artwork=LOOKUP_FAILED');
+        throw new Error('Title artwork unavailable');
+      }
       return {art, resolvedId: hit.id};
     }
     const titleUrl = TMDB_API + '/' + kind + '/' + id;
@@ -264,8 +275,19 @@ export class TitleArtworkCache {
     // Keep language and include_image_language off the worldwide request for regional-only artwork.
     const worldUrl = titleUrl + '/images';
     // The unfiltered list remains usable if the language lookup fails on a legacy record.
+    const refresh = async (stage: 'details' | 'images', uri: string) => {
+      try {
+        const response = await catalogJson(uri, 'reload');
+        if (response?.id !== id) report.errors.push(stage + '=ID_MISMATCH');
+        else if (stage === 'images' && !Array.isArray(response.backdrops)) report.errors.push('images=INVALID_RESPONSE');
+        return response;
+      } catch (error) {
+        report.errors.push(stage + '=' + tmdbFailureCode(error));
+        return null;
+      }
+    };
     const [raw, refreshedWorld] = repair ? await Promise.all([
-      catalogJson(detailsUrl, 'reload').catch(() => null), catalogJson(worldUrl, 'reload').catch(() => null),
+      refresh('details', detailsUrl), refresh('images', worldUrl),
     ]) : [await catalogJson(imagesOnly ? worldUrl + '?' + filter : detailsUrl), undefined];
     const freshImages = refreshedWorld?.id === id ? repairImageSet(refreshedWorld) : undefined;
     if (raw?.id !== id && !freshImages) throw new Error('TMDB image identity mismatch');
