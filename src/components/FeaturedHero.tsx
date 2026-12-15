@@ -30,13 +30,38 @@ export function FeaturedHero({deferBackground, reportFiles, inView, library, met
       artTarget: target, image: backdrop || card.image, rating};
   }), [selected, releases, makeCard, metadata]);
   // Poster and rating updates can leave the list of TMDB identities unchanged.
-  const plan = useMemo(() => heroEnrichmentPlan(candidates, today).join(','), [candidates, today]);
+  const plan = useMemo(() => heroEnrichmentPlan(candidates, today, releases), [candidates, today, releases]);
+  const queue = deferBackground ? featuredKeys : plan.keys.join(',');
+  const priority = plan.priority.join(',');
   useEffect(() => {
-    if (!carousel.active || !inView || !metadataEnabled || !plan) return;
+    if (!carousel.active || !metadataEnabled || (!queue && !priority)) return;
     let cancelled = false;
-    void heroReleases.enrich((deferBackground ? featuredKeys : plan).split(',').filter(Boolean), metadataEnabled, () => cancelled, featuredKeys.split(',').filter(Boolean));
+    void heroReleases.enrich(queue.split(',').filter(Boolean), metadataEnabled, () => cancelled,
+      featuredKeys.split(',').filter(Boolean), priority.split(',').filter(Boolean));
     return () => { cancelled = true; };
-  }, [plan, featuredKeys, metadataEnabled, carousel.active, inView, deferBackground, today]);
+  }, [queue, priority, featuredKeys, metadataEnabled, carousel.active, today]);
+
+  // Warm image metadata one title at a time. Only the carousel's nearby pages
+  // prefetch actual bitmaps. Reuse the artwork cache and its in-flight requests.
+  const artwork = useMemo(() => {
+    const current = new Set(plan.current);
+    return JSON.stringify(candidates.flatMap(({entry, meta, releaseKey, year}) => {
+      if (!releaseKey || !current.has(releaseKey)) return [];
+      return [artworkTarget({...meta, tmdbId: meta.tmdbId || entry.item.tmdbId}, entry.series, entry.item.name, year)];
+    }));
+  }, [plan, candidates]);
+  useEffect(() => {
+    if (!carousel.active || !metadataEnabled || deferBackground) return;
+    let cancelled = false;
+    async function warm() {
+      for (const target of JSON.parse(artwork) as string[]) {
+        if (cancelled) return;
+        await titleArtwork.load(target, true);
+      }
+    }
+    void warm();
+    return () => { cancelled = true; };
+  }, [artwork, carousel.active, metadataEnabled, deferBackground]);
   const visible = carousel.active && inView;
   return <HeroCarousel {...carousel} active={visible} artworkActive={visible} cards={cards} />;
 }

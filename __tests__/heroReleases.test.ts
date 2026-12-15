@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {extractHeroRelease, heroCandidates, heroEnrichmentPlan, HeroReleaseCache, selectHero} from '../src/components/heroReleases';
-import {type StudioEntry} from '../src/components/studioCatalog';
+import {studioLibrary, type StudioEntry} from '../src/components/studioCatalog';
 
 jest.mock('../catalogRequests', () => ({catalogJson: jest.fn()}));
 jest.mock('@react-native-async-storage/async-storage', () => {
@@ -32,7 +32,7 @@ test('digital dates remain available as metadata but never supersede the TMDB mo
   expect(movie([global, india])).toMatchObject({ottReleaseDate: '2026-12-02', effectiveReleaseDate: '2026-09-08'});
   expect(movie([global]).ottReleaseDate).toBe('2026-11-22');
   expect(movie([])).toMatchObject({ottReleaseDate: undefined, effectiveReleaseDate: '2026-09-08'});
-  expect(extractHeroRelease('tv', {first_air_date: '2019-04-03', last_air_date: today}, today).ottReleaseDate).toBe(today);
+  expect(extractHeroRelease('tv', {first_air_date: '2019-04-03', last_air_date: today}).ottReleaseDate).toBeUndefined();
   expect(extractHeroRelease('tv', {first_air_date: '2019-04-03'}).effectiveReleaseDate).toBe('2019-04-03');
 });
 
@@ -55,7 +55,7 @@ test('preserves the first two distinct primary genres, trims blanks and compacts
   expect(extractHeroRelease('tv', {}).genres).toEqual([]);
 });
 
-test('seven slots go to actual drops ahead of freshly uploaded classics, without changing catalog order', () => {
+test('eight slots go to actual drops ahead of freshly uploaded classics, without changing catalog order', () => {
   const classics = [entry('Mumbai Express', 1, '2005', today), entry('2012', 2, '2009', today)];
   const films = Array.from({length: 6}, (_, i) => entry('Film ' + i, 10 + i, '2026', '2026-09-01'));
   const show = entry('Returning show', 10, '2019', '2025-01-01', true);
@@ -65,12 +65,13 @@ test('seven slots go to actual drops ahead of freshly uploaded classics, without
     const date = i === 0 ? '2026-12-04' : '2026-11-' + (10 + i);
     records['movie/' + (10 + i)] = {at, ottReleaseDate: date, effectiveReleaseDate: date};
   });
-  records['tv/10'] = {at, ottReleaseDate: today, effectiveReleaseDate: today};
+  show.episodes = [{name: 'Returning.show.S03E01.mkv'}];
+  records['tv/10'] = {at, effectiveReleaseDate: '2019-05-01', seasonDates: [{number: 3, day: today, name: 'Season 3'}]};
   records['movie/1'] = {at, effectiveReleaseDate: '2005-04-15'};
   records['movie/2'] = {at, effectiveReleaseDate: '2009-11-13'};
   const candidates = heroCandidates(library, {});
   const selection = selectHero(candidates, records, today);
-  expect(selection.map(c => c.entry.key)).toEqual(['Returning show', 'Film 0', 'Film 5', 'Film 4', 'Film 3', 'Film 2', 'Film 1']);
+  expect(selection.map(c => c.entry.key)).toEqual(['Returning show', 'Film 0', 'Film 5', 'Film 4', 'Film 3', 'Film 2', 'Film 1', '2012']);
   expect(selectHero([...candidates].reverse(), records, today)).toEqual(selection);
   expect(library.slice(0, 2)).toEqual(classics);
 });
@@ -82,23 +83,56 @@ test('ranks exact library dates before year-only rows within each year, with no 
   const records = Object.fromEntries(dates.map((date, i) =>
     ['movie/' + (i + 1), {at, effectiveReleaseDate: date, rating: i}]));
   const picks = selectHero(heroCandidates([...titles, {...titles[0], key: 'other edition'}], {}), records, today);
-  expect(picks.map(c => c.entry.key)).toEqual(['Film 2', 'Film 0', 'Film 1', 'Film 9', 'Film 8', 'Film 3', 'Film 4']);
+  expect(picks.map(c => c.entry.key)).toEqual(['Film 2', 'Film 0', 'Film 1', 'Film 9', 'Film 8', 'Film 3', 'Film 4', 'Film 5']);
   expect(selectHero(heroCandidates([titles[6], titles[7]], {}), records, today)).toEqual([]);
 });
 
-test('TV uses the last aired day, then the newest released episode or season, then the premiere', () => {
-  const show = {first_air_date: '2019-01-01', last_air_date: '2026-12-12',
-    last_episode_to_air: {air_date: '2026-12-03'}, seasons: [{air_date: '2026-11-13'}, {air_date: '2026-12-10'}]};
-  expect(extractHeroRelease('tv', {...show, last_air_date: today}, today).effectiveReleaseDate).toBe(today);
-  expect(extractHeroRelease('tv', show, today).effectiveReleaseDate).toBe('2026-12-03');
-  expect(extractHeroRelease('tv', {...show, last_episode_to_air: undefined}, today).effectiveReleaseDate).toBe('2026-11-13');
-  expect(extractHeroRelease('tv', {...show, last_episode_to_air: undefined, seasons: []}, today).effectiveReleaseDate).toBe('2019-01-01');
+const strike = {first_air_date: '2017-08-27', last_air_date: '2026-12-04', seasons: [
+  {season_number: 5, name: 'Troubled Blood', air_date: '2022-12-11'},
+  {season_number: 6, name: 'The Ink Black Heart', air_date: '2024-12-16'},
+  {season_number: 7, name: 'The Running Grave', air_date: '2026-12-04'},
+  {season_number: 8, name: 'Upcoming', air_date: '2027-01-01'},
+]};
+test.each([
+  ['C B Strike: Troubled Blood', '2022-12-11'],
+  ['C.B.Strike- Troubled Blood (2022)', '2022-12-11'],
+  ['C.B.Strike.Season 5', '2022-12-11'],
+  ['C.B.Strike.S05-S06', '2024-12-16'],
+  ['C B Strike: Blood', '2017-08-27'],
+  ['C B Strike S08', '2017-08-27'],
+  ['C B Strike', '2017-08-27'],
+])('ranks %s by owned seasons only and ignores stale show-wide dates', (name, expected) => {
+  const show = entry(name, 100, '2017', today, true);
+  Object.assign(show.item.metadata, {title: 'C.B. Strike: The Running Grave', ottReleaseDate: today,
+    effectiveReleaseDate: strike.first_air_date, detailsFetchedAt: at + 1});
+  const film = entry('John Doe', 101, '2026', '2026-01-01');
+  film.item.metadata.effectiveReleaseDate = '2026-11-13';
+  const candidates = heroCandidates([show, film], {});
+  const result = selectHero(candidates, {'tv/100': {at, ...extractHeroRelease('tv', strike)}}, today);
+  expect(result.map(row => row.day)).toEqual(['2026-11-13', expected]);
+  expect(selectHero(candidates, {'tv/100': {at, effectiveReleaseDate: today, ottReleaseDate: today}}, today)[1].day)
+    .toBe(strike.first_air_date);
+});
+
+test('merging two Drive folders and changing ownership reuses the cached show without importing other seasons', async () => {
+  const folder = (name: string) => ({name, mimeType: 'application/vnd.google-apps.folder', metadata: {tmdbId: 100, mediaType: 'tv'}});
+  const a = folder('Strike.S05'), b = folder('Strike.S06');
+  const cache = new HeroReleaseCache();
+  request.mockResolvedValue({id: 100, ...strike});
+  await cache.enrich(['tv/100'], true, neverCancel);
+  const boot = new HeroReleaseCache();
+  await boot.enrich(['tv/100'], true, neverCancel);
+  expect(request).toHaveBeenCalledTimes(1);
+  const rank = (files: any[]) => selectHero(heroCandidates(studioLibrary(files, {}), {}), boot.snapshot(), today);
+  expect(rank([a, b])).toHaveLength(1);
+  expect(rank([b, a])[0].day).toBe('2024-12-16');
+  expect(rank([a])[0].day).toBe('2022-12-11');
 });
 
 test('prioritizes release years independent of upload order, bounds requests, and reuses disk dates after restart', async () => {
   const titles = [entry('Archive', 1, '2005', '2024-08-01'), entry('New film', 2, '2026', '2024-03-01'),
     entry('Just added show', 1, '2019', today, true), entry('Other classic', 3, '2009', '2023-02-01')];
-  const keys = heroEnrichmentPlan(heroCandidates(titles, {}), today);
+  const {keys} = heroEnrichmentPlan(heroCandidates(titles, {}), today);
   expect(keys).toEqual(['movie/2', 'tv/1', 'movie/3', 'movie/1']);
   let active = 0, peak = 0;
   request.mockImplementation(async url => {
@@ -107,7 +141,7 @@ test('prioritizes release years independent of upload order, bounds requests, an
     active--;
     if (url.includes('/tv/')) {
       expect(url).toContain('append_to_response=content_ratings');
-      return {id: 1, last_air_date: '2020-12-03'};
+      return {id: 1, first_air_date: '2019-01-01', last_air_date: '2020-12-03'};
     }
     expect(url).toContain('append_to_response=release_dates');
     return {id: Number(url.match(/movie\/(\d+)/)![1]), release_date: '2026-01-02'};
@@ -119,7 +153,7 @@ test('prioritizes release years independent of upload order, bounds requests, an
   const restarted = new HeroReleaseCache();
   await restarted.hydrate();
   expect(restarted.snapshot()).toEqual(cache.snapshot());
-  expect(restarted.snapshot()['tv/1']).toMatchObject({ottReleaseDate: '2020-12-03'});
+  expect(restarted.snapshot()['tv/1']).toMatchObject({effectiveReleaseDate: '2019-01-01', seasonDates: []});
   await restarted.enrich(keys, true, neverCancel);
   expect(request).toHaveBeenCalledTimes(4);
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 86400000);
@@ -175,15 +209,16 @@ test('newly uploaded July 2025 WEB-DL cannot displace 2026 movies or a returning
   film.item._versions = [{name: film.item.name, modifiedTime: today, createdTime: today}];
   film.item._uploadParent = {modifiedTime: today};
   const tv = entry('Returning show', 502, '2018', '2020-11-01', true);
+  tv.episodes = [{name: 'E01.mkv', _seriesSeason: 4}];
   const rivals = Array.from({length: 7}, (_, i) => entry('Other ' + i, 520 + i, '2026', '2026-05-01'));
   const records: Parameters<typeof selectHero>[1] = {
     'movie/501': {at, effectiveReleaseDate: '2025-07-25', ottReleaseDate: today},
-    'tv/502': {at, effectiveReleaseDate: '2018-02-01', ottReleaseDate: '2026-12-04'},
+    'tv/502': {at, effectiveReleaseDate: '2018-02-01', seasonDates: [{number: 4, day: '2026-12-04', name: 'Season 4'}]},
   };
   rivals.forEach((_, i) => { records['movie/' + (520 + i)] = {at, effectiveReleaseDate: '2026-11-' + (10 + i)}; });
   const candidates = heroCandidates([film, tv, ...rivals], {});
   const picks = selectHero(candidates, records, today);
-  expect(picks.map(row => row.entry.key)).toEqual([tv.key, 'Other 6', 'Other 5', 'Other 4', 'Other 3', 'Other 2', 'Other 1']);
+  expect(picks.map(row => row.entry.key)).toEqual([tv.key, 'Other 6', 'Other 5', 'Other 4', 'Other 3', 'Other 2', 'Other 1', 'Other 0']);
   expect(selectHero([...candidates].reverse(), records, today)).toEqual(picks);
   expect(selectHero(candidates.slice(0, 3), records, today).map(row => row.entry.key)).toEqual([tv.key, 'Other 0', film.key]);
 });
@@ -206,12 +241,12 @@ test('the legacy digital date is ignored until the release date is backfilled on
   expect(selectHero(candidates, restored.snapshot(), today)[0].day).toBe('2005-04-15');
 });
 
-test('upload time alone cannot push a classic into seven equally rated library fallback slots', () => {
-  const classics = Array.from({length: 8}, (_, i) => entry('Film ' + i + '.2009.WEB-DL.mkv', 700 + i, '2009', '2020-01-01'));
+test('upload time alone cannot push a classic into eight equally rated library fallback slots', () => {
+  const classics = Array.from({length: 9}, (_, i) => entry('Film ' + i + '.2009.WEB-DL.mkv', 700 + i, '2009', '2020-01-01'));
   const keys = () => selectHero(heroCandidates(classics, {}), {}, today).map(row => row.entry.key);
   const original = keys();
-  expect(original).not.toContain(classics[7].key);
-  classics[7].upload = at;
+  expect(original).not.toContain(classics[8].key);
+  classics[8].upload = at;
   expect(keys()).toEqual(original);
 });
 
@@ -256,4 +291,59 @@ test('landscape hydration and popularity do not change release order or hide an 
   expect(selectHero(candidates, records, today)[0]).toMatchObject({entry: film, rating: 0, certification: 'U/A 7+', genres: ['Comedy', 'Drama']});
   const [first] = selectHero(candidates, records, today, new Map([['movie/67012', '/summer.jpg']]));
   expect(first).toMatchObject({entry: film, backdrop: '/summer.jpg', rating: 0});
+});
+
+test('the entire library gets exact dates, including undated rows beyond the first eight and a legacy series', async () => {
+  const films = ['John Doe', 'All Pass', 'Aaram', 'Fall 2: Deadpoint'];
+  const dates = ['2026-11-13', '2026-10-09', '2026-09-25', '2026-09-01'];
+  const older = Array.from({length: 20}, (_, i) => entry('Older ' + i, 20 + i, '2026', today));
+  older.forEach(file => { file.item.metadata.effectiveReleaseDate = '2026-06-01'; });
+  const library = [...older, entry('C B Strike: Troubled Blood', 50, '2017', today, true),
+    ...films.map((name, i) => entry(name, i + 1, '2026', '2026-01-01'))];
+  const candidates = heroCandidates(library, {});
+  const cache = new HeroReleaseCache();
+  const old = {at: Date.now(), releaseDateChecked: true, certification: null, genres: []};
+  await AsyncStorage.setItem('onyx_hero_releases_v1', JSON.stringify({
+    'tv/50': {...old, effectiveReleaseDate: today, ottReleaseDate: today}, 'movie/4': old,
+  }));
+  await cache.hydrate();
+  const top = () => selectHero(candidates, cache.snapshot(), today).map(card => card.entry.key);
+  expect(top()).not.toContain('John Doe');
+  const plan = heroEnrichmentPlan(candidates, today, cache.snapshot());
+  expect(plan.keys).toHaveLength(library.length);
+  const calls: number[] = [];
+  request.mockImplementation(async url => {
+    const id = Number(url.match(/\/(\d+)\?/)![1]);
+    calls.push(id);
+    return id === 50 ? {id, ...strike} : {id, release_date: dates[id - 1] || '2026-06-01'};
+  });
+  const updates: string[][] = [];
+  cache.subscribe(() => updates.push(top()));
+  await cache.enrich(plan.keys, true, neverCancel, ['movie/20'], plan.priority);
+  expect(calls.slice(0, 4)).toEqual([1, 2, 3, 4]);
+  expect(updates[0][0]).toBe('John Doe');
+  expect(top()).toHaveLength(8);
+  expect(top().slice(0, 4)).toEqual(films);
+  expect(top()).not.toContain('C B Strike: Troubled Blood');
+});
+
+test('a fast priority date becomes visible without waiting for the other lookup', async () => {
+  const cache = new HeroReleaseCache();
+  let finish!: () => void;
+  const slow = new Promise<void>(resolve => { finish = resolve; });
+  request.mockImplementation(async url => {
+    if (url.includes('/movie/1?')) {
+      await slow;
+      return {id: 1, release_date: '2026-09-25'};
+    }
+    return {id: 2, release_date: '2026-11-13'};
+  });
+  await cache.hydrate();
+  const published = new Promise<void>(resolve => { cache.subscribe(resolve); });
+  const loading = cache.enrich([], true, neverCancel, [], ['movie/1', 'movie/2']);
+  try {
+    await published;
+    expect(cache.snapshot()['movie/2'].effectiveReleaseDate).toBe('2026-11-13');
+    expect(cache.snapshot()['movie/1']).toBeUndefined();
+  } finally { finish(); await loading; }
 });

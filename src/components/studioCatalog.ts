@@ -1,5 +1,5 @@
 import {encodeLibraryName} from '../../archivePlayback';
-import {catalogTmdbId, classifyFolderContents, processCatalogItems, prepareCatalogItems, hasEpisodeMarker, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
+import {catalogTmdbId, classifyFolderContents, processCatalogItems, prepareCatalogItems, hasEpisodeMarker, seasonNumbersInName, extractSeasonNumberFromFolder, isSeriesContainerItem, isVideoFileItem, parseMediaFilename, type FolderClassification} from '../../mediaClassification';
 
 function epoch(value: unknown) {
   if (typeof value === 'number' || typeof value === 'string' && /^\d{10,13}$/.test(value)) {
@@ -92,7 +92,36 @@ export function ownedCollectionFiles(files: any[], parent: string, metadataMap =
     getFolderPath: file => file._folderPath}).map(entry => entry.item);
 }
 
-export type StudioEntry = {key: string; item: any; upload: number; series: boolean; episodes: any[]};
+export type StudioEntry = {
+  key: string; item: any; upload: number; series: boolean; episodes: any[];
+  ownedSeasons?: {numbers: Set<number>; labels: Set<string>};
+};
+
+// Read ownership only from Drive. A TMDB show name can describe a different season.
+export function driveSeasons(item: any, episodes: any[], classified?: FolderClassification) {
+  const numbers = new Set<number>(classified?.seasons);
+  const labels = new Set<string>();
+  const add = (name: string) => {
+    const markers = seasonNumbersInName(name);
+    if (markers.length) markers.forEach(n => numbers.add(n));
+    else if (name) labels.add(parseMediaFilename(name).cleanTitle);
+  };
+  add(item.name || '');
+  if (item._folderName) add(item._folderName);
+  const paths = new Set<string>();
+  for (const episode of episodes) {
+    if (episode._seriesSeason > 0) numbers.add(episode._seriesSeason);
+    seasonNumbersInName(episode.name || '').forEach(n => numbers.add(n));
+    if (episode._parentPath) paths.add(episode._parentPath);
+  }
+  for (const path of paths) {
+    const folder = path.split('/').filter(Boolean).pop();
+    if (folder && !/^\d+:$/.test(folder)) {
+      try { add(decodeURIComponent(folder)); } catch { add(folder); }
+    }
+  }
+  return {numbers, labels};
+}
 export function studioLibrary(items: any[], classifications: Record<string, FolderClassification>, metadataMap: Record<string, {tmdbId?: number; mediaType?: string}> = {}) {
   const titles = new Map<string, StudioEntry>();
   const candidates = items.flatMap(item => {
@@ -117,9 +146,13 @@ export function studioLibrary(items: any[], classifications: Record<string, Fold
     const upload = Math.max(uploadTime(item), uploadTime(item._uploadParent), classified?.latestUpload || 0,
       ...(item._versions || []).map(uploadTime));
     const old = titles.get(key);
-    if (!old) titles.set(key, {key, item, series, episodes: [...episodes], upload});
+    const ownedSeasons = series ? driveSeasons(item, episodes, classified) : undefined;
+    if (!old) titles.set(key, {key, item, series, episodes: [...episodes], upload, ownedSeasons});
     else {
       old.episodes.push(...episodes);
+      // The representative item can change with upload order. Keep every owned folder.
+      ownedSeasons?.numbers.forEach(n => old.ownedSeasons?.numbers.add(n));
+      ownedSeasons?.labels.forEach(label => old.ownedSeasons?.labels.add(label));
       if (folder || (upload > old.upload && !old.item.mimeType?.includes('folder'))) old.item = item;
       old.upload = Math.max(old.upload, upload);
     }

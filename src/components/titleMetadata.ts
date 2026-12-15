@@ -4,7 +4,9 @@ import {validTmdbId, isQualityOnlyTitle, metadataCacheKey, parseMediaFilename} f
 
 export interface Person {id: number; name: string; character: string; profileUrl?: string; photo?: string}
 type CastEntry = string | (Partial<Person> & {profile_path?: string | null});
+export interface SeasonDate {number: number; name: string; day: string}
 export interface DiscoveryMeta {
+  seasonDates?: SeasonDate[];
   creditsChecked?: boolean; backdropCheckedAt?: number; detailsRefreshAfter?: number; detailsFetchedAt?: number; sparseDetails?: boolean; detailBackdrops?: string[];
   effectiveReleaseDate?: string; ottReleaseDate?: string | null; popularity?: number;
   tmdbId?: number; mediaType?: 'tv' | 'movie'; originalLanguage?: string; genreIds?: number[];

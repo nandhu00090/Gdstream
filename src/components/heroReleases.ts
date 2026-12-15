@@ -2,25 +2,27 @@ import {TMDB_API, tmdbImagePath, tmdbImageUrl} from '../../tmdbEndpoints';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
 import {titleArtwork} from './tmdbArtwork';
-import type {StudioEntry} from './studioCatalog';
+import {driveSeasons, type StudioEntry} from './studioCatalog';
 import {parseMediaFilename} from '../../mediaClassification';
 import {metadataBackdrop} from './tmdbBackdrops';
-import {titleMeta, titleRating, type DiscoveryMeta} from './titleMetadata';
+import {titleMeta, titleRating, type DiscoveryMeta, type SeasonDate} from './titleMetadata';
 
 const DAY = 86400000;
 const TTL = 14 * DAY;
+const RETRY_DELAY = 15 * 60000;
 const CACHE_KEY = 'onyx_hero_releases_v1';
 type Kind = 'movie' | 'tv';
 interface Region {iso_3166_1?: string; release_dates?: {type?: number; release_date?: string; certification?: string}[]}
-interface Airing {air_date?: string}
+interface Airing {season_number?: number; name?: string; air_date?: string}
 interface Detail {
-  last_episode_to_air?: Airing; seasons?: Airing[]; episodes?: Airing[];
+  seasons?: Airing[];
   genres?: {name?: string}[];
   content_ratings?: {results?: {iso_3166_1?: string; rating?: string}[]};
   id?: number; release_dates?: {results?: Region[]}; release_date?: string;
   last_air_date?: string; first_air_date?: string; backdrop_path?: string; popularity?: number; vote_average?: number;
 }
 interface Release {
+  seasonDates?: SeasonDate[];
   // Legacy entries omit these fields. Null and [] record a completed lookup with no match.
   certification?: string | null; genres?: string[];
   ottReleaseDate?: string; effectiveReleaseDate?: string; backdropPath?: string; popularity?: number; rating?: number;
@@ -53,19 +55,18 @@ export function localReleaseDay() {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
-function lastAired(detail: Detail, today: string) {
-  const last = calendarDate(detail.last_air_date);
-  if (last && last <= today) return last;
-  const dates = [detail.last_episode_to_air, ...(detail.seasons || []), ...(detail.episodes || [])]
-    .map(item => calendarDate(item?.air_date)).filter((date): date is string => !!date && date <= today);
-  return dates.sort().pop();
+function seasonDates(seasons: Airing[] = []): SeasonDate[] {
+  return seasons.flatMap(season => {
+    const day = calendarDate(season.air_date);
+    const number = season.season_number;
+    return day && number !== undefined && Number.isSafeInteger(number) && number >= 0
+      ? [{number, name: compactLabel(season.name), day}] : [];
+  });
 }
 
-export function extractHeroRelease(kind: Kind, detail: Detail, today = localReleaseDay()): Release {
+export function extractHeroRelease(kind: Kind, detail: Detail): Release {
   let ottReleaseDate: string | undefined;
-  if (kind === 'tv') {
-    ottReleaseDate = lastAired(detail, today);
-  } else {
+  if (kind === 'movie') {
     // Use the first digital release in the preferred market, even if a later reissue is listed.
     const digital = (detail.release_dates?.results || []).flatMap(region =>
       (region.release_dates || []).flatMap(row => {
@@ -77,7 +78,8 @@ export function extractHeroRelease(kind: Kind, detail: Detail, today = localRele
   }
   const names = (detail.genres ?? []).map(genre => compactLabel(genre.name).replace(/Science Fiction/gi, 'Sci-Fi')).filter(Boolean);
   return {certification: heroCertification(kind, detail), genres: [...new Set(names)].slice(0, 2),
-    ottReleaseDate, effectiveReleaseDate: kind === 'tv' ? ottReleaseDate || calendarDate(detail.first_air_date)
+    seasonDates: kind === 'tv' ? seasonDates(detail.seasons) : undefined,
+    ottReleaseDate, effectiveReleaseDate: kind === 'tv' ? calendarDate(detail.first_air_date)
       : calendarDate(detail.release_date),
     backdropPath: detail.backdrop_path || undefined, rating: detail.vote_average, popularity: detail.popularity};
 }
@@ -85,36 +87,68 @@ export function extractHeroRelease(kind: Kind, detail: Detail, today = localRele
 export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
   return library.map(entry => {
     const meta = titleMeta(entry.item, metadata);
-    const kind = meta.mediaType || (entry.series ? 'tv' : 'movie');
+    const kind = entry.series ? 'tv' : meta.mediaType || 'movie';
     const id = meta.tmdbId || entry.item.tmdbId;
     const releaseKey = Number.isSafeInteger(id) && id > 0 ? kind + '/' + id : undefined;
     const year = meta.year || entry.item._folderYear || parseMediaFilename(entry.item.name || '').year;
-    return {entry, meta, kind, releaseKey, year};
+    const owned = kind === 'tv' ? entry.ownedSeasons || driveSeasons(entry.item, entry.episodes, entry.item._studioInfo) : undefined;
+    return {entry, meta, kind, releaseKey, year, owned};
   });
 }
 type Candidate = ReturnType<typeof heroCandidates>[number];
 
+function seasonLabel(name: string) {
+  return name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function ownedAirDate(candidate: Candidate, dates: SeasonDate[], today: string) {
+  if (!candidate.owned) return;
+  const {numbers, labels} = candidate.owned;
+  const names = Array.from(labels, seasonLabel);
+  let newest = '';
+  for (const season of dates) {
+    if (!calendarDate(season.day) || season.day > today || season.day <= newest) continue;
+    const name = seasonLabel(season.name);
+    // Match a whole subtitle, never a partial word or the localized TMDB show title.
+    if (numbers.has(season.number) || (name && names.some(label => label === name || label.endsWith(' ' + name)))) {
+      newest = season.day;
+    }
+  }
+  return newest;
+}
+
 function releaseDay(candidate: Candidate, release: SavedRelease | undefined, today: string) {
   const {meta, kind, year} = candidate;
-  const cached = calendarDate(release?.effectiveReleaseDate);
   const details = calendarDate(meta.effectiveReleaseDate);
   const newerDetails = (meta.detailsFetchedAt || 0) >= (release?.at || 0);
+  // Legacy TV index rows stored last_air_date in BOTH date fields. Only rows with
+  // season data use the premiere as effectiveReleaseDate. Detail summaries always did.
+  const cached = kind === 'tv' && !release?.seasonDates ? undefined : calendarDate(release?.effectiveReleaseDate);
   if (kind === 'tv') {
-    // A search summary contains the premiere only. Keep newer aired episodes from the full lookup.
-    const aired = [cached, details, calendarDate(meta.ottReleaseDate), calendarDate(release?.ottReleaseDate)]
-      .filter((day): day is string => !!day && day <= today).sort().pop();
-    if (aired) return aired;
+    const seasons = newerDetails && meta.seasonDates?.length ? meta.seasonDates
+      : release?.seasonDates?.length ? release.seasonDates : meta.seasonDates;
+    const owned = ownedAirDate(candidate, seasons || [], today);
+    if (owned) return owned;
   }
   const exact = newerDetails ? details || cached : cached || details;
   // YYYY sorts after every exact date in the same year in descending order.
   return exact || (/^\d{4}$/.test(year) ? String(year) : '');
 }
 
-export function heroEnrichmentPlan(candidates: Candidate[], today: string) {
-  const ordered = candidates.filter(c => c.releaseKey)
-    .map(c => ({key: c.releaseKey!, day: releaseDay(c, undefined, today)}))
-    .sort((a, b) => b.day.localeCompare(a.day) || a.key.localeCompare(b.key));
-  return Array.from(new Set(ordered.map(c => c.key)));
+export function heroEnrichmentPlan(candidates: Candidate[], today: string, records: Records = {}) {
+  const year = today.slice(0, 4);
+  const ordered = candidates.flatMap(candidate => {
+    const key = candidate.releaseKey;
+    if (!key) return [];
+    const day = releaseDay(candidate, records[key], today);
+    const priority = day === year || (candidate.kind === 'tv' && !records[key]?.seasonDates);
+    return [{key, day, priority}];
+  }).sort((a, b) => Number(b.priority) - Number(a.priority) || b.day.localeCompare(a.day) || a.key.localeCompare(b.key));
+  return {
+    keys: [...new Set(ordered.map(row => row.key))],
+    priority: [...new Set(ordered.filter(row => row.priority).map(row => row.key))],
+    current: [...new Set(ordered.filter(row => row.day.startsWith(year) && row.day <= today).map(row => row.key))],
+  };
 }
 
 export function selectHero(candidates: Candidate[], records: Records, today: string, artwork?: ReadonlyMap<string, string>) {
@@ -140,7 +174,7 @@ export function selectHero(candidates: Candidate[], records: Records, today: str
     if ((haveDates && !card.day) || seen.has(card.identity)) return false;
     seen.add(card.identity);
     return true;
-  }).slice(0, 7);
+  }).slice(0, 8);
 }
 
 // A compact date index can be restored in one disk read without invalidating any catalog rows.
@@ -195,10 +229,15 @@ export class HeroReleaseCache {
   private due(key: string, now: number, featured: boolean) {
     const row = this.staged.get(key) ?? this.records[key];
     const backfill = featured && (row?.certification === undefined || !Array.isArray(row.genres));
-    return (!row || now - row.at >= TTL || backfill) && now >= (this.retryAfter.get(key) || 0);
+    // A stored empty season list is a completed TV lookup. Keep its retry
+    // delay across restarts, while upgrading legacy show-wide dates immediately.
+    const missingDate = key.startsWith('tv/')
+      ? !row?.seasonDates || (!row.seasonDates.length && !calendarDate(row.effectiveReleaseDate) && now - row.at >= RETRY_DELAY)
+      : !calendarDate(row?.effectiveReleaseDate);
+    return (!row || now - row.at >= TTL || backfill || missingDate) && now >= (this.retryAfter.get(key) || 0);
   }
 
-  private fetchOne(key: string, metadataEnabled: boolean, featured: boolean) {
+  private fetchOne(key: string, featured: boolean) {
     if (!this.due(key, Date.now(), featured)) return;
     const existing = this.pending.get(key);
     if (existing) return existing;
@@ -211,25 +250,32 @@ export class HeroReleaseCache {
       const verified = tmdbImagePath(titleArtwork.getHeroBackdrops().get(key) || '');
       release.backdropPath = verified || release.backdropPath || this.records[key]?.backdropPath;
       this.staged.set(key, {...release, at: Date.now(), releaseDateChecked: true});
-      this.retryAfter.delete(key);
-    }).catch(() => { this.retryAfter.set(key, Date.now() + 15 * 60000); })
+      if (!release.effectiveReleaseDate && !release.seasonDates?.length) this.retryAfter.set(key, Date.now() + RETRY_DELAY);
+      else this.retryAfter.delete(key);
+    }).catch(() => { this.retryAfter.set(key, Date.now() + RETRY_DELAY); })
       .finally(() => this.pending.delete(key));
     this.pending.set(key, request);
     return request;
   }
 
-  async enrich(keys: string[], metadataEnabled: boolean, cancelled: () => boolean, featuredKeys: string[] = keys) {
+  async enrich(keys: string[], metadataEnabled: boolean, cancelled: () => boolean, featuredKeys: string[] = keys, priorityKeys: string[] = []) {
     if (!metadataEnabled) return;
     await this.hydrate();
     const now = Date.now();
     const featured = new Set(featuredKeys);
-    const queue = [...new Set([...featured, ...keys])].filter(key => this.due(key, now, featured.has(key)));
-    for (let i = 0; i < queue.length && !cancelled(); i += 2) {
-      await Promise.all(queue.slice(i, i + 2).map(key => this.fetchOne(key, metadataEnabled, featured.has(key))));
-      if (this.staged.size && ((i + 2) % 6 === 0 || i + 2 >= queue.length || cancelled())) {
-        this.publishStaged();
+    const priority = new Set(priorityKeys);
+    const queue = [...new Set([...priority, ...featured, ...keys])].filter(key => this.due(key, now, featured.has(key)));
+    let next = 0;
+    const run = async () => {
+      while (next < queue.length && !cancelled()) {
+        const key = queue[next++];
+        await this.fetchOne(key, featured.has(key));
+        // A slow second lookup must not hold a newly resolved premiere offscreen.
+        if ((priority.has(key) && this.staged.has(key)) || this.staged.size >= 6) this.publishStaged();
       }
-    }
+    };
+    await Promise.all([run(), run()]);
+    if (this.staged.size) this.publishStaged();
     await this.writes;
   }
 }

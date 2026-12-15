@@ -66,7 +66,8 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   summary.genres = data.genres.map(genre => genre.name).filter(Boolean);
   summary.certification = release.certification;
   summary.runtimeMinutes = data.runtimeMinutes;
-  if (type === 'tv' || Array.isArray(raw.release_dates?.results)) summary.ottReleaseDate = release.ottReleaseDate || null;
+  if (type === 'tv') summary.seasonDates = release.seasonDates;
+  else if (Array.isArray(raw.release_dates?.results)) summary.ottReleaseDate = release.ottReleaseDate || null;
   summary.detailsFetchedAt = Date.now();
   summary.creditsChecked = true;
   summary.sparseDetails = incompleteTitle(summary);

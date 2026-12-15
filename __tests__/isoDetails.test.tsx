@@ -2154,14 +2154,14 @@ test.each([4, 3])('Home Refresh keeps Summer Holidays below eight later TMDB pre
     await mount();
     const grid = renderer.root.findAllByType(FlatList)[0];
     const cards = () => renderer.root.findByType(require('../src/components/StudioRails').HeroCarousel).props.cards as {title: string}[];
-    expect(cards().map(c => c.title)).toEqual(rivals.slice(0, 7).map(f => details(Number(f.id)).title));
+    expect(cards().map(c => c.title)).toEqual(rivals.map(f => details(Number(f.id)).title));
     await refreshFromHub();
     // A returning network response can land after the reader has scrolled away from the header.
     if (type === 3) await Renderer.act(async () => { grid.props.onScrollBeginDrag(); });
     const fresh = {...summer, createdTime: '2026-12-06T10:00:00Z', modifiedTime: '2026-12-06T11:00:00Z'};
     await Renderer.act(async () => { finishRefresh(JSON.stringify({data: {files: [...files.slice(0, -1), fresh]}})); });
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });
-    expect(cards().map(c => c.title)).toEqual(rivals.slice(0, 7).map(f => details(Number(f.id)).title));
+    expect(cards().map(c => c.title)).toEqual(rivals.map(f => details(Number(f.id)).title));
     expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel)
       .toBe('Details • ' + details(Number(rivals[0].id)).title);
     if (type === 3) {
@@ -2170,6 +2170,48 @@ test.each([4, 3])('Home Refresh keeps Summer Holidays below eight later TMDB pre
     }
     expect(grid.props.data[0].name).toBe(name);
   } finally { api.mockRestore(); foreground.mockRestore(); }
+}, 30000);
+
+test('Home finds a current-year movie outside the viewport and re-ranks it when the delayed release date arrives', async () => {
+  jest.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+  const late = {name: 'John.Doe.2026.mkv', id: 'late', modifiedTime: '2026-01-01', mimeType: 'video/x-matroska'};
+  const earlier = Array.from({length: 24}, (_, i) => ({
+    id: 'early-' + i, name: 'Earlier' + i + '.2026.mkv', modifiedTime: '2026-12-05', mimeType: late.mimeType,
+    metadata: {title: 'Earlier' + i, year: '2026', tmdbId: 951000 + i, mediaType: 'movie', effectiveReleaseDate: '2026-06-01'},
+  }));
+  const vault = NativeModules.SecurityVault;
+  vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [...earlier, late]}}));
+  const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
+  const movie = {id: 951111, title: 'John Doe', release_date: '2026-11-13', original_language: 'en',
+    poster_path: '/john.jpg', backdrop_path: '/john-wide.jpg'};
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.includes('query=John%20Doe')) {
+      await wait;
+      return {results: [movie]};
+    }
+    if (url.includes('/movie/951111')) {
+      const images = {backdrops: [{file_path: '/clean.jpg', iso_639_1: null, aspect_ratio: 1.78}],
+        logos: [{file_path: '/john.png', iso_639_1: 'en'}], posters: []};
+      return url.includes('/images') ? {id: movie.id, ...images} : {...movie, images};
+    }
+    return {results: [], d: []};
+  });
+  try {
+    await mount();
+    const cards = () => renderer.root.findByType(HeroCarousel).props.cards;
+    expect(cards()).toHaveLength(8);
+    expect(cards().some((card: {title: string}) => card.title === movie.title)).toBe(false);
+    expect(api.mock.calls.some(([url]) => String(url).includes('query=John%20Doe'))).toBe(true);
+    await Renderer.act(async () => finish());
+    await Renderer.act(async () => { await jest.advanceTimersByTimeAsync(600); });
+    expect(cards()[0].title).toBe(movie.title);
+    expect(renderer.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • John Doe');
+    expect(api.mock.calls.some(([url]) => String(url).includes('/movie/951111/images'))).toBe(true);
+  } finally { finish(); api.mockRestore(); foreground.mockRestore(); }
 }, 30000);
 
 test('scrolling beneath the fixed header fades in the glass and preserves the measured logo host', async () => {

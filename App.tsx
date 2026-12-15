@@ -44,7 +44,7 @@ import {collectionMovies, collectionPosters, collectionProgressLookup, type Coll
 import {displayArtwork} from './src/components/imageSizing';
 import {DetailHeaderGlass} from './src/components/DetailHeaderGlass';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
-import {heroReleases} from './src/components/heroReleases';
+import {heroReleases, localReleaseDay} from './src/components/heroReleases';
 import {FlashList} from '@shopify/flash-list';
 import {CachedPosterImage} from './src/components/CachedPosterImage';
 import {CatalogArtMotion, ObsidianShimmer} from './src/components/ObsidianShimmer';
@@ -2671,7 +2671,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const visibleBatch = catalogBatch<MediaMetadata>(publishMetadata, 100);
     const backgroundBatch = catalogBatch<MediaMetadata>(publishMetadata);
     type Job = {itemKey: string; info: ParsedMediaInfo; cacheKey: string; known: MediaMetadata; versions?: any[]; reuseMetadata: boolean; repair?: BackdropRepair};
-    const visible: Job[] = [], background: Job[] = [];
+    const visible: Job[] = [], recent: Job[] = [], background: Job[] = [];
+    const heroYear = !isInsideFolder && !searchQuery && activeCategory === 'all' ? localReleaseDay().slice(0, 4) : undefined;
     const restored: Record<string, MediaMetadata> = {};
     const catalogItems = activeRawFiles.flatMap(item => [item, ...(folderClassifications[folderPathForItem(item)]?.catalogItems || [])]);
     for (const item of catalogItems) {
@@ -2713,7 +2714,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         continue;
       }
       const priority = first.has(itemKey) || first.has(item._folderName) || versions?.some(version => first.has(version.name));
-      (priority ? visible : background).push({itemKey, info, cacheKey, known, versions, reuseMetadata, repair});
+      // The Hero index needs a TMDB ID. Resolve current-year titles anywhere in
+      // the catalog immediately after the viewport, before older background jobs.
+      const missing = heroYear && (info.year === heroYear || known.year === heroYear) &&
+        (!validTmdbId(known.tmdbId) || !known.effectiveReleaseDate);
+      (priority ? visible : missing ? recent : background).push({itemKey, info, cacheKey, known, versions, reuseMetadata, repair});
     }
     visible.sort((a, b) => (priorityOrder.get(a.itemKey) ?? first.size) - (priorityOrder.get(b.itemKey) ?? first.size));
     if (Object.keys(restored).length) publishMetadata(restored);
@@ -2775,7 +2780,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (cancelled) publishMetadata(entries);
       else (priority ? visibleBatch : backgroundBatch).add(entries);
     };
-    void hydrateInWaves(visible, background, load, () => {
+    void hydrateInWaves(visible, [...recent, ...background], load, () => {
       visibleBatch.flush();
       setVisibleDone(scanScope);
     }, () => cancelled).finally(() => {

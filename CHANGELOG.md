@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.6]
+
+- Home ranks each series by the newest season in your library, falling back to its premiere when a season cannot be matched.
+- The Hero carousel now features up to eight titles and fills in missing release dates and artwork for current-year movies across the library.
+
 ## [2.0.5]
 
 - Read the expandable synopsis directly below the playback actions. About keeps the title information at the bottom of Details.
