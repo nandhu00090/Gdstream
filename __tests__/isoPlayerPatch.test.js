@@ -50,7 +50,7 @@ new ProgressiveMediaSource.Factory(
   expect(patched).toContain('bindAudioPlayer');
   expect(patched).toContain('player, themedReactContext, audioTrackType, audioTrackValue');
   expect(patched).not.toContain('gdRecoverExternalAudio');
-  expect(patched).toContain('releaseAudioSource');
+  expect(patched).toContain('releasePlayerResources');
   expect(patched).toContain(': 2000');
   expect(patched.match(/getMethod\("audioTrackCatalog"/g)).toHaveLength(2);
   expect(patched).toContain('getMethod("selectAudioTrackFromCatalog"');
@@ -92,4 +92,34 @@ test('the installed Android PlayerView retains its picture behind the transparen
   const init = kotlin.split('PlayerView(context).apply {')[1].split('\n    }')[0];
   expect(init).toContain('setShutterBackgroundColor(Color.TRANSPARENT)');
   expect(init).toContain('setKeepContentOnPlayerReset(true)');
+});
+
+const {patchPlayerLifecycle} = require('../scripts/patch-player-lifecycle');
+const installedPlayer = require('fs').readFileSync(require.resolve(
+  'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
+
+test('prepare the unbound builder off the UI thread, bind only the latest live source on the application looper', () => {
+  expect(patchPlayerLifecycle(installedPlayer)).toBe(installedPlayer);
+  expect(() => patchPlayerLifecycle('upstream changed')).toThrow('anchor');
+  const build = installedPlayer.split('private ExoPlayer.Builder prepareBuilder(')[1].split('private void gdInitError')[0];
+  expect(build).toContain('new RNVLoadControl(');
+  expect(build).toContain('.setLooper(mainHandler.getLooper())');
+  expect(build).not.toMatch(/\.build\(\)|exoPlayerView\.|\bplayer\./);
+  const init = installedPlayer.split('private void initializePlayer()')[1].split('public void getCurrentPosition')[0];
+  expect(init).toMatch(/GD_PREPARE\.execute[\s\S]*prepareBuilder\(runningSource\)[\s\S]*mainHandler\.post\([\s\S]*generation != gdInitGeneration[\s\S]*initializePlayerCore\(this, builder\)/);
+  expect(init).toMatch(/mainRunnable = [\s\S]*viewHasDropped \|\| generation != gdInitGeneration \|\| player == null[\s\S]*initializePlayerSource\(runningSource\)/);
+  expect(installedPlayer).toMatch(/public void clearSrc\(\) \{\s*\+\+gdInitGeneration;/);
+  expect(installedPlayer).not.toContain('while (player == null)');
+  expect(init).not.toContain('newSingleThreadExecutor');
+});
+
+test('player drop invalidates work once, detaches both video listeners and the surface before release', () => {
+  const cleanup = installedPlayer.split('public void cleanUpResources()')[1].split('\n    }')[0];
+  expect(cleanup).toMatch(/if \(viewHasDropped\) return;\s*viewHasDropped = true;\s*\+\+gdInitGeneration;[\s\S]*stopPlayback\(\);/);
+  expect(cleanup).not.toContain('releasePlayer();');
+  const release = installedPlayer.split('private void releasePlayer()')[1].split('\n    }')[0];
+  expect(release).toContain('closeIsoPolicy();');
+  expect(release).toContain('getMethod("releasePlayerResources"');
+  expect(release).toMatch(/player\.removeListener\(this\);[\s\S]*exoPlayerView\.setPlayer\(null\);\s*player\.clearVideoSurface\(\);\s*player\.stop\(\);\s*} finally \{\s*player\.release\(\);/);
+  expect(release.match(/player\.release\(\)/g)).toHaveLength(1);
 });

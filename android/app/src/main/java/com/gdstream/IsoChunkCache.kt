@@ -3,6 +3,8 @@ package com.gdstream
 import java.io.EOFException
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.util.concurrent.Executor
 
 /** Only the six active transfers hold arrays. Completed lookahead lives on disk. */
 internal class IsoDiscPolicy(heapMax: Long, lowRam: Boolean, television: Boolean) {
@@ -28,7 +30,7 @@ internal class IsoDiscPolicy(heapMax: Long, lowRam: Boolean, television: Boolean
 internal class IsoChunkCaches(private var policy: IsoDiscPolicy = IsoDiscPolicy.Conservative) {
     private val store = IsoBlockStore()
     private var discStore = policy.store()
-    @Synchronized fun configure(directory: File, device: IsoDiscPolicy) {
+    @Synchronized fun configure(directory: File, device: IsoDiscPolicy, cleanup: Executor? = null) {
         // A React context can be recreated while a player is still using the shared ring.
         if (discs.isEmpty()) {
             policy = device
@@ -36,6 +38,8 @@ internal class IsoChunkCaches(private var policy: IsoDiscPolicy = IsoDiscPolicy.
         }
         store.directory = directory
         discStore.directory = directory
+        store.cleanup = cleanup
+        discStore.cleanup = cleanup
     }
     private data class Source(val url: String, val size: Long)
     private class Disc(val chunks: IsoChunkCache, var readers: Int = 0)
@@ -91,6 +95,8 @@ internal class IsoChunkCaches(private var policy: IsoDiscPolicy = IsoDiscPolicy.
     fun stopPlayback(url: String, size: Long) {
         val cache = synchronized(this) { discs[Source(canonicalIsoSourceUrl(url), size)]?.chunks }
         cache?.cancelOrphans()
+        // Retain startup data for a quick reopen, not the whole UHD window.
+        cache?.retainStartupBlock()
         IsoFetchBuffers.trim()
     }
 
@@ -117,12 +123,26 @@ internal data class IsoBlockKey(val owner: IsoChunkCache, val start: Long, val e
 /** A disk ring shared by all sources using this block size. Only the requested slice crosses the
  * heap on a hit. The unlinked file disappears even if Android kills the process. */
 internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYTES,
-                             private val slotBytes: Int = IsoChunkCache.BLOCK_BYTES) {
+                             private val slotBytes: Int = IsoChunkCache.BLOCK_BYTES,
+                             private val open: (File) -> RandomAccessFile = { RandomAccessFile(it, "rw") }) {
     @Volatile var directory: File? = null
+    @Volatile var cleanup: Executor? = null
     private val capacity = (maxBytes / slotBytes).coerceAtLeast(1)
-    private val cached = LinkedHashMap<IsoBlockKey, Int>(capacity, .75f, true)
+    // One unlinked file per reusable slot. A cancelled channel operation must never
+    // close the other five workers' files. Readers lease a slot until their copy ends.
+    private class Slot {
+        var disk: RandomAccessFile? = null
+        var users = 0
+        var retired = false
+        var owner: IsoChunkCache? = null
+        fun close() {
+            try { disk?.close() } catch (_: java.io.IOException) { }
+            disk = null
+        }
+    }
+    private val slots = mutableListOf<Slot>()
+    private val cached = LinkedHashMap<IsoBlockKey, Slot>(capacity, .75f, true)
     private val pins = HashMap<IsoBlockKey, Int>()
-    private var file: RandomAccessFile? = null
     private var generation = 0L
 
     @Synchronized fun epoch() = generation
@@ -147,56 +167,102 @@ internal class IsoBlockStore(private val maxBytes: Int = IsoChunkCache.CACHE_BYT
     }
     @Synchronized fun pinned(key: IsoBlockKey) = key in pins
     @Synchronized fun hasDemand() = pins.isNotEmpty()
-    @Synchronized fun write(key: IsoBlockKey, epoch: Long, data: ByteArray) {
-        if (epoch != generation || data.size > minOf(maxBytes, slotBytes)) return
+    @Synchronized private fun reserve(key: IsoBlockKey, epoch: Long): Slot? {
+        if (epoch != generation || key in cached.keys) return null
+        val slot = slots.firstOrNull { it.users == 0 && it !in cached.values } ?: if (slots.size < capacity) {
+            Slot().also { slots.add(it) }
+        } else {
+            val idle = cached.entries.filter { it.value.users == 0 && it.key !in pins }
+            val victim = idle.firstOrNull { it.key !in it.key.owner.playbackBlocks && it.key.start != 0L }
+                ?: idle.firstOrNull { it.key.start != 0L } ?: idle.firstOrNull() ?: return null
+            checkNotNull(cached.remove(victim.key))
+        }
+        slot.owner = key.owner
+        slot.users++
+        return slot
+    }
+
+    private fun release(slot: Slot) {
+        if (synchronized(this) { --slot.users == 0 && slot.retired }) slot.close()
+    }
+
+    // The caller serializes only publication with seek/cancellation, never the file write.
+    fun write(key: IsoBlockKey, epoch: Long, data: ByteArray, publish: (() -> Unit) -> Unit) {
+        if (data.size > minOf(maxBytes, slotBytes)) return
+        val slot = reserve(key, epoch) ?: return
         try {
-            val ring = file ?: run {
+            val disk = slot.disk?.takeIf { it.channel.isOpen } ?: run {
                 directory?.mkdirs()
                 val path = File.createTempFile("blocks-", ".tmp", directory)
-                RandomAccessFile(path, "rw").also {
-                    if (!path.delete()) { it.close(); throw java.io.IOException("Cannot unlink ISO cache") }
-                    file = it
+                try { open(path).also { slot.disk = it } }
+                finally { if (!path.delete()) throw java.io.IOException("Cannot unlink ISO cache") }
+            }
+            disk.seek(0)
+            disk.write(data)
+            publish {
+                synchronized(this) {
+                    if (!slot.retired && generation == epoch) cached[key] = slot
                 }
             }
-            val slot = cached.remove(key) ?: if (cached.size < capacity) {
-                (0 until capacity).first { it !in cached.values }
-            } else {
-                val victim = cached.keys.firstOrNull { it !in pins && it !in it.owner.playbackBlocks && it.start != 0L }
-                    ?: cached.keys.firstOrNull { it !in pins && it.start != 0L }
-                    ?: cached.keys.first { it !in pins }
-                checkNotNull(cached.remove(victim))
-            }
-            ring.seek(slot * slotBytes.toLong())
-            ring.write(data)
-            cached[key] = slot
         } catch (error: java.io.IOException) {
-            // The current readers still get the downloaded bytes if temporary storage is full.
+            slot.close()
+            // Active readers still receive the downloaded bytes on a storage failure.
             DebugLogger.log("ISO_CACHE_WRITE", error.toString())
+        } finally {
+            release(slot)
         }
     }
 
-    @Synchronized fun copy(key: IsoBlockKey, offset: Int, dest: ByteArray, at: Int, count: Int): Boolean {
-        val slot = cached[key] ?: return false
+    fun copy(key: IsoBlockKey, offset: Int, dest: ByteArray, at: Int, count: Int): Boolean {
+        val slot = synchronized(this) { cached[key]?.also { it.users++ } } ?: return false
         return try {
-            val ring = checkNotNull(file)
-            ring.seek(slot * slotBytes.toLong() + offset)
-            ring.readFully(dest, at, count)
+            val channel = checkNotNull(slot.disk).channel
+            val target = ByteBuffer.wrap(dest, at, count)
+            while (target.hasRemaining()) {
+                if (channel.read(target, offset.toLong() + target.position() - at) <= 0) throw EOFException()
+            }
             true
-        } catch (_: java.io.IOException) { cached.remove(key); false }
+        } catch (_: java.io.IOException) {
+            synchronized(this) { cached.remove(key, slot) }
+            false
+        } finally {
+            release(slot)
+        }
     }
+
     @Synchronized fun bytes(owner: IsoChunkCache) = cached.keys.sumOf { if (it.owner === owner) (it.end - it.start + 1).toInt() else 0 }
-    @Synchronized fun remove(owner: IsoChunkCache, keepStartup: Boolean = false) {
-        cached.keys.removeAll { it.owner === owner && (!keepStartup || it.start != 0L) }
-        if (cached.isEmpty()) { file?.close(); file = null }
+    private fun retireSlots(owner: IsoChunkCache? = null): List<Slot> {
+        val retired = slots.filter { owner == null || it.owner === owner && it !in cached.values }
+        retired.forEach { it.retired = true }
+        slots.removeAll(retired.toSet())
+        return retired.filter { it.users == 0 }
+    }
+
+    // Android can trim or stop a stream on the UI thread. Detach synchronously
+    // and close only the retired, idle handles on the proxy's I/O executor.
+    private fun closeIdle(retired: List<Slot>) {
+        if (retired.isEmpty()) return
+        val close = Runnable { retired.forEach { it.close() } }
+        cleanup?.execute(close) ?: close.run()
+    }
+
+    fun remove(owner: IsoChunkCache, keepStartup: Boolean = false) {
+        val retired = synchronized(this) {
+            cached.keys.removeAll { it.owner === owner && (!keepStartup || it.start != 0L) }
+            retireSlots(owner)
+        }
+        closeIdle(retired)
     }
     @Synchronized fun discard(keys: Set<IsoBlockKey>) {
         for (key in keys) if (key !in pins) cached.remove(key)
     }
-    @Synchronized fun evict() {
-        generation++
-        cached.clear()
-        file?.close()
-        file = null
+    fun evict() {
+        val retired = synchronized(this) {
+            generation++
+            cached.clear()
+            retireSlots()
+        }
+        closeIdle(retired)
     }
 }
 
@@ -214,9 +280,8 @@ private object IsoFetchBuffers {
             throw interrupted
         }
     }
-    @Synchronized fun buffer(size: Int): ByteArray {
-        val reused = spare
-        spare = null
+    fun buffer(size: Int): ByteArray {
+        val reused = synchronized(this) { spare.also { spare = null } }
         return if (reused?.size == size) reused else ByteArray(size)
     }
     @Synchronized fun release(bytes: ByteArray?, constrainedDisc: Boolean) {
@@ -534,11 +599,14 @@ internal class IsoChunkCache(
                         } else null
                         val data = disk ?: fetch(key.start, key.end, created.owner)
                         if (data.size != length) throw EOFException("Incomplete ISO cache block")
-                        synchronized(lock) {
-                            // Admit complete bytes before releasing the flight or its pooled array.
-                            if (disk == null && created.cacheable && flights[key] === created) store.write(key, generation, data)
-                            synchronized(created.progress) { created.buffer = data; created.available = data.size }
+                        if (disk == null && synchronized(lock) { created.cacheable && flights[key] === created }) {
+                            store.write(key, generation, data) { commit ->
+                                synchronized(lock) {
+                                    if (created.cacheable && flights[key] === created) commit()
+                                }
+                            }
                         }
+                        synchronized(created.progress) { created.buffer = data; created.available = data.size }
                         data.size
                     } finally {
                         synchronized(lock) {
@@ -575,7 +643,7 @@ internal class IsoChunkCache(
         if (flight.finished && flight.leased && flight.readers == 0) {
             flight.leased = false
             synchronized(flight.progress) {
-                IsoFetchBuffers.release(flight.pooled, flight.constrainedDisc)
+                IsoFetchBuffers.release(if (flight.owner.isCancelled) null else flight.pooled, flight.constrainedDisc)
                 flight.pooled = null
                 flight.buffer = null
             }
@@ -635,9 +703,13 @@ internal class IsoChunkCache(
         fetch: (Long, Long, IsoReadSession) -> ByteArray
     ) {
         val required = offset + count
+        session.checkActive()
+        if (storeFor(key).copy(key, offset, dest, at, count)) {
+            session.checkActive()
+            return
+        }
         val flight = synchronized(lock) {
             session.checkActive()
-            if (storeFor(key).copy(key, offset, dest, at, count)) return
             flight(key, fetch).also { it.readers++; schedule(it, true) }
         }
         val released = java.util.concurrent.atomic.AtomicBoolean()

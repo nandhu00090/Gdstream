@@ -17,6 +17,97 @@ class IsoChunkCacheTest {
         assertEquals(count, cache.activeReaders())
     }
 
+    @Test fun blockedDiskWriteDoesNotSerializeFlightsOrPublishAfterEviction() {
+        val writing = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val closed = CountDownLatch(2)
+        val store = IsoBlockStore(16, 8) { file ->
+            object : java.io.RandomAccessFile(file, "rw") {
+                override fun write(bytes: ByteArray) {
+                    if (bytes.first() == 1.toByte()) {
+                        writing.countDown()
+                        check(proceed.await(8, TimeUnit.SECONDS))
+                    }
+                    super.write(bytes)
+                }
+                override fun close() {
+                    super.close()
+                    closed.countDown()
+                }
+            }
+        }
+        val cache = IsoChunkCache(blocks = store)
+        val pool = Executors.newFixedThreadPool(2)
+        val session = IsoReadSession()
+        val fetches = AtomicInteger()
+        fun read(at: Long) = cache.read(at, at + 7, 0, 15, session, 8) { start, _, _ ->
+            fetches.incrementAndGet()
+            ByteArray(8) { (start + 1).toByte() }
+        }
+        try {
+            val blocked = pool.submit<ByteArray> { read(0) }
+            assertTrue(writing.await(3, TimeUnit.SECONDS))
+            pool.submit {
+                assertArrayEquals(ByteArray(8) { 9 }, read(8))
+                assertArrayEquals(ByteArray(8) { 9 }, read(8))
+                assertEquals(2, fetches.get())
+                cache.evict()
+            }.get(3, TimeUnit.SECONDS)
+            proceed.countDown()
+            assertArrayEquals(ByteArray(8) { 1 }, blocked.get(3, TimeUnit.SECONDS))
+            assertEquals(0, cache.cachedBytes())
+            assertTrue(closed.await(3, TimeUnit.SECONDS))
+        } finally { proceed.countDown(); session.cancel(); cache.clear(); pool.shutdownNow() }
+    }
+
+    @Test fun playbackStopRetiresWindowOffTheCallerThreadAndKeepsOnlyStartupBytes() {
+        val caches = IsoChunkCaches()
+        val cleanup = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        val session = IsoReadSession()
+        val url = "https://example.org/disc.iso"
+        caches.configure(java.io.File(System.getProperty("java.io.tmpdir")), IsoDiscPolicy.Conservative) { cleanup.add(it) }
+        val cache = caches.acquire(url, session, 16)
+        try {
+            val bytes = cache.read(0, 15, 0, 15, session, 8) { from, _, _ -> ByteArray(8) { from.toByte() } }
+            assertEquals(16, bytes.size)
+            assertEquals(16, cache.cachedBytes())
+            caches.stopPlayback(url, 16)
+            assertEquals(8, cache.cachedBytes())
+            assertEquals(1, cleanup.size)
+            cleanup.remove().run()
+            assertEquals(0.toByte(), cache.read(0, 0, 0, 15, session, 8) { _, _, _ -> error("lost startup") }.single())
+        } finally {
+            session.cancel()
+            caches.clear()
+            cleanup.forEach { it.run() }
+        }
+    }
+
+    @Test fun concurrentReadersHaveIndependentCursorsAndRetiredSlotCannotReplaceNewData() {
+        val store = IsoBlockStore(4096, 4096)
+        val cache = IsoChunkCache(blocks = store)
+        val key = IsoBlockKey(cache, 0, 4095)
+        val pool = Executors.newFixedThreadPool(6)
+        val data = ByteArray(4096) { (it % 251).toByte() }
+        try {
+            store.write(key, store.epoch(), ByteArray(4096)) { commit ->
+                cache.clear()
+                store.write(key, store.epoch(), data) { it() }
+                commit()
+            }
+            (0..5).map { worker ->
+                pool.submit {
+                    repeat(100) {
+                        val offset = worker * 600 + it
+                        val copy = ByteArray(519)
+                        assertTrue(store.copy(key, offset, copy, 7, 512))
+                        assertArrayEquals(data.copyOfRange(offset, offset + 512), copy.copyOfRange(7, 519))
+                    }
+                }
+            }.forEach { it.get(5, TimeUnit.SECONDS) }
+        } finally { cache.clear(); pool.shutdownNow() }
+    }
+
     @Test fun thumbnailsPeekAcrossLateDiscBlocksWithoutStartingAnUpstreamRead() {
         val caches = IsoChunkCaches()
         val owner = IsoReadSession()

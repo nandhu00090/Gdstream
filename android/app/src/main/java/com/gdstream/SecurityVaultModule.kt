@@ -139,19 +139,26 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     ) {
         val discVideoHeight = bluRay?.streams?.filter { it.video }?.maxOfOrNull { it.height }?.takeIf { it > 0 }
             ?: (resolvedInfo?.get("height") as? Number)?.toInt() ?: 0
-        private var program: BluRayPsi.Program? = bluRay?.program
-        @Synchronized fun program(load: () -> ByteArray): BluRayPsi.Program =
-            program ?: (BluRayPsi.program(load()) ?: throw java.io.IOException("Missing Blu-ray PAT/PMT")).also { program = it }
+        @Volatile private var program: BluRayPsi.Program? = bluRay?.program
+        fun program(load: () -> ByteArray): BluRayPsi.Program {
+            program?.let { return it }
+            // Parallel renditions already coalesce byte ranges in IsoChunkCache.
+            val parsed = BluRayPsi.program(load()) ?: throw java.io.IOException("Missing Blu-ray PAT/PMT")
+            return synchronized(this) { program ?: parsed.also { program = it } }
+        }
 
-        private var checkedAvc = false
-        @Synchronized fun hlsAvc(readOpening: (Int) -> ByteArray): StandaloneBdav.Avc? {
+        @Volatile private var checkedAvc = false
+        fun hlsAvc(readOpening: (Int) -> ByteArray): StandaloneBdav.Avc? {
             val profile = bluRay ?: return null
             val pid = profile.mainAvcPid ?: return null
             if (standalone && !checkedAvc && profile.avc == null) {
                 // External HLS seeks need SPS/PPS. The built-in TS extractor reads them in-band.
                 val length = minOf(compressedSize / 192, StandaloneBdav.HLS_TARGET_PACKETS.toLong()).toInt() * 192
-                profile.avc = StandaloneBdav.avcConfig(StandaloneBdav.transportPackets(readOpening(length)), pid)
-                checkedAvc = true
+                val parsed = StandaloneBdav.avcConfig(StandaloneBdav.transportPackets(readOpening(length)), pid)
+                synchronized(this) {
+                    if (profile.avc == null) profile.avc = parsed
+                    checkedAvc = true
+                }
             }
             return profile.avc
         }
@@ -359,7 +366,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val television = (reactContext.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
                 Configuration.UI_MODE_TYPE_TELEVISION || reactContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             isoChunkCaches.configure(java.io.File(directory, "iso_cache"),
-                IsoDiscPolicy(Runtime.getRuntime().maxMemory(), memory?.isLowRamDevice != false, television))
+                IsoDiscPolicy(Runtime.getRuntime().maxMemory(), memory?.isLowRamDevice != false, television), ioExecutor)
         }
         DebugLogger.initialize(reactContext)
         registeredEntry = archiveEntryRegistry::get
@@ -708,8 +715,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun prepareArchivePlayback(url: String, promise: Promise) {
         ioExecutor.submit {
-            try { promise.resolve(preparePlayerUrl(url)) }
-            catch (error: Exception) { promise.reject("E_ARCHIVE_PREPARE", "Could not prepare this stream.", error) }
+            try {
+                VideoPlayerModule.preparePlayback(url)
+                promise.resolve(preparePlayerUrl(url))
+            } catch (error: Exception) { promise.reject("E_ARCHIVE_PREPARE", "Could not prepare this stream.", error) }
         }
     }
 

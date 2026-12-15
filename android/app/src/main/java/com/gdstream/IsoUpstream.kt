@@ -200,15 +200,14 @@ private class IsoHttpConnection(url: URL, private val client: OkHttpClient) : Ht
     override fun getInputStream() = checkNotNull(openResponse().body).byteStream()
     override fun usingProxy() = false
     override fun disconnect() {
-        val reply = synchronized(this) {
+        val (exchange, reply) = synchronized(this) {
             if (closed) return
             closed = true
-            // Cancel blocked exchanges immediately. Closing a consumed body returns
-            // its connection to the pool without tearing down the HTTP/2 session.
-            if (!rangeConsumed && response?.body?.contentLength() != 0L) call?.cancel()
-            call = null
-            response.also { response = null }
+            (call to response).also { call = null; response = null }
         }
+        // OkHttp cancellation and socket cleanup may block. A consumed response
+        // can return to the HTTP/2 pool without cancelling the exchange.
+        if (!rangeConsumed && reply?.body?.contentLength() != 0L) exchange?.cancel()
         reply?.close()
     }
 }

@@ -8,10 +8,9 @@ import java.util.concurrent.Executor
 
 /** A single writer publishes contiguous TS bytes. Every socket has its own cursor, including
  * clients joining after the demux has started. Disk I/O never waits for a socket write. */
-internal class HlsSpool(directory: File?) : OutputStream() {
-    private val disk = File.createTempFile("bluray-hls-", ".ts", directory).let { path ->
-        try { RandomAccessFile(path, "rw") } finally { path.delete() }
-    }
+internal class HlsSpool(private val directory: File?) : OutputStream() {
+    // Only the producer opens the file, after leaving the cache admission lock.
+    @Volatile private var disk: RandomAccessFile? = null
     private val lock = Object()
     private var length = 0L
     private var finished = false
@@ -19,9 +18,12 @@ internal class HlsSpool(directory: File?) : OutputStream() {
 
     override fun write(b: Int) = write(byteArrayOf(b.toByte()))
     override fun write(b: ByteArray, off: Int, len: Int) {
+        val file = disk ?: File.createTempFile("bluray-hls-", ".ts", directory).let { path ->
+            try { RandomAccessFile(path, "rw").also { disk = it } } finally { path.delete() }
+        }
+        // Single appending writer. Positional reads never change the write cursor.
+        file.write(b, off, len)
         synchronized(lock) {
-            disk.seek(length)
-            disk.write(b, off, len)
             length += len
             lock.notifyAll()
         }
@@ -40,32 +42,41 @@ internal class HlsSpool(directory: File?) : OutputStream() {
         length
     }
 
-    fun read(position: Long, bytes: ByteArray, session: IsoReadSession): Int = synchronized(lock) {
-        while (position >= length && !finished) { session.checkActive(); lock.wait(200) }
-        session.checkActive()
-        failure?.let { throw it }
-        if (position >= length) return -1
-        val count = minOf(bytes.size.toLong(), length - position).toInt()
-        disk.seek(position)
-        disk.readFully(bytes, 0, count)
-        count
+    fun read(position: Long, bytes: ByteArray, session: IsoReadSession): Int {
+        val count = synchronized(lock) {
+            while (position >= length && !finished) { session.checkActive(); lock.wait(200) }
+            session.checkActive()
+            failure?.let { throw it }
+            if (position >= length) return -1
+            minOf(bytes.size.toLong(), length - position).toInt()
+        }
+        val buffer = java.nio.ByteBuffer.wrap(bytes, 0, count)
+        val channel = checkNotNull(disk).channel
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer, position + buffer.position()) <= 0) throw java.io.EOFException()
+        }
+        return count
     }
-    override fun close() = disk.close()
+    override fun close() { disk?.close() }
 }
 
 private typealias HlsLoad = (Int, IsoReadSession, OutputStream, OutputStream) -> Unit
 
 internal class BluRaySegmentCache {
     private data class Key(val id: String, val index: Int)
-    private class Entry(directory: File?) {
+    private class Entry(directory: File?, private val executor: Executor) {
         val video = HlsSpool(directory)
-        val audio = try { HlsSpool(directory) } catch (e: Throwable) { video.close(); throw e }
+        val audio = HlsSpool(directory)
         val owner = IsoReadSession(cancelOrphanedReads = true)
         var readers = 0
         // The producer owns one reference and transfers it to the LRU only on success.
         var retained = true
         fun disposeIfUnused() {
-            if (!retained && readers == 0) { video.close(); audio.close() }
+            if (!retained && readers == 0) {
+                val close = Runnable { try { video.close() } finally { audio.close() } }
+                try { executor.execute(close) }
+                catch (_: java.util.concurrent.RejectedExecutionException) { close.run() }
+            }
         }
     }
     internal class Rendition(
@@ -95,9 +106,8 @@ internal class BluRaySegmentCache {
 
     // Called with the cache lock held so a second socket always joins the same producer.
     private fun start(key: Key, directory: File?, executor: Executor, load: HlsLoad): Entry {
-        val entry = Entry(directory)
-        val lease = try { ArchiveProxyStreams.registry.register(key.id, false, true, entry.owner::cancel) }
-            catch (e: Throwable) { entry.video.close(); entry.audio.close(); throw e }
+        val entry = Entry(directory, executor)
+        val lease = ArchiveProxyStreams.registry.register(key.id, false, true, entry.owner::cancel)
         flights[key] = entry
         try {
             executor.execute {

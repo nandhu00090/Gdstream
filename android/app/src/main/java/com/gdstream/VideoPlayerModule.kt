@@ -66,14 +66,26 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile
         private var instance: VideoPlayerModule? = null
 
-        private val discLifetimes = java.util.IdentityHashMap<ExoPlayer, AnalyticsListener>()
+        private class DiscLifetime(private val player: ExoPlayer, private val lease: AutoCloseable) :
+            AnalyticsListener, AutoCloseable {
+            override fun close() {
+                if (!discLifetimes.remove(player, this)) return
+                player.removeAnalyticsListener(this)
+                lease.close()
+            }
+            override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) = close()
+            override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                if (state == androidx.media3.common.Player.STATE_IDLE && player.playbackState == state && player.playerError == null) close()
+            }
+        }
+        private val discLifetimes = java.util.IdentityHashMap<ExoPlayer, DiscLifetime>()
         private val audioSources = java.util.IdentityHashMap<ExoPlayer, PlayerExternalAudio>()
 
         @androidx.annotation.Keep
         @JvmStatic
         fun bindAudioPlayer(rawPlayer: Any, context: android.content.Context, type: String?, value: String?) {
             val player = rawPlayer as ExoPlayer
-            releaseAudioSource(player)
+            audioSources.remove(player)?.close()
             val app = context.applicationContext
             val session = PlayerExternalAudio(player, {
                 val renderers = object : DefaultRenderersFactory(app) {
@@ -103,7 +115,12 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun releaseAudioSource(rawPlayer: Any?) { audioSources.remove(rawPlayer)?.close() }
+        fun releasePlayerResources(rawPlayer: Any?) {
+            val player = rawPlayer as? ExoPlayer ?: return
+            player.removeAnalyticsListener(VideoFormatDiagnostics)
+            try { audioSources.remove(player)?.close() }
+            finally { discLifetimes[player]?.close() }
+        }
 
         // Accessed on the player's application (main) looper, including React selection updates.
         private var discSubtitles: DiscSubtitlePresenter? = null
@@ -132,6 +149,18 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                         response.newBuilder().removeHeader("Retry-After").build() else response
                 }
                 .build()
+        }
+
+        // Called on the existing preparation executor before React mounts the video view.
+        // Never touch a Player, surface or Activity on this thread.
+        internal fun preparePlayback(url: String) {
+            if (SecurityVaultModule.isIsoStream(url)) {
+                if (Uri.parse(url).videoExtension in setOf("ts", "m2ts")) {
+                    DebugLogger.log("ISO_FFMPEG_READY", "available=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()} dtsHd=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(androidx.media3.common.MimeTypes.AUDIO_DTS_HD)} version=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.getVersion()}")
+                }
+            } else if (url.startsWith("https://", ignoreCase = true)) {
+                directClient // Initialize the transport without making a request.
+            }
         }
 
         @androidx.annotation.Keep
@@ -282,20 +311,14 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             // The same stateless listener can follow successive sources on this player.
             player.removeAnalyticsListener(VideoFormatDiagnostics)
             player.addAnalyticsListener(VideoFormatDiagnostics)
-            discLifetimes.remove(player)?.let(player::removeAnalyticsListener)
+            // Bind the replacement first. Closing an old lease cannot revoke its successor.
+            val lease = url?.takeIf { ArchiveProxyStreams.streamId(it) != null }?.let {
+                instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)?.bindPlayback(it)
+            }
+            discLifetimes[player]?.close()
             if (url == null || ArchiveProxyStreams.streamId(url) == null) return null
-            instance?.reactApplicationContext?.getNativeModule(SecurityVaultModule::class.java)?.bindPlayback(url)?.let { lease ->
-                val listener = object : AnalyticsListener {
-                    private fun stop() {
-                        lease.close()
-                        player.removeAnalyticsListener(this)
-                        discLifetimes.remove(player, this)
-                    }
-                    override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) = stop()
-                    override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
-                        if (state == androidx.media3.common.Player.STATE_IDLE && player.playbackState == state && player.playerError == null) stop()
-                    }
-                }
+            if (lease != null) {
+                val listener = DiscLifetime(player, lease)
                 discLifetimes[player] = listener
                 player.addAnalyticsListener(listener)
             }
@@ -313,7 +336,6 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 "m2ts", "ts" -> Unit
                 else -> return null
             }
-            DebugLogger.log("ISO_FFMPEG_READY", "available=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()} dtsHd=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(androidx.media3.common.MimeTypes.AUDIO_DTS_HD)} version=${androidx.media3.decoder.ffmpeg.FfmpegLibrary.getVersion()}")
             return IsoAudioClockGuard(player) {
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)

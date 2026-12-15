@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.10]
+
+- Player startup prepares playback resources in the background and defers Watch Next artwork until the stream loads.
+- ISO reads and writes can proceed in parallel. Leaving playback cancels pending setup and detaches the video surface before releasing the player.
+
 ## [2.0.9]
 
 - The startup theme stays quiet in Silent, Vibrate and Do Not Disturb modes, or when media volume is zero.

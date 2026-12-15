@@ -442,6 +442,7 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   await Renderer.act(async () => prepared());
+  expect(renderer.root.findAllByProps({testID: 'tray-card-list'})).toHaveLength(0);
   const player = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { await player.props.onLoad({duration: 600}); player.props.onBuffer({isBuffering: false}); });
   expect(hero()).toBe(false);

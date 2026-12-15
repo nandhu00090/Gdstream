@@ -237,7 +237,9 @@ ${close}
 // Keep the primary MediaSource after all React Native source configuration, including ads.
 // The existing selectedAudioTrack prop also carries local URI and signed sync offset.
 function patchExternalAudio(content) {
-  if (content.includes('GD_SECONDARY_AUDIO_PLAYER')) return content;
+  if (content.includes('GD_SECONDARY_AUDIO_PLAYER')) {
+    return content.replace('getMethod("releaseAudioSource"', 'getMethod("releasePlayerResources"');
+  }
   // Upgrade the old source-merging hook on incremental installs.
   content = content.replace(/        \/\/ GD_EXTERNAL_AUDIO_SOURCE[\s\S]*?External audio source: " \+ error\); \}\n/, '')
     .replace(/    private androidx\.media3\.common\.audio\.AudioProcessor gdAudioSync;[\s\S]*?(?=    private void releasePlayer)/, '')
@@ -252,10 +254,10 @@ function patchExternalAudio(content) {
                     .getMethod("bindAudioPlayer", Object.class, Context.class, String.class, String.class)
                     .invoke(null, player, themedReactContext, audioTrackType, audioTrackValue);
         } catch (Exception error) { DebugLog.e(TAG, "External audio source: " + error); }`);
-  if (bound.includes('getMethod("releaseAudioSource"')) return bound;
+  if (bound.includes('getMethod("releasePlayerResources"')) return bound;
   return bound.replace(release, release + `
         try {
-            Class.forName("com.gdstream.VideoPlayerModule").getMethod("releaseAudioSource", Object.class).invoke(null, player);
+            Class.forName("com.gdstream.VideoPlayerModule").getMethod("releasePlayerResources", Object.class).invoke(null, player);
         } catch (Exception error) { DebugLog.e(TAG, "External audio detach: " + error); }`);
 }
 

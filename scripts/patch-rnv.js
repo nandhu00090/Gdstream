@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { patchPlayerLifecycle } = require('./patch-player-lifecycle');
 const { patchIsoPlayer } = require('./patch-iso-player');
 
 const targets = [
@@ -55,7 +56,7 @@ const newTrackSnippet = `                    int flatTrackIndex = 0;
                             flatTrackIndex++;`;
 
 const renderersReplacement = `        DefaultRenderersFactory renderersFactory =
-                new DefaultRenderersFactory(getContext()) {
+                new DefaultRenderersFactory(themedReactContext) {
                     @Override
                     protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
                             Context context,
@@ -237,7 +238,7 @@ for (const file of targets) {
 
     
     content = content.replace('                    try { com.gdstream.VideoPlayerModule.attachAudioSession(player.getAudioSessionId()); } catch (Exception ignored) {}', '');
-    content = patchIsoPlayer(content);
+    content = patchPlayerLifecycle(patchIsoPlayer(content));
     content = content.replace(/^( +)Track (track|textTrack) = new Track\(\);(?!\n *\2\.setSourceFormat)/gm,
       '$1Track $2 = new Track();\n$1$2.setSourceFormat(format);');
     fs.writeFileSync(file, content, 'utf8');

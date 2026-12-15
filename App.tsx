@@ -4666,12 +4666,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [playMode, selectedFile, knownNext, activeSeason, seasonFolders]);
   const nextEpisodeFile = knownNext || (seasonSuccessor?.from === selectedFile ? seasonSuccessor?.file : null);
   const [recommendations, setRecommendations] = useState<{session: string; entries: StudioEntry[]} | null>(null);
+  // Avoid shuffling the library and mounting poster views during surface creation.
+  // An explicit tray gesture still works before the first frame.
+  const trayReady = !!playbackIdentity && (loadedPlayer === playbackIdentity || activeMenu === 'watch' || watchPreview);
   useEffect(() => {
-    if (!playbackIdentity || !library.length) return;
+    if (!trayReady || !playbackIdentity || !library.length) return;
     if (recommendations?.session === playbackIdentity &&
         (recommendations.entries.length || !library.some(entry => !currentTitle(entry, selectedFile)))) return;
     setRecommendations({session: playbackIdentity, entries: watchNext(library, selectedFile)});
-  }, [playbackIdentity, library, selectedFile, recommendations]);
+  }, [trayReady, playbackIdentity, library, selectedFile, recommendations]);
 
   const playEpisode = (file: any) => {
     if (selectedEpisode) file = {...file, _discoveryTitle: selectedEpisode.show.title};
@@ -5272,7 +5275,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
-        {activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
+        {trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
           <WatchTray key={playbackIdentity} motion={watchMotion} playing={!isPaused && !busy && appInForeground && !updateModalOpen} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkEnabled={artworkEnabled}
             tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
             openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
@@ -6095,7 +6098,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }};
   };
   const watchCards = useMemo<TrayCard[]>(() => {
-    if (!playbackIdentity) return [];
+    if (!trayReady || !playbackIdentity) return [];
     const entries = recommendations?.session === playbackIdentity ? recommendations.entries : [];
     const cards: TrayCard[] = entries.map(entry => {
       const {key, title, tags, quality, image, fallbackImage, artTarget} = studioCard(entry);
@@ -6118,7 +6121,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       cards.push({key: 'browse-episodes', title: 'Browse episodes', tags: [], image: trayArt});
     }
     return cards;
-  }, [trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
+  }, [trayReady, trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
     cachedShow, selectedShowTitle, selectedEpisode, seriesArt.genres, seriesArt.year, seriesArt.tmdbId, playingArt.genres]);
   const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_details'; }, []);
   const restoreHeroFocus = useCallback(() => focusById('featured_details'), []);
