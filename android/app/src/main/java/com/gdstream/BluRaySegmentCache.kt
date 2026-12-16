@@ -156,7 +156,8 @@ internal class BluRaySegmentCache {
         session.checkActive()
         val key = Key(id, index)
         val next = Key(id, index + 1)
-        if (playback && latest != key) {
+        // Audio can trail the video by several segments during track selection.
+        if (playback && (!audio || latest?.id != id) && latest != key) {
             latest = key
             for ((old, entry) in flights.toMap()) {
                 if (old != key && old != next && entry.readers == 0) {
@@ -182,7 +183,10 @@ internal class BluRaySegmentCache {
         val spool = if (audio) entry.audio else entry.video
         return Rendition(spool, session) {
             synchronized(this) {
-                if (--entry.readers == 0 && flights.remove(key, entry)) entry.owner.cancel("Last HLS client closed")
+                // The current pair belongs to playback, not to either HTTP socket. A replacement
+                // reader joins the live spool. Window advance and clear(id) retire stale producers.
+                if (--entry.readers == 0 && latest != key && flights.remove(key, entry))
+                    entry.owner.cancel("Last HLS client closed")
                 entry.disposeIfUnused()
                 warmNext()
             }

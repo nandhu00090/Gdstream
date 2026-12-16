@@ -8,6 +8,42 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class BluRayHlsTest {
+    @Test fun audioSwitchRejoinsProducerAfterSocketAbortAndServesExactPartialContent() {
+        ArchiveProxyStreams.registry.resume()
+        val cache = BluRaySegmentCache()
+        val pool = Executors.newCachedThreadPool()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        fun audio(session: IsoReadSession) =
+            cache.open("switch", 0, 0, true, true, session, null, pool, {}) { _, owner, _, sound ->
+                loads.incrementAndGet()
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                owner.checkActive()
+                sound.write("abcdefgh".toByteArray())
+            }
+        try {
+            val old = IsoReadSession()
+            audio(old).use {
+                assertTrue(started.await(3, TimeUnit.SECONDS))
+                old.cancel("socket closed")
+            }
+            val next = IsoReadSession()
+            audio(next).use { retry ->
+                release.countDown()
+                val wire = ByteArrayOutputStream()
+                IsoVirtualFile(listOf(0L to retry.size()), false).serve(
+                    "GET", "bytes=2-5", "video/MP2T", wire, pool, next, read = retry::read)
+                val response = wire.toString("US-ASCII")
+                assertTrue(response.startsWith("HTTP/1.1 206"))
+                assertTrue(response.contains("Content-Range: bytes 2-5/8", true))
+                assertTrue(response.endsWith("\r\n\r\ncdef"))
+                assertEquals(1, loads.get())
+            }
+        } finally { release.countDown(); cache.clear(); pool.shutdownNow() }
+    }
+
     @Test fun clpiVodKeepsExactFractionalDurationAndPacketAlignedCoverageAbove4Gb() {
         val size = 188L * 300_000_000
         val points = (0..100).map { BluRayPoint(it * 1_000_000L, it * 2_000_000L * 188) }

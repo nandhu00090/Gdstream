@@ -651,7 +651,7 @@ class ArchiveProxyTest {
                 assertTrue(subPlaylist.contains("\ndvd_sub_0_0.vtt\n"))
                 val cache = field(module, "dvdChunks") as DvdSegmentCache
                 cache.segment(target.id, 0, 0, IsoReadSession(), false, shared = true) { _, _, _ ->
-                    DvdProxy.Encoded(byteArrayOf(), DvdSubtitleWindow(0, 4_000_000, emptyList()), 90_000)
+                    { DvdProxy.Encoded(byteArrayOf(), DvdSubtitleWindow(0, 4_000_000, emptyList()), 90_000) }
                 }
                 val segment = request("/hls/${target.id}/${target.access.probeToken()}/dvd_sub_0_0.vtt", "JustPlayer")
                 assertTrue(segment.contains("Content-Type: text/vtt\r\n"))

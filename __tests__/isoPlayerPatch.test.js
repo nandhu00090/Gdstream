@@ -139,6 +139,14 @@ test('RNV startup builds transport off-thread and checks the live generation at 
   expect(installedPlayer).toContain('if (controls) reLayout(exoPlayerView)');
 });
 
+test('the first child clears Media3 before Android detaches the video holder', () => {
+  const early = picture.indexOf('this@ExoPlayerView.bindSurface(null)');
+  expect(early).toBeGreaterThan(0);
+  expect(early).toBeLessThan(picture.indexOf('addView(playerView, playerViewLayoutParams)'));
+  expect(picture.slice(early)).toMatch(/bindSurface\(null\)\s*super.onDetachedFromWindow[\s\S]*?, 0, LayoutParams\(0, 0\)/);
+  expect(picture).not.toContain('surface.release()');
+});
+
 test('only the source owns the picture, including clear then drop and temporary reparent', () => {
   expect(patchPicture(picture)).toBe(picture);
   expect(installedPlayer.match(/exoPlayerView\.setPlayer\(player\)/g)).toHaveLength(1);

@@ -174,14 +174,14 @@ class DvdProxyTest {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         val prefetched = encoded(1)
-        fun load(index: Int, owner: IsoReadSession, sequence: Long): DvdProxy.Encoded {
+        fun load(index: Int, owner: IsoReadSession, sequence: Long): () -> DvdProxy.Encoded = {
             assertTrue(sequence > 0)
             if (index == 1) {
                 entered.countDown()
                 assertTrue(release.await(2, java.util.concurrent.TimeUnit.SECONDS))
             }
             owner.checkActive()
-            return if (index == 1) prefetched else encoded(0)
+            if (index == 1) prefetched else encoded(0)
         }
         cache.segment("dvd", 0, 2, session, true, load = ::load)
         assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
@@ -194,7 +194,7 @@ class DvdProxyTest {
             throw java.io.IOException("transient")
         })
         assertTrue(attempted.await(2, java.util.concurrent.TimeUnit.SECONDS))
-        assertArrayEquals(byteArrayOf(2), cache.segment("dvd", 2, 2, session, false) { _, _, _ -> encoded(2) }.bytes)
+        assertArrayEquals(byteArrayOf(2), cache.segment("dvd", 2, 2, session, false) { _, _, _ -> { encoded(2) } }.bytes)
     }
 
     @Test fun lateHlsRenditionsReuseTheSameClockAndEncodeOnce() {
@@ -202,8 +202,7 @@ class DvdProxyTest {
         val session = IsoReadSession()
         val calls = mutableListOf<Pair<Int, Long>>()
         fun request(index: Int, pid: Int? = null) = cache.segment("disc", index, 20, session, false, true, pid) { i, _, sequence ->
-            calls.add(i to sequence)
-            encoded(i)
+            { calls.add(i to sequence); encoded(i) }
         }
         val first = request(0, 0x101)
         assertSame(first, request(0))
@@ -222,7 +221,7 @@ class DvdProxyTest {
         val cache = DvdSegmentCache()
         val session = IsoReadSession()
         fun request(index: Int) = cache.segment("dvd", index, 20, session, false) { _, _, sequence ->
-            encoded(sequence.toInt())
+            { encoded(sequence.toInt()) }
         }
         val first = request(5)
         assertArrayEquals(first.bytes, request(6).bytes)

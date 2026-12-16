@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.13]
+
+- External Blu-ray playback reuses in-flight disc reads when a player reconnects to change audio.
+- DVD playback can prepare adjacent segments concurrently while keeping encoding in order.
+- Video output detaches earlier on exit, and trailers defer browser startup and release the browser on close.
+
 ## [2.0.12]
 
 - Player startup skips the unused native controls and spreads initialization across frames.

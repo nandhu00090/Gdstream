@@ -1470,7 +1470,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val secondaryProbe = userAgent.contains("GDStream/2.0", ignoreCase = true)
             val primary = playbackRange != null && !secondaryProbe && if (isoPlayback) playbackRange.openEnded && isPlaybackUserAgent(userAgent)
                 else playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
-            val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary)
+            val clock = if (kind == ProxyAccess.Kind.PLAYBACK) ArchiveProxyStreams.transferClock(entryId, token) else null
+            val reconnect = isoPlayback && entry.isBdavM2ts && clock != null && !secondaryProbe && method == "GET"
+            val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary, allowRangeReconnect = reconnect)
             isoSession = session
             registration = (if (downloading) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary, !downloading && isPlaybackUserAgent(userAgent)) { reason ->
                 try { socket.close() } catch (_: java.io.IOException) { }
@@ -1499,7 +1501,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 else -> "video/x-matroska"
             }
 
-            val clock = if (kind == ProxyAccess.Kind.PLAYBACK) ArchiveProxyStreams.transferClock(entryId, token) else null
             val out = BufferedOutputStream(proxyOutput(socket, clock), 65536)
             if (entry.archiveFormat == "ISO") {
                 clientWatch = IsoClientWatch(socket, session, ioExecutor, connection.input)
@@ -1524,9 +1525,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 val discWindow = entry.isBdavM2ts && primary && entry.sourceSize > 0
                 val discHlsBytes = if (hls != null && hlsPlayerGet && !entry.standalone && entry.sourceSize > 0)
                     isoChunkCache.discHlsBytes(file, entry.discVideoHeight) else null
+                // A bounded retry must use the same block geometry as its open-ended TS request.
+                val externalBlocks = if (reconnect && hls == null && !entry.standalone && entry.sourceSize > 0)
+                    isoChunkCache.discPlaybackBytes(file, entry.discVideoHeight) else discHlsBytes
                 fun cachedFetch(start: Long, end: Long, owner: IsoReadSession): ByteArray {
-                    if (discHlsBytes != null) return isoChunkCache.read(start, end, 0, entry.sourceSize - 1,
-                        owner, discHlsBytes, ::playbackFetch)
+                    if (externalBlocks != null) return isoChunkCache.read(start, end, 0, entry.sourceSize - 1,
+                        owner, externalBlocks, ::playbackFetch)
                     // DVD demand and lookahead must agree on the key for a partial VOB block.
                     val extent = if (entry.sourceSize > 0 && !dvdWindow) 0L to entry.sourceSize
                         else entry.segments!!.first { (offset, length) -> offset >= 0 && start >= offset && end < offset + length }
@@ -1577,21 +1581,24 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             val start = cut(segment.start) ?: segment.start
                             val nextVobu = cut(segment.end)
                             val data = file.readRaw(start, Math.toIntExact((nextVobu ?: segment.end) - start), ::read)
-                            DvdProxy.transcode(data, checkNotNull(entry.resolvedInfo), checkNotNull(entry.dvdEncoder),
-                                owner, entry.id, sequence, index, nextVobu != null, index == entry.dvdPlaylist.lastIndex,
-                                segment.discontinuity, start, entry.dvdStartsUs[index], { pos, limit ->
-                                    file.readRaw(pos, minOf(file.rawSize - pos, limit.toLong()).coerceAtLeast(0).toInt(), ::read)
-                                }) {
-                                entry.dvdSequenceHeader ?: DvdProxy.sequenceHeader(data) ?: DvdProxy.sequenceHeader(
-                                    // Older title indexes may lack the decoder header. Read only its
-                                    // metadata slice when the destination GOP cannot initialize itself.
-                                    file.readRaw(0, minOf(file.size, 512L * 1024).toInt()) { from, to ->
-                                        isoChunkCache.readProbe(from, to, owner, ::upstream)
-                                    }
-                                )?.also { entry.dvdSequenceHeader = it }
-                            }.also { encoded ->
-                                if (entry.dvdHls.tracks.subtitles.isNotEmpty()) dvdSubtitles.put(entry.id, index, encoded.subtitles)
+                            val encode = {
+                                DvdProxy.transcode(data, checkNotNull(entry.resolvedInfo), checkNotNull(entry.dvdEncoder),
+                                    owner, entry.id, sequence, index, nextVobu != null, index == entry.dvdPlaylist.lastIndex,
+                                    segment.discontinuity, start, entry.dvdStartsUs[index], { pos, limit ->
+                                        file.readRaw(pos, minOf(file.rawSize - pos, limit.toLong()).coerceAtLeast(0).toInt(), ::read)
+                                    }) {
+                                    entry.dvdSequenceHeader ?: DvdProxy.sequenceHeader(data) ?: DvdProxy.sequenceHeader(
+                                        // Older title indexes may lack the decoder header. Read only its
+                                        // metadata slice when the destination GOP cannot initialize itself.
+                                        file.readRaw(0, minOf(file.size, 512L * 1024).toInt()) { from, to ->
+                                            isoChunkCache.readProbe(from, to, owner, ::upstream)
+                                        }
+                                    )?.also { entry.dvdSequenceHeader = it }
+                                }.also { encoded ->
+                                    if (entry.dvdHls.tracks.subtitles.isNotEmpty()) dvdSubtitles.put(entry.id, index, encoded.subtitles)
+                                }
                             }
+                            encode
                         }
                         when {
                             subtitle != null -> DvdSubtitleOcr().use { ocr ->
@@ -1678,11 +1685,13 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     val segment = hls.segments[hlsSegment]
                     val defaultPid = hls.audio.firstOrNull()?.pid
                     val primaryRendition = audioPid == null || audioPid == defaultPid
-                    val seek = hlsPlayerGet && primaryRendition && hls.videoSeek(hlsSegment)
+                    // An alternate or trailing default audio GET must not seek the video window.
+                    val videoRequest = hlsPlayerGet && audioPid == null
+                    val seek = videoRequest && hls.videoSeek(hlsSegment)
                     // An open range from zero can be fulfilled as a complete 200 response before
                     // the final size is known. Bounded and suffix requests retain exact 206 semantics.
                     val fullGet = method == "GET" && (rangeHeader == null || rangeHeader.equals("bytes=0-", true))
-                    if (discHlsBytes != null && primaryRendition) {
+                    if (discHlsBytes != null && videoRequest) {
                         isoChunkCache.prefetchDiscHls(entry.id, file, segment.start, entry.sourceSize,
                             entry.discVideoHeight, seek, ::playbackFetch)
                     }
@@ -2864,6 +2873,9 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     private val trailerRequests = TrailerRequests(reactContext)
+    private val trailerControlsScript by lazy {
+        reactContext.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
+    }
 
     @ReactMethod
     fun acknowledgeTrailerRequest(id: String) {
@@ -3068,7 +3080,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } catch (_: Throwable) {}
 
-            val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            var clearTrailerSession: () -> Unit = {}
+            val dialog = object : Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+                override fun dismiss() {
+                    // Remove the video owner while the dialog window still exists.
+                    if (Looper.myLooper() == Looper.getMainLooper() && isShowing) clearTrailerSession()
+                    super.dismiss()
+                }
+            }
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.window?.apply {
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
@@ -3280,10 +3299,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
                 val scale = if (isZoomed) maxOf(videoAspect / viewportAspect, viewportAspect / videoAspect) else 1f
-                playerStage.scaleX = scale
-                playerStage.scaleY = scale
+                if (playerStage.scaleX != scale) playerStage.scaleX = scale
+                if (playerStage.scaleY != scale) playerStage.scaleY = scale
             }
-            playerStage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutPicture() }
+            playerStage.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if (r - l != or - ol || b - t != ob - ot) layoutPicture()
+            }
             hud.fit.setOnClickListener {
                 resetAutoHideTimer()
                 isZoomed = !isZoomed
@@ -3451,7 +3472,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
             var mediaPlayer: MediaPlayer? = null
             var activeWebView: WebView? = null
-            var clearTrailerSession: () -> Unit = {}
 
             fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel)
             hud.onLanguage = { hud.option(activeLangLabel, true) }
@@ -3615,8 +3635,25 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 var generation = 0
                 val blockedIds = mutableSetOf<String>()
                 lateinit var retryLanguage: () -> Unit
+                var pendingMount: Runnable? = null
+                fun disposeWebView() {
+                    val view = activeWebView ?: return
+                    activeWebView = null
+                    view.webChromeClient = null
+                    view.webViewClient = WebViewClient()
+                    try {
+                        view.stopLoading()
+                        view.loadUrl("about:blank")
+                        view.onPause()
+                    } finally {
+                        playerStage.removeView(view)
+                        view.destroy()
+                    }
+                }
                 fun clearEngine() {
                     generation++
+                    pendingMount?.let { root.removeCallbacks(it) }
+                    pendingMount = null
                     trailerRequests.cancel(requestId)
                     requestId = null
                     onSeekDelta = null
@@ -3629,24 +3666,20 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         view.release()
                         playerStage.removeView(view)
                     }
-                    activeWebView?.let { view ->
-                        activeWebView = null
-                        playerStage.removeView(view)
-                        view.stopLoading()
-                        view.destroy()
-                    }
+                    disposeWebView()
                     hud.restriction(null)
                 }
-                clearTrailerSession = ::clearEngine
-                fun openWeb(startSeconds: Int, initialQuality: String, initialPaused: Boolean) {
+                clearTrailerSession = {
+                    clearTrailerSession = {}
                     clearEngine()
+                }
+                fun mountWeb(startSeconds: Int, initialQuality: String, initialPaused: Boolean, controlsScript: String) {
                     appendDebugLog("TRAILER_FALLBACK_WEBVIEW", "videoId=$currentVideoId quality=$initialQuality start=$startSeconds")
                     var pageGeneration = 0
                     var sheetRequest = 0
                     var recoverySeed: JSONObject? = null
                     var responsiveGeneration = -1
                     val origin = "https://${activity.packageName}"
-                    val controlsScript = activity.assets.open("trailer-player.js").bufferedReader().use { it.readText() }
                     val posterClient = object : WebChromeClient() {
                         private val blankPoster = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
                         override fun getDefaultVideoPoster(): android.graphics.Bitmap = blankPoster
@@ -3690,7 +3723,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         )
                         settings.javaScriptEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         settings.domStorageEnabled = true
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
                         android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -3713,7 +3745,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         val url = "https://www.youtube.com/embed/${android.net.Uri.encode(id)}" +
                             "?autoplay=${if (initialPaused && seed == null) 0 else 1}&controls=0&disablekb=1&playsinline=1&fs=0&rel=0" +
                             "&origin=${android.net.Uri.encode(origin)}&start=$start&vq=${android.net.Uri.encode(quality)}"
-                        appendDebugLog("TRAILER_INIT", "videoId=$id host=www.youtube.com origin=$origin layerType=hardware requested=$quality")
+                        appendDebugLog("TRAILER_INIT", "videoId=$id host=www.youtube.com origin=$origin layerType=window requested=$quality")
                         webView.loadUrl(url, mapOf("Referer" to "$origin/"))
                         if (seed != null) {
                             val generation = pageGeneration
@@ -3726,10 +3758,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
 
                     fun remountTrailer(recovery: JSONObject) {
-                        val old = webView
-                        playerStage.removeView(old)
-                        old.stopLoading()
-                        old.destroy()
+                        disposeWebView()
                         webView = createWebView()
                         activeWebView = webView
                         playerStage.addView(webView)
@@ -3746,10 +3775,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
 
                     val progressRunner = object : Runnable {
+                        private var polling = -1
                         override fun run() {
                             if (activeWebView !== webView) return
+                            uiHandler.postDelayed(this, 400)
                             val generation = pageGeneration
+                            if (polling == generation) return
+                            polling = generation
                             webView.evaluateJavascript("window.gdTrailer?.status()") { result ->
+                                if (polling == generation) polling = -1
                                 if (generation == pageGeneration && activeWebView === webView) {
                                     val state = runCatching { JSONObject(result) }.getOrNull()
                                     if (state?.optString("videoId") == currentVideoId) {
@@ -3801,9 +3835,12 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                             hud.buffering(if (state.optBoolean("buffering")) "Buffering..." else null)
                                         }
                                         if (d > 0 && !isSeeking) {
-                                            hud.seek.progress = ((c.toLong() * 1000L) / d).toInt()
-                                            hud.elapsed.text = formatTimeSec(c)
-                                            hud.remaining.text = "-${formatTimeSec((d - c).coerceAtLeast(0))}"
+                                            val progress = ((c.toLong() * 1000L) / d).toInt()
+                                            val elapsed = formatTimeSec(c)
+                                            val remaining = "-" + formatTimeSec((d - c).coerceAtLeast(0))
+                                            if (hud.seek.progress != progress) hud.seek.progress = progress
+                                            if (hud.elapsed.text != elapsed) hud.elapsed.text = elapsed
+                                            if (hud.remaining.text != remaining) hud.remaining.text = remaining
                                         }
                                         val quality = qualityLabels[state.optString("quality")]
                                         if (quality != null && quality != activeQualityLabel) {
@@ -3814,7 +3851,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                     }
                                 }
                             }
-                            uiHandler.postDelayed(this, 400)
                         }
                     }
                     onTogglePlay = {
@@ -3880,6 +3916,36 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             resetAutoHideTimer()
                         }
                     })
+                }
+                // The dialog is native: the React press can finish before the window has
+                // entered landscape. Delay only the remaining entrance animation, then yield
+                // the traversal before constructing Chromium. Later fallbacks skip this delay.
+                val enterUntil = android.os.SystemClock.uptimeMillis() +
+                    activity.resources.getInteger(android.R.integer.config_shortAnimTime)
+                fun openWeb(startSeconds: Int, initialQuality: String, initialPaused: Boolean) {
+                    clearEngine()
+                    val ticket = generation
+                    fun current() = generation == ticket && dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
+                    ioExecutor.execute {
+                        val script = runCatching { trailerControlsScript }.getOrNull()
+                        uiHandler.post {
+                            if (!current()) return@post
+                            if (script == null) {
+                                hud.buffering("Trailer unavailable")
+                                return@post
+                            }
+                            val mount = Runnable {
+                                root.post {
+                                    if (current() && root.isAttachedToWindow) {
+                                        pendingMount = null
+                                        mountWeb(startSeconds, initialQuality, initialPaused, script)
+                                    }
+                                }
+                            }
+                            pendingMount = mount
+                            root.postOnAnimationDelayed(mount, (enterUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0))
+                        }
+                    }
                 }
                 fun openNative(streams: JSONArray) {
                     val renditions = (0 until streams.length()).mapNotNull { streams.optJSONObject(it) }
@@ -4019,11 +4085,6 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 try { mediaPlayer?.stop() } catch (_: Throwable) {}
                 try { mediaPlayer?.release() } catch (_: Throwable) {}
                 mediaPlayer = null
-                try {
-                    activeWebView?.loadUrl("about:blank")
-                    activeWebView?.destroy()
-                } catch (_: Throwable) {}
-                activeWebView = null
                 try {
                     activity.requestedOrientation = prevOrientation
                 } catch (_: Throwable) {}

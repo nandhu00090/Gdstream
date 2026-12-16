@@ -11,6 +11,11 @@ import androidx.media3.extractor.*
 import androidx.media3.extractor.ts.*
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal object DvdProxy {
     private external fun hasDecoder(): Boolean
@@ -84,15 +89,23 @@ internal object DvdProxy {
         }
     }
     @Volatile private var warm: Warm? = null
-    private val cleanup = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "DVDCodecCleanup").apply { isDaemon = true }
+    // The single AVC handle, mux clock and delayed closes share one execution lane.
+    // No JVM monitor spans a native call or a source read.
+    private val codec = java.util.concurrent.ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "DVDCodec").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
+
+    fun onCodec(work: () -> Encoded): Encoded = try {
+        codec.submit<Encoded> { work() }.get()
+    } catch (error: ExecutionException) {
+        throw error.cause ?: error
     }
     private var idleClose: java.util.concurrent.ScheduledFuture<*>? = null
 
     fun stop(streamId: String? = null) {
         val owner = warm ?: return
         if (streamId != null && owner.id != streamId) return
-        cleanup.execute { synchronized(this) { if (warm === owner) release() } }
+        codec.execute { if (warm === owner) release() }
     }
 
     private fun release() {
@@ -105,7 +118,7 @@ internal object DvdProxy {
 
     data class Encoded(val bytes: ByteArray, val subtitles: DvdSubtitleWindow, val firstVideoPts: Long)
 
-    @Synchronized fun transcode(data: ByteArray, info: Map<String, Any>, encoder: Encoder,
+    fun transcode(data: ByteArray, info: Map<String, Any>, encoder: Encoder,
                   session: IsoReadSession, streamId: String, sequence: Long, segment: Int, boundary: Boolean, last: Boolean,
                   discontinuity: Boolean, offset: Long, playlistStartUs: Long,
                   subtitleLookahead: (Long, Int) -> ByteArray, sequenceHeader: () -> ByteArray?): Encoded {
@@ -157,9 +170,9 @@ internal object DvdProxy {
             state.next = segment + 1
             if (last) release() else {
                 idleClose?.cancel(false)
-                idleClose = cleanup.schedule({
-                    synchronized(this) { if (warm === state && state.next == segment + 1) state.closeEncoder() }
-                }, 30, java.util.concurrent.TimeUnit.SECONDS)
+                idleClose = codec.schedule({
+                    if (warm === state && state.next == segment + 1) state.closeEncoder()
+                }, 30, TimeUnit.SECONDS)
             }
             DebugLogger.log("DVD_SEG_OK", "seg=$segment frames=${state.mux.frames} bytes=${result.size} warm=$sequential " +
                 "pts90k=${pts.firstVideo}..${pts.lastVideo} nextVideo90k=${pts.nextVideo} firstAudio90k=${pts.firstAudio} nextAudio90k=${pts.nextAudio}")
@@ -563,9 +576,11 @@ internal object DvdProxy {
     }
 }
 
-/** One encoder serves both HTTP demand and look-ahead. Completed hits never acquire its lock. */
+/** Share one result per timeline segment. Independent segments can fetch their inputs in
+ * parallel. Only the prepared encode closures enter the ordered hardware codec lane. */
 internal class DvdSegmentCache {
-    private val encoder = Any()
+    private val flights = mutableMapOf<Pair<String, Int>, CompletableFuture<DvdProxy.Encoded>>()
+    private var windowRevision = 0L
     private val cache = LinkedHashMap<Pair<String, Int>, DvdProxy.Encoded>(4, 0.75f, true)
     private val lastByRendition = mutableMapOf<Int?, Int>()
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
@@ -577,7 +592,13 @@ internal class DvdSegmentCache {
 
     // The window outlives an individual HLS socket. Attach overlapping flights to
     // the new owner before detaching the previous one, even across small seeks.
-    fun prime(id: String, enqueue: (IsoReadSession) -> Unit) = synchronized(cache) {
+    fun prime(id: String, enqueue: (IsoReadSession) -> Unit) = prime(id, null, null, enqueue)
+
+    private fun prime(id: String, key: Pair<String, Int>?, generation: Long?, enqueue: (IsoReadSession) -> Unit) {
+        val revision = synchronized(cache) {
+            if (key != null && (lastRequest != key || generation != sequence)) return
+            ++windowRevision
+        }
         val owner = IsoReadSession(cancelOrphanedReads = true)
         val lease = ArchiveProxyStreams.registry.register(id, false, true, owner::cancel)
         owner.onCancel { lease.close() }
@@ -587,8 +608,19 @@ internal class DvdSegmentCache {
             owner.cancel("DVD read-ahead failed")
             throw error
         }
-        rangeOwner?.second?.cancel("DVD window advanced")
-        rangeOwner = id to owner
+        val stale = synchronized(cache) {
+            if (revision != windowRevision) owner
+            else rangeOwner?.second.also { rangeOwner = id to owner }
+        }
+        stale?.cancel("DVD window advanced")
+    }
+
+    private fun invalidateTimeline() {
+        sequence++
+        windowRevision++
+        cache.clear()
+        lastByRendition.clear()
+        flights.clear()
     }
 
     private var lastRequest: Pair<String, Int>? = null
@@ -596,10 +628,9 @@ internal class DvdSegmentCache {
 
     fun cancelPrefetch(id: String, reason: String = "DVD timeline seek") {
         val stale = synchronized(cache) {
+            windowRevision++
             if (lastRequest?.first == id) {
-                sequence++
-                cache.clear()
-                lastByRendition.clear()
+                invalidateTimeline()
                 lastRequest = null
             }
             listOfNotNull(
@@ -612,7 +643,7 @@ internal class DvdSegmentCache {
 
     fun segment(id: String, index: Int, last: Int, session: IsoReadSession, prefetch: Boolean,
                 shared: Boolean = false, rendition: Int? = null,
-                readAhead: ((IsoReadSession) -> Unit)? = null, load: (Int, IsoReadSession, Long) -> DvdProxy.Encoded): DvdProxy.Encoded {
+                readAhead: ((IsoReadSession) -> Unit)? = null, load: (Int, IsoReadSession, Long) -> () -> DvdProxy.Encoded): DvdProxy.Encoded {
         val key = id to index
         val next = id to index + 1
         var displaced: IsoReadSession? = null
@@ -623,13 +654,11 @@ internal class DvdSegmentCache {
             val lane = lastByRendition[rendition]
             val seek = if (!shared) previous == null || index !in previous.second..previous.second + 1 else
                 (lane != null && (index < lane || rendition == null && index > lane + 1)) ||
-                    (key !in cache && previous != null && index !in previous.second..previous.second + 1)
+                    (key !in cache && key !in flights && previous != null && index !in previous.second..previous.second + 1)
             if (previous == null || id != previous.first || seek) {
                 // A cached response may have been normalized on a different playback
                 // timeline. Only retries and forward playback can reuse it.
-                sequence++
-                cache.clear()
-                lastByRendition.clear()
+                invalidateTimeline()
                 displaced = pending?.second
                 pending = null
             }
@@ -640,28 +669,56 @@ internal class DvdSegmentCache {
         displaced?.cancel("DVD seek")
         // Start fetching N and N+1 before waiting for demand or the serial codec.
         // Trailing audio/subtitle requests must not roll the window backwards.
-        if (prefetch && readAhead != null) synchronized(cache) {
-            session.checkActive()
-            if (sequence == requestSequence && lastRequest == key) prime(id, readAhead)
-        }
+        session.checkActive()
+        if (prefetch && readAhead != null) prime(id, key, requestSequence, readAhead)
+
         fun get(n: Int, owner: IsoReadSession): DvdProxy.Encoded {
-            val key = id to n
-            fun cached() = synchronized(cache) {
-                if (sequence != requestSequence) throw java.io.InterruptedIOException("DVD seek")
-                cache[key]
-            }
-            cached()?.let { return it }
-            return synchronized(encoder) {
+            val part = id to n
+            fun checkTimeline() {
                 owner.checkActive()
-                cached() ?: load(n, owner, requestSequence).also { bytes ->
-                    owner.checkActive()
+                if (sequence != requestSequence) throw InterruptedIOException("DVD seek")
+            }
+            fun await(result: CompletableFuture<DvdProxy.Encoded>): DvdProxy.Encoded? {
+                while (true) {
+                    synchronized(cache) { checkTimeline() }
+                    try { return result.get(100, TimeUnit.MILLISECONDS) }
+                    catch (_: TimeoutException) { continue }
+                    catch (_: ExecutionException) { return null } // Retry failed speculation on demand.
+                }
+            }
+            while (true) {
+                val mine = CompletableFuture<DvdProxy.Encoded>()
+                val (current, previous) = synchronized(cache) {
+                    checkTimeline()
+                    cache[part]?.let { return it }
+                    flights.getOrPut(part) { mine } to flights[id to (n - 1)]
+                }
+                if (current !== mine) {
+                    val result = await(current) ?: continue
+                    synchronized(cache) { checkTimeline() }
+                    return result
+                }
+                try {
+                    val encode = load(n, owner, requestSequence)
+                    if (previous != null) await(previous)
+                    val bytes = DvdProxy.onCodec {
+                        synchronized(cache) { checkTimeline() }
+                        encode()
+                    }
                     synchronized(cache) {
-                        if (sequence != requestSequence) throw java.io.InterruptedIOException("DVD seek")
-                        cache[key] = bytes
+                        checkTimeline()
+                        cache[part] = bytes
                         val limit = if (shared) 8 else 2
                         while (cache.size > limit || cache.size > 1 && cache.values.sumOf { it.bytes.size.toLong() } > 32L * 1024 * 1024)
                             cache.remove(cache.entries.first().key)
+                        flights.remove(part, mine)
                     }
+                    mine.complete(bytes)
+                    return bytes
+                } catch (error: Throwable) {
+                    synchronized(cache) { flights.remove(part, mine) }
+                    mine.completeExceptionally(error)
+                    throw error
                 }
             }
         }

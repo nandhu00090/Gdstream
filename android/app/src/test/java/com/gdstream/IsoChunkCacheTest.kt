@@ -568,16 +568,22 @@ class IsoChunkCacheTest {
         } finally { release.countDown(); cache.clear(); workers.shutdownNow(); consumers.shutdownNow() }
     }
 
-    @Test fun seekAfterLastReaderClosesAttachesToTheOriginalRequest() {
+    @Test fun seekAfterLastReaderClosesAttachesToTheOriginalRequest() = reconnect(false)
+
+    @Test fun externalDiscSocketAbortAllowsReplacementRangeToJoinTheFlight() = reconnect(true)
+
+    private fun reconnect(external: Boolean) {
+        val bytes = if (external) IsoChunkCache.DISC_BLOCK_BYTES else block.toInt()
+        fun socket() = IsoReadSession(cancelOrphanedReads = external, allowRangeReconnect = external)
         val workers = Executors.newSingleThreadExecutor()
         val consumers = Executors.newCachedThreadPool()
         val cache = IsoChunkCache(executor = workers)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val session = IsoReadSession()
+        val session = socket()
         val calls = AtomicInteger()
         fun read(reader: IsoReadSession) = consumers.submit<ByteArray> {
-            cache.read(base, base + 1, base, base + block - 1, reader) { from, to, owner ->
+            cache.read(base, base + 1, base, base + bytes - 1, reader, bytes) { from, to, owner ->
                 calls.incrementAndGet()
                 entered.countDown()
                 assertTrue(release.await(3, TimeUnit.SECONDS))
@@ -590,7 +596,7 @@ class IsoChunkCacheTest {
             assertTrue(entered.await(3, TimeUnit.SECONDS))
             session.cancel("seek")
             assertThrows(java.util.concurrent.ExecutionException::class.java) { previous.get(1, TimeUnit.SECONDS) }
-            val next = read(IsoReadSession())
+            val next = read(socket())
             awaitReaders(cache, 1)
             release.countDown()
             assertArrayEquals(byteArrayOf(9, 9), next.get(3, TimeUnit.SECONDS))

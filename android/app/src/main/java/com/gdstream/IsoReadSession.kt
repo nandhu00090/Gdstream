@@ -11,7 +11,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Cancellation owns sockets AND permits; Future.cancel alone cannot interrupt an Android HTTP read. */
-internal class IsoReadSession(val cancelOrphanedReads: Boolean = false, val publishPrefix: ((ByteArray, Int) -> Unit)? = null) {
+internal class IsoReadSession(
+    val cancelOrphanedReads: Boolean = false,
+    val allowRangeReconnect: Boolean = false,
+    val publishPrefix: ((ByteArray, Int) -> Unit)? = null
+) {
     // Set only on the owner of a physical UHD disc flight, never on metadata or DVD reads.
     var rangeWindowBytes = IsoRangeReader.WINDOW_BYTES
     var allocateBlock: ((Int) -> ByteArray)? = null

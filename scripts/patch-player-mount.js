@@ -66,7 +66,7 @@ function patchMount(java) {
 }
 
 function patchPicture(kotlin) {
-  return rewrite(kotlin, 'private var requestedPlayer:', [
+  const picture = rewrite(kotlin, 'private var requestedPlayer:', [
     [/    private val playerView = PlayerView\(context\)\.apply \{[\s\S]*?(?=    init \{)/,
     `    private val playerView = (android.view.LayoutInflater.from(context)
         .inflate(com.brentvatne.react.R.layout.onyx_player, this, false) as PlayerView).apply {
@@ -115,6 +115,18 @@ function patchPicture(kotlin) {
             layoutQueued = true
             postOnAnimation(layoutRunnable)
         }`],
+  ]);
+  return rewrite(picture, 'this@ExoPlayerView.bindSurface(null)', [
+    ['        addView(playerView, playerViewLayoutParams)', `        // Android dispatches detach to children in order before the parent.
+        // Unbind Media3 while its SurfaceView holder is still alive, including
+        // during fullscreen reparenting. Only setPlayer changes requestedPlayer.
+        addView(object : View(context) {
+            override fun onDetachedFromWindow() {
+                this@ExoPlayerView.bindSurface(null)
+                super.onDetachedFromWindow()
+            }
+        }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, 0, LayoutParams(0, 0))
+        addView(playerView, playerViewLayoutParams)`],
   ]);
 }
 

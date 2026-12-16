@@ -467,14 +467,29 @@ describe('HTML5 trailer recovery', () => {
     const native = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/SecurityVaultModule.kt'), 'utf8')
       .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
     for (const required of ['settings.domStorageEnabled = true', 'settings.javaScriptEnabled = true',
-      'settings.mediaPlaybackRequiresUserGesture = false', 'setLayerType(View.LAYER_TYPE_HARDWARE',
+      'settings.mediaPlaybackRequiresUserGesture = false', 'FLAG_HARDWARE_ACCELERATED',
       'CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)', 'https://www.youtube.com/embed/',
       'android.net.Uri.encode(origin)', 'mapOf("Referer" to "$origin/")', '&start=$start&vq=',
-      'old.destroy()', 'webView = createWebView()', 'webChromeClient = posterClient', 'loadTrailer(currentVideoId, JSONObject()',
+      'disposeWebView()', 'webView = createWebView()', 'webChromeClient = posterClient', 'loadTrailer(currentVideoId, JSONObject()',
       'appendDebugLog("TRAILER_INIT"', 'appendDebugLog("TRAILER_RECOVERY"']) expect(native).toContain(required);
     expect(native).not.toContain('settings.userAgentString');
     expect(native).not.toContain('shouldInterceptRequest');
   });
+});
+
+test('trailer browser waits for the native dialog and cannot remount after dismissal', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/com/gdstream/SecurityVaultModule.kt'), 'utf8');
+  const dialog = source.split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
+  const mount = dialog.split('fun openWeb(')[1].split('fun openNative(')[0];
+  expect(mount).toMatch(/ioExecutor.execute[\s\S]*trailerControlsScript[\s\S]*uiHandler.post/);
+  expect(mount).toContain('root.postOnAnimationDelayed(mount');
+  expect(mount).toContain('generation == ticket && dialog.isShowing');
+  expect(mount).toMatch(/current\(\) && root.isAttachedToWindow[\s\S]*mountWeb\(/);
+  expect(dialog).toContain('pendingMount?.let { root.removeCallbacks(it) }');
+  expect(dialog).toMatch(/override fun dismiss\(\)[\s\S]*clearTrailerSession\(\)[\s\S]*super.dismiss\(\)/);
+  const dispose = dialog.split('fun disposeWebView()')[1].split('fun clearEngine()')[0];
+  expect(dispose).toMatch(/activeWebView = null[\s\S]*stopLoading[\s\S]*about:blank[\s\S]*removeView[\s\S]*destroy/);
+  expect(dialog).not.toContain('setLayerType(View.LAYER_TYPE_HARDWARE');
 });
 
 test('native fatal errors hand position, current quality and pause intent to the WebView; the restriction card leaves language navigation accessible', () => {

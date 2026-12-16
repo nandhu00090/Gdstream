@@ -382,8 +382,10 @@ internal class IsoChunkCache(
     private data class HlsWindow(val id: String, val owner: IsoReadSession, var start: Long)
     private var hlsWindow: HlsWindow? = null
 
+    fun discPlaybackBytes(file: IsoVirtualFile, videoHeight: Int) = policy.blockBytes(file.rawSize, videoHeight)
+
     fun discHlsBytes(file: IsoVirtualFile, videoHeight: Int): Int? =
-        if (policy.constrained) null else policy.blockBytes(file.rawSize, videoHeight)
+        if (policy.constrained) null else discPlaybackBytes(file, videoHeight)
 
     @Synchronized fun prefetchDiscHls(id: String, file: IsoVirtualFile, start: Long, sourceSize: Long,
                                       videoHeight: Int, seek: Boolean, fetch: (Long, Long, IsoReadSession) -> ByteArray) {
@@ -572,7 +574,6 @@ internal class IsoChunkCache(
         flights.getOrPut(key) {
             Flight(key.discBytes != 0 && policy.constrained).also { created ->
                 if (key.discBytes != 0) {
-                    created.stopWhenUnused = true
                     created.owner.rangeWindowBytes = key.discBytes
                 }
                 created.task = object : java.util.concurrent.FutureTask<Int>({
@@ -655,7 +656,11 @@ internal class IsoChunkCache(
             if (warmer) flight.warmers.remove(session) else flight.readers--
             releaseBuffer(flight)
             if (flight.readers != 0 || flights[key] !== flight) return
-            val stop = flight.warmers.isEmpty() && (flight.stopWhenUnused || session.cancelOrphanedReads && session.isCancelled)
+            // External players commonly close the old Range before opening its replacement.
+            // Reuse the bounded orphan timer below, but never defer explicit stop or seek.
+            val immediate = !session.allowRangeReconnect &&
+                (key.discBytes != 0 || session.cancelOrphanedReads && session.isCancelled)
+            val stop = flight.warmers.isEmpty() && (flight.stopWhenUnused || immediate)
             if (stop || flight.retireAfterDemand && !blocks.pinned(key)) {
                 flights.remove(key)
                 return@synchronized
