@@ -13,11 +13,19 @@ const targets = [
 
 // This is the PlayerView that owns the main playback SurfaceView.
 const pictureFile = path.join(path.dirname(targets[0]), 'ExoPlayerView.kt');
-const picture = fs.readFileSync(pictureFile, 'utf8');
-const shutter = 'setShutterBackgroundColor(Color.TRANSPARENT)';
-if (!picture.includes(shutter)) throw new Error('PlayerView transparent shutter anchor missing');
-if (!picture.includes('setKeepContentOnPlayerReset(true)')) {
-  fs.writeFileSync(pictureFile, picture.replace(shutter, shutter + '\n        setKeepContentOnPlayerReset(true)'));
+const {patchMount, patchPicture} = require('./patch-player-mount');
+fs.writeFileSync(pictureFile, patchPicture(fs.readFileSync(pictureFile, 'utf8')));
+for (const xml of ['onyx_player.xml', 'onyx_picture.xml']) {
+  fs.copyFileSync(path.join(__dirname, 'rnv', xml), path.resolve(path.dirname(pictureFile), '../../../../res/layout', xml));
+}
+
+// A fresh factory per source keeps request headers out of the process-wide RNV cache.
+const dataFile = path.join(path.dirname(pictureFile), 'DataSourceUtil.kt');
+const data = fs.readFileSync(dataFile, 'utf8');
+if (!data.includes('@JvmStatic\n    fun buildDataSourceFactory(')) {
+  const patched = data.replace('private fun buildDataSourceFactory(', '@JvmStatic\n    fun buildDataSourceFactory(');
+  if (patched === data) throw new Error('Missing RNV transport factory');
+  fs.writeFileSync(dataFile, patched);
 }
 
 const oldTrackSnippet = `                    for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {
@@ -245,7 +253,7 @@ for (const file of targets) {
 
     
     content = content.replace('                    try { com.gdstream.VideoPlayerModule.attachAudioSession(player.getAudioSessionId()); } catch (Exception ignored) {}', '');
-    content = patchAudioFocus(patchPlayerLifecycle(patchIsoPlayer(content)));
+    content = patchMount(patchAudioFocus(patchPlayerLifecycle(patchIsoPlayer(content))));
     content = content.replace(/^( +)Track (track|textTrack) = new Track\(\);(?!\n *\2\.setSourceFormat)/gm,
       '$1Track $2 = new Track();\n$1$2.setSourceFormat(format);');
     fs.writeFileSync(file, content, 'utf8');

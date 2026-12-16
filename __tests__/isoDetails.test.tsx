@@ -1874,6 +1874,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
       expect(style.aspectRatio).toBeUndefined();
       expect(style.overflow).not.toBe('hidden');
     };
+    expect(foreground.findAllByProps({testID: 'player-level-osd'})).toHaveLength(0);
     const checkOverlay = () => {
       expect(get('player-overlay-viewport')).toBe(foreground);
       expect(foreground.props).toMatchObject({collapsable: false, removeClippedSubviews: false, renderToHardwareTextureAndroid: true});
@@ -1883,7 +1884,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
       expect(media.findByType('Video' as any)).toBe(video);
       expect(foreground.findAllByType('Video' as any)).toHaveLength(0);
       unscaled(root);
-      for (const id of ['player-hud', 'hud-scrim', 'player-level-osd', 'buffering-layer', 'player-gesture-surface']) {
+      for (const id of ['player-hud', 'hud-scrim', 'buffering-layer', 'player-gesture-surface']) {
         const layer = foreground.findByProps({testID: id});
         expect(media.findAllByProps({testID: id})).toHaveLength(0);
         for (let node = layer; node !== foreground; node = node.parent!) unscaled(node);
@@ -1899,6 +1900,8 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
           gesture.onPanResponderRelease!(event(), drag);
         });
         const meter = foreground.findByProps({testID: 'player-level-osd'});
+        expect(media.findAllByProps({testID: 'player-level-osd'})).toHaveLength(0);
+        for (let node = meter; node !== foreground; node = node.parent!) unscaled(node);
         expect(StyleSheet.flatten(meter.props.style)).toMatchObject({alignItems: align, paddingLeft: 46, paddingRight: 24});
         expect(meter.findByProps({accessibilityLabel: label}).props.accessibilityValue.now).toBeGreaterThan(0);
         const fill = StyleSheet.flatten(meter.findByProps({testID: 'player-level-fill'}).props.style);

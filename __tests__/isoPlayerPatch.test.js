@@ -89,7 +89,7 @@ test('the installed player applies the disc start before prepare and wires the p
 test('the installed Android PlayerView retains its picture behind the transparent shutter', () => {
   const kotlin = require('fs').readFileSync(require.resolve(
     'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt'), 'utf8');
-  const init = kotlin.split('PlayerView(context).apply {')[1].split('\n    }')[0];
+  const init = kotlin.split('as PlayerView).apply {')[1].split('\n    }')[0];
   expect(init).toContain('setShutterBackgroundColor(Color.TRANSPARENT)');
   expect(init).toContain('setKeepContentOnPlayerReset(true)');
 });
@@ -120,6 +120,47 @@ test('player drop invalidates work once, detaches both video listeners and the s
   const release = installedPlayer.split('private void releasePlayer()')[1].split('\n    }')[0];
   expect(release).toContain('closeIsoPolicy();');
   expect(release).toContain('getMethod("releasePlayerResources"');
-  expect(release).toMatch(/player\.removeListener\(this\);[\s\S]*exoPlayerView\.setPlayer\(null\);\s*player\.clearVideoSurface\(\);\s*player\.stop\(\);\s*} finally \{\s*player\.release\(\);/);
+  expect(release).toMatch(/player\.removeListener\(this\);[\s\S]*exoPlayerView\.setPlayer\(null\);\s*} finally \{\s*player\.release\(\);/);
   expect(release.match(/player\.release\(\)/g)).toHaveLength(1);
+});
+
+const {patchPicture, patchMount} = require('../scripts/patch-player-mount');
+const picture = require('fs').readFileSync(require.resolve(
+  'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt'), 'utf8');
+
+test('RNV startup builds transport off-thread and checks the live generation at each frame boundary', () => {
+  expect(patchMount(installedPlayer)).toBe(installedPlayer);
+  expect(() => patchMount('upstream changed')).toThrow('anchor');
+  const gate = installedPlayer.split('private void gdAfterFrame(')[1].split('\n    }')[0];
+  expect(gate).toMatch(/postFrameCallback[\s\S]*generation != gdInitGeneration[\s\S]*mainHandler.post[\s\S]*!viewHasDropped && generation == gdInitGeneration\) step.run/);
+  const init = installedPlayer.split('private void initializePlayer()')[1].split('public void getCurrentPosition')[0];
+  expect(init).toMatch(/GD_PREPARE.execute[\s\S]*DataSourceUtil.buildDataSourceFactory[\s\S]*mainHandler.post\(\(\) -> gdAfterFrame[\s\S]*initializePlayerCore[\s\S]*gdAfterFrame\(generation, mainRunnable\)/);
+  expect(installedPlayer.split('public void setSrc(')[1].split('public void clearSrc')[0]).not.toContain('DataSourceUtil');
+  expect(installedPlayer).toContain('if (controls) reLayout(exoPlayerView)');
+});
+
+test('only the source owns the picture, including clear then drop and temporary reparent', () => {
+  expect(patchPicture(picture)).toBe(picture);
+  expect(installedPlayer.match(/exoPlayerView\.setPlayer\(player\)/g)).toHaveLength(1);
+  expect(installedPlayer).toMatch(/initializePlayerSource\(Source runningSource\) \{\s*exoPlayerView\.setPlayer\(player\);[\s\S]*player.prepare\(\)/);
+  expect(installedPlayer).toMatch(/void clearSrc\(\) \{\s*\+\+gdInitGeneration;\s*exoPlayerView.setPlayer\(null\);[\s\S]*player.stop\(\)/);
+  expect(installedPlayer).not.toContain('player.clearVideoSurface()');
+  expect(picture).toMatch(/onDetachedFromWindow\(\) \{\s*bindSurface\(null\)\s*super.onDetachedFromWindow/);
+  expect(picture).toMatch(/super.onAttachedToWindow\(\)\s*bindSurface\(requestedPlayer\)/);
+  expect(picture).toMatch(/if \(currentPlayer === player\) return[\s\S]*removeCallbacks\(layoutRunnable\)[\s\S]*currentPlayer.removeListener[\s\S]*playerView.player = player/);
+  expect(picture).toMatch(/!layoutQueued\) \{\s*layoutQueued = true\s*postOnAnimation\(layoutRunnable\)/);
+  expect(picture).not.toContain('playerView.post {');
+});
+
+test('the mounted Media3 layout keeps subtitle and output hosts without inflating hidden native controls', () => {
+  const read = file => require('fs').readFileSync(require.resolve(
+    'react-native-video/android/src/main/res/layout/' + file + '.xml'), 'utf8');
+  expect(read('onyx_player')).toContain('app:player_layout_id="@layout/onyx_picture"');
+  const content = read('onyx_picture');
+  for (const id of ['exo_content_frame', 'exo_shutter', 'exo_subtitles', 'exo_overlay']) {
+    expect(content).toContain('@id/' + id);
+  }
+  expect(content).not.toMatch(/exo_controller|ProgressBar/);
+  expect(picture).not.toContain('useController = true');
+  expect(installedPlayer).toContain('if (controls) initializePlayerControl();');
 });

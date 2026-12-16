@@ -76,6 +76,7 @@ class MainActivity : ReactActivity(), ReactInstanceEventListener, ExtraWindowEve
   }
 
   override fun onDestroy() {
+    window.decorView.removeCallbacks(playerLayout)
     (application as MainApplication).reactHost.removeReactInstanceEventListener(this)
     navigationContext?.removeExtraWindowEventListener(this)
     legacyDialogs.keys.toList().forEach(::onExtraWindowDestroy)
@@ -118,14 +119,18 @@ class MainActivity : ReactActivity(), ReactInstanceEventListener, ExtraWindowEve
     }
   }
 
+  private val playerLayout = Runnable {
+    val content = findViewById<android.view.ViewGroup>(android.R.id.content) ?: return@Runnable
+    // Include same-size cutout swaps, which may not trigger a dimension event.
+    for (index in 0 until content.childCount) content.getChildAt(index).requestLayout()
+    content.requestLayout()
+    content.requestApplyInsets()
+  }
+
   private fun refreshPlayerLayout() {
-    val content = findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
-    content.post {
-      // Re-measure React's surface with the new window specs, including same-size cutout swaps.
-      for (index in 0 until content.childCount) content.getChildAt(index).requestLayout()
-      content.requestLayout()
-      content.requestApplyInsets()
-    }
+    // PiP, immersive mode and rotation can all request the same traversal.
+    window.decorView.removeCallbacks(playerLayout)
+    window.decorView.postOnAnimation(playerLayout)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

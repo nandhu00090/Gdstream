@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.12]
+
+- Player startup skips the unused native controls and spreads initialization across frames.
+- Playback cleanup detaches the video output once and cancels pending layout work when leaving the player.
+
 ## [2.0.11]
 
 - External playback renews access in the background and ignores delayed launches and Stop actions from older sessions.

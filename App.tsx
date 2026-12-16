@@ -682,6 +682,12 @@ const PlayerLevelHud = React.memo(function PlayerLevelHud({sample, leftInset, ri
   sample: PlayerValue<LevelSample>; leftInset: number; rightInset: number;
 }) {
   const level = React.useSyncExternalStore(sample.subscribe, sample.snapshot);
+  // Create the animated meter only on the first edge gesture. Keep it alive for fade-out.
+  const [activated, setActivated] = useState(false);
+  useEffect(() => {
+    if (level.visible) setActivated(true);
+  }, [level.visible]);
+  if (!activated && !level.visible) return null;
   return <PlayerLevelIndicator {...level} leftInset={leftInset} rightInset={rightInset} />;
 });
 
@@ -2197,12 +2203,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
   }, [isPaused, playerVisible, selectedFile, persistPlaybackProgress]);
 
+  // Let the landscape surface leave the tree before rotating its replacement.
+  // A quick reopen cancels the pending portrait request.
+  const restorePortrait = useRef(false);
+  useEffect(() => {
+    if (playerVisible) {
+      restorePortrait.current = false;
+      return;
+    }
+    if (!restorePortrait.current) return;
+    const frame = requestAnimationFrame(() => {
+      restorePortrait.current = false;
+      if (!playing.current) Orientation.lockToPortrait();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [playerVisible]);
+
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
     playerBounds.current = null;
     setHudFrame(null);
     setFitHint(false);
     setIsPaused(true);
-    // clearSrc stops ExoPlayer and clears its media items before the view drops.
+    // Native clearSrc and view disposal share the same idempotent output detach.
     videoRef.current?.setSource?.();
     externalAudioRef.current?.setSource?.();
     if (cancelProxy !== false) SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
@@ -2210,7 +2232,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       persistPlaybackProgress(selectedFile.name, currentTimeRef.current, durationRef.current, true);
     }
     if (!IS_TV) {
-      Orientation.lockToPortrait();
+      restorePortrait.current = true;
       setIsFullscreen(false);
     }
     setShowAudioBrowserModal(false);
