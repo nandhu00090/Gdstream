@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.14]
+
+- Onyx now mixes multichannel audio to stereo for Bluetooth headphones and other stereo outputs, including during Blu-ray ISO and MKV playback.
+- Audio follows output changes during playback and preserves surround sound on compatible PCM devices.
+
 ## [2.0.13]
 
 - External Blu-ray playback reuses in-flight disc reads when a player reconnects to change audio.

@@ -98,6 +98,22 @@ const {patchPlayerLifecycle} = require('../scripts/patch-player-lifecycle');
 const installedPlayer = require('fs').readFileSync(require.resolve(
   'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
 
+test('both disc and sidecar players decode to the same route-aware PCM sink', () => {
+  const native = name => require('fs').readFileSync(require('path').join(__dirname,
+    '../android/app/src/main/java/com/gdstream', name + '.kt'), 'utf8');
+  expect(installedPlayer).toContain('Class.forName("com.gdstream.OnyxGainAudioProcessor")');
+  expect(installedPlayer).toContain('DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER');
+  expect(native('VideoPlayerModule')).toContain('OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true)');
+  const chain = native('OnyxGainAudioProcessor');
+  expect(chain).toContain('.setAudioTrackProvider(route.provider)');
+  expect(chain).toContain('.setAudioProcessors(arrayOf(mixer, gain))');
+  expect(chain).toContain('return OnyxPcmSink(sink, route, mixer)');
+  const sink = native('OnyxAudioRoute');
+  expect(sink).toContain('AudioOffloadSupport.DEFAULT_UNSUPPORTED');
+  expect(sink).toContain('AudioSink.OFFLOAD_MODE_DISABLED');
+  expect(sink).toMatch(/if \(next != stereo\)[\s\S]*route\.detach\(\)[\s\S]*super\.flush\(\)[\s\S]*super\.configure\([\s\S]*super\.handleBuffer\(/);
+});
+
 test('prepare the unbound builder off the UI thread, bind only the latest live source on the application looper', () => {
   expect(patchPlayerLifecycle(installedPlayer)).toBe(installedPlayer);
   expect(() => patchPlayerLifecycle('upstream changed')).toThrow('anchor');

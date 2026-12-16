@@ -2,15 +2,12 @@ package com.gdstream
 
 import android.content.Context
 import androidx.media3.common.C
-import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 import java.util.WeakHashMap
 import kotlin.math.*
@@ -99,16 +96,13 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
         @JvmStatic fun createSink(context: Context, playbackParams: Boolean, external: Boolean): AudioSink {
             val gain = OnyxGainAudioProcessor(external)
             synchronized(this) { processors[gain] = Unit }
+            val route = OnyxAudioRoute(context.applicationContext)
+            val mixer = ChannelMixingAudioProcessor()
             val sink = DefaultAudioSink.Builder(context).setEnableFloatOutput(false)
-                .setEnableAudioTrackPlaybackParams(playbackParams).setAudioProcessors(arrayOf(gain)).build()
-            // Decoders must produce PCM even on a passthrough-capable HDMI route. A later
-            // slider change can then take effect without restarting playback.
-            return object : ForwardingAudioSink(sink) {
-                override fun getFormatSupport(format: Format) = if (format.sampleMimeType == MimeTypes.AUDIO_RAW)
-                    super.getFormatSupport(format) else AudioSink.SINK_FORMAT_UNSUPPORTED
-                override fun supportsFormat(format: Format) = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
-                override fun getFormatOffloadSupport(format: Format) = AudioOffloadSupport.DEFAULT_UNSUPPORTED
-            }
+                .setAudioTrackProvider(route.provider)
+                .setEnableAudioTrackPlaybackParams(playbackParams)
+                .setAudioProcessors(arrayOf(mixer, gain)).build()
+            return OnyxPcmSink(sink, route, mixer)
         }
     }
 }

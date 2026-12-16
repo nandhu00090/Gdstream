@@ -1,0 +1,58 @@
+package com.gdstream
+
+import android.media.AudioDeviceInfo
+import androidx.media3.common.MimeTypes
+import org.junit.Assert.*
+import org.junit.Test
+
+class OnyxAudioRouteTest {
+    @Test fun bluetoothAlwaysMixesSurroundEvenIfTheDeviceReportsEightChannels() {
+        for (type in listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST)) {
+            assertTrue(PcmOutput.bluetooth(type))
+            for (count in 1..8)
+                assertEquals(count > 2, PcmOutput.needsStereo(count, type, intArrayOf(2, 6, 8)))
+        }
+    }
+
+    @Test fun stereoAndUnknownRoutesAreSafeAndCapablePcmRoutesCanReturnToSurround() {
+        val hdmi = AudioDeviceInfo.TYPE_HDMI
+        val supported = intArrayOf(2, 6, 8)
+        assertFalse(PcmOutput.needsStereo(8, hdmi, supported))
+        assertTrue(PcmOutput.needsStereo(8, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, supported))
+        assertTrue(PcmOutput.needsStereo(8, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, intArrayOf(2)))
+        assertTrue(PcmOutput.needsStereo(8, hdmi, intArrayOf()))
+        assertTrue(PcmOutput.needsStereo(8, hdmi, intArrayOf(2, 6)))
+        assertFalse(PcmOutput.needsStereo(6, hdmi, supported))
+        for (count in 1..8) assertTrue(PcmOutput.matrix(count, false).isIdentity)
+        for (count in 1..2) assertTrue(PcmOutput.matrix(count, true).isIdentity)
+    }
+
+    @Test fun onlyPcmCanBypassTheDecoders() {
+        assertTrue(PcmOutput.accepts(MimeTypes.AUDIO_RAW))
+        for (mime in listOf(null, MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_TRUEHD,
+            MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC))
+            assertFalse(PcmOutput.accepts(mime))
+    }
+
+    @Test fun surroundMatricesKeepCenterAndBassInBothEarsWithoutCrossingSides() {
+        for (count in listOf(6, 8)) {
+            val m = PcmOutput.matrix(count, true)
+            assertEquals(2, m.outputChannelCount)
+            assertEquals(count, m.inputChannelCount)
+            for (ear in 0..1) {
+                fun weight(channel: Int) = m.getMixingCoefficient(channel, ear)
+                val front = weight(ear)
+                assertTrue(front > 0)
+                assertEquals(0f, weight(1 - ear), 0f)
+                assertEquals(0.7071f, weight(2) / front, 0.0001f)
+                assertEquals(0.3162f, weight(3) / front, 0.0001f)
+                for (pair in 4 until count step 2) {
+                    assertEquals(if (count == 6) 0.7071f else 0.5f, weight(pair + ear) / front, 0.0001f)
+                    assertEquals(0f, weight(pair + 1 - ear), 0f)
+                }
+                assertEquals(1f, (0 until count).map(::weight).sum(), 0.000001f)
+            }
+        }
+    }
+}
