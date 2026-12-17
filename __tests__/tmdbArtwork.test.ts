@@ -309,3 +309,38 @@ test.each([null, undefined, 'old.png'])('repairs a fresh titled Hero with legacy
   expect(await new TitleArtworkCache().load(target, true)).toEqual(updated);
   expect(request).not.toHaveBeenCalled();
 });
+
+test('a higher-rated neutral landscape wins over weaker localized art without a logo', () => {
+  const neutral = asset('neutral.jpg', null, 1920, 1080, 9);
+  const choice = selectArtwork({backdrops: [en, ta, neutral], posters: [poster], logos: []}, 'ta');
+  expect(choice).toMatchObject({heroBackdropIsTextless: true, heroBackdropUrl: cdn + 'w1280/neutral.jpg'});
+});
+
+test('only a retired details endpoint invalidates a poster-only ID during artwork refresh', async () => {
+  const cache = new TitleArtworkCache();
+  const target = artworkTarget({tmdbId: 85612, title: 'Orchid'}, false);
+  const onRetiredId = jest.fn();
+  request.mockImplementation(async uri => {
+    if (uri.includes('/images')) throw {status: 404};
+    throw {status: 503};
+  });
+  await cache.load(target, true, false, {at: 1, reason: 'missing', onRetiredId});
+  expect(onRetiredId).not.toHaveBeenCalled();
+  request.mockRejectedValue({status: 404});
+  await cache.load(target, true, false, {at: 2, reason: 'missing', onRetiredId});
+  expect(onRetiredId).toHaveBeenCalledTimes(1);
+  expect(onRetiredId).toHaveBeenCalledWith(85612);
+});
+
+test('appended artwork survives restart while the worldwide image lookup stays eligible', async () => {
+  const first = new TitleArtworkCache();
+  await first.rememberDetails('movie', 85613, selectArtwork(artwork));
+  const restored = new TitleArtworkCache();
+  await restored.hydrate();
+  const target = artworkTarget({tmdbId: 85613, originalLanguage: 'ta'}, false);
+  expect(restored.snapshot(target)).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg',
+    logoUrl: cdn + 'w500/title.png'});
+  request.mockRejectedValue(new Error('offline'));
+  expect(await restored.load(target, true)).toEqual(restored.snapshot(target));
+  expect(request).toHaveBeenCalledWith(expect.stringContaining('/movie/85613/images'));
+});

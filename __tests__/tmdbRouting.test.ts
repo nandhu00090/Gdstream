@@ -1,8 +1,9 @@
+import {heroCandidates, selectHero} from '../src/components/heroReleases';
 import {resolveTitleMetadata} from '../src/components/titleDiscovery';
 import {catalogJson} from '../catalogRequests';
 import {bindTmdbSession} from '../src/auth/tmdbSession';
 import {TMDB_API, TMDB_IMAGES} from '../tmdbEndpoints';
-import {artworkTarget, TitleArtworkCache} from '../src/components/tmdbArtwork';
+import {artworkTarget, titleArtwork, TitleArtworkCache} from '../src/components/tmdbArtwork';
 import {CollectionMetadataCache} from '../src/components/collectionMetadata';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 
@@ -237,4 +238,76 @@ test('manual artwork repair distinguishes unmatched search, HTTP and transport f
     expect(lines).toContain('images=NETWORK_ERROR');
     expect(lines).not.toMatch(/private transport message|Bearer|https:/);
   } finally { log.mockRestore(); }
+});
+
+test('a retired ID with no detail cache is excluded even when search still lists it first', async () => {
+  const stale = {id: 81500, title: 'Ramayana', release_date: '2026-10-01'};
+  const current = {...stale, id: 81501, title: 'Ramayana: Part One', original_language: 'hi'};
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('/movie/81500?')) return response(404);
+    if (url.includes('/search/movie?')) return response(200, {results: [stale, current]});
+    if (!url.includes('/movie/81501?')) return response(500);
+    return response(200, {...current, overview: 'An epic journey.', vote_average: 8, poster_path: '/poster.jpg',
+      images: {backdrops: [{file_path: '/frame.jpg', iso_639_1: null, aspect_ratio: 1.78}],
+        posters: [], logos: [{file_path: '/logo.png', iso_639_1: 'en'}]},
+      credits: {cast: [{id: 11, name: 'Ranbir Kapoor', profile_path: '/rk.jpg'}],
+        crew: [{job: 'Director', name: 'Director'}]}});
+  });
+  const changed = jest.fn();
+  const unsubscribe = titleArtwork.subscribe(changed);
+  const result = await resolveTitleMetadata('movie', true, stale.title, '2026', 'hi',
+    {tmdbId: stale.id, cast: 'Ranbir Kapoor, Yash', poster: '/old.jpg'}, 'explicit');
+  unsubscribe();
+  expect(result?.meta).toMatchObject({tmdbId: current.id, director: 'Director', rating: '8.0',
+    overview: 'An epic journey.', cast: [{profileUrl: TMDB_IMAGES + '/w185/rk.jpg'}]});
+  expect(urls()).toHaveLength(3);
+  const full = new URL(urls()[2]);
+  expect(full.searchParams.get('append_to_response')).toContain('credits,images');
+  expect(full.searchParams.get('include_image_language')?.split(',').sort()).toEqual(['en','hi','kn','ml','null','ta','te']);
+  expect(changed).toHaveBeenCalled();
+  expect(titleArtwork.snapshot(artworkTarget(result!.meta, false))).toMatchObject({
+    heroBackdropIsTextless: true, logoUrl: TMDB_IMAGES + '/w500/logo.png'});
+  const item = {name: 'Ramayana.mkv', tmdbId: stale.id};
+  const candidates = heroCandidates([{item, key: 'epic', series: false, episodes: [], upload: 0}], {[item.name]: result!.meta});
+  expect(selectHero(candidates, {}, '2026-12-01', titleArtwork.getHeroBackdrops())[0]).toMatchObject({
+    identity: 'movie/81501', backdrop: TMDB_IMAGES + '/w1280/frame.jpg'});
+  await resolveTitleMetadata('movie', true, stale.title, '2026', 'hi', result!.meta, 'explicit');
+  expect(urls()).toHaveLength(3);
+});
+
+test('a first search can itself return a retired ID and recover without a cached ID', async () => {
+  const hit = {id: 81502, title: 'Avarachan and Sons', release_date: '2026-04-01'};
+  const fresh = {...hit, id: 81503};
+  fetchMock.mockResolvedValueOnce(response(200, {results: [hit]})).mockResolvedValueOnce(response(404))
+    .mockResolvedValueOnce(response(200, {results: [hit, fresh]}))
+    .mockResolvedValueOnce(response(200, {...fresh, overview: 'A family.'}));
+  const result = await resolveTitleMetadata('movie', true, 'Avarachan & Sons', '2026', '', undefined);
+  expect(result?.meta).toMatchObject({tmdbId: fresh.id, overview: 'A family.'});
+  expect(urls().filter(url => url.includes('/movie/81502?'))).toHaveLength(1);
+});
+
+test.each([
+  ['Vishwanath and Sons', 'Vishwanath & Sons', '2027-01-01'],
+  ['Avarachan & Sons', 'Avarachan and Sons', ''],
+  ['Vaazha II: Biopic of a Billion Bros', 'Vaazha 2', '2026-04-01'],
+  ['Vaazha 3 - A Sequel', 'Vaazha III', '2026-01-01'],
+])('search for %s drops the year and tries a simplified spelling', async (title, alternate, release_date) => {
+  const hit = {id: 81504, title: alternate, release_date, vote_count: 0, original_language: 'unknown'};
+  fetchMock.mockImplementation(async (uri: string) => response(200, {
+    results: new URL(uri).searchParams.get('query') === alternate ? [hit] : [],
+  }));
+  expect(await searchTmdbTitle('movie', true, title, '2026', 'ml')).toEqual(hit);
+  expect(urls()[0]).toContain('&year=2026');
+  expect(urls()[1]).toBe(urls()[0].replace('&year=2026', ''));
+  expect(new Set(urls()).size).toBe(urls().length);
+});
+
+test('cast confirms an ambiguous subtitle match despite a shifted date and low popularity', async () => {
+  const hit = {id: 81505, title: 'Ramayana: The Beginning', release_date: '2026-11-01', popularity: 90};
+  const other = {...hit, id: 81506, release_date: '2025-12-31', popularity: 0};
+  fetchMock.mockImplementation(async (uri: string) => {
+    if (uri.includes('/search/movie?')) return response(200, {results: [hit, other]});
+    return response(200, {cast: [{name: uri.includes('/81506/') ? 'Yash' : 'Another Actor'}]});
+  });
+  expect(await searchTmdbTitle('movie', true, 'Ramayana', '2026', '', undefined, {cast: ['Yash']})).toEqual(other);
 });

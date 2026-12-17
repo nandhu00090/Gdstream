@@ -6,7 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Image} from 'react-native';
 import {catalogJson} from '../../catalogRequests';
 import {extractSeasonNumberFromFolder, isVideoFileItem, parseMediaFilename, selectBestTmdbTvMatch} from '../../mediaClassification';
-import {searchTmdbTitle} from './tmdbSearch';
+import {searchTmdbTitle, type SearchHints} from './tmdbSearch';
 import {episodePresentation} from './playerControls';
 
 const PREFIX = 'onyx.tmdb.episodes.v1.';
@@ -174,7 +174,7 @@ export class EpisodeMetadataCache {
     }).catch(() => {});
   }
 
-  async resolve(show: SeriesIdentity, metadataEnabled: boolean, mode?: 'reload') {
+  async resolve(show: SeriesIdentity, metadataEnabled: boolean, mode?: 'reload', hints?: SearchHints) {
     await this.hydrate();
     const key = showKey(show), cached = this.show(show);
     if (cached && ((!mode && fresh(cached)) || !metadataEnabled)) {
@@ -185,13 +185,13 @@ export class EpisodeMetadataCache {
       return cached.hit;
     }
     if (!metadataEnabled) return;
-    return this.single(key + ':' + (show.tmdbId || '') + (mode || ''), async () => {
+    return this.single(key + ':' + (show.tmdbId || '') + (mode || '') + (hints?.excludeId || ''), async () => {
       let hit: Show['hit'] | undefined;
       if (show.tmdbId) {
         hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId);
         if (hit?.id !== show.tmdbId) return cached?.hit;
       } else {
-        hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language, mode);
+        hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language, mode, hints);
       }
       if (!hit?.id) return mode ? undefined : cached?.hit;
       const old = cached?.hit.id === hit.id ? cached.hit : undefined;

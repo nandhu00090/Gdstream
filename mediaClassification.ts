@@ -467,7 +467,7 @@ export const isUsableCachedMetadata = (cached: any, info: ParsedMediaInfo): bool
 };
 
 // A season subtitle can carry the season's year rather than the show's first air year.
-function seriesBase(title: string) {
+export function subtitleBase(title: string) {
   return title.trim().match(/^(.+?)(?:\s*:\s*|\s*[-–—]\s+).+$/)?.[1].trim();
 }
 
@@ -492,7 +492,7 @@ export const buildTvSearchQueries = (searchTitle: string): string[] => {
     q.replace(/\b([A-Za-z](?:\s+[A-Za-z])+)\b/g, m => m.split(/\s+/).join(''));
 
   push(trimmed);
-  const base = seriesBase(trimmed);
+  const base = subtitleBase(trimmed);
   if (base && base.length >= 2) {
     push(base);
     push(dotInitials(base));
@@ -515,6 +515,7 @@ function sequelSearchTitle(title: string) {
       const zero = ['०', '০', '௦', '౦', '೦', '൦'].find(z => digit >= z && digit.charCodeAt(0) - z.charCodeAt(0) < 10)!;
       return String(digit.charCodeAt(0) - zero.charCodeAt(0));
     })
+    .replace(/\s+(ii|iii)\b/gi, (_, n: string) => ' ' + sequelNumbers[n.toLowerCase()])
     .replace(/([\p{L}])(\d+)$/u, '$1 $2')
     .replace(/\s+(?:part\s+)?(ii|iii|iv|v|vi|vii|viii|ix|x|\d+)$/i, (_, n: string) => ' ' + (sequelNumbers[n.toLowerCase()] || n));
 }
@@ -528,7 +529,7 @@ function numberedTitle(title: string) {
 
 export function sequelSearchQueries(title: string) {
   const spaced = sequelSearchTitle(title);
-  const roman = spaced.replace(/ (\d+)$/, (suffix, n: string) => {
+  const roman = spaced.replace(/ (\d+)\b/g, (suffix, n: string) => {
     const numeral = Object.keys(sequelNumbers).find(key => sequelNumbers[key] === n);
     return numeral ? ' ' + numeral.toUpperCase() : suffix;
   });
@@ -536,18 +537,20 @@ export function sequelSearchQueries(title: string) {
 }
 
 function titleIdentity(title: string) {
-  return sequelSearchTitle(title).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  return sequelSearchTitle(title).toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 
 export function validTmdbId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function matchTitle(results: any[], kind: 'movie' | 'tv', title: string, year: string, lang: string) {
+export function rankTmdbMatches(results: any[], kind: 'movie' | 'tv', title: string, year: string, lang: string) {
   const forms = kind === 'tv' ? [title, ...buildTvSearchQueries(title)] : [title];
   const variants = forms.map(titleIdentity).filter(Boolean);
   const numbers = forms.map(name => titleIdentity(numberedTitle(name))).filter(Boolean);
-  const parent = kind === 'tv' ? seriesBase(title) : undefined;
+  const base = subtitleBase(title);
+  const parent = kind === 'tv' ? base : undefined;
+  const root = base && titleIdentity(numberedTitle(base));
   const parents = parent ? [parent, withoutInitials(parent)].map(titleIdentity) : [];
   const targetYear = Number(year);
   let ranked = results.flatMap(hit => {
@@ -558,6 +561,13 @@ function matchTitle(results: any[], kind: 'movie' | 'tv', title: string, year: s
     if (variant < 0) {
       const numbered = labels.map(name => titleIdentity(numberedTitle(name)));
       if (numbers.some(v => numbered.includes(v))) variant = variants.length;
+    }
+    if (variant < 0 && kind === 'movie') {
+      // Compare the whole base, not an arbitrary string prefix. Keep sequel
+      // numbers on the base so "Vaazha II" cannot resolve to "Vaazha".
+      const roots = labels.map(label => titleIdentity(numberedTitle(subtitleBase(label) || '')));
+      if (numbers.some(n => n.length >= 4 && roots.includes(n)) ||
+          (root && root.length >= 4 && labels.some(label => titleIdentity(numberedTitle(label)) === root))) variant = variants.length + 1;
     }
     if (variant < 0) return [];
     const actual = Number((hit.release_date || hit.first_air_date || '').slice(0, 4));
@@ -570,16 +580,16 @@ function matchTitle(results: any[], kind: 'movie' | 'tv', title: string, year: s
     ranked = ranked.filter(row => !row.seasonYear);
   }
   ranked.sort((a, b) => a.variant - b.variant || a.distance - b.distance ||
-    Number(b.hit.original_language === lang) - Number(a.hit.original_language === lang) ||
+    (lang && lang !== 'unknown' ? Number(b.hit.original_language === lang) - Number(a.hit.original_language === lang) : 0) ||
     (b.hit.popularity || 0) - (a.hit.popularity || 0) || a.hit.id - b.hit.id);
-  return ranked[0]?.hit || null;
+  return ranked.map(row => row.hit);
 }
 
 export const selectBestTmdbTvMatch = (results: any[], title: string, year: string, yearExplicit: boolean, lang = '') =>
-  matchTitle(results, 'tv', title, yearExplicit ? year : '', lang);
+  rankTmdbMatches(results, 'tv', title, yearExplicit ? year : '', lang)[0] || null;
 
 export const selectBestTmdbMovieMatch = (results: any[], title: string, year: string, lang = '') =>
-  matchTitle(results, 'movie', title, year, lang);
+  rankTmdbMatches(results, 'movie', title, year, lang)[0] || null;
 
 export interface ProcessCatalogOptions {
   rawList: any[];

@@ -47,7 +47,7 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '',
   const languages = logo ? [null, 'en', lang] : ['en', lang];
   const backdrops = images.backdrops.filter(validPath).filter(isLandscape).sort((a, b) =>
     Number(cinematic(b)) - Number(cinematic(a)) ||
-    (!logo ? Number(a.iso_639_1 === null) - Number(b.iso_639_1 === null) : 0) ||
+    (!logo ? votes(a, b) : 0) ||
     preference(a, languages) - preference(b, languages) ||
     votes(a, b) || area(b) - area(a) || byPath(a, b));
   const paths = [...new Set(backdrops.map(a => url('w1280', a)!))];
@@ -93,7 +93,7 @@ type Target = [Kind, number, string, string, string, string, string?];
 function storageId([kind, id, title, year]: Target) {
   return id ? kind + '/' + id : JSON.stringify([kind, title.toLowerCase(), year]);
 }
-export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'};
+export type BackdropRepair = {at: number; reason: 'missing' | 'poster-only'; onRetiredId?: (id: number) => void};
 type RepairReport = {errors: string[]; language: string; backdrops?: number; source?: string; detailsBackdrop?: string};
 type SavedArtwork = {at: number; heroPairChecked?: boolean; landscapeChecked?: boolean; backdropCheckedAt?: number; resolvedId?: number; art: TitleArtwork | null};
 
@@ -187,6 +187,31 @@ export class TitleArtworkCache {
     })().catch(() => {});
   }
 
+  private publish(key: string, row: SavedArtwork, canonical: boolean) {
+    this.saved.set(key, row);
+    this.retry.delete(key);
+    const backdrop = landscapeUrl(row.art);
+    if (canonical && this.heroBackdrops.get(key) !== backdrop) {
+      this.heroBackdrops = new Map(this.heroBackdrops);
+      if (backdrop) this.heroBackdrops.set(key, backdrop);
+      else this.heroBackdrops.delete(key);
+    }
+    stageTmdbRecord(prefix + key, row);
+    this.listeners.forEach(fn => fn());
+  }
+
+  async rememberDetails(kind: Kind, id: number, art: TitleArtwork) {
+    if (!landscapeUrl(art)) return;
+    await this.hydrate();
+    const key = kind + '/' + id;
+    const old = this.saved.get(key);
+    // An appended, language-filtered set can fill a missing Hero immediately,
+    // but must not displace a richer worldwide result.
+    if (landscapeUrl(old?.art ?? null) && (old?.art?.logoUrl || !art.logoUrl)) return;
+    // Keep the full /images lookup eligible when this row enters the carousel.
+    this.publish(key, {at: 0, resolvedId: id, landscapeChecked: true, art}, true);
+  }
+
   async load(target: string, metadataEnabled: boolean, forWatchNext = false, repair?: BackdropRepair): Promise<TitleArtwork | null> {
     if (!target || !metadataEnabled) return null;
     await this.hydrate();
@@ -225,7 +250,6 @@ export class TitleArtworkCache {
       const row: SavedArtwork = {at: Date.now(), landscapeChecked: true, heroPairChecked: true, ...result};
       const backdrop = landscapeUrl(row.art);
       if (backdrop && fields[1] && (repair || old?.backdropCheckedAt)) row.backdropCheckedAt = repair?.at ?? row.at;
-      this.saved.set(key, row);
       if (repair && fields[1]) {
         const nameKey = storageId([fields[0], 0, fields[2], fields[3], '', '']);
         for (const [alias, saved] of this.saved) {
@@ -237,14 +261,7 @@ export class TitleArtworkCache {
         }
       }
       if (fields[1] || !result.resolvedId) log(row.art);
-      this.retry.delete(key);
-      if (fields[1] && this.heroBackdrops.get(key) !== backdrop) {
-        this.heroBackdrops = new Map(this.heroBackdrops);
-        if (backdrop) this.heroBackdrops.set(key, backdrop);
-        else this.heroBackdrops.delete(key);
-      }
-      this.listeners.forEach(fn => fn());
-      stageTmdbRecord(prefix + key, row);
+      this.publish(key, row, !!fields[1]);
       return row.art;
     }).catch(error => {
       if (!report.errors.length) report.errors.push((fields[1] ? 'artwork=' : 'search=') + tmdbFailureCode(error));
@@ -287,7 +304,9 @@ export class TitleArtworkCache {
         else if (stage === 'images' && !Array.isArray(response.backdrops)) report.errors.push('images=INVALID_RESPONSE');
         return response;
       } catch (error) {
-        report.errors.push(stage + '=' + tmdbFailureCode(error));
+        const code = tmdbFailureCode(error);
+        if (stage === 'details' && code === 'HTTP_404') repair?.onRetiredId?.(id);
+        report.errors.push(stage + '=' + code);
         return null;
       }
     };

@@ -2386,7 +2386,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           info.langCode, previous, needLanguage ? 'language' : explicit ? 'explicit' : 'background', titleCache, onMatch);
         if (result?.meta.tmdbId) {
           const {meta} = result;
-          if (!needLanguage) {
+          if (!needLanguage || result.details) {
             titleCache.save(cacheKey, meta);
           }
           return meta;
@@ -2822,7 +2822,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           if (!job.repair) return meta;
           meta ??= known;
           const target = artworkTarget(meta, !!(info.isFolder || info.seasonNum || info.seasonEpisode), info.searchTitle, info.year);
-          const art = await titleArtwork.load(target, vaultReady, false, job.repair);
+          let retiredId: number | undefined;
+          const art = await titleArtwork.load(target, vaultReady, false, {
+            ...job.repair, onRetiredId: id => { retiredId = id; },
+          });
           const kind = meta.mediaType || (info.isFolder || info.seasonNum || info.seasonEpisode ? 'tv' : 'movie');
           // An old IMDb suggestion can supply a better search title than the filename.
           // If artwork found the ID first, fetch credits and rating during this same repair.
@@ -2839,6 +2842,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             }
           }
           const backdrop = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl, meta.poster);
+          // A manual artwork refresh can discover a retired ID even when
+          // cached credits are complete. Don't repeat the failed request.
+          if (retiredId && retiredId === meta.tmdbId) {
+            const resolved = await resolveTitleMetadata(kind, vaultReady, info.searchTitle, info.year,
+              info.langCode, meta, 'retired', titleCache);
+            if (resolved?.meta.tmdbId) {
+              titleCache.save(cacheKey, resolved.meta);
+              return resolved.meta;
+            }
+          }
           if (!art || !backdrop) return meta;
           const id = meta.tmdbId;
           const updated = {...meta, mediaType: kind, backdrop, detailBackdrops: art.detailBackdrops, backdropCheckedAt: job.repair.at};

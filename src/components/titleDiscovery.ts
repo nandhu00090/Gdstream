@@ -3,7 +3,7 @@ import {TMDB_API} from '../../tmdbEndpoints';
 import {displayArtwork} from './imageSizing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../../catalogRequests';
-import {artworkLanguages, artworkTarget, selectArtwork, titleArtwork} from './tmdbArtwork';
+import {artworkLanguages, artworkTarget, selectArtwork, titleArtwork, type TitleArtwork} from './tmdbArtwork';
 import {episodeMetadata} from './episodeMetadata';
 import {writeDebugLog} from '../utils/debugMode';
 import {searchTmdbTitle, tmdbFailureCode} from './tmdbSearch';
@@ -26,24 +26,27 @@ export interface TitleDetails {
 
 type Kind = 'movie' | 'tv';
 
-function titleSummary(raw: any, mediaType: Kind): DiscoveryMeta {
-  const date = raw.release_date || raw.first_air_date;
-  const art = raw.images && selectArtwork({backdrops: raw.images.backdrops || [], posters: raw.images.posters || [],
+function appendedArtwork(raw: any): TitleArtwork | undefined {
+  return raw.images && selectArtwork({backdrops: raw.images.backdrops || [], posters: raw.images.posters || [],
     logos: raw.images.logos || []}, raw.original_language, raw.poster_path, raw.backdrop_path);
+}
+
+function titleSummary(raw: any, mediaType: Kind, art?: TitleArtwork): DiscoveryMeta {
+  const date = raw.release_date || raw.first_air_date;
   const summary: DiscoveryMeta = {
     title: raw.title || raw.name, tmdbId: raw.id, mediaType, originalLanguage: raw.original_language,
     year: date?.slice(0, 4), effectiveReleaseDate: date, popularity: raw.popularity,
     genreIds: raw.genres?.map((genre: Genre) => genre.id) || raw.genre_ids,
     overview: realOverview(raw.overview), voteAverage: raw.vote_average > 0 ? Number(raw.vote_average) : undefined,
     rating: raw.vote_average > 0 ? Number(raw.vote_average).toFixed(1) : undefined,
-    poster: art?.posterUrl || displayArtwork(raw.poster_path, 'poster'), backdrop: art?.detailBackdrops.length ? art.heroBackdropUrl : displayArtwork(raw.backdrop_path, 'hero'),
+    poster: art?.posterUrl || displayArtwork(raw.poster_path, 'poster'), backdrop: art?.detailBackdrops.length ? art.heroBackdropUrl || undefined : displayArtwork(raw.backdrop_path, 'hero'),
     detailBackdrops: art?.detailBackdrops.length ? art.detailBackdrops : undefined,
   };
   // Partial responses must preserve usable search and offline fields during repair.
   return Object.fromEntries(Object.entries(summary).filter(([, value]) => value != null));
 }
 
-function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
+function normalizeDetails(raw: any, type: Kind, art?: TitleArtwork): TitleDetails {
   const names = (rows: any[]): string[] => [...new Set<string>(rows.map(r => r.name).filter(Boolean))];
   const data: TitleDetails = {
     runtimeMinutes: raw.runtime || raw.episode_run_time?.[0] || raw.last_episode_to_air?.runtime || undefined,
@@ -59,7 +62,7 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
     languageName: raw.spoken_languages?.find((l: any) => l.iso_639_1 === raw.original_language)?.english_name,
     recommendations: (raw.recommendations?.results || []).map((r: any) => (r.media_type || type) + ':' + r.id),
   };
-  const summary = titleSummary(raw, type);
+  const summary = titleSummary(raw, type, art);
   const release = extractHeroRelease(type, raw);
   summary.director = (data.directors.length ? data.directors : data.creators).join(', ');
   summary.cast = data.cast.length ? data.cast : undefined;
@@ -75,6 +78,11 @@ function normalizeDetails(raw: any, type: 'tv' | 'movie'): TitleDetails {
   summary.detailsRefreshAfter = Date.now() + (summary.sparseDetails ? 1 : 7) * 86400000;
   data.summary = summary;
   return data;
+}
+
+// Preserve the failure signal even when the catalog ID has no canonical detail row.
+function staleDetails(cached?: TitleDetails): TitleDetails {
+  return {cast: [], directors: [], creators: [], genres: [], recommendations: [], videos: [], ...cached, staleId: true};
 }
 
 type Saved = {at: number; data: TitleDetails};
@@ -125,9 +133,11 @@ export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolea
     const network = request.then(async raw => {
       if (raw?.id !== id) {
         writeDebugLog('TMDB_DETAILS_REPAIR', 'kind=' + type + ' error=ID_MISMATCH');
-        return cached && {...cached, staleId: true};
+        return staleDetails(cached);
       }
-      const data = normalizeDetails(raw, type);
+      const art = appendedArtwork(raw);
+      const data = normalizeDetails(raw, type, art);
+      if (art) await titleArtwork.rememberDetails(type, id, art);
       const backdrop = titleArtwork.repairedBackdrop(type, id);
       if (backdrop) data.summary = {...data.summary, ...backdrop};
       data.summary = mergeTitleMetadata(memory.get(key)?.data.summary || cached?.summary, data.summary);
@@ -139,7 +149,7 @@ export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolea
     }).catch(error => {
       const code = tmdbFailureCode(error);
       writeDebugLog('TMDB_DETAILS_REPAIR', 'kind=' + type + ' error=' + code);
-      return cached && code === 'HTTP_404' ? {...cached, staleId: true} : cached;
+      return code === 'HTTP_404' ? staleDetails(cached) : cached;
     }).finally(() => downloads.delete(key));
     downloads.set(key, network);
     return network;
@@ -150,17 +160,24 @@ export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolea
 }
 
 export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean, title: string, year: string, language: string,
-  previous: DiscoveryMeta | undefined, mode: 'language' | 'explicit' | 'background' = 'background',
+  previous: DiscoveryMeta | undefined, mode: 'language' | 'explicit' | 'background' | 'retired' = 'background',
   cache?: CatalogTitleCache, onMatch?: (meta: DiscoveryMeta) => void) {
   const languageOnly = mode === 'language';
   const cached = previous?.mediaType && previous.mediaType !== kind ? undefined :
     previous?.tmdbId && !validTmdbId(previous.tmdbId) ? {...previous, tmdbId: undefined} : previous;
+  const cast = castMembers(cached?.cast).map(person => person.name);
+  const search = (excludeId?: number) => {
+    const reload = excludeId ? 'reload' : undefined;
+    const hints = {excludeId, cast};
+    return kind === 'tv' ? episodeMetadata.resolve({title, year, language}, true, reload, hints)
+      : searchTmdbTitle(kind, true, title, year, language, reload, hints);
+  };
   let hit;
+  let retired = mode === 'retired';
   let artId = titleArtwork.resolvedId(kind, title, year);
   if (!cached?.tmdbId && metadataEnabled) {
     try {
-      hit = kind === 'tv' ? await episodeMetadata.resolve({title, year, language}, metadataEnabled)
-        : await searchTmdbTitle(kind, metadataEnabled, title, year, language);
+      hit = await search();
     } catch (error) {
       if (!artId) throw error;
     }
@@ -173,32 +190,41 @@ export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean,
       }
     }
   } else if (metadataEnabled && languageOnly && cached?.tmdbId && !cached.originalLanguage) {
-    const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId);
-    if (raw?.id === cached.tmdbId) hit = raw;
+    try {
+      const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId);
+      if (raw?.id === cached.tmdbId) hit = raw;
+    } catch (error) {
+      if (tmdbFailureCode(error) !== 'HTTP_404') throw error;
+      retired = true;
+    }
   }
   const id = cached?.tmdbId || hit?.id || artId;
   if (!validTmdbId(id)) return;
   let searchMeta = hit ? titleSummary(hit, kind) : undefined;
   if (searchMeta?.poster || searchMeta?.backdrop) onMatch?.(mergeTitleMetadata(cached, searchMeta));
   const detailMode = mode === 'explicit' && incompleteTitle(cached) ? 'reload' : mode === 'explicit' ? 'explicit' : 'background';
-  let details = languageOnly ? undefined : await loadTitleDetails(kind, id, metadataEnabled, detailMode, cache, hit?.original_language || cached?.originalLanguage);
+  let details = retired ? staleDetails() : languageOnly ? undefined
+    : await loadTitleDetails(kind, id, metadataEnabled, detailMode, cache, hit?.original_language || cached?.originalLanguage);
   const summary = details?.summary;
-  // Re-check stale IDs against the filename, including TV rows whose cached
-  // series lookup would otherwise keep returning the same ID for two weeks.
-  if (metadataEnabled && !languageOnly && cached?.tmdbId &&
-      (mode === 'explicit' || needsTitleDetails(cached))) {
-    const candidate = {id, title: summary?.title, release_date: summary?.effectiveReleaseDate};
-    const matches = kind === 'movie' ? selectBestTmdbMovieMatch([candidate], title, year, language)
-      : selectBestTmdbTvMatch([candidate], title, year, !!year, language);
-    if (!matches || details?.staleId) {
-      const verified = kind === 'tv'
-        ? await episodeMetadata.resolve({title, year, language}, true, 'reload')
-        : await searchTmdbTitle(kind, true, title, year, language, 'reload').catch(() => null);
-      if (verified && verified.id !== id) {
+  // A search or an artwork alias can itself point to a retired ID. Retry
+  // once, excluding that ID even when it still tops the search results.
+  const checkTitle = cached?.tmdbId && summary?.title && (mode === 'explicit' || needsTitleDetails(cached));
+  const candidate = {id, title: summary?.title, release_date: summary?.effectiveReleaseDate};
+  const mismatch = checkTitle && !(kind === 'movie' ? selectBestTmdbMovieMatch([candidate], title, year, language)
+    : selectBestTmdbTvMatch([candidate], title, year, !!year, language));
+  if (metadataEnabled && (details?.staleId || mismatch)) {
+    const verified = await search(id).catch(() => null);
+    if (verified && verified.id !== id) {
+      const fresh = await loadTitleDetails(kind, verified.id, true, 'reload', cache, verified.original_language);
+      if (fresh?.summary && !fresh.staleId) {
         hit = verified;
         searchMeta = titleSummary(verified, kind);
-        details = await loadTitleDetails(kind, verified.id, true, detailMode, cache, verified.original_language);
+        details = fresh;
       }
+    }
+    if (details?.staleId) {
+      // Keep usable offline fields but never publish a known-dead identity as a new match.
+      return cached ? {meta: {...cached, tmdbId: undefined}, details} : undefined;
     }
   }
   const sameTitle = !hit || !cached?.tmdbId || cached.tmdbId === hit.id ? cached : undefined;

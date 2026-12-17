@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.15]
+
+- Home and Details recover retired TMDB IDs and refresh backdrops, logos, overviews and cast photos together.
+- Title matching handles subtitles, alternate sequel numbers, ampersands and shifted or missing release dates.
+
 ## [2.0.14]
 
 - Onyx now mixes multichannel audio to stereo for Bluetooth headphones and other stereo outputs, including during Blu-ray ISO and MKV playback.
