@@ -4245,3 +4245,42 @@ test('mobile Search stays over the ambient Hero, fades its glow for results and 
     expect(get('hero-ambient-frame')).toBe(frame);
   } finally { timing.mockRestore(); }
 });
+
+test('Plex source pill opens shared library, plays the original part, and restores Drive without a second listing', async () => {
+  const vault = NativeModules.SecurityVault;
+  const origin = 'https://shared.invalid';
+  const film = {ratingKey: '55', title: 'Plex Movie', type: 'movie', Media: [{Part: [{key: '/library/parts/33/file.mkv'}]}]};
+  await AsyncStorage.setItem('onyx.plex.v1.test-user.default', 'enc:v1:fixture');
+  vault.plexClientId = jest.fn(async () => 'client');
+  vault.selectPlexServer = jest.fn(async () => {});
+  vault.decryptSession = jest.fn(async () => JSON.stringify({username: 'Test', authToken: 'fixture',
+    servers: [{id: 'server', name: 'Shared test', accessToken: 'fixture', connections: [{uri: origin}]}]}));
+  const pages: Record<string, object> = {
+    '/library/sections': {Directory: [{type: 'movie', key: '1', title: 'Films'}]},
+    '/library/recentlyAdded': {Metadata: [film]}, '/hubs': {}, '/library/metadata/55': {Metadata: [film]},
+  };
+  globalThis.fetch = jest.fn(async input => new Response(JSON.stringify({MediaContainer: pages[String(input).slice(origin.length)]}), {status: 200}));
+  try {
+    await mount();
+    const listings = vault.securePostDirectory.mock.calls.length;
+    expect(vault.decryptSession).not.toHaveBeenCalled();
+    await pressControl('hdr_source');
+    await pressLabel('Shared test  •  Shared');
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    await pressLabel('Plex Movie');
+    await pressLabel('Play');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(origin + '/library/parts/33/file.mkv');
+    expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
+    await Renderer.act(async () => renderer.root.findByType('Video' as any).props.onEnd());
+    await pressLabel('‹ Back');
+    await pressControl('hdr_source');
+    await pressLabel('Google Drive');
+    expect(vault.selectPlexServer).toHaveBeenLastCalledWith(null, null, null);
+    expect(vault.securePostDirectory.mock.calls.length).toBe(listings);
+    expect(renderer.root.findByProps({focusId: 'card_0'})).toBeDefined();
+  } finally {
+    delete vault.plexClientId;
+    delete vault.decryptSession;
+    delete vault.selectPlexServer;
+  }
+});

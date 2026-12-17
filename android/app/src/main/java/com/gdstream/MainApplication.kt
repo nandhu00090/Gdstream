@@ -49,7 +49,8 @@ class MainApplication : Application(), ReactApplication {
       com.facebook.react.modules.network.OkHttpClientProvider.createClientBuilder()
           .addInterceptor(tmdb)
           .addNetworkInterceptor(tmdb.redirectGuard)
-          .addNetworkInterceptor(WorkerAccess.interceptor).build()
+          .addNetworkInterceptor(WorkerAccess.interceptor)
+          .addNetworkInterceptor(PlexAccess).build()
     }
     loadReactNative(this)
   }

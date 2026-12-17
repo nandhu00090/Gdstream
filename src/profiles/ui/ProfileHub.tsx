@@ -14,6 +14,7 @@ import {ProfileOverlay} from './ProfileOverlay';
 import type {AvatarRef} from './ProfileSwitchTransition';
 
 type Props = {
+  plex?: () => void;
   debugModeEnabled: boolean; disableDebug: () => void; nav: ProfileNavigation; version: string;
   close: () => void; refresh: () => void; check?: () => void; show: (page: StudioPage) => void;
 };
@@ -71,7 +72,7 @@ function Row({label, subtitle, icon, press, checked}: {
   </Pressable>;
 }
 
-export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close, show, check, refresh}: Props) {
+export function ProfileHub({plex, debugModeEnabled, disableDebug, nav, version, close, show, check, refresh}: Props) {
   const {profiles, activeProfile, rememberLastProfile, store} = useProfiles();
   const {bottom} = useSafeAreaInsets();
   const scroll = useRef(new Animated.Value(0)).current;
@@ -116,6 +117,10 @@ export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close,
             press={() => show('specs')}/>
           <Row icon="system-update" label="Check for Updates" subtitle="Check for the latest Onyx release" press={check}/>
         </View>
+        {plex && <View style={s.group}>
+          <Text style={s.section} accessibilityRole="header">Plex Integration</Text>
+          <Row icon="connected-tv" label="Connect / Manage Plex" subtitle="Plex account, servers and video libraries" press={plex}/>
+        </View>}
         {debugModeEnabled && <View style={s.group}>
           <Text style={s.section} accessibilityRole="header">Developer</Text>
           <Row icon="terminal" label="Debug Logs" subtitle="View, copy &amp; save logs to Download/Gdstream" press={() => show('logs')}/>

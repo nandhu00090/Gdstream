@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.1.0-plex.1]
+
+- Test build for Plex PIN sign-in and switching between Drive and owned or shared Plex servers.
+- Browse movie and TV libraries on demand, resume playback and play original files with Onyx.
+
 ## [2.0.15]
 
 - Home and Details recover retired TMDB IDs and refresh backdrops, logos, overviews and cast photos together.

@@ -10,13 +10,13 @@ import {distinctBackdrop} from './tmdbBackdrops';
 import {heroTextCache} from './heroTextDetection';
 
 export interface HeroCard {
-  key: string; title: string; image?: string; artTarget?: string;
+  key: string; title: string; image?: string; artTarget?: string; showTitle?: boolean;
   certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: (key: string) => void;
 }
 type ButtonType = React.ComponentType<any>;
 
 interface SlideProps {
-  id: string; title: string; target?: string; fallback?: string; details: HeroCard['details'];
+  id: string; title: string; target?: string; fallback?: string; showTitle?: boolean; details: HeroCard['details'];
   width: number; large: boolean; warm: boolean; selected: boolean; slot: number; scrollX: Animated.Value;
   mobileMotion: boolean; reveal: Animated.Value;
 }
@@ -37,11 +37,11 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
     {...props} art={art} image={image} logo={logo}/>;
 });
 
-function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo}:
+function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo, showTitle}:
   SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
   const backdrop = art?.heroBackdropIsTextless && distinctBackdrop(art.heroBackdropUrl, art.posterUrl);
   const [decision, setDecision] = useState(() => {
-    if (!backdrop) return 'hide';
+    if (!backdrop) return showTitle ? 'show' : 'hide';
     const baked = heroTextCache.cachedVerdict(backdrop);
     if (baked) return 'hide';
     return !logo || baked === false ? 'show' : 'pending';
@@ -290,7 +290,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
           const index = heroPosition(i, count).real;
           const distance = Math.abs(selected - index);
           return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
-            target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
+            target={card.artTarget} showTitle={card.showTitle} fallback={card.image} details={card.details} width={width} large={large}
             warm={artworkActive && Math.min(distance, count - distance) <= 1} selected={!clone && index === selected}
             mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} scrollX={scrollX} />;
         })}

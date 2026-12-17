@@ -41,6 +41,15 @@ test('floating action refs and reusable workflows fail the policy', () => {
   expect(() => lintWorkflow('permissions: {contents: read}\njobs:\n  call:\n    uses: org/repo/.github/workflows/x.yml@main')).toThrow();
 });
 
+test('Plex branch builds keep a one-day artifact and cannot publish a public release', () => {
+  const workflow = parseDocument(read('build.yml')).toJS();
+  expect(workflow.on.push.branches).toContain('feat/plex-integration');
+  const steps = workflow.jobs.build.steps;
+  const publisher = steps.find(step => step.run?.includes('gh release create'));
+  expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
+  expect(steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
+});
+
 test('signed APK verification blocks both release publication and artifact upload', () => {
   const steps = parseDocument(read('build.yml')).toJS().jobs.build.steps;
   const build = steps.findIndex(step => step.run?.includes('assembleRelease'));

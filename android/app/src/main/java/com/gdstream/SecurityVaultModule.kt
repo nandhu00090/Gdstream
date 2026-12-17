@@ -320,6 +320,29 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun plexClientId(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val id = synchronized(deviceIdLock) {
+                    val prefs = reactContext.getSharedPreferences("gdstream_device", android.content.Context.MODE_PRIVATE)
+                    prefs.getString("plexClientId", null) ?: java.util.UUID.randomUUID().toString().also {
+                        check(prefs.edit().putString("plexClientId", it).commit())
+                    }
+                }
+                promise.resolve(id)
+            } catch (_: Exception) { promise.reject("PLEX_ID", "Plex device identity unavailable.") }
+        }
+    }
+
+    @ReactMethod
+    fun selectPlexServer(origin: String?, token: String?, client: String?, promise: Promise) {
+        try {
+            PlexAccess.select(origin, token, client)
+            promise.resolve(null)
+        } catch (_: Exception) { promise.reject("PLEX_SERVER", "Invalid server connection.") }
+    }
+
+    @ReactMethod
     fun encryptSession(plaintext: String, promise: Promise) {
         ioExecutor.execute {
             try { promise.resolve(SessionCipher.encrypt(plaintext)) }

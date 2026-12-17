@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - feat/plex-integration
     paths-ignore:
       - "workers/**"
 
@@ -12,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gdstream-android-release
+  group: gdstream-android-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -106,7 +107,11 @@ jobs:
       - name: Prepare versioned changelog
         id: release
         run: |
-          python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == "refs/heads/feat/plex-integration" ]]; then
+            echo "apk=Onyx-v2.1.0-plex.1.apk" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build Android Release APK
         run: |
@@ -125,6 +130,7 @@ jobs:
           python3 scripts/verify_release_apk.py "$APK"
 
       - name: Publish APK to GitHub Releases
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           GH_REPO: nandhu00090/onyx-releases

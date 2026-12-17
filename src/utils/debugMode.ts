@@ -8,11 +8,11 @@ let debugModeEnabled = false;
 export function redactLog(text: string): string {
   return text
     .replace(/onyx_[a-f0-9]{32}/gi, '[redacted]')
-    .replace(/\b(?:authorization|(?:set-)?cookie|x-onyx-key|x-gd-shield|id_?token|refresh_?token|access_?token|password|api_?key)\\+"[ \t]*:[^\r\n]*/gi, '[redacted]')
+    .replace(/\b(?:authorization|(?:set-)?cookie|x-onyx-key|x-gd-shield|x-plex-token|auth_?token|id_?token|refresh_?token|access_?token|password|api_?key)\\+"[ \t]*:[^\r\n]*/gi, '[redacted]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, '$1[redacted]@')
-    .replace(/([?&;](?:token|auth|key|sig|signature|expires|access_token|id_token|refresh_token)=)[^&#\s"']*/gi, '$1[redacted]')
-    .replace(/(\b(?:authorization|(?:set-)?cookie|x-onyx-key|x-gd-shield)["']?\s*[:=]\s*)[^\r\n]*/gi, '$1[redacted]')
-    .replace(/(\b(?:id_?token|refresh_?token|access_?token|password|api_?key)["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s,}&]+)/gi, '$1[redacted]')
+    .replace(/([?&;](?:x-plex-token|token|auth|key|sig|signature|expires|access_token|id_token|refresh_token)=)[^&#\s"']*/gi, '$1[redacted]')
+    .replace(/(\b(?:authorization|(?:set-)?cookie|x-onyx-key|x-gd-shield|x-plex-token)["']?\s*[:=]\s*)[^\r\n]*/gi, '$1[redacted]')
+    .replace(/(\b(?:auth_?token|id_?token|refresh_?token|access_?token|password|api_?key)["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s,}&]+)/gi, '$1[redacted]')
     .replace(/(\bbearer[ \t]+)[^\s"',;]+/gi, '$1[redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}/g, '[redacted]');
 }
