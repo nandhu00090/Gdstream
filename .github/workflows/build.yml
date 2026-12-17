@@ -18,32 +18,38 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref != 'refs/heads/feat/plex-integration'
     runs-on: ubuntu-latest
-    env:
+    env: &gradle_env
       GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000"
 
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Node.js
+      - &node
+        name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
-      - name: Setup Java
+      - &java
+        name: Setup Java
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: 'zulu'
           java-version: '17'
 
-      - name: Set up Gradle build cache
+      - &gradle
+        name: Set up Gradle build cache
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
-      - name: Configure Google Maven Central Mirror for Gradle
+      - &mirrors
+        name: Configure Google Maven Central Mirror for Gradle
         run: |
           mkdir -p ~/.gradle/init.d
           cat << 'INITEOF' > ~/.gradle/init.d/mirrors.init.gradle
@@ -80,13 +86,16 @@ jobs:
           }
           INITEOF
 
-      - name: Install dependencies
+      - &install
+        name: Install dependencies
         run: npm ci --no-audit
 
-      - name: Test release security policy
+      - &security_tests
+        name: Test release security policy
         run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js
 
-      - name: Validate private build configuration
+      - &config
+        name: Validate private build configuration
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
           FIREBASE_ANDROID_APP_ID: ${{ secrets.FIREBASE_ANDROID_APP_ID }}
@@ -106,14 +115,10 @@ jobs:
 
       - name: Prepare versioned changelog
         id: release
-        run: |
-          if [[ "$GITHUB_REF" == "refs/heads/feat/plex-integration" ]]; then
-            echo "apk=Onyx-v2.1.0-plex.1.apk" >> "$GITHUB_OUTPUT"
-          else
-            python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 scripts/android-release.py >> "$GITHUB_OUTPUT"
 
-      - name: Build Android Release APK
+      - &assemble
+        name: Build Android Release APK
         run: |
           cd android
           chmod +x ./gradlew
@@ -122,7 +127,9 @@ jobs:
           }
           build_release || (sleep 5 && build_release --refresh-dependencies) || (sleep 10 && build_release --refresh-dependencies)
 
-      - name: Verify release APK security
+      - &verify
+        name: Verify release APK security
+        id: verify
         env:
           APK: ${{ steps.release.outputs.apk }}
         run: |
@@ -174,3 +181,47 @@ jobs:
           retention-days: 1
           name: GDStream-App
           path: ${{ steps.release.outputs.apk }}
+
+  # Keep the verified APK on this runner. Only this private branch needs write access.
+  plex:
+    if: github.ref == 'refs/heads/feat/plex-integration' && github.event.repository.private == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: *gradle_env
+    steps:
+      - *checkout
+      - *node
+      - *java
+      - *gradle
+      - *mirrors
+      - *install
+      - *security_tests
+      - *config
+      - name: Prepare Plex test APK
+        id: release
+        run: echo "apk=Onyx-v2.1.0-plex.1.apk" >> "$GITHUB_OUTPUT"
+      - *assemble
+      - *verify
+      - name: Upload verified Plex APK to private draft
+        if: success() && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v2.1.0-plex.1
+          APK: ${{ steps.release.outputs.apk }}
+        run: |
+          set -euo pipefail
+          # List includes drafts. A lookup error or ambiguous tag must never authorize replacement.
+          state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | (.draft and .prerelease)")
+          case "$state" in
+            "")
+              gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
+                --title "Onyx $TAG" --notes "Private Plex integration test APK."
+              ;;
+            true) ;;
+            *) echo "::error::Refusing to replace a non-draft, non-prerelease or ambiguous release."; exit 1 ;;
+          esac
+          gh release upload "$TAG" "$APK" --clobber
+          echo "[Download $APK from private drafts]($GITHUB_SERVER_URL/$GH_REPO/releases) · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
