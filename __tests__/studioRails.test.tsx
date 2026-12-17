@@ -670,3 +670,29 @@ test.each([[false, false], [false, true], [true, false]])('swipe depth on TV=%s 
     hook.mockReset(); platform.mockRestore(); preference.mockRestore(); binding.mockRestore();
   }
 });
+
+test.each(['error', 'timeout'])('Plex hero reveals text immediately and retries with the poster on %s', async failure => {
+  jest.useFakeTimers();
+  const image = 'https://nas.invalid/library/metadata/8/art';
+  const alternateImage = 'https://nas.invalid/library/metadata/8/thumb';
+  const card = {key: '8', title: 'Orbit', year: '2026', image, alternateImage, showTitle: true, details: jest.fn()};
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(<HeroCarousel active cards={[card]} Button={Pressable}
+      focused={jest.fn()} restoreFocus={jest.fn()}/>); });
+    const byId = (testID: string) => tree.root.findByProps({testID});
+    const art = () => byId('hero-slide-0').findByType(Image);
+    expect(art().props.source).toEqual({uri: image});
+    expect(StyleSheet.flatten(byId('hero-reveal-0').props.style).opacity.__getValue()).toBe(1);
+    expect(byId('hero-title-plane-0').findByType(Text).props.children).toBe('Orbit');
+    expect(byId('hero-metadata').findByType(Text).props.children).toBe('2026');
+    await act(async () => {
+      if (failure === 'timeout') jest.advanceTimersByTime(3500);
+      else art().props.onError!({} as any);
+    });
+    expect(art().props.source).toEqual({uri: alternateImage});
+  } finally {
+    await act(async () => tree?.unmount());
+    jest.useRealTimers();
+  }
+});

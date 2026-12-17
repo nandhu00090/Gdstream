@@ -1,6 +1,6 @@
 {
   "name": "Gdstream",
-  "version": "2.1.0-plex.1",
+  "version": "2.1.0-plex.2",
   "private": true,
   "scripts": {
     "android": "react-native run-android",

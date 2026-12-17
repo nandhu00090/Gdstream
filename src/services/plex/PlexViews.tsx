@@ -7,7 +7,7 @@ import {HeroCarousel} from '../../components/StudioRails';
 import {castMembers} from '../../components/titleMetadata';
 import {navigationHaptics} from '../../utils/navigationHaptics';
 import {PlexError, type Section} from './client';
-import {Library, mapItem, unique, type Item, type PlexFile} from './library';
+import {Library, cardInfo, mapItem, unique, type BrowsePage, type Item, type PlexFile} from './library';
 import type {PlexState} from './usePlex';
 
 function Button({label, press, selected, children, disabled}: {
@@ -143,7 +143,7 @@ function Details({library, item, state, close, play}: {
   const playable = row.type === 'movie' || row.type === 'episode';
   return <Modal statusBarTranslucent navigationBarTranslucent onRequestClose={close} animationType="fade">
     <ScrollView style={s.screen} contentContainerStyle={{paddingBottom: inset.bottom + 32, paddingLeft: inset.left, paddingRight: inset.right}}>
-      {picture && <Image resizeMode={meta.backdrop ? 'cover' : 'contain'} style={s.hero} source={{uri: picture}}/>}
+      {picture && <Image resizeMode={picture === meta.poster ? 'contain' : 'cover'} style={s.hero} source={{uri: picture}}/>}
       <View style={[s.stack, !picture && {paddingTop: inset.top + 66}]}>
         <Text style={s.heading}>{row.grandparentTitle ? row.grandparentTitle + ' • ' : ''}{meta.title}</Text>
         <Text style={s.sub}>{label}</Text>
@@ -176,14 +176,35 @@ function Details({library, item, state, close, play}: {
   </Modal>;
 }
 
-type Result = {items: Item[]; resume?: Item[]; more?: boolean};
+type Result = {items: Item[]; more?: boolean; browse?: BrowsePage};
 const noop = () => {};
-export function PlexCatalog({state, library, query, columns, top, bottom, active, play, Button: Control}: {
+type CatalogProps = {
   state: PlexState; library: Library; query: string; columns: number; top: number; bottom: number;
   active: boolean; play: Play; Button: React.ComponentType<any>;
+};
+export function PlexCatalog(props: CatalogProps) {
+  const {library, state, query} = props;
+  const [filter, setFilter] = useState<string>();
+  const kind = state.tab === 'movies' ? 'movie' : state.tab === 'series' ? 'show' : undefined;
+  const sections = library.session.sections.filter(section => section.type === kind);
+  const sectionKey = !query && sections.some(section => section.key === filter) ? filter : undefined;
+  const key = [state.tab, query, library.session.sections.map(s => s.key).join(','), sectionKey].join('|');
+  return <PlexFeed key={key} {...props} sectionKey={sectionKey}>
+    {!query && sections.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.line}>
+      <Button label="All" selected={!sectionKey} press={() => setFilter(undefined)}/>
+      {sections.map(section => <Button key={section.key} label={section.title} selected={section.key === sectionKey}
+        press={() => setFilter(section.key)}/>)}
+    </ScrollView>}
+  </PlexFeed>;
+}
+
+function PlexFeed({state, library, query, columns, top, bottom, active, play, Button: Control, sectionKey, children}: CatalogProps & {
+  sectionKey?: string; children: React.ReactNode;
 }) {
   const [selected, setSelected] = useState<Item>();
   const [result, setResult] = useState<Result>({items: []});
+  const [previous, setPrevious] = useState<BrowsePage>();
+  const [rails, setRails] = useState<{items: Item[]; resume: Item[]}>({items: [], resume: []});
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState(0);
@@ -199,19 +220,25 @@ export function PlexCatalog({state, library, query, columns, top, bottom, active
   const cols = Platform.isTV ? 6 : columns;
   useEffect(() => { state.top.current = () => ref.current?.scrollToOffset({offset: 0}); }, [state.top]);
   useEffect(() => {
+    if (!active || !home) return;
+    let current = true;
+    void library.home().then(value => { if (current) setRails(value); });
+    return () => { current = false; };
+  }, [active, home, library, retry]);
+  useEffect(() => {
     if (!active) return;
     let current = true;
     setBusy(true);
     setFailure('');
     async function load(): Promise<Result> {
       if (query) return {items: await library.search(query)};
-      if (home) return library.home();
       if (tab === 'watchlist') {
         const ids = list ? list.split(',') : [];
         const items = await Promise.all(ids.slice(page * 8, page * 8 + 8).map(id => library.detail(id).catch(() => null)));
         return {items: items.filter((x): x is Item => !!x), more: ids.length > page * 8 + 8};
       }
-      return library.page(tab === 'movies' ? 'movie' : 'show', page);
+      const browse = await library.page(home ? 'all' : tab === 'movies' ? 'movie' : 'show', previous, sectionKey);
+      return {items: browse.items, more: browse.more, browse};
     }
     const timer = setTimeout(() => {
       void load().then(next => {
@@ -219,7 +246,13 @@ export function PlexCatalog({state, library, query, columns, top, bottom, active
       }).catch(e => { if (current) setFailure(reason(e)); }).finally(() => { if (current) setBusy(false); });
     }, query ? 250 : 0);
     return () => { current = false; clearTimeout(timer); };
-  }, [library, query, tab, home, page, retry, list, active]);
+  }, [library, query, tab, home, page, previous, sectionKey, retry, list, active]);
+
+  function loadMore() {
+    if (!active || selected || busy || failure || !result.more) return;
+    if (result.browse) setPrevious(result.browse);
+    else setPage(page + 1);
+  }
 
   useEffect(() => {
     setOpening(false);
@@ -232,58 +265,77 @@ export function PlexCatalog({state, library, query, columns, top, bottom, active
       const file = mapItem(origin, await library.detail(item.ratingKey));
       if (id !== resumeId.current) return;
       if (file.link) play(file);
-      else setSelected(item);
+      else setSelected(cardInfo(item).details);
     } catch {
-      if (id === resumeId.current) setSelected(item);
+      if (id === resumeId.current) setSelected(cardInfo(item).details);
     } finally {
       if (id === resumeId.current) setOpening(false);
     }
   }
 
-  const cards = useMemo(() => result.items.slice(0, 8).map(item => {
-    const {metadata, mediaInfo} = mapItem(origin, item);
-    return {key: item.ratingKey, title: item.grandparentTitle || item.title, year: metadata.year,
-      image: metadata.backdrop, showTitle: true, rating: metadata.voteAverage, resolution: mediaInfo.resolution,
-      genres: metadata.genres, details: () => setSelected(item)};
-  }).filter(x => x.image), [origin, result.items]);
-  const card = (item: Item, horizontal = false) => {
+  const cards = useMemo(() => {
+    if (!home) return [];
+    const slides = [];
+    const seen = new Set<string>();
+    for (const source of [rails.items, result.items]) {
+      for (const item of source) {
+        const {title, details} = cardInfo(item);
+        if (seen.has(details.ratingKey)) continue;
+        const {metadata, mediaInfo} = mapItem(origin, item);
+        if (!metadata.backdrop) continue;
+        seen.add(details.ratingKey);
+        slides.push({key: details.ratingKey, title, year: metadata.year, image: metadata.backdrop,
+          alternateImage: metadata.poster, showTitle: true, rating: metadata.voteAverage,
+          resolution: mediaInfo.resolution, genres: metadata.genres, details: () => setSelected(details)});
+        if (slides.length === 8) return slides;
+      }
+    }
+    return slides;
+  }, [home, origin, rails.items, result.items]);
+  const card = (item: Item, rail?: 'resume' | 'recent') => {
+    const {title, subtitle, details} = cardInfo(item);
     const file = mapItem(origin, item);
     const picture = file.metadata.poster || file.metadata.backdrop;
-    const wide = !horizontal && cols === 1;
-    return <View key={item.ratingKey} style={{width: horizontal ? 146 : (width - 24) / cols, padding: 5}}>
-      <Button label={file.name} disabled={opening} press={() => {
+    const wide = !rail && cols === 1;
+    return <View key={item.ratingKey} style={{width: rail ? 146 : (width - 24) / cols, padding: 5}}>
+      <Button label={[title, subtitle].filter(Boolean).join(' • ')} disabled={opening} press={() => {
         Keyboard.dismiss();
-        if (horizontal) void resume(item);
-        else setSelected(item);
+        if (rail === 'resume') void resume(item);
+        else setSelected(details);
       }}>
         <View style={wide && s.line}>
           <View style={[s.poster, wide && {width: 92}]}>
             {picture && <Image style={StyleSheet.absoluteFill} source={{uri: picture}} resizeMode="cover"/>}
             {!!item.viewOffset && !!item.duration && <View style={[s.progress, {width: (Math.min(100, 100 * item.viewOffset / item.duration) + '%') as DimensionValue}]}/>}
           </View>
-          <View style={wide && {flex: 1}}><Text style={s.text} numberOfLines={2}>{file.name}</Text>
-            <Text style={s.sub}>{[file.metadata.year, file.mediaInfo.resolution].filter(Boolean).join(' • ')}</Text></View>
+          <View style={wide && {flex: 1}}><Text style={s.text} numberOfLines={2}>{title}</Text>
+            <Text style={s.sub}>{[subtitle || file.metadata.year, file.mediaInfo.resolution].filter(Boolean).join(' • ')}</Text></View>
         </View>
       </Button>
     </View>;
   };
   return <View style={[s.screen, {paddingTop: top}]}>
-    <FlatList key={cols} ref={ref} numColumns={cols} data={result.items} keyExtractor={r => r.ratingKey}
+    <FlatList testID="plex-grid" key={cols} ref={ref} numColumns={cols} data={result.items} keyExtractor={r => r.ratingKey}
+      onEndReached={result.browse ? loadMore : undefined} onEndReachedThreshold={0.5}
       keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingHorizontal: 12, paddingBottom: bottom + 20}}
       renderItem={({item}) => card(item)}
       ListHeaderComponent={<>
         {home && !!cards.length && <HeroCarousel cards={cards} active={active && !selected} Button={Control} focused={noop} restoreFocus={noop}/>}
         {opening && <Text style={s.sub}>Resuming…</Text>}
-        {home && !!result.resume?.length && <>
+        {home && !!rails.resume.length && <>
           <Text style={s.section}>Continue Watching</Text>
-          <ScrollView horizontal>{result.resume.map(item => card(item, true))}</ScrollView></>}
-        <Text style={s.section}>{query ? 'Search results' : home ? 'Recently Added' :
+          <ScrollView horizontal>{rails.resume.map(item => card(item, 'resume'))}</ScrollView></>}
+        {home && !!rails.items.length && <>
+          <Text style={s.section}>Recently Added</Text>
+          <ScrollView horizontal>{rails.items.map(item => card(item, 'recent'))}</ScrollView></>}
+        <Text style={s.section}>{query ? 'Search results' : home ? 'All titles' :
           tab === 'watchlist' ? 'My List' : tab === 'movies' ? 'Movies' : 'Series'}</Text>
+        {children}
       </>}
       ListFooterComponent={<View style={s.stack}>
         {!!failure && <><Text style={s.sub}>{failure}</Text><Button label="Try again" press={() => setRetry(retry + 1)}/></>}
         {busy ? <Text style={s.sub}>Loading Plex…</Text> : !failure && !result.items.length && <Text style={s.sub}>No titles found</Text>}
-        {result.more && !failure && <Button label="Load more" disabled={busy} press={() => setPage(page + 1)}/>}
+        {result.more && !failure && <Button label="Load more" disabled={busy} press={loadMore}/>}
       </View>}/>
     {selected && active && <Details {...{library, state, play}} item={selected} close={() => setSelected(undefined)}/>}
   </View>;

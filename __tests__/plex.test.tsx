@@ -3,7 +3,7 @@ import {NativeModules} from 'react-native';
 import Renderer, {act} from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {connect, createPin, discover, loadAccount, saveAccount, servers, waitForPin} from '../src/services/plex/client';
-import {Library, mapItem, type Item} from '../src/services/plex/library';
+import {Library, cardInfo, mapItem, type Item} from '../src/services/plex/library';
 import {usePlex, type PlexState} from '../src/services/plex/usePlex';
 import {redactLog} from '../src/utils/debugMode';
 
@@ -49,7 +49,7 @@ it('requests a short link PIN, polls until approved and keeps the strong browser
   const pin = await createPin(client, signal);
   expect(pin).toMatchObject({code: 'ABCD', url: 'https://plex.tv/link'});
   expect(http.mock.calls[0][1]).toMatchObject({method: 'POST', headers: {'X-Plex-Client-Identifier': client,
-    'X-Plex-Product': 'Onyx', 'X-Plex-Platform': 'Android', 'X-Plex-Version': '2.1.0-plex.1', Accept: 'application/json'}});
+    'X-Plex-Product': 'Onyx', 'X-Plex-Platform': 'Android', 'X-Plex-Version': '2.1.0-plex.2', Accept: 'application/json'}});
   const waiting = waitForPin(client, pin, signal);
   await jest.advanceTimersByTimeAsync(4001);
   await expect(waiting).resolves.toBe(account);
@@ -119,10 +119,10 @@ it('combines selected libraries lazily, coalesces page requests and follows a se
   const send = (...Metadata: Partial<Item>[]) => response({MediaContainer: {Metadata}});
   send({type: 'movie', ratingKey: '10'});
   send({type: 'movie', ratingKey: '20'});
-  const [page] = await Promise.all([library.page('movie', 1), library.page('movie', 1)]);
+  const [page] = await Promise.all([library.page('movie'), library.page('movie')]);
   expect(page.items.map(i => i.ratingKey)).toEqual(['10', '20']);
   expect(http).toHaveBeenCalledTimes(2);
-  expect(http.mock.calls[0][1].headers).toMatchObject({'X-Plex-Container-Start': '30', 'X-Plex-Container-Size': '30'});
+  expect(http.mock.calls[0][1].headers).toMatchObject({'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': '40'});
   const ep: Item = {title: 'Finale', type: 'episode', ratingKey: '4', parentIndex: 1, parentRatingKey: '3', grandparentRatingKey: '2'};
   send(ep);
   send({type: 'season', index: 2, ratingKey: '5'});
@@ -170,4 +170,53 @@ it('uses the Plex home.continue hub, respects selected sections and reports prog
   expect(http.mock.calls[3][0]).toContain('state=stopped&time=87000');
   expect(http.mock.calls[3][1].headers['X-Plex-Token']).toBe(serverToken);
   library.dispose();
+});
+
+it('merges 40 newest titles across libraries lazily and skips collections, duplicates and exhausted sections', async () => {
+  const library = new Library(session);
+  const movie = (id: number) => ({ratingKey: String(id), title: 'Movie ' + id, type: 'movie', addedAt: 200 - id});
+  const container = (Metadata: object[], totalSize = Metadata.length) => response({MediaContainer: {Metadata, totalSize}});
+  container(Array.from({length: 40}, (_, i) => movie(i + 1)), 41);
+  container([movie(0), movie(1), {...movie(44), type: 'collection'}, movie(45)]);
+  container([{...movie(46), type: 'show'}]);
+  const first = await library.page('all');
+  expect(first.items.map(r => r.ratingKey)).toEqual(Array.from({length: 40}, (_, i) => String(i)));
+  expect(first.more).toBe(true);
+  expect(http.mock.calls.map(([url]) => url)).toEqual(sections.map(s => direct + '/library/sections/' +
+    s.key + '/all?type=' + (s.type === 'movie' ? 1 : 2) + '&sort=addedAt:desc'));
+  container([movie(41)], 41);
+  const last = await library.page('all', first);
+  expect(last.items.slice(40).map(r => r.ratingKey)).toEqual(['40', '41', '45', '46']);
+  expect(last.more).toBe(false);
+  expect(http).toHaveBeenCalledTimes(4);
+  expect(http.mock.calls[3][1].headers).toMatchObject({'X-Plex-Container-Start': '40', 'X-Plex-Container-Size': '40'});
+  expect((await library.page('movie', undefined, '2')).items.map(r => r.ratingKey)).toEqual(['0', '1', '45']);
+  expect((await library.page('show')).items.map(r => r.ratingKey)).toEqual(['46']);
+  expect(http).toHaveBeenCalledTimes(4);
+});
+
+it('advances by raw server counts even when a short page includes collection containers', async () => {
+  const library = new Library(session);
+  response({MediaContainer: {Metadata: [{ratingKey: '7', type: 'collection'}, {ratingKey: '8', type: 'movie'}], totalSize: 3}});
+  const page = await library.page('movie', undefined, '2');
+  expect(page.more).toBe(true);
+  response({MediaContainer: {Metadata: [{ratingKey: '9', type: 'movie'}], totalSize: 3}});
+  const next = await library.page('movie', page, '2');
+  expect(http.mock.calls[1][1].headers['X-Plex-Container-Start']).toBe('2');
+  expect(next.items.map(i => i.ratingKey)).toEqual(['8','9']);
+  expect(next.more).toBe(false);
+});
+
+it('uses safe Plex hero art, falls back to thumbs, and opens the show for recent seasons and episodes', () => {
+  const season: Item = {ratingKey: '19', type: 'season', index: 1, title: 'Season 1', parentTitle: 'Orbit',
+    parentRatingKey: '8', thumb: '/library/metadata/19/thumb', art: '/library/metadata/19/art'};
+  const episode: Item = {ratingKey: '20', type: 'episode', title: 'Pilot', grandparentTitle: 'Orbit',
+    grandparentRatingKey: '8', parentRatingKey: '19', parentIndex: 1, index: 1, grandparentArt: '/library/metadata/8/art'};
+  expect(mapItem(direct, season).metadata.backdrop).toBe(direct + season.art);
+  expect(mapItem(direct, {...season, art: undefined}).metadata.backdrop).toBe(direct + season.thumb);
+  expect(mapItem(direct, {...episode, art: 'https://untrusted.invalid/art'}).metadata.backdrop).toBe(direct + episode.grandparentArt);
+  const details = {title: 'Orbit', type: 'show', ratingKey: '8'};
+  expect(cardInfo(season)).toMatchObject({title: 'Orbit', subtitle: 'Season 1', details});
+  expect(cardInfo(episode)).toMatchObject({title: 'Orbit', subtitle: 'S1 • E1', details});
+  expect(mapItem(direct, episode).plex.id).toBe('20');
 });

@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.1.0-plex.2]
+
+- Scroll through all selected Plex libraries on Home, Movies and TV, or filter by library.
+- Show Plex hero titles while artwork loads and fall back to posters when needed.
+- Open the parent show from recently added seasons and episodes.
+
 ## [2.1.0-plex.1]
 
 - Test build for Plex PIN sign-in and switching between Drive and owned or shared Plex servers.

@@ -4250,14 +4250,20 @@ test('Plex source pill opens shared library, plays the original part, and restor
   const vault = NativeModules.SecurityVault;
   const origin = 'https://shared.invalid';
   const film = {ratingKey: '55', title: 'Plex Movie', type: 'movie', Media: [{Part: [{key: '/library/parts/33/file.mkv'}]}]};
+  const season = {ratingKey: '81', title: 'Season 1', type: 'season', index: 1, parentTitle: 'Plex Show', parentRatingKey: '80'};
+  const movies = '/library/sections/1/all?type=1&sort=addedAt:desc';
   await AsyncStorage.setItem('onyx.plex.v1.test-user.default', 'enc:v1:fixture');
   vault.plexClientId = jest.fn(async () => 'client');
   vault.selectPlexServer = jest.fn(async () => {});
   vault.decryptSession = jest.fn(async () => JSON.stringify({username: 'Test', authToken: 'fixture',
     servers: [{id: 'server', name: 'Shared test', accessToken: 'fixture', connections: [{uri: origin}]}]}));
   const pages: Record<string, object> = {
-    '/library/sections': {Directory: [{type: 'movie', key: '1', title: 'Films'}]},
-    '/library/recentlyAdded': {Metadata: [film]}, '/hubs': {}, '/library/metadata/55': {Metadata: [film]},
+    '/library/sections': {Directory: [{type: 'movie', key: '1', title: 'Films'}, {type: 'movie', key: '2', title: 'Films HD'}]},
+    '/library/recentlyAdded': {Metadata: [season]}, '/hubs': {}, '/library/metadata/55': {Metadata: [film]},
+    '/library/metadata/80': {Metadata: [{ratingKey: '80', type: 'show', title: 'Plex Show'}]},
+    '/library/metadata/80/children': {Metadata: []},
+    [movies]: {Metadata: [film], totalSize: 2},
+    '/library/sections/2/all?type=1&sort=addedAt:desc': {Metadata: [{...film, ratingKey: '57', title: 'HD Movie'}], totalSize: 1},
   };
   globalThis.fetch = jest.fn(async input => new Response(JSON.stringify({MediaContainer: pages[String(input).slice(origin.length)]}), {status: 200}));
   try {
@@ -4266,6 +4272,22 @@ test('Plex source pill opens shared library, plays the original part, and restor
     expect(vault.decryptSession).not.toHaveBeenCalled();
     await pressControl('hdr_source');
     await pressLabel('Shared test  •  Shared');
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    const grid = () => renderer.root.findAllByType(FlatList).find(n => n.props.testID === 'plex-grid')!.props;
+    expect(grid().data).toEqual([film]);
+    pages[movies] = {Metadata: [{...film, ratingKey: '56', title: 'Next Movie'}], totalSize: 2};
+    await Renderer.act(async () => { grid().onEndReached(); grid().onEndReached(); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    expect(grid().data.map((item: any) => item.ratingKey)).toEqual(['55', '56', '57']);
+    await pressLabel('Plex Show');
+    expect(globalThis.fetch).toHaveBeenCalledWith(origin + '/library/metadata/80', expect.anything());
+    await pressLabel('‹ Back');
+    await pressControl('dock_movies');
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    await pressLabel('Films HD');
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    expect(grid().data.map((item: any) => item.ratingKey)).toEqual(['57']);
+    await pressLabel('All');
     await Renderer.act(async () => { jest.advanceTimersByTime(50); });
     await pressLabel('Plex Movie');
     await pressLabel('Play');

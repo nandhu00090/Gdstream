@@ -10,13 +10,13 @@ import {distinctBackdrop} from './tmdbBackdrops';
 import {heroTextCache} from './heroTextDetection';
 
 export interface HeroCard {
-  key: string; title: string; image?: string; artTarget?: string; showTitle?: boolean;
+  key: string; title: string; image?: string; alternateImage?: string; artTarget?: string; showTitle?: boolean;
   certification?: string | null; genres?: string[]; year?: string; resolution?: string; rating?: number; details: (key: string) => void;
 }
 type ButtonType = React.ComponentType<any>;
 
 interface SlideProps {
-  id: string; title: string; target?: string; fallback?: string; showTitle?: boolean; details: HeroCard['details'];
+  id: string; title: string; target?: string; fallback?: string; alternateImage?: string; showTitle?: boolean; details: HeroCard['details'];
   width: number; large: boolean; warm: boolean; selected: boolean; slot: number; scrollX: Animated.Value;
   mobileMotion: boolean; reveal: Animated.Value;
 }
@@ -24,7 +24,11 @@ interface SlideProps {
 const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
   const art = useTitleArtwork(props.target || '', undefined, false, props.warm);
   const landscape = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl);
-  const image = displayArtwork(landscape || props.fallback || art?.posterUrl, 'hero', props.large);
+  const primary = displayArtwork(landscape || props.fallback || art?.posterUrl, 'hero', props.large);
+  const [failed, setFailed] = useState<string>();
+  const image = primary && failed === primary && props.alternateImage ? props.alternateImage : primary;
+  const retryWithPoster = useCallback(() => setFailed(primary), [primary]);
+  const canRetry = props.alternateImage && props.alternateImage !== image;
   const logo = landscape && art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
   const ambient = React.useContext(HeroAmbientSource);
   useEffect(() => {
@@ -34,11 +38,11 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
     if (props.selected) ambient(image);
   }, [props.warm, props.selected, image, logo, ambient]);
   return <SlideArtwork key={JSON.stringify([image, logo, art?.heroBackdropIsTextless, art?.unverifiedTextlessBackdrop, props.title])}
-    {...props} art={art} image={image} logo={logo}/>;
+    {...props} art={art} image={image} logo={logo} retryImage={canRetry ? retryWithPoster : undefined}/>;
 });
 
-function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo, showTitle}:
-  SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
+function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo, showTitle, retryImage}:
+  SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string; retryImage?: () => void}) {
   const backdrop = art?.heroBackdropIsTextless && distinctBackdrop(art.heroBackdropUrl, art.posterUrl);
   const [decision, setDecision] = useState(() => {
     if (!backdrop) return showTitle ? 'show' : 'hide';
@@ -50,6 +54,11 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   // views to display their bitmaps: Fresco can evict a decoded image between visits.
   const [seen] = useState(() => heroImageLoaded(image) && (!logo || decision === 'hide' || heroImageLoaded(logo)));
   const [backdropReady, setBackdropReady] = useState(!image);
+  useEffect(() => {
+    if (!selected || !warm || backdropReady || !retryImage) return;
+    const timeout = setTimeout(retryImage, 3500);
+    return () => clearTimeout(timeout);
+  }, [selected, warm, backdropReady, retryImage]);
   const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed'>('loading');
   useEffect(() => {
     if (!warm || !backdrop || decision !== 'pending') return;
@@ -65,7 +74,8 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   const [timedOut, setTimedOut] = useState(false);
   const waitingForArtwork = !!(target && image && art === undefined);
   const titleReady = !waitingForArtwork && decision !== 'pending' && !(decision === 'show' && logo && logoState === 'loading');
-  const ready = backdropReady && (titleReady || timedOut);
+  // Text-only titles can appear immediately while remote Plex artwork loads.
+  const ready = (showTitle && !target) || (backdropReady && (titleReady || timedOut));
   // A slow scan or PNG must not leave a decoded backdrop hidden indefinitely.
   // Let a late clean scan reveal the logo on this visit without hiding the image again.
   useEffect(() => {
@@ -105,7 +115,8 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
       <Animated.View testID={'hero-reveal-' + slot} style={[StyleSheet.absoluteFill, {opacity: reveal}]}>
         {!!image && <Animated.View testID={'hero-art-plane-' + slot} style={[StyleSheet.absoluteFill, motion?.back]}>
           <Image accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
-            onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }} onError={() => setBackdropReady(true)}/>
+            onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }}
+            onError={() => { setBackdropReady(true); retryImage?.(); }}/>
         </Animated.View>}
         {decision === 'show' && <>
           <View pointerEvents="none" style={s.vignette} />
@@ -290,7 +301,8 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
           const index = heroPosition(i, count).real;
           const distance = Math.abs(selected - index);
           return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
-            target={card.artTarget} showTitle={card.showTitle} fallback={card.image} details={card.details} width={width} large={large}
+            target={card.artTarget} showTitle={card.showTitle} fallback={card.image} alternateImage={card.alternateImage}
+            details={card.details} width={width} large={large}
             warm={artworkActive && Math.min(distance, count - distance) <= 1} selected={!clone && index === selected}
             mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} scrollX={scrollX} />;
         })}
