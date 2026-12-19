@@ -54,5 +54,45 @@ export function useCatalogViewport<T>(inputs: T, scope: string, trackHero = fals
     release();
     updateHero(0);
   }, [release, updateHero]);
-  return {inputs: held?.scope === scope ? held.inputs : inputs, attachList, hold, onScroll, reset, heroVisible, measureHero};
+  const anchor = useRef<{scope: string; grid: GridLayout; offset: number} | null>(null);
+  const reconcile = useCallback((covered: boolean, grid: GridLayout) => {
+    if (covered) {
+      if (!anchor.current) anchor.current = {scope, grid, offset: hero.current.offset};
+      return;
+    }
+    const saved = anchor.current;
+    anchor.current = null;
+    if (!saved || saved.scope !== scope || saved.offset <= 0) return;
+    const offset = restoredOffset(saved.grid, grid, saved.offset);
+    if (offset !== saved.offset) {
+      // The native list clamps at the end of its actual measured content.
+      list.current?.scrollToOffset({offset, animated: false});
+      updateHero(offset);
+    }
+  }, [scope, updateHero]);
+  return {reconcile, release, inputs: held?.scope === scope ? held.inputs : inputs, attachList, hold, onScroll, reset, heroVisible, measureHero};
+}
+
+export type GridLayout = {
+  items: readonly unknown[]; key: (item: any) => string;
+  header: number; columns: number; row: number;
+};
+
+// A held list normally needs no scroll command at all. If the layout changed,
+// anchor the nearest surviving card at its previous distance from the top.
+export function restoredOffset(before: GridLayout, after: GridLayout, offset: number) {
+  if (offset < before.header || !before.items.length || before.row <= 0) return offset;
+  if (!after.items.length) return 0;
+  const first = Math.min(before.items.length - 1, Math.floor((offset - before.header) / before.row) * before.columns);
+  const position = (grid: GridLayout, index: number) => grid.header + Math.floor(index / grid.columns) * grid.row;
+  if (before.items === after.items) return Math.max(0, offset + position(after, first) - position(before, first));
+  const indices = new Map(after.items.map((item, index) => [after.key(item), index]));
+  for (let distance = 0; distance < before.items.length; distance++) {
+    for (const index of [first + distance, first - distance]) {
+      if (index < 0 || index >= before.items.length) continue;
+      const next = indices.get(before.key(before.items[index]));
+      if (next !== undefined) return Math.max(0, offset + position(after, next) - position(before, index));
+    }
+  }
+  return 0;
 }

@@ -48,3 +48,36 @@ it.each([
     NativeModules.VideoPlayerManager = previous;
   }
 });
+
+it.each([
+  ['remote', 'https://media.example/movie.mkv'],
+  ['offline', 'file:///storage/emulated/0/Download/Onyx/offline.mp4'],
+  ['archive', 'http://127.0.0.1:8000/zip/arc/show.mkv'],
+  ['Blu-ray', 'http://127.0.0.1:8000/zip/bd/movie.m2ts'],
+  ['DVD', 'http://127.0.0.1:8000/hls/dvd/dvd.m3u8'],
+  ['Plex', 'https://direct.example/library/parts/345/987/movie.mkv'],
+])('retains the original %s media and progress owner while inspecting a different item', async (kind, link) => {
+  const file = {name: 'A.S01E01.mkv', link, plex: kind === 'Plex' ? {id: '123', offset: 24000} : undefined};
+  const session = {file, path: '/shows/A/', show: 'A', seasons: [], season: null,
+    listKey: 'A', siblings: [file], editions: [file]} satisfies import('../watchPresentation').WatchSession<typeof file, number>;
+  const timeline = jest.fn();
+  const tracks = ['Tamil', 'English'];
+  let source!: ReturnType<typeof usePlaybackSource>;
+  function Probe({inspecting}: {inspecting: string}) {
+    source = usePlaybackSource(session.file.link, 'session-A', false, session.file.plex?.offset);
+    React.useEffect(() => {
+      timeline(session.file.plex?.id || session.path + session.file.name, session.show, tracks, inspecting);
+    }, [inspecting]);
+    return null;
+  }
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => { tree = ReactTestRenderer.create(<Probe inspecting="A"/>); });
+  const original = source;
+  await act(async () => tree.update(<Probe inspecting="B"/>));
+  expect(source).toBe(original);
+  expect(source.uri).toBe(link);
+  expect(JSON.stringify(source)).not.toMatch(/token|transcode|authorization/i);
+  expect(timeline).toHaveBeenLastCalledWith(kind === 'Plex' ? '123' : '/shows/A/A.S01E01.mkv', 'A', tracks, 'B');
+  if (kind === 'Plex') expect(source.startPosition).toBe(24000);
+  await act(async () => tree.unmount());
+});

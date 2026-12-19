@@ -167,3 +167,53 @@ Hail Mary, render an embedded PGS bitmap, seek across multiple gigabytes and
 manually reselect a disabled track, and launch Just Player with a non-GDStream
 User-Agent. JVM tests exercise framing and selection, not Lavc60 JNI playback,
 Atmos passthrough, hardware Dolby Vision, or Just Player itself.
+
+## Portrait watch and miniplayer acceptance
+
+Use a signed feature build on a phone. Repeat with gesture navigation and
+three-button navigation. Test a direct MKV, an offline download, ZIP/RAR,
+4K HDR10 and Dolby Vision Blu-ray ISO, and DVD ISO. Repeat Plex Direct Play
+on a Plex-enabled build separately. Record only source type, anonymous session
+number, counters, screen coordinates and observed results. Omit URLs and headers.
+
+1. In Home, Movies and TV, scroll at least three screens, including a horizontal
+   rail on Home. Record the first visible card and its x/y position in pixels,
+   rail item, tab and scroll offset. Tap a title A. Confirm Details appears
+   first and Play pins a 16:9 picture over the same scrollable content. Scroll
+   below the video and edit My List. Select an episode explicitly on a series.
+2. Confirm the portrait header contains only collapse, gear and fullscreen.
+   Switch through all three settings tabs, select audio and subtitles and set
+   speed. Verify the sheet starts below the HDR picture and clears system bars.
+   Rotate through fullscreen. Check the original PiP, settings and fit controls.
+   Use the arrow and hardware Back on separate runs to return to portrait.
+3. Perform at least three fullscreen, portrait, dock and expand loops per source,
+   both playing and paused. Check cancelled drags, horizontal seek, pinch,
+   lock and open settings do not collapse. Commit a downward swipe or press
+   Back in portrait. Compare the card and rail coordinates immediately and
+   after settling. Expect no displacement, including when Continue Watching
+   appears. Remove the anchor in a separate run and check the nearest surviving
+   card. Scroll again before the next loop and compare with the new position.
+4. Check dock clearance above navigation and reach the last row. Pause, resume,
+   inspect B and toggle its My List status. Expand A and verify position, tracks,
+   subtitle placement and speed. Seek far ahead. Test a call and Bluetooth
+   disconnect. Check audio focus loss and deliberate resume. Test failed Play B,
+   then successful replacement, and closing A while still inspecting B.
+5. Count player mounts, source assignments, prepares, seeks, buffering events
+   and archive stops. Expect one initial mount, source and prepare, zero added
+   by layout changes and no audio restart, black frame or duplicate stream.
+   Exclude deliberate seeks and independently confirmed network starvation.
+   Expect one final progress save and release per owned session on X, end,
+   replacement or sign-out. Check for remaining proxy clients and audio focus.
+6. Verify system PiP return, external player handoff and logout separately.
+   On Fire TV, check fullscreen-first entry, D-pad focus, tracks, Back and exit
+   without a touch-only intermediate screen. Confirm no leftover service.
+
+Device results are pending the signed branch build. Automated tests cover
+component identity and resource ownership but cannot measure hardware HDR
+composition or physical screen coordinates.
+
+Local checks for 2.0.17-miniplayer.1 (317) passed TypeScript, 803 Jest tests
+in 61 suites, the separate 53-test release-security run and 198 standalone
+Kotlin/JUnit tests. The mounted player test cycled three times with one source
+and one archive prepare, no intermediate stop and one stop on final close.
+Plex coverage used a source fixture. Live Plex requires a Plex-enabled build.

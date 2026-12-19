@@ -82,6 +82,7 @@ test('the installed player applies the disc start before prepare and wires the p
   const java = require('fs').readFileSync(require.resolve(
     'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
   const init = java.split('private void initializePlayerSource(Source runningSource)')[1].split('player.prepare();')[0];
+  expect(init).toMatch(/attachIsoPolicy\(runningSource\);[\s\S]*player.setMediaSource/);
   expect(init).toContain('player.setMediaSource(mediaSource, runningSource.getStartPositionMs());');
   expect(java).toMatch(/setLoadErrorHandlingPolicy\(\s*archiveHttp != null \? archiveHttp\.second/);
 });

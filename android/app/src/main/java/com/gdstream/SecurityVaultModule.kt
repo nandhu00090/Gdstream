@@ -752,7 +752,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         ioExecutor.submit {
             try {
                 VideoPlayerModule.preparePlayback(url)
-                promise.resolve(preparePlayerUrl(url))
+                val source = if (ArchiveProxyStreams.streamId(url) == null) url else {
+                    val entry = checkNotNull(archiveEntry(url)) { "Archive registration expired" }
+                    ArchiveProxyStreams.reserve(url, entry.access)
+                }
+                promise.resolve(source)
             } catch (error: Exception) { promise.reject("E_ARCHIVE_PREPARE", "Could not prepare this stream.", error) }
         }
     }

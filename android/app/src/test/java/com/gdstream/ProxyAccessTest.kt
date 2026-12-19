@@ -64,4 +64,31 @@ class ProxyAccessTest {
         lease.close()
         assertNull(entry.authorize(token(download)))
     }
+
+    @Test fun onlyAnAcceptedViewCanReplaceTheDockedStream() {
+        val grant = ProxyAccess()
+        val streams = ArchiveProxyStreams
+        var releases = 0
+        try {
+            val first = streams.reserve(raw, grant)
+            assertTrue(grant.inUse())
+            assertNull(grant.authorize(token(first)))
+            val a = streams.bindPlayer(first) { releases++ }!!
+            val abandoned = streams.reserve(raw, grant)
+            val winner = streams.reserve(raw, grant)
+            streams.stop(abandoned) { releases++ }
+            assertNull(streams.bindPlayer(abandoned) { releases++ })
+            assertEquals(ProxyAccess.Kind.PLAYBACK, grant.authorize(token(first)))
+            assertEquals(0, releases)
+            val c = streams.bindPlayer(winner) { releases++ }!!
+            a.close()
+            streams.stop(first) { releases++ }
+            assertEquals(1, releases)
+            assertEquals(ProxyAccess.Kind.PLAYBACK, grant.authorize(token(winner)))
+            c.close()
+            streams.stop(winner) { releases++ }
+            assertEquals(2, releases)
+            assertFalse(grant.inUse())
+        } finally { streams.stopAll("test"); streams.registry.resume() }
+    }
 }

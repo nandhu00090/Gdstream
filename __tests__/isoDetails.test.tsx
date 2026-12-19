@@ -392,7 +392,8 @@ test.each([false, true])('Series Detail rebinds stale ZIP registrations for prob
     await pressControl('detail_play_btn');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(link(8));
     await pressControl('player_back');
-    await pressControl('detail_back_btn');
+    await pressControl('mini_close');
+    await pressControl('card_0');
     id = 9;
     await pressControl('fcard_0');
     await pressControl('detail_play_btn');
@@ -471,6 +472,7 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   await Renderer.act(async () => prepared());
+  await pressControl('player_fullscreen');
   expect(renderer.root.findAllByProps({testID: 'tray-card-list'})).toHaveLength(0);
   const player = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { await player.props.onLoad({duration: 600}); player.props.onBuffer({isBuffering: false}); });
@@ -500,9 +502,10 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   await pressControl('player_play_btn');
   await tick(18);
   await pressControl('player_back');
+  await pressControl('player_back');
+  expect(hero()).toBe(true);
+  await pressControl('mini_close');
   expect(writes().at(-1)).toBe('18');
-  expect(hero()).toBe(false);
-  await pressControl('detail_back_btn');
   expect(hero()).toBe(true);
 });
 
@@ -1072,6 +1075,8 @@ test.each(['entry', 'press'])('Detail uses online playback if local file disappe
   expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(savedMovie.url);
   expect(NativeModules.SecurityVault.prepareArchivePlayback).toHaveBeenCalledWith(savedMovie.url);
   await pressControl('player_back');
+  await pressControl('mini_close');
+  await pressControl('card_0');
   expect(action()).toBe('Download');
 });
 
@@ -1852,6 +1857,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     await mount();
     await pressControl('card_0');
     await pressControl('detail_play_btn');
+    await pressControl('player_fullscreen');
     const get = (testID: string) => renderer.root.findByProps({testID});
     const root = get('player-root');
     await Renderer.act(async () => {
@@ -1957,6 +1963,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     await mount();
     await pressControl('card_0');
     await pressControl('detail_play_btn');
+    await pressControl('player_fullscreen');
     await pressControl('player_menu_fit');
     const media = get('player-media-viewport'), foreground = get('player-overlay-viewport');
     const video = media.findByType('Video' as any);
@@ -2054,6 +2061,7 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
+  await pressControl('player_fullscreen');
   const viewport = renderer.root.findByType('GDStreamPlayerViewport' as any);
   const picture = viewport.findByType('Video' as any);
   const normal = picture.props.subtitleStyle;
@@ -2660,11 +2668,13 @@ test('Back from internal playback and unmount during playback both release the b
     await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
     const play = async () => Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
     await play();
+    await pressControl('player_fullscreen');
     expect(reset).not.toHaveBeenCalled();
     const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
     await Renderer.act(async () => { expect(handler({ type: 'hardwareBackPress', timeStamp: Date.now() })).toBe(true); });
     expect(reset).toHaveBeenCalledTimes(1);
     await play();
+    await pressControl('player_fullscreen');
     await Renderer.act(async () => renderer.unmount());
     expect(reset).toHaveBeenCalledTimes(2);
   } finally { back.mockRestore(); }
@@ -2874,6 +2884,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   await mount();
   await pressControl('card_0');
   await pressControl('detail_play_btn');
+  await pressControl('player_fullscreen');
   const video = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { await video.props.onLoad({duration: 600}); video.props.onBuffer({isBuffering: true}); });
   const source = video.props.source;
@@ -3217,6 +3228,7 @@ test.each([false, true])('studio player routes movie and series actions (series=
   const has = (id: string) => renderer.root.findAllByProps({focusId: id}).length > 0;
   await press('card_0');
   await press('detail_play_btn');
+  await pressControl('player_fullscreen');
   const video = renderer.root.findByType('Video' as any);
   expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(1);
   await Renderer.act(async () => { await video.props.onLoad({duration: 600, audioTracks: [{language: 'ta', type: 'audio/eac3', channelCount: 6, bitrate: 192000}],
@@ -3286,6 +3298,7 @@ test('a single-episode library can browse its season from the Watch Next peek', 
   await mount();
   await pressControl('card_0');
   await pressControl('detail_play_btn');
+  await pressControl('player_fullscreen');
   await pressControl('player_watch');
   expect(renderer.root.findByProps({focusId: 'watch_card_0'}).props.accessibilityLabel).toBe('Browse episodes');
   await pressControl('watch_card_0');
@@ -3339,6 +3352,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   try {
     await mount();
     await pressControl('cw_play_0');
+    await pressControl('player_fullscreen');
     const player = () => renderer.root.findByType('Video' as any);
     const oldDiscovery = player().props.onAudioTracks;
     await Renderer.act(async () => oldDiscovery([{index: 5, language: 'ta'}]));
@@ -3460,6 +3474,16 @@ test('a long single-season series windows vertical rows and resumes its partiall
     await pressControl('detail_back_btn');
     await pressControl('series_start');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
+    expect(renderer.root.findByProps({testID: 'series-detail'}).props.pointerEvents).toBe('auto');
+    await tapPoster('series_fav_btn');
+    expect(renderer.root.findByProps({focusId: 'series_fav_btn'}).props.accessibilityState.selected).toBe(true);
+    await tapPoster('fcard_2');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
+    await tapPoster('detail_play_btn');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E03');
+    await pressControl('player_back');
+    expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    expect(renderer.root.findAllByType(FlatList)[0]).toBe(home);
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);
 
@@ -4245,3 +4269,138 @@ test('mobile Search stays over the ambient Hero, fades its glow for results and 
     expect(get('hero-ambient-frame')).toBe(frame);
   } finally { timing.mockRestore(); }
 });
+
+test('one disc view survives repeated fullscreen, portrait, settings and mini transitions', async () => {
+  const vault = NativeModules.SecurityVault;
+  const link = 'http://127.0.0.1:42/zip/a/feature.m2ts';
+  vault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{name: 'feature.m2ts', link}]));
+  const back = jest.spyOn(BackHandler, 'addEventListener');
+  const hardwareBack = async () => {
+    const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+    await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
+  };
+  const find = (focusId: string) => renderer.root.findByProps({focusId});
+  const grid = () => renderer.root.findAllByType(FlashList).find(n => !n.props.horizontal)!;
+  const controls = () => renderer.root.findByProps({testID: 'hud-header'}).findAll(n => !!n.props.focusId).map(n => n.props.focusId);
+  try {
+    await mount();
+    const feed = grid();
+    await pressControl('card_0');
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    await pressControl('detail_play_btn');
+    const video = renderer.root.findByType('Video' as any);
+    const source = video.props.source;
+    await Renderer.act(async () => { await video.props.onLoad({duration: 300}); video.props.onBuffer({isBuffering: false}); });
+    await tapPoster('detail_fav_btn');
+    expect(find('detail_fav_btn').props.accessibilityState.selected).toBe(true);
+    await tapPoster('player_settings');
+    expect(renderer.root.findByProps({testID: 'portrait-settings'}).props.style[1].top).toBeGreaterThan(0);
+    await pressControl('studio_tab_speed');
+    await pressLabel('1.25x');
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    for (let i = 0; i < 3; i++) {
+      expect(controls()).toEqual(['player_back', 'player_settings', 'player_fullscreen']);
+      await pressControl('player_fullscreen');
+      expect(controls()).toEqual(['player_back', 'player_pip', 'player_settings', 'player_menu_fit']);
+      if (i === 1) await hardwareBack();
+      else await pressControl('player_back');
+      expect(find('player_fullscreen')).toBeTruthy();
+      await hardwareBack();
+      expect(grid()).toBe(feed);
+      expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+      await tapPoster('mini_pause');
+      expect(video.props.paused).toBe(true);
+      await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Expand player'}).props.onPress());
+      expect(video.props.paused).toBe(true);
+      await pressControl('player_play_btn');
+      expect(renderer.root.findByType('Video' as any)).toBe(video);
+      expect(video.props.source).toBe(source);
+      expect(video.props.rate).toBe(1.25);
+      expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+      expect(vault.stopArchivePlayback).not.toHaveBeenCalled();
+    }
+    await pressControl('player_back');
+    const close = find('mini_close').props.onPress;
+    await Renderer.act(async () => { close(); close(); });
+    expect(vault.stopArchivePlayback).toHaveBeenCalledTimes(1);
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  } finally { back.mockRestore(); }
+}, 30000);
+
+test('browsing and saving B leaves A intact, and a late cancelled B cannot replace C', async () => {
+  const vault = NativeModules.SecurityVault;
+  const files = ['Winter', 'Orbit', 'Summer'].map((name, id) =>
+    ({name: name + '.2024.mkv', id: String(id), mimeType: 'video/x-matroska'}));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const a = renderer.root.findByType('Video' as any);
+  const props = a.props;
+  await pressControl('player_back');
+  await tapPoster('card_1');
+  await tapPoster('detail_fav_btn');
+  expect(a.props.source).toBe(props.source);
+  expect(a.props.paused).toBe(false);
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  try {
+    vault.prepareArchivePlayback.mockRejectedValueOnce(new Error('unavailable'));
+    await pressControl('detail_play_btn');
+    expect(alert).toHaveBeenCalled();
+    expect(a.props.source).toBe(props.source);
+  } finally { alert.mockRestore(); }
+  let resolve!: (uri: string) => void;
+  vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { resolve = done; }));
+  await pressControl('detail_play_btn');
+  await pressControl('detail_back_btn');
+  await pressControl('card_2');
+  await pressControl('detail_play_btn');
+  const c = renderer.root.findByType('Video' as any);
+  expect(c.props.source.uri).not.toBe(props.source.uri);
+  const abandoned = 'http://127.0.0.1:42/zip/b/unused.mkv';
+  await Renderer.act(async () => { resolve(abandoned); props.onEnd(); props.onError({}); });
+  expect(vault.stopArchivePlayback).toHaveBeenCalledWith(abandoned);
+  expect(renderer.root.findByType('Video' as any)).toBe(c);
+  await pressControl('player_back');
+  await pressControl('card_1');
+  const details = renderer.root.findByProps({focusId: 'detail_play_btn'});
+  await tapPoster('mini_close');
+  expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBe(details);
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+}, 30000);
+
+test('only a deliberate unobstructed portrait drag docks and the list keeps its scroll offset', async () => {
+  const create = jest.spyOn(PanResponder, 'create');
+  const files = Array.from({length: 30}, (_, i) => ({id: String(i), name: 'Drama' + i + '.2022.mkv', mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  try {
+    await mount();
+    const list = renderer.root.findAllByType(FlatList)[0];
+    const scroll = jest.spyOn(list.instance, 'scrollToOffset');
+    await Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {y: 560}}}));
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    const responder = create.mock.calls.map(([config]) => config).find(c => c.onStartShouldSetPanResponderCapture)!;
+    const event = {nativeEvent: {touches: [{pageX: 150, pageY: 55}]}} as any;
+    function drag(dx: number, dy: number, interrupted = false) {
+      const g = {dx, dy, vy: 0} as any;
+      responder.onStartShouldSetPanResponderCapture!(event, g);
+      if (!responder.onMoveShouldSetPanResponder!(event, g)) return;
+      responder.onPanResponderGrant!(event, g);
+      responder.onPanResponderMove!(event, g);
+      if (interrupted) responder.onPanResponderTerminate!(event, g);
+      else responder.onPanResponderRelease!(event, g);
+    }
+    await Renderer.act(async () => { drag(60, 10); drag(1, 40); drag(1, 120, true); });
+    expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+    await pressControl('player_settings');
+    await Renderer.act(async () => drag(0, 96));
+    expect(renderer.root.findByProps({testID: 'portrait-settings'})).toBeTruthy();
+    await pressControl('player_panel_close');
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    await Renderer.act(async () => drag(0, 96));
+    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+    expect(renderer.root.findAllByType(FlatList)[0]).toBe(list);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally { create.mockRestore(); }
+}, 20000);

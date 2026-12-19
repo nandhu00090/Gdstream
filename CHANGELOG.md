@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.1]
+
+- Watch in portrait, enter fullscreen or dock the same video above navigation while browsing.
+- Private Android preview for testing playback continuity and catalog position.
+
 ## [2.0.16]
 
 - Home refreshes missing Hero logos and stale posters in the background and retries a failed logo download.

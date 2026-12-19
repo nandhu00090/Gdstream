@@ -151,6 +151,16 @@ internal object ArchiveProxyStreams {
     fun skipMediaProbe(url: String): Boolean =
         lastPlayback?.let { it == streamId(url) } == true
 
+    // Preparation may lose a navigation race. Only binding the accepted view
+    // can take over playback. Reserved URLs cannot serve any bytes yet.
+    private val pending = LinkedHashMap<String, ProxyAccess>()
+    @Synchronized fun reserve(url: String, grant: ProxyAccess): String {
+        if (pending.size >= 16) pending.remove(pending.keys.first())?.unreserve()
+        val source = grant.reserve(url)
+        pending[source] = grant
+        return source
+    }
+
     @Synchronized fun prepare(url: String, grant: ProxyAccess? = null): String {
         registry.resume()
         val next = streamId(url)
@@ -171,6 +181,16 @@ internal object ArchiveProxyStreams {
     /** A released view may have been replaced by another player for the same entry. */
     @Synchronized fun bindPlayer(url: String, cleanup: (String) -> Unit): AutoCloseable? {
         val id = streamId(url) ?: return null
+        pending.remove(url)?.let { next ->
+            lastPlayback?.let { release(it, cleanup) }
+            registry.resume()
+            preparedEntry = id
+            preparedUrl = url
+            access = next
+            next.rebind(url)
+            next.unreserve()
+            registry.cancelStream(id, "new playback")
+        }
         if (preparedEntry != id || preparedUrl != url) return null
         external = null
         access?.rebind(url)
@@ -186,11 +206,12 @@ internal object ArchiveProxyStreams {
 
     @Synchronized fun stop(url: String, cleanup: (String) -> Unit = {}) {
         val id = streamId(url) ?: return
+        pending.remove(url)?.let { it.unreserve(); return }
         if (preparedUrl != url) return
         external = null
         preparedEntry = null
         preparedUrl = null
-        release(id, cleanup)
+        if (lastPlayback == id) release(id, cleanup)
         access = null
     }
 
@@ -204,6 +225,8 @@ internal object ArchiveProxyStreams {
         cleanup(id)
     }
     @Synchronized fun stopAll(reason: String) {
+        pending.values.forEach { it.unreserve() }
+        pending.clear()
         external = null
         access?.stop()
         access = null
