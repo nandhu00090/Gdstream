@@ -97,14 +97,14 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  inline?: boolean; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
+  inlineHeader?: React.ReactNode; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, inline = false, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, inlineHeader, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -172,9 +172,9 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     <Animated.FlatList data={rows} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
       focusable={false} onScroll={onScroll} scrollEventThrottle={16}
       onRefresh={Platform.isTV ? undefined : refresh} refreshing={refreshing}
-      contentContainerStyle={{paddingBottom: insets.bottom + 24}}
+      contentContainerStyle={{paddingBottom: insets.bottom + 24 + bottomClearance}}
       ListHeaderComponent={<>
-        {inline ? <Text accessibilityRole="header" style={[s.heading, gutters, {paddingTop: 16}]} numberOfLines={2}>{title}</Text> : <>
+        {inlineHeader || <>
           <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
             {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
@@ -194,43 +194,45 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           </View>
         </>}
         <View style={[s.controls, gutters]}>
-          <ScrollView testID="series-metadata" horizontal focusable={false} showsHorizontalScrollIndicator={false}
-            style={s.chipViewport} contentContainerStyle={s.chips}>
-            {chips.map(label => {
-              const gold = label.startsWith('★') || label === '4K';
-              return <View key={label} style={[s.chip, gold && s.goldChip]}>
-                <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
-              </View>;
-            })}
-            {emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
-          </ScrollView>
-          <View testID="series-actions" style={s.actions}>
-            {action ? <View style={s.primary}>
-              <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
-                accessibilityRole="button" onPress={() => { navigationHaptics.selection(); start(action); }}>
-                <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
-              </Button>
-            </View> : emptyLoading && <View testID="series-play-skeleton" pointerEvents="none" style={[s.primary, s.placeholder, s.playSkeleton]}/>}
-            {listAction && <View style={s.listAction}>{listAction}</View>}
-          </View>
-          {!!overview && <View>
-            <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.measure}>
-              <Text style={s.synopsis} onTextLayout={event => setLongSynopsis(event.nativeEvent.lines.length > 2)}>{overview}</Text>
+          {!inlineHeader && <>
+            <ScrollView testID="series-metadata" horizontal focusable={false} showsHorizontalScrollIndicator={false}
+              style={s.chipViewport} contentContainerStyle={s.chips}>
+              {chips.map(label => {
+                const gold = label.startsWith('★') || label === '4K';
+                return <View key={label} style={[s.chip, gold && s.goldChip]}>
+                  <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
+                </View>;
+              })}
+              {emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
+            </ScrollView>
+            <View testID="series-actions" style={s.actions}>
+              {action ? <View style={s.primary}>
+                <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
+                  accessibilityRole="button" onPress={() => { navigationHaptics.selection(); start(action); }}>
+                  <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
+                </Button>
+              </View> : emptyLoading && <View testID="series-play-skeleton" pointerEvents="none" style={[s.primary, s.placeholder, s.playSkeleton]}/>}
+              {listAction && <View style={s.listAction}>{listAction}</View>}
             </View>
-            <Text style={s.synopsis} numberOfLines={expandedText ? undefined : 2}>{overview}</Text>
-            {longSynopsis && <Button catalog touchScaleOnly focusId="series_overview" focusedStyle={s.focus} style={s.more}
-              {...(!Platform.isTV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
-              accessibilityRole="button" accessibilityState={{expanded: expandedText}} onPress={() => {
-                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                setExpandedText(value => !value);
-              }}>
-              <Text style={s.moreText}>{expandedText ? 'Show less' : 'Read more'}</Text>
-              <Icon name={expandedText ? 'expand-less' : 'expand-more'} size={16} color="#D4D4DC"/>
-            </Button>}
-          </View>}
-          {!overview && pending && <View pointerEvents="none" style={s.synopsisSkeleton}>
-            <View style={[s.placeholder, s.longBar]}/><View style={[s.placeholder, s.shortBar]}/>
-          </View>}
+            {!!overview && <View>
+              <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.measure}>
+                <Text style={s.synopsis} onTextLayout={event => setLongSynopsis(event.nativeEvent.lines.length > 2)}>{overview}</Text>
+              </View>
+              <Text style={s.synopsis} numberOfLines={expandedText ? undefined : 2}>{overview}</Text>
+              {longSynopsis && <Button catalog touchScaleOnly focusId="series_overview" focusedStyle={s.focus} style={s.more}
+                {...(!Platform.isTV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
+                accessibilityRole="button" accessibilityState={{expanded: expandedText}} onPress={() => {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  setExpandedText(value => !value);
+                }}>
+                <Text style={s.moreText}>{expandedText ? 'Show less' : 'Read more'}</Text>
+                <Icon name={expandedText ? 'expand-less' : 'expand-more'} size={16} color="#D4D4DC"/>
+              </Button>}
+            </View>}
+            {!overview && pending && <View pointerEvents="none" style={s.synopsisSkeleton}>
+              <View style={[s.placeholder, s.longBar]}/><View style={[s.placeholder, s.shortBar]}/>
+            </View>}
+          </>}
           <View testID="series-season-header" style={s.selector}>
             {!active && emptyLoading ? <View testID="series-season-skeleton" pointerEvents="none" style={s.badgeSkeleton}/> :
              seasons.length > 1 ? <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="f_season" style={s.pick} focusedStyle={s.focus}
@@ -265,7 +267,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
         <Button key={file.id || file.name} catalog touchScaleOnly focusId={'series_file_' + index} style={s.pick} focusedStyle={s.focus}
           onPress={() => details(file)}><Text numberOfLines={2} style={s.body}>{file.name}</Text><Icon name="chevron-right" color="white" size={18}/></Button>)}</View> : undefined}
     />
-    {!inline && <View pointerEvents="box-none" style={s.sticky}>
+    {!inlineHeader && <View pointerEvents="box-none" style={s.sticky}>
       <DetailHeaderGlass scrollY={scroll} active={visible}/>
       <View style={[s.nav, gutters, {marginTop: insets.top}]} pointerEvents="box-none">
         <Button catalog touchScaleOnly focusId="f_back" style={s.back} focusedStyle={s.focus}

@@ -45,7 +45,9 @@ On Close, persist the final position against the playing item, invalidate pendin
 | Portrait Fullscreen | Enter landscape and immersive bars |
 | Landscape arrow or hardware Back | Return to portrait |
 | Portrait arrow, hardware Back or committed swipe | Dismiss the launching Details layer and dock |
-| Mini body tap | Expand the current session to portrait |
+| Mini body tap | Show or hide temporary controls |
+| Mini Expand | Return the current session to portrait |
+| Mini horizontal drag or downward swipe | Snap to either corner or dismiss playback |
 | Mini Play/Pause or X | Toggle user pause or close without expanding |
 | Hardware Back during mini browsing | Dispatch to the visible browsing layer |
 
@@ -65,9 +67,9 @@ Release the hold as soon as browsing resumes. Capture the user's latest browsing
 
 Claim a downward, predominantly vertical, single-finger drag starting on free portrait video space. Exclude buttons, scrub, lock, active sheets, pinch, horizontal seeking and lower-pane scrolling. Preserve existing landscape brightness, volume and zoom gestures. Use distance or downward velocity to commit, otherwise spring back. Reduce motion when requested. Animate transforms and opacity with the native driver, then commit final viewport bounds in place. Avoid driving layout from React state every frame.
 
-Use one non-clipping root with pass-through touch handling outside the docked bar. Position the bar from the measured navigation top or bottom safe inset when navigation is absent. Reserve end-of-list clearance without moving the first visible row. Keep the live picture, title and separate accessible controls inside the bar. Maintain readable contrast, 44 dp minimum touch targets and focus visibility.
+Keep the 16:9 player mounted at portrait size. Scale and translate it toward the floating corner while fading Details. Reverse the same transform to expand. Position the card above navigation or the bottom safe inset. Reserve end-of-list clearance without moving the first visible row. Handle touch in a separate overlay matching the card bounds, leaving the rest of the screen interactive. Maintain readable contrast, 44 dp minimum touch targets and focus visibility.
 
-Reuse `StudioSettings` tab content, selection and callbacks. In portrait, keep the close button next to a horizontally scrollable tab strip. Scroll all audio and subtitle rows together above the bottom inset. Place the sheet below the measured video as a sibling in normal Android composition. This avoids overlap with the HDR surface and avoids moving the player into a dialog. Preserve the native shutter, retained frame and single-owner detach policy in `scripts/patch-player-mount.js`. Keep the fullscreen HUD attached to the full viewport.
+Reuse `StudioSettings` tab content, selection and callbacks. In portrait, put the title and close button above a four-tab row. Give audio and subtitles separate scrollable lists with bottom inset padding. Place the sheet below the measured video as a sibling in normal Android composition. This avoids overlap with the HDR surface and avoids moving the player into a dialog. Preserve the native shutter, retained frame and single-owner detach policy in `scripts/patch-player-mount.js`. Keep the fullscreen HUD attached to the full viewport.
 
 ## Risks / Trade-offs
 

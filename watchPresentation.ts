@@ -26,8 +26,16 @@ export function dockGesture(dx: number, dy: number, vy: number) {
   return dy > Math.abs(dx) * 1.35 && (dy >= 68 || (dy >= 24 && vy > 0.65));
 }
 
-export const miniHeight = 64;
-export function watchBounds(width: number, top: number, bottom: number, navigation: number) {
-  const height = Math.round(width * 9 / 16);
-  return {height, below: top + height, dock: bottom + navigation + 8, picture: Math.round(miniHeight * 16 / 9)};
+export function watchBounds(width: number, top: number, bottom: number, navigation: number, left = 0, right = 0) {
+  const height = width * 9 / 16;
+  const picture = Math.min(width * 0.48, width - left - right - 24);
+  const x = width - right - 12 - picture;
+  // The floating navigation bar includes 4dp of clearance above its top edge.
+  return {height, below: top + height, dock: bottom + navigation + (navigation ? 8 : 12),
+    picture, miniHeight: picture * 9 / 16, x, travel: x - left - 12};
+}
+
+export function miniDestination(x: number, dy: number, vx: number, vy: number, travel: number, height: number) {
+  if (dy > height * 0.55 || (dy > 18 && vy > 0.8)) return 'dismiss';
+  return x + vx * 90 < -travel / 2 ? 'left' : 'right';
 }

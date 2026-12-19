@@ -13,14 +13,14 @@
 - [x] 2.2 Gate landscape orientation, immersive bars, status bar and viewport geometry by presentation. Test both Back paths, rotation and PiP return, including priority for lock, picker and settings. Keep the existing Fire TV entry and controls under test.
 - [x] 2.3 Build the portrait watch layout with a pinned 16:9 player, metadata, Watchlist and scrollable episodes or More Movies. Verify Details-first entry, independent scrolling, correct movie or series Watchlist identity and explicit episode playback with mounted Jest tests.
 - [x] 2.4 Render only Collapse, Settings and Fullscreen in the portrait header. Assert the exact controls per mode, unchanged landscape top bar, hidden HUD surface retention and accessible button names in HUD tests.
-- [x] 2.5 Share the existing three settings panels through a portrait sheet below the video. Test tab switching, track selection, sync and speed persistence, close behavior and usable content bounds at narrow widths with both navigation insets.
+- [x] 2.5 Reuse landscape settings actions in a compact portrait sheet with separate audio and subtitle tabs. Test tab switching, track selection, sync and speed persistence, close behavior and usable content bounds at narrow widths with both navigation insets.
 
 ## 3. Implement the dock and exact return
 
 - [x] 3.1 Preserve the live list key, portrait geometry, inputs, scroll offset, anchor item and rail positions through coverage and rotation. Test Home, Movies and TV with the same list ref, no reset to zero and equal card coordinates after collapse.
 - [x] 3.2 Handle header changes and a removed anchor in `useCatalogViewport` or its caller. Test a new Continue Watching row, deletion, clamping and subsequent expand/collapse after user scrolling. Verify compensation occurs at most once per return.
 - [x] 3.3 Add gesture arbitration and the native-driven transition. Test deliberate drag, cancelled drag, horizontal seek, controls, lock, pinch, lower-pane scroll and reduced motion. Assert only committed collapse dismisses the launching Details layer.
-- [x] 3.4 Dock the live picture above `LiquidBottomBar` with safe clearance, title, Play/Pause and X. Test independent hit targets, expand, last-row visibility and pass-through touches with gesture and three-button navigation.
+- [x] 3.4 Float the live picture above `LiquidBottomBar` with corner snapping, swipe dismissal, progress and temporary controls. Test independent hit targets, expand, last-row visibility and pass-through touches with gesture and three-button navigation.
 - [x] 3.5 Allow tab changes, recommendation inspection and other Details pages while docked. Test Watchlist edits, hardware Back, closing A while viewing B and explicit Play on B. Confirm only the accepted Play switches the session.
 
 ## 4. Verify source and native compatibility

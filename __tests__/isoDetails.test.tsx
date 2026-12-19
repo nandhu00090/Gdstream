@@ -121,6 +121,12 @@ async function openLogsShortcut() {
   await enableDebugMode();
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress());
 }
+async function settleDock() {
+  await Renderer.act(async () => { jest.advanceTimersByTime(320); });
+}
+async function revealMini() {
+  await Renderer.act(async () => renderer.root.findByProps({testID: 'mini-toggle'}).props.onPress());
+}
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
@@ -392,6 +398,8 @@ test.each([false, true])('Series Detail rebinds stale ZIP registrations for prob
     await pressControl('detail_play_btn');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(link(8));
     await pressControl('player_back');
+    await settleDock();
+    await revealMini();
     await pressControl('mini_close');
     await pressControl('card_0');
     id = 9;
@@ -502,8 +510,11 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   await pressControl('player_play_btn');
   await tick(18);
   await pressControl('player_back');
+  await settleDock();
   await pressControl('player_back');
+  await settleDock();
   expect(hero()).toBe(true);
+  await revealMini();
   await pressControl('mini_close');
   expect(writes().at(-1)).toBe('18');
   expect(hero()).toBe(true);
@@ -1075,6 +1086,8 @@ test.each(['entry', 'press'])('Detail uses online playback if local file disappe
   expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(savedMovie.url);
   expect(NativeModules.SecurityVault.prepareArchivePlayback).toHaveBeenCalledWith(savedMovie.url);
   await pressControl('player_back');
+  await settleDock();
+  await revealMini();
   await pressControl('mini_close');
   await pressControl('card_0');
   expect(action()).toBe('Download');
@@ -2673,7 +2686,7 @@ test('Back from internal playback and unmount during playback both release the b
     const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
     await Renderer.act(async () => { expect(handler({ type: 'hardwareBackPress', timeStamp: Date.now() })).toBe(true); });
     expect(reset).toHaveBeenCalledTimes(1);
-    await play();
+    expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
     await pressControl('player_fullscreen');
     await Renderer.act(async () => renderer.unmount());
     expect(reset).toHaveBeenCalledTimes(2);
@@ -2692,19 +2705,23 @@ test('only the selected English DVD track uses the native subtitle view and Off 
 
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
   await pressControl('player_settings');
+  await pressControl('studio_tab_subtitles');
   await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, 0, 0);
   expect(renderer.root.findAllByType(DvdSubtitleOverlay)).toHaveLength(0);
   await pressControl('player_settings');
+  await pressControl('studio_tab_subtitles');
   await pressLabel('Tamil • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select).toHaveBeenLastCalledWith(url, -1, 0);
   expect(renderer.root.findByType(DvdSubtitleOverlay).props.track).toBe(1);
   await pressControl('player_settings');
+  await pressControl('studio_tab_subtitles');
   await pressLabel('English • DVD Subpicture');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   await pressControl('player_settings');
+  await pressControl('studio_tab_subtitles');
   await pressLabel('Off');
   await Renderer.act(async () => { jest.advanceTimersByTime(200); });
   expect(select.mock.calls.slice(-2)).toEqual([[url, 0, 0], [url, -1, 0]]);
@@ -2739,6 +2756,7 @@ test('manual tracks persist immediately, survive a cold resume and restore from 
   const text = [{index: 8, language: 'es', title: 'Spanish'}];
   const choose = async (label: string) => {
     await pressControl('player_settings');
+    if (label === 'Spanish' || label === 'Off') await pressControl('studio_tab_subtitles');
     await pressLabel(label);
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   };
@@ -3481,8 +3499,10 @@ test('a long single-season series windows vertical rows and resumes its partiall
     expect(inline.findAllByProps({testID: 'series-hero'})).toHaveLength(0);
     expect(inline.findAllByProps({testID: 'series-status-ambient'})).toHaveLength(0);
     expect(inline.findAllByProps({focusId: 'f_back'})).toHaveLength(0);
-    expect(renderedText(inline.findByProps({accessibilityRole: 'header'}))).toContain('Crest');
-    expect(inline.findByProps({testID: 'series-metadata'})).toBeTruthy();
+    expect(inline.findAllByProps({testID: 'series-metadata'})).toHaveLength(0);
+    expect(inline.findAllByProps({focusId: 'series_start'})).toHaveLength(0);
+    expect(inline.findByProps({focusId: 'detail_specs_btn'})).toBeTruthy();
+    expect(inline.findByProps({focusId: 'detail_dl_btn'})).toBeTruthy();
     await tapPoster('series_fav_btn');
     expect(renderer.root.findByProps({focusId: 'series_fav_btn'}).props.accessibilityState.selected).toBe(true);
     await tapPoster('fcard_2');
@@ -3490,6 +3510,7 @@ test('a long single-season series windows vertical rows and resumes its partiall
     await tapPoster('detail_play_btn');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E03');
     await pressControl('player_back');
+    await settleDock();
     expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
     expect(renderer.root.findAllByType(FlatList)[0]).toBe(home);
   } finally { vault.securePostDirectory.mockImplementation(previous); }
@@ -4278,7 +4299,7 @@ test('mobile Search stays over the ambient Hero, fades its glow for results and 
   } finally { timing.mockRestore(); }
 });
 
-test('portrait settings pin Close beside one tab strip and scroll the whole track list together', async () => {
+test('portrait settings use a compact four-tab sheet with separate audio and subtitle lists', async () => {
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {
     files: [{id: 'audio', name: 'Film.2025.mkv', mimeType: 'video/x-matroska'}],
   }}));
@@ -4295,30 +4316,32 @@ test('portrait settings pin Close beside one tab strip and scroll the whole trac
   });
   await pressControl('player_settings');
   const sheet = renderer.root.findByProps({testID: 'portrait-settings'});
-  const lists = sheet.findAllByType(ScrollView);
-  expect(lists).toHaveLength(2);
-  const [strip, body] = lists;
-  expect(strip.props.horizontal).toBe(true);
-  const tabs = strip.findByProps({accessibilityRole: 'tablist'});
+  const style = StyleSheet.flatten(sheet.props.style);
+  expect(style).toMatchObject({bottom: 0, maxHeight: '48%', borderTopLeftRadius: 20, borderTopRightRadius: 20, backgroundColor: '#14161D'});
+  expect(style.height).toBeCloseTo(Dimensions.get('window').height * 0.45);
+  expect(renderedText(sheet.findByProps({accessibilityRole: 'header'}))).toBe('Settings');
+  const tabs = sheet.findByProps({accessibilityRole: 'tablist'});
   expect(StyleSheet.flatten(tabs.props.style)).toMatchObject({flexDirection: 'row', flexWrap: 'nowrap'});
-  expect(tabs.findAll(n => n.props.focusId?.startsWith('studio_tab_')).map(n => n.props.focusId))
-    .toEqual(['studio_tab_tracks', 'studio_tab_sound', 'studio_tab_speed']);
-  await Renderer.act(async () => {
-    strip.props.onLayout({nativeEvent: {layout: {width: 238}}});
-    tabs.props.onLayout({nativeEvent: {layout: {width: 420}}});
-  });
-  const indicator = tabs.findByProps({testID: 'settings-tab-indicator'});
-  expect(StyleSheet.flatten(indicator.props.style)).toMatchObject({height: 2, width: 140});
+  expect(tabs.findAll(n => n.props.focusId?.startsWith('studio_tab_')).map(n => renderedText(n).trim()))
+    .toEqual(['Audio', 'Subtitles', 'Sound & Sync', 'Speed']);
+  await Renderer.act(async () => { tabs.props.onLayout({nativeEvent: {layout: {width: 320}}}); });
+  expect(StyleSheet.flatten(tabs.findByProps({testID: 'settings-tab-indicator'}).props.style)).toMatchObject({width: 80, height: 2});
   expect(sheet.findByProps({focusId: 'player_panel_close'})).toBeTruthy();
-  expect(strip.findAllByProps({focusId: 'player_panel_close'})).toHaveLength(0);
-  expect(body.props.horizontal).toBeFalsy();
-  expect(StyleSheet.flatten(body.props.contentContainerStyle).paddingBottom).toBeGreaterThanOrEqual(24);
-  expect(renderedText(body)).toMatch(/AUDIO.*Tamil.*Telugu.*640k.*SUBTITLES.*English • SRT/);
+  const list = () => sheet.findByType(ScrollView);
+  expect(list().props.horizontal).toBeFalsy();
+  expect(StyleSheet.flatten(list().props.contentContainerStyle).paddingBottom).toBeGreaterThanOrEqual(24);
+  expect(renderedText(list())).toMatch(/Tamil.*Telugu.*640k.*Load External Audio File/);
+  expect(renderedText(list())).not.toContain('English • SRT');
+  await pressControl('studio_tab_subtitles');
+  expect(renderedText(list())).toMatch(/Off.*English • SRT.*Load External Subtitle/);
+  expect(renderedText(list())).not.toContain('Telugu');
   await pressControl('studio_tab_sound');
   expect(sheet.findByProps({accessibilityLabel: 'Increase Sound Boost'})).toBeTruthy();
-  await pressControl('studio_tab_tracks');
-  expect(renderedText(sheet.findByProps({testID: 'portrait-tracks'}))).toContain('Telugu');
-  await pressControl('player_panel_close');
+  await pressControl('studio_tab_speed');
+  expect(renderedText(list())).toContain('1.25x');
+  await pressControl('studio_tab_audio');
+  expect(renderedText(list())).toContain('Telugu');
+  await Renderer.act(async () => renderer.root.findByProps({testID: 'portrait-scrim'}).props.onPress());
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(renderer.root.findAllByProps({testID: 'portrait-settings'})).toHaveLength(0);
   expect(renderer.root.findByType('Video' as any)).toBe(video);
@@ -4348,7 +4371,7 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
     await tapPoster('detail_fav_btn');
     expect(find('detail_fav_btn').props.accessibilityState.selected).toBe(true);
     await tapPoster('player_settings');
-    expect(renderer.root.findByProps({testID: 'portrait-settings'}).props.style[1].top).toBeGreaterThan(0);
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'portrait-settings'}).props.style).bottom).toBe(0);
     await pressControl('studio_tab_speed');
     await pressLabel('1.25x');
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
@@ -4360,11 +4383,19 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
       else await pressControl('player_back');
       expect(find('player_fullscreen')).toBeTruthy();
       await hardwareBack();
+      await settleDock();
       expect(grid()).toBe(feed);
       expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+      const mini = renderer.root.findByProps({testID: 'miniplayer'});
+      expect(StyleSheet.flatten(mini.props.style)).toMatchObject({aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden'});
+      expect(mini.findAllByType(Text)).toHaveLength(0);
+      expect(mini.findByProps({testID: 'mini-progress'})).toBeTruthy();
+      expect(mini.findAllByProps({focusId: 'mini_pause'})).toHaveLength(0);
+      await revealMini();
       await tapPoster('mini_pause');
       expect(video.props.paused).toBe(true);
-      await Renderer.act(async () => renderer.root.findByProps({accessibilityLabel: 'Expand player'}).props.onPress());
+      await tapPoster('mini_expand');
+      await settleDock();
       expect(video.props.paused).toBe(true);
       await pressControl('player_play_btn');
       expect(renderer.root.findByType('Video' as any)).toBe(video);
@@ -4374,6 +4405,8 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
       expect(vault.stopArchivePlayback).not.toHaveBeenCalled();
     }
     await pressControl('player_back');
+    await settleDock();
+    await revealMini();
     const close = find('mini_close').props.onPress;
     await Renderer.act(async () => { close(); close(); });
     expect(vault.stopArchivePlayback).toHaveBeenCalledTimes(1);
@@ -4391,8 +4424,10 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
     expect(renderer.root.findAllByType(DetailBackdrops)).toHaveLength(inline ? 0 : 1);
     expect(renderer.root.findAllByProps({focusId: 'detail_back_btn'})).toHaveLength(inline ? 0 : 1);
     const content = renderer.root.findByProps({testID: 'detail-content'});
-    expect(StyleSheet.flatten(content.props.style).marginTop).toBe(inline ? 16 : -65);
-    expect(content.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+    expect(StyleSheet.flatten(content.props.style).marginTop).toBe(inline ? 0 : -65);
+    expect(content.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(inline ? 0 : 1);
+    expect(content.findAll(n => n.type === ScrollView && n.props.testID === 'detail-meta-row')).toHaveLength(inline ? 0 : 1);
+    expect(content.findByProps({focusId: 'detail_trailer_btn'})).toBeTruthy();
   };
   await pressControl('card_0');
   checkDetails(false);
@@ -4401,6 +4436,7 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
   const a = renderer.root.findByType('Video' as any);
   const props = a.props;
   await pressControl('player_back');
+  await settleDock();
   await tapPoster('card_1');
   checkDetails(false);
   await tapPoster('detail_fav_btn');
@@ -4426,8 +4462,10 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
   expect(vault.stopArchivePlayback).toHaveBeenCalledWith(abandoned);
   expect(renderer.root.findByType('Video' as any)).toBe(c);
   await pressControl('player_back');
+  await settleDock();
   await pressControl('card_1');
   const details = renderer.root.findByProps({focusId: 'detail_play_btn'});
+  await revealMini();
   await tapPoster('mini_close');
   expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBe(details);
   expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
@@ -4463,8 +4501,45 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
     await pressControl('player_panel_close');
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
     await Renderer.act(async () => drag(0, 96));
+    await settleDock();
     expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+    await revealMini();
+    await Renderer.act(async () => { jest.advanceTimersByTime(3000); });
+    expect(renderer.root.findAllByProps({focusId: 'mini_close'})).toHaveLength(0);
+    const card = renderer.root.findByProps({testID: 'miniplayer'});
+    const panIndex = create.mock.results.findIndex(r => r.value.panHandlers.onResponderGrant === card.props.onResponderGrant);
+    const miniPan = create.mock.calls[panIndex][0];
+    const slide = (dx: number, dy: number) => {
+      const gesture = {dx, dy, vx: 0, vy: 0, numberActiveTouches: 1} as any;
+      expect(miniPan.onMoveShouldSetPanResponderCapture!(event, gesture)).toBe(true);
+      miniPan.onPanResponderGrant!(event, gesture);
+      miniPan.onPanResponderMove!(event, gesture);
+      miniPan.onPanResponderRelease!(event, gesture);
+    };
+    await Renderer.act(async () => slide(-220, 0));
+    await settleDock();
+    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+    await Renderer.act(async () => slide(0, 150));
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     expect(renderer.root.findAllByType(FlatList)[0]).toBe(list);
     expect(scroll).not.toHaveBeenCalled();
   } finally { create.mockRestore(); }
+}, 20000);
+
+test('inline movie shows actions, synopsis, quality and MEDIAINFO in order without a second header or Play', async () => {
+  const versions = ['1080p.WEB-DL', '720p.BluRay'].map((edition, i) => ({
+    name: 'Example.2009.' + edition + '.mkv', id: 'copy-' + i, mimeType: 'video/x-matroska',
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [{...versions[0], _versions: versions}]}}));
+  await mount();
+  await pressControl('card_0');
+  const page = () => renderer.root.findByProps({testID: 'detail-content'});
+  const order = () => page().findAll(n => ['detail_quality_btn', 'detail_play_btn', 'detail_trailer_btn',
+    'detail_specs_btn'].includes(n.props.focusId) || n.type === Text && n.props.children === 'Card overview')
+    .map(n => n.props.focusId || 'synopsis').filter((v, i, arr) => arr.indexOf(v) === i);
+  expect(order()).toEqual(['detail_quality_btn', 'detail_play_btn', 'detail_trailer_btn', 'synopsis', 'detail_specs_btn']);
+  await pressControl('detail_play_btn');
+  expect(page().findAllByProps({testID: 'detail-meta-row'})).toHaveLength(0);
+  expect(renderedText(page())).not.toContain('TMDB Movie Title');
+  expect(order()).toEqual(['detail_trailer_btn', 'synopsis', 'detail_quality_btn', 'detail_specs_btn']);
 }, 20000);

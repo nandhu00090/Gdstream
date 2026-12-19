@@ -23,8 +23,9 @@ The portrait watch screen SHALL keep the video at the top in a 16:9 viewport and
 
 #### Scenario: Inline video replaces the backdrop
 - **WHEN** the portrait player is pinned over movie or series Details
-- **THEN** the scrollable pane starts with the title information without a second backdrop or Back button
-- **AND** opening Details while a video is docked retains the standard backdrop and Back button
+- **THEN** the scrollable pane starts with the actions, synopsis and available quality selector before MEDIAINFO
+- **AND** the backdrop, Back button, poster, title, badges and Play or Resume button stay hidden for the playing item
+- **AND** opening Details while a video is docked retains the standard header, quality position and Play or Resume button
 
 #### Scenario: Episodic content
 - **WHEN** the viewer scrolls the episode list below a playing show
@@ -53,12 +54,13 @@ The top bar SHALL show only Back/Collapse on the left and Settings and Fullscree
 - **THEN** the existing dismissal or lock behavior runs before any presentation change
 
 ### Requirement: Portrait playback settings
-The portrait gear SHALL open a dark sheet below the visible video with the existing Audio & Subtitles, Sound & Sync and Playback Speed controls.
+The portrait gear SHALL open a dark bottom sheet that fits below the playing video and occupies at most 48% of the screen.
 
 #### Scenario: Narrow phone with HDR playback
 - **WHEN** the viewer opens Settings during HDR playback
-- **THEN** the three tabs share a single horizontally scrollable row with a fixed close button and an underline on the selected tab
-- **AND** audio and subtitles scroll together above the safe inset and the video neither covers the sheet nor disappears
+- **THEN** Audio, Subtitles, Sound & Sync and Speed share one row below the Settings title and close button, with an underline on the selected tab
+- **AND** each track list scrolls independently above the safe inset, with a checkmark for the active choice
+- **AND** tapping the scrim or close button dismisses the sheet without interrupting playback
 - **AND** the sheet stays usable with gesture navigation or three-button navigation
 
 #### Scenario: Changes carry across modes

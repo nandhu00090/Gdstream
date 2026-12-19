@@ -179,10 +179,11 @@ number, counters, screen coordinates and observed results. Omit URLs and headers
 1. In Home, Movies and TV, scroll at least three screens, including a horizontal
    rail on Home. Record the first visible card and its x/y position in pixels,
    rail item, tab and scroll offset. Tap a title A. Confirm Details appears
-   first and Play pins a 16:9 picture over the same scrollable content. Scroll
+   first and Play pins a 16:9 picture above the actions. Check that the synopsis
+   precedes quality and that the header and Play button disappear. Scroll
    below the video and edit My List. Select an episode explicitly on a series.
 2. Confirm the portrait header contains only collapse, gear and fullscreen.
-   Switch through all three settings tabs, select audio and subtitles and set
+   Switch through all four portrait settings tabs, select audio and subtitles and set
    speed. Verify the sheet starts below the HDR picture and clears system bars.
    Rotate through fullscreen. Check the original PiP, settings and fit controls.
    Use the arrow and hardware Back on separate runs to return to portrait.
@@ -193,11 +194,13 @@ number, counters, screen coordinates and observed results. Omit URLs and headers
    after settling. Expect no displacement, including when Continue Watching
    appears. Remove the anchor in a separate run and check the nearest surviving
    card. Scroll again before the next loop and compare with the new position.
-4. Check dock clearance above navigation and reach the last row. Pause, resume,
+4. Check the rounded picture clears navigation at both corners and the last
+   row remains reachable. Tap to show controls and check auto-hide. Pause, resume,
    inspect B and toggle its My List status. Expand A and verify position, tracks,
    subtitle placement and speed. Seek far ahead. Test a call and Bluetooth
    disconnect. Check audio focus loss and deliberate resume. Test failed Play B,
    then successful replacement, and closing A while still inspecting B.
+   Repeat with a downward swipe on the card to dismiss playback.
 5. Count player mounts, source assignments, prepares, seeks, buffering events
    and archive stops. Expect one initial mount, source and prepare, zero added
    by layout changes and no audio restart, black frame or duplicate stream.

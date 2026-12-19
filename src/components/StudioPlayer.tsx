@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Easing, Platform, ScrollView, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {SpinningIcon} from './OnyxHeaderBrand';
 
@@ -84,7 +84,8 @@ export function SeekThumb({percent, scrubbing}: {percent: number; scrubbing: boo
 }
 
 export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', speed: 'Playback Speed'} as const;
-export type StudioTab = keyof typeof studioTabs;
+const compactTabs = {audio: 'Audio', subtitles: 'Subtitles', sound: 'Sound & Sync', speed: 'Speed'} as const;
+export type StudioTab = keyof typeof studioTabs | keyof typeof compactTabs;
 
 export function StudioSettings({portrait, tab, select, closing, dismiss, closed, Button, children}: React.PropsWithChildren<{
   portrait?: boolean; tab: StudioTab; select: (tab: StudioTab) => void; closing: boolean; dismiss: () => void; closed: () => void;
@@ -93,45 +94,38 @@ export function StudioSettings({portrait, tab, select, closing, dismiss, closed,
   const phase = useRef(new Animated.Value(0)).current;
   const indicator = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
-  const tabStrip = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [stripWidth, setStripWidth] = useState(0);
-  const tabs = Object.keys(studioTabs) as StudioTab[];
+  const tabs = Object.entries(portrait ? compactTabs : studioTabs) as [StudioTab, string][];
   useEffect(() => {
     const motion = Animated.timing(phase, {toValue: closing ? 0 : 1, duration: closing ? 135 : 180, useNativeDriver: true});
     motion.start(({finished}) => { if (closing && finished) closed(); });
     return () => motion.stop();
   }, [closing, closed, phase]);
   const tabWidth = width / tabs.length;
-  const tabOffset = tabs.indexOf(tab) * tabWidth;
+  const tabOffset = tabs.findIndex(([key]) => key === tab) * tabWidth;
   useEffect(() => {
     const motion = Animated.timing(indicator, {toValue: tabOffset, duration: 160, useNativeDriver: true});
     motion.start();
     return () => motion.stop();
   }, [indicator, tabOffset]);
-  useEffect(() => {
-    if (portrait && stripWidth > 0 && width > stripWidth) {
-      const centered = tabOffset + (tabWidth - stripWidth) / 2;
-      tabStrip.current?.scrollTo({x: Math.max(0, Math.min(width - stripWidth, centered)), animated: true});
-    }
-  }, [portrait, stripWidth, width, tabOffset, tabWidth]);
-  const tabBar = <View accessibilityRole="tablist" style={[styles.tabs, portrait && styles.portraitTabs]}
+  const tabBar = <View accessibilityRole="tablist" style={portrait ? styles.portraitTabs : styles.tabs}
     onLayout={e => setWidth(e.nativeEvent.layout.width)}>
-    {tabs.map(key => <Button catalog touchScaleOnly key={key} focusId={'studio_tab_' + key} accessibilityRole="tab"
+    {tabs.map(([key, label]) => <Button catalog touchScaleOnly key={key} focusId={'studio_tab_' + key} accessibilityRole="tab"
       accessibilityState={{selected: tab === key}} onPress={() => select(key)} style={styles.tab}>
-      <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tabText, tab === key && {color: '#FFFFFF'}]}>{studioTabs[key]}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tabText, portrait && {fontSize: 13}, tab === key && {color: '#FFFFFF'}]}>{label}</Text>
     </Button>)}
     <Animated.View testID="settings-tab-indicator" pointerEvents="none" style={[styles.underline, {width: tabWidth, transform: [{translateX: indicator}]}]} />
   </View>;
-  return <Animated.View testID="studio-settings" accessibilityViewIsModal style={[styles.sheet, {opacity: phase,
-    transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [12, 0]})}]}]}>
-    <View style={styles.heading}>
-      {portrait ? <ScrollView ref={tabStrip} horizontal showsHorizontalScrollIndicator={false}
-        style={{flex: 1, height: 48}} contentContainerStyle={{flexGrow: 1}} onLayout={e => setStripWidth(e.nativeEvent.layout.width)}>
-        {tabBar}
-      </ScrollView> : tabBar}
-      <Button catalog touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close settings" onPress={dismiss} style={styles.close}>
-        <Icon name="close" size={22} color="white" /></Button>
-    </View>
+  const close = <Button catalog touchScaleOnly focusId="player_panel_close" accessibilityLabel="Close settings" onPress={dismiss} style={styles.close}>
+    <Icon name="close" size={22} color="white" /></Button>;
+  return <Animated.View testID="studio-settings" accessibilityViewIsModal style={[styles.sheet, portrait && styles.compact, {opacity: phase,
+    transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [portrait ? 40 : 12, 0]})}]}]}>
+    {portrait ? <>
+      <View style={styles.titleBar}>
+        <Text accessibilityRole="header" style={styles.title}>Settings</Text>
+        {close}
+      </View>
+      {tabBar}
+    </> : <View style={styles.heading}>{tabBar}{close}</View>}
     {children}
   </Animated.View>;
 }
@@ -156,7 +150,10 @@ const styles = StyleSheet.create({
   sheet: {...StyleSheet.absoluteFill, zIndex: 155, paddingHorizontal: 20, paddingVertical: 12, backgroundColor: 'rgba(8,9,13,0.94)'},
   heading: {flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)', marginBottom: 10},
   tabs: {flex: 1, maxWidth: 570, flexDirection: 'row'},
-  portraitTabs: {minWidth: 420, flexWrap: 'nowrap'},
+  compact: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 0, backgroundColor: '#14161D'},
+  titleBar: {flexDirection: 'row', alignItems: 'center', paddingLeft: 6},
+  title: {fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF', fontSize: 18},
+  portraitTabs: {flexDirection: 'row', flexWrap: 'nowrap', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#FFFFFF30'},
   tab: {flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44},
   tabText: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.52)', fontSize: 14},
   underline: {position: 'absolute', bottom: 0, height: 2, backgroundColor: '#FFFFFF'},

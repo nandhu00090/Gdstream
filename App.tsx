@@ -2,7 +2,7 @@ import {discoverTrailerLanguages, orderTrailerCandidates} from './src/trailers/t
 import {listenForTrailerRequests} from './src/trailers/trailerBridge';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
-  View, Text, FlatList, TouchableOpacity, StyleSheet,
+  View, Text, FlatList, Pressable, TouchableOpacity, StyleSheet,
   Alert, ToastAndroid, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
   Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
   LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, Share, requireNativeComponent, type ViewProps,
@@ -104,7 +104,8 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
-import {dockGesture, initialWatchMode, miniHeight, watchBack, watchBounds, type WatchMode, type WatchSession} from './watchPresentation';
+import {FloatingControls, useFloatingPlayer} from './src/components/FloatingPlayer';
+import {dockGesture, initialWatchMode, watchBack, watchBounds, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -1300,9 +1301,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const appInForeground = useIsAppActive();
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
   // Keep the originating Detail mounted. Play in App opens a different, local file above Downloads.
-  const dockBottom = docked && !selectedFile && !isInsideFolder && activeTab === 'catalog' && !searchOpen ? dockClearance : 0;
-  const bounds = watchBounds(width, dockInsets.top, dockInsets.bottom, dockBottom);
-  const miniClearance = docked ? miniHeight + 16 : 0;
+  // The return destination already includes the Home bar during a portrait drag.
+  const dockBottom = activeTab === 'catalog' && !searchOpen && (portrait || (!selectedFile && !isInsideFolder)) ? dockClearance : 0;
+  const bounds = watchBounds(width, dockInsets.top, dockInsets.bottom, dockBottom, dockInsets.left, dockInsets.right);
+  const miniClearance = docked ? bounds.miniHeight + 24 : 0;
   const downloadsOverDetail = typeof activeTab === 'object' && activeTab.fromDetail === selectedFile;
   const downloadsOnTop = activeTab !== 'catalog' && (!selectedFile || downloadsOverDetail);
   const downloadView: string | true | null = !appInForeground || browseMode ? null : downloadsOnTop ? true :
@@ -1404,6 +1406,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [profileId, homeViewport.reset, isInsideFolder]);
   const homeScrollY = useRef(new Animated.Value(0)).current;
   const reduceChromeMotion = useReducedMotion();
+  const floating = useFloatingPlayer(presentation, session, reduceChromeMotion, width, height, bounds);
   const headerOpacity = useMemo(() => homeScrollY.interpolate({
     inputRange: reduceChromeMotion ? [31, 32] : [16, 48], outputRange: [0, 1], extrapolate: 'clamp',
   }), [homeScrollY, reduceChromeMotion]);
@@ -2319,7 +2322,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     showMode('portrait');
   };
-  const playerBack = () => {
+  const playerBack = (immediate = false) => {
     if (owner.current !== session || !session) return;
     if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return; }
     if (isLocked) { lockControl.current?.wake(); return; }
@@ -2327,7 +2330,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const next = watchBack(modeRef.current, presentation, IS_TV);
     if (!next) return closeInternalPlayer();
     if (next === modeRef.current) return;
-    if (next === 'mini') {
+    if (next !== 'mini') return showMode(next);
+    floating.collapse(() => {
+      if (owner.current !== session || modeRef.current !== 'portrait') return;
       closeDetails();
       fromContinueWatching.current = false;
       if (isInsideFolder) {
@@ -2344,8 +2349,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (folderFromSearch.current !== null) setSearchQuery(folderFromSearch.current);
         folderFromSearch.current = null;
       }
-    }
-    showMode(next);
+      showMode(next);
+    }, immediate === true);
   };
   const latestBack = useRef(playerBack);
   React.useLayoutEffect(() => { latestBack.current = playerBack; });
@@ -4658,25 +4663,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [isLocked, triggerStepSeek]);
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
-  const dragY = useRef(new Animated.Value(0)).current;
-  const dockMotion = useRef(new Animated.Value(0)).current;
-  const dragPolicy = useRef({allowed: false, reduced: false});
-  dragPolicy.current = {allowed: portrait && !isLocked && !isScrubbing && !activeMenu && !updateModalOpen && !showHdrChoiceModal, reduced: reduceChromeMotion};
-  React.useLayoutEffect(() => {
-    dragY.stopAnimation();
-    dragY.setValue(0);
-    dockMotion.stopAnimation();
-    if (docked && !reduceChromeMotion) {
-      dockMotion.setValue(1);
-      Animated.timing(dockMotion, {toValue: 0, duration: 215, useNativeDriver: true}).start();
-    } else dockMotion.setValue(0);
-  }, [presentation, dragY, dockMotion, docked, reduceChromeMotion]);
+  const canDock = portrait && !isLocked && !isScrubbing && !activeMenu && !updateModalOpen && !showHdrChoiceModal;
+  const dragPolicy = useRef({allowed: canDock, motion: floating});
+  dragPolicy.current = {allowed: canDock, motion: floating};
   const playerPanResponder = useMemo(() => {
     let dragging = false;
     let rejected = false;
     function endDrag(commit: boolean) {
       if (dragging && commit && !rejected && dragPolicy.current.allowed) latestBack.current();
-      else if (dragging) Animated.spring(dragY, {toValue: 0, speed: 30, bounciness: 0, useNativeDriver: true}).start();
+      else if (dragging) dragPolicy.current.motion.cancel();
       dragging = false;
       finishGesture();
     }
@@ -4763,7 +4758,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         const touches = evt.nativeEvent.touches || [];
         if (dragging) {
           if (touches.length !== 1 || !dragPolicy.current.allowed) rejected = true;
-          if (!rejected && !dragPolicy.current.reduced) dragY.setValue(Math.min(100, Math.max(0, gestureState.dy)));
+          if (!rejected) dragPolicy.current.motion.drag(gestureState.dy);
           return;
         }
         if (touches.length >= 2) {
@@ -4834,7 +4829,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onPanResponderRelease: (_, g) => endDrag(!!g && dockGesture(g.dx, g.dy, g.vy)),
       onPanResponderTerminate: () => endDrag(false),
     });
-  }, [dragY, videoScaleAnim, videoPanXAnim, videoPanYAnim]);
+  }, [videoScaleAnim, videoPanXAnim, videoPanYAnim]);
 
   const handleVideoLoad = async (meta: any) => {
     if (dvdPlayerUrl && meta?.naturalSize?.height > 0) setDvdAspect(meta.naturalSize.width / meta.naturalSize.height);
@@ -5178,44 +5173,51 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const renderSettings = (canSwitchDvHdr: boolean) => {
     if (activeMenu !== 'settings') return null;
+    const rowStyle = (active: boolean, external = false) => portrait ? styles.compactTrack
+      : [styles.menuItem, external && styles.externalOption, active && styles.trackActive];
+    const rowLabel = (active: boolean) => [styles.menuItemText, active && styles.chosenText,
+      portrait && active && {fontFamily: 'PlusJakartaSans-Bold'}];
     const column = (isAudio: boolean) => {
       const tracks = isAudio ? audioTracks : dvdTracks.length ? [] : textTracks;
-      const isSubtitleDisabled = selectedText?.type === 'disabled' || (!selectedText && !textTracks.some(t => t.selected));
-      const rows = <>
-        <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>
-        {!isAudio && pgsHint}
+      const isSubtitleDisabled = !isExternalSubtitleSelected && (selectedText?.type === 'disabled' || (!selectedText && !textTracks.some(t => t.selected)));
+      const externalRows = <>
         {!isAudio && (
-          <FocusableButton catalog touchScaleOnly style={[styles.menuItem, isSubtitleDisabled && styles.trackActive]} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
-            <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
-            <Text style={[styles.menuItemText, isSubtitleDisabled && styles.chosenText]}>Off</Text>
-          </FocusableButton>
-        )}
-        {!isAudio && (
-          <FocusableButton catalog touchScaleOnly style={[styles.menuItem, styles.externalOption, isExternalSubtitleSelected && styles.trackActive]} onPress={handlePickSubtitleFile}>
+          <FocusableButton catalog touchScaleOnly style={rowStyle(isExternalSubtitleSelected, true)} onPress={handlePickSubtitleFile}>
             <Icon name={isExternalSubtitleSelected ? 'check' : 'folder-open'} size={20} color="white" />
-            <Text style={styles.menuItemText} numberOfLines={1}>
+            <Text style={portrait ? rowLabel(isExternalSubtitleSelected) : styles.menuItemText} numberOfLines={portrait ? undefined : 1}>
               {externalSubtitle ? `File: ${externalSubtitle.name}` : 'Load External Subtitle (.srt / .vtt)'}
             </Text>
           </FocusableButton>
         )}
         {isAudio && (
           <FocusableButton catalog touchScaleOnly
-            style={[styles.menuItem, styles.externalOption, isExternalAudioSelected && styles.trackActive]}
+            style={rowStyle(isExternalAudioSelected, true)}
             onPress={() => {
               setActiveMenu(null);
               setShowAudioBrowserModal(true);
             }}>
             <Icon name={isExternalAudioSelected ? "check" : "folder-open"} size={20} color="white" />
-            <Text style={styles.menuItemText} numberOfLines={1}>
+            <Text style={portrait ? rowLabel(isExternalAudioSelected) : styles.menuItemText} numberOfLines={portrait ? undefined : 1}>
               {externalAudio ? `File: ${externalAudio.name}` : 'Load External Audio File'}
             </Text>
           </FocusableButton>
         )}
+      </>;
+      const rows = <>
+        {!portrait && <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>}
+        {!isAudio && pgsHint}
+        {!isAudio && (
+          <FocusableButton catalog touchScaleOnly style={rowStyle(isSubtitleDisabled)} onPress={() => handleSelectTextTrack({ type: 'disabled' })}>
+            <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSubtitleDisabled ? 1 : 0 }} />
+            <Text style={rowLabel(isSubtitleDisabled)}>Off</Text>
+          </FocusableButton>
+        )}
+        {!portrait && externalRows}
         {!isAudio && dvdTracks.map((label, index) => (
-          <FocusableButton catalog touchScaleOnly key={`dvd-${index}`} style={[styles.menuItem, dvdSelected && selectedText.value === index && styles.trackActive]}
+          <FocusableButton catalog touchScaleOnly key={`dvd-${index}`} style={rowStyle(dvdSelected && selectedText.value === index)}
             onPress={() => handleSelectTextTrack({ type: 'dvd', value: index }, dvdChoices[index], index)}>
             <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: dvdSelected && selectedText.value === index ? 1 : 0 }} />
-            <Text style={[styles.menuItemText, dvdSelected && selectedText.value === index && styles.chosenText]}>{label} • DVD Subpicture</Text>
+            <Text style={rowLabel(dvdSelected && selectedText.value === index)}>{label} • DVD Subpicture</Text>
           </FocusableButton>
         ))}
         {tracks.map((track, index) => {
@@ -5230,7 +5232,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           return (
             <FocusableButton catalog touchScaleOnly
               key={index}
-              style={[styles.menuItem, isSelected && styles.trackActive]}
+              style={rowStyle(isSelected)}
               onPress={() => {
                 if (isAudio) {
                   rememberTrack('audio', track, index);
@@ -5240,19 +5242,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 } else handleSelectTextTrack({type: 'index', value: indexStr}, track, index);
               }}>
               <Icon name="check" size={20} color="#FFFFFF" style={{ opacity: isSelected ? 1 : 0 }} />
-              <Text style={[styles.menuItemText, isSelected && styles.chosenText]} numberOfLines={2}>{label}</Text>
+              <Text style={rowLabel(isSelected)} numberOfLines={portrait ? undefined : 2}>{label}</Text>
               {(track.isDefault || /(?:^|•)\s*default\s*(?:$|•)/i.test(track.title || '')) && <Text style={styles.defaultTrackBadge}>Default</Text>}
             </FocusableButton>
           );
         })}
+        {portrait && externalRows}
       </>;
       if (portrait) return rows;
       return <ScrollView style={[{flex: 1, paddingHorizontal: 10}, !isAudio && styles.columnDivider]}
         showsVerticalScrollIndicator={false}>{rows}</ScrollView>;
     };
-    // The portrait sheet already ends above dockInsets.bottom. Leave room
-    // after the final row without reserving that system inset twice.
-    const listStyle = portrait ? [styles.settingsList, {paddingBottom: 28}] : styles.settingsList;
+    const listStyle = portrait ? [styles.settingsList, {paddingBottom: dockInsets.bottom + 24}] : styles.settingsList;
     const changeBoost = (delta: number) => {
       if (delta < 0 && volumeLevel <= 1) return;
       const next = Math.max(1, Math.min(2, Math.round((Math.max(1, volumeLevel) + delta) * 10) / 10));
@@ -5270,11 +5271,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </View>;
     return <FocusLayerContext.Provider value="playerMenu">
       <StudioSettings portrait={portrait} Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
-        {settingsTab === 'tracks' && (portrait
-          ? <ScrollView testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
-              {column(true)}{column(false)}
-            </ScrollView>
-          : <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>)}
+        {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>}
+        {(settingsTab === 'audio' || settingsTab === 'subtitles') &&
+          <ScrollView key={settingsTab} testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
+            {column(settingsTab === 'audio')}
+          </ScrollView>}
         {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
             <Text style={styles.menuItemText}>Display format • {activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10'}</Text></FocusableButton>}
@@ -5285,8 +5286,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </ScrollView>}
         {settingsTab === 'speed' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton catalog touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
-            style={[styles.menuItem, rate === playbackRate && styles.trackActive]} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
-            <Text style={[styles.menuItemText, rate === playbackRate && styles.chosenText]}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
+            style={rowStyle(rate === playbackRate)} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
+            <Text style={rowLabel(rate === playbackRate)}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
             {rate === playbackRate && <Icon name="check" size={20} color="#FFFFFF" />}
           </FocusableButton>)}
         </ScrollView>}
@@ -5300,14 +5301,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <StudioSpinner centered caption="Loading stream..." />
     </View>;
     if (!session || playMode !== 'internal') return null;
-    // Resize the actual surface to its final bounds once. Animate the inverse
-    // transform to identity on the compositor instead of relaying out each frame.
-    const fromPortrait = (distance: number) => dockMotion.interpolate({inputRange: [0, 1], outputRange: [0, distance]});
-    const transform = docked ? [
-      {translateX: fromPortrait((width - bounds.picture) / 2 - dockInsets.left - 10)},
-      {translateY: fromPortrait(dockInsets.top + (bounds.height + miniHeight) / 2 - height + bounds.dock)},
-      {scale: dockMotion.interpolate({inputRange: [0, 1], outputRange: [1, width / bounds.picture]})},
-    ] : [{translateY: dragY}];
     const art = playerFile.metadata || metadataMap[playerFile.outerName || playerFile.name];
     const playerInfo = playingInfo!;
     const realMi: RealMediaInfo | undefined = playerFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(playerFile)];
@@ -5336,11 +5329,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <Animated.View testID="watch-frame" collapsable={false} pointerEvents="box-none" style={[styles.playerWrapper,
-        {backgroundColor: 'transparent'}, portrait && {top: dockInsets.top, height: bounds.height, bottom: undefined},
-        docked && {top: undefined, bottom: bounds.dock, height: miniHeight, width: bounds.picture, left: dockInsets.left + 10, right: undefined},
-        {transform}]}>
-      <SafeAreaListener collapsable={false} testID="player-root" style={styles.playerWrapper}
+      <Animated.View testID="watch-frame" collapsable={false} pointerEvents={docked ? 'none' : 'box-none'}
+        style={[styles.playerWrapper, {backgroundColor: 'transparent'},
+          !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, transform: floating.transform},
+          docked && {borderRadius: floating.radius, elevation: 8, backgroundColor: '#07080C'}]}>
+      <SafeAreaListener collapsable={false} testID="player-root"
+        style={[styles.playerWrapper, docked && {borderRadius: floating.radius, overflow: 'hidden'}]}
         onChange={({insets}) => setPlayerInsets(insets)} onLayout={({nativeEvent: {layout}}) => {
         syncPlayerFrame(layout);
       }}>
@@ -5478,7 +5472,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
           <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay} size={subtitleSize} />}
 
-        {!docked && <>
+        {!docked && <Animated.View style={[StyleSheet.absoluteFill, portrait && {opacity: floating.opacity}]} pointerEvents="box-none">
         <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
           enabled={!isLocked && !activeMenu && !watchPreview && !isScrubbing && !updateModalOpen}
           controlsVisible={showControls} panHandlers={playerPanResponder.panHandlers} onLock={lockPlayer}
@@ -5504,7 +5498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               </View>}
               <View pointerEvents="box-none" style={styles.netflixTopRightRow}>
                 {!portrait && !IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
-                {utility('player_settings', 'Settings', 'settings', () => openPanel('tracks', 'player_settings'))}
+                {utility('player_settings', 'Settings', 'settings', () => openPanel(portrait ? 'audio' : 'tracks', 'player_settings'))}
                 {portrait ? utility('player_fullscreen', 'Fullscreen', 'fullscreen', () => showMode('fullscreen'))
                   : utility('player_menu_fit', resizeMode === 'contain' ? 'Fit' : 'Zoom', resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free', toggleFit)}
               </View>
@@ -5557,26 +5551,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!portrait && renderSettings(canSwitchDvHdr)}
         {!updateModalOpen && <PlayerLock key={'orb-' + playbackIdentity} ref={lockControl} locked={isLocked}
           height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
-        </>}
+        </Animated.View>}
         </View>
       </SafeAreaListener>
       </Animated.View>
       {portrait && <View pointerEvents="none" style={[styles.portraitSettings, {top: 0, left: 0, right: 0, height: dockInsets.top}]}/>}
-      {portrait && activeMenu === 'settings' && <View testID="portrait-settings" style={[styles.portraitSettings,
-        {top: bounds.below, bottom: dockInsets.bottom, left: dockInsets.left, right: dockInsets.right}]}>
-        {renderSettings(canSwitchDvHdr)}
-      </View>}
-      {docked && <Animated.View testID="miniplayer" style={[styles.mini, {
-        opacity: dockMotion.interpolate({inputRange: [0, 0.6], outputRange: [1, 0], extrapolate: 'clamp'}),
-        bottom: bounds.dock, left: dockInsets.left + 10, right: dockInsets.right + 10}]}>
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, {left: bounds.picture - 1, backgroundColor: '#13141A', borderTopRightRadius: 12, borderBottomRightRadius: 12}]}/>
-        <TouchableOpacity accessible accessibilityRole="button" accessibilityLabel="Expand player" onPress={expandMini}
-          style={{flex: 1, height: '100%', justifyContent: 'center', paddingLeft: bounds.picture + 12}}>
-          <Text style={styles.miniTitle} numberOfLines={2}>{catalogTitle(art?.title, playerInfo.cleanTitle)}</Text>
-        </TouchableOpacity>
-        {utility('mini_pause', isPaused ? 'Play' : 'Pause', isPaused ? 'play-arrow' : 'pause', () => setIsPaused(!isPaused))}
-        {utility('mini_close', 'Close player', 'close', () => closeInternalPlayer())}
-      </Animated.View>}
+      {portrait && activeMenu === 'settings' && <>
+        <Pressable testID="portrait-scrim" accessibilityRole="button" accessibilityLabel="Dismiss settings"
+          style={[StyleSheet.absoluteFill, {zIndex: 156, backgroundColor: 'rgba(0,0,0,0.55)'}]} onPress={dismissPanel}/>
+        <View testID="portrait-settings" style={[styles.compactSheet,
+          {height: Math.min(height * 0.45, Math.max(0, height - bounds.below)), left: dockInsets.left, right: dockInsets.right}]}>
+          {renderSettings(canSwitchDvHdr)}
+        </View>
+      </>}
+      {docked && <FloatingControls motion={floating} bounds={bounds} clock={currentTimeRef} duration={duration}
+        paused={isPaused} toggle={() => setIsPaused(!isPaused)} close={() => closeInternalPlayer()}
+        expand={expandMini} Button={FocusableButton}/>}
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
@@ -5600,10 +5590,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const openRelatedRef = useRef(openRelatedDetails);
   React.useLayoutEffect(() => { openRelatedRef.current = openRelatedDetails; });
   const selectRelated = useCallback((entry: StudioEntry) => {
-    if (modeRef.current === 'portrait' && owner.current) latestBack.current();
+    if (modeRef.current === 'portrait' && owner.current) latestBack.current(true);
     openRelatedRef.current(entry);
   }, []);
-  const renderDetailOverlay = () => {
+  const renderDetails = () => {
     if (!selectedFile || (browseMode !== null && browseMode !== 'external')) return null;
     const info = selectedFileInfo!;
     const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
@@ -5619,12 +5609,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       || landscape(metadataBackdrop(meta)) || poster;
     const artworkStills = detailArt?.detailBackdrops.filter(landscape);
     const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
-    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(resolved?.data?.summary?.overview);
+    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(resolved?.data?.summary?.overview) || (watchingSeries ? seriesPage?.overview : undefined);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = detailHeroHeight(width, height);
     const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const dlTask = recorded && recorded.status !== 'missing' ? {...recorded, status: recorded.status} : undefined;
-    const listKey = portrait && session && session.file === selectedFile ? session.listKey : selectedFile.name;
+    const inline = portrait && session?.file === selectedFile;
+    const listKey = inline ? session.listKey : selectedFile.name;
     const isFav = !!watchlist[listKey];
 
     const effectiveResolution = realMi?.resolution || info.resolution;
@@ -5652,39 +5643,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
     const trailerDisabled = trailerState.loading || !trailerState.available;
 
-    return (
-      <FocusLayerContext.Provider value="detail">
-      <AnimationActiveProvider active={true}>
-      <CatalogArtMotion active={detailActive}>
-      <View style={[styles.detailScreen, portrait && {top: bounds.below}]} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
-        importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
-        <Animated.ScrollView
-          key={selectedFile._detailEntryKey || 'library-details'}
-          focusable={false}
-          style={{ flex: 1 }}
-          contentContainerStyle={{paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16) + miniClearance}}
-          scrollEventThrottle={16}
-          onScroll={Animated.event(
-            [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
-            { useNativeDriver: true },
-          )}>
-        {!portrait && <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
-          <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {
-            transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
-              outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
-            opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
-          }]}>
-            <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-              stills={stills} fallback={bannerImage || undefined} active={detailActive}
-              height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
-              <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
-            </DetailBackdrops>
-          </Animated.View>
-          <View pointerEvents="none" style={styles.detailHeroShade} />
-        </StaggeredSection>}
-
-        <View testID="detail-content" style={[styles.detailContent, portrait && {marginTop: 16}]}>
-          <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
+    const qualityCard = selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion}
+      Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
+      open={qualityPicker.visible} show={qualityPicker.show}/>;
+    const nextCard = nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
+            <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
+              onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
+              <Icon name="skip-next" size={22} color="#E2CDD4" />
+              <View style={{flex: 1}}>
+                <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
+                <Text style={styles.detailActionLabel} numberOfLines={1}>
+                  {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, activeSeason?.seasonNum, episodeIndex + 2)}
+                </Text>
+              </View>
+              <Icon name="chevron-right" size={20} color="#AFA6B5" />
+            </FocusableButton>
+          </StaggeredSection>;
+    const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
+          {!inline && <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
               {poster ? <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
                 : <ObsidianShimmer/>}
@@ -5706,10 +5682,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 {topChips.map(label => <MicroPill key={label} label={label} />)}
               </ScrollView>
             </View>
-          </StaggeredSection>
+          </StaggeredSection>}
 
-          {selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions}
-            selectedIndex={selectedVersionIndex} open={qualityPicker.visible} show={qualityPicker.show} />}
+          {!inline && qualityCard}
 
           {isoInspectionError && <View style={styles.discErrorCard}>
             <Icon name="info-outline" size={18} color="#D9DCE4" />
@@ -5717,8 +5692,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               Couldn't load disc details right now. Check your connection and try again.
             </Text>
           </View>}
-          <StaggeredSection delayMs={95} style={styles.detailActionButtons}>
-            <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
+          <StaggeredSection delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
+            {!inline && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
               style={[styles.primaryPlayButton, openingIso && styles.inspectingButton, !isoInspectionError && hdrBlocked && styles.detailDisabled]}
@@ -5733,8 +5708,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 <Text style={styles.primaryPlayButtonText}>{playLabel}</Text>
                 {resume && !isoInspectionError && <Text style={styles.playRemaining}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
               </>}
-            </FocusableButton>
-            {!openingIso && !isoInspectionError && !!route.notice &&
+            </FocusableButton>}
+            {!inline && !openingIso && !isoInspectionError && !!route.notice &&
               <Text style={{color: hdrBlocked ? '#FCA5A5' : '#B5BECA', fontSize: 13}}>{route.notice}</Text>}
             <View style={styles.detailActionRow}>
               <FocusableButton catalog focusId="detail_trailer_btn" accessibilityRole="button" disabled={trailerDisabled}
@@ -5758,7 +5733,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   else if (dlTask.status === 'completed') setActiveTab({fromDetail: selectedFile});
                   else { closeDetails(); setActiveTab('downloads'); }
                 }}/>
-              <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId="detail_fav_btn"
+              <OnyxHeartButton key={'list:' + selectedFile.name} Button={FocusableButton} buttonId={watchingSeries ? 'series_fav_btn' : 'detail_fav_btn'}
                 saved={isFav} onToggle={() => toggleWatchlist(listKey)}/>
               <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
@@ -5775,19 +5750,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </StaggeredSection>
 
           {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
-          {nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
-            <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
-              onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
-              <Icon name="skip-next" size={22} color="#E2CDD4" />
-              <View style={{flex: 1}}>
-                <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
-                <Text style={styles.detailActionLabel} numberOfLines={1}>
-                  {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, activeSeason?.seasonNum, episodeIndex + 2)}
-                </Text>
-              </View>
-              <Icon name="chevron-right" size={20} color="#AFA6B5" />
-            </FocusableButton>
-          </StaggeredSection>}
+          {inline ? qualityCard : nextCard}
           <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
           <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_specs_btn"
             accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
@@ -5800,10 +5763,45 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
           <DeferredDetailDiscovery loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={resolved?.data} Button={FocusableButton} open={selectRelated} />
-          <DetailAbout meta={meta} data={resolved?.data} />
-        </View>
+          {inline && !watchingSeries && nextCard}
+          {!watchingSeries && <DetailAbout meta={meta} data={resolved?.data} />}
+        </View>;
+
+    // Series uses this same content as its FlatList header, keeping one vertical scroller.
+    const overlay = (
+      <FocusLayerContext.Provider value="detail">
+      <AnimationActiveProvider active={true}>
+      {!watchingSeries && <CatalogArtMotion active={detailActive}>
+      <Animated.View style={[styles.detailScreen, portrait && {top: bounds.below, opacity: floating.opacity}]} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
+        importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
+        <Animated.ScrollView
+          key={selectedFile._detailEntryKey || 'library-details'}
+          focusable={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={{paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16) + miniClearance}}
+          scrollEventThrottle={16}
+          onScroll={Animated.event(
+            [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
+            { useNativeDriver: true },
+          )}>
+        {!inline && <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
+          <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {
+            transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
+              outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
+            opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
+          }]}>
+            <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
+              stills={stills} fallback={bannerImage || undefined} active={detailActive}
+              height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
+              <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
+            </DetailBackdrops>
+          </Animated.View>
+          <View pointerEvents="none" style={styles.detailHeroShade} />
+        </StaggeredSection>}
+
+        {content}
         </Animated.ScrollView>
-        {!portrait && <View style={styles.detailStickyBar} pointerEvents="box-none">
+        {!inline && <View style={styles.detailStickyBar} pointerEvents="box-none">
           <DetailHeaderGlass scrollY={detailScrollY} active={detailActive}/>
           <View style={styles.detailStickyRow} pointerEvents="box-none">
             <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
@@ -5819,8 +5817,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Animated.Text>
           </View>
         </View>}
-      </View>
-      </CatalogArtMotion>
+      </Animated.View>
+      </CatalogArtMotion>}
       {specsPicker.visible && <FocusLayerContext.Provider value="specs">
             <MediaSpecsCard instant={reduceChromeMotion} key={vItem.name} filename={vItem.name} control={specsPicker}
               closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
@@ -5954,6 +5952,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
+    return {content, overlay};
   };
 
   // 🔥 3. DOWNLOADS TAB OVERLAY 🔥
@@ -6780,6 +6779,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         ? <Text style={styles.emptyFilter}>No titles match these filters.</Text> : undefined,
     contentContainerStyle: [styles.catalogContent, searchOpen ? mobileListInset : {paddingBottom: dockInsets.bottom + dockClearance + miniClearance}],
   };
+  const details = renderDetails();
   return (
     <SafeAreaInsetsContext.Provider value={dockInsets}>
     <ArtworkEnabled.Provider value={catalogActive && !isInsideFolder && artworkEnabled}>
@@ -6794,14 +6794,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
       <SafeAreaListener onChange={measureDockInsets}
-        style={[styles.catalogViewport, inSeries && styles.concealedCatalog]}
+        style={[styles.catalogViewport, inSeries && !watchingSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
         {IS_TV && catalogHeader}
 
         {IS_TV && searchBar}
 
-        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && (!IS_TV || !searchOpen) ? chromeHeight : 0 }}>
+        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !watchingSeries && (!IS_TV || !searchOpen) ? chromeHeight : 0 }}>
           {/* Home catalog list stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
@@ -6877,9 +6877,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </SafeAreaListener>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
-        <ActiveLayerContext.Provider value={watchingSeries && !activeMenu ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
-        <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, docked && {bottom: bounds.dock + miniHeight}]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} inline={watchingSeries} reduced={reduceChromeMotion} Button={FocusableButton}
+        <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
+        <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below, opacity: floating.opacity}]}>
+        <SeriesDetail key={seriesPath} {...seriesPage} inlineHeader={watchingSeries ? details?.content : null} bottomClearance={miniClearance}
+          reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
             saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
           chooseSeason={handleSelectSeason}
@@ -6887,7 +6888,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
           refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={onCatalogCardPress}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
-        </View>
+        </Animated.View>
         </ActiveLayerContext.Provider>
       </FocusLayerContext.Provider>}
       {inCollection && <FocusLayerContext.Provider value="collection">
@@ -6910,7 +6911,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </FocusLayerContext.Provider>}
       {renderDownloadsOverlay()}
       <ActiveLayerContext.Provider value={portrait && currentActiveLayer === 'player' ? 'detail' : currentActiveLayer}>
-        {!watchingSeries && renderDetailOverlay()}
+        {details?.overlay}
       </ActiveLayerContext.Provider>
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
         <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
@@ -7126,10 +7127,10 @@ const styles = StyleSheet.create({
     marginBottom: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.12)'},
   discErrorText: {flex: 1, fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, lineHeight: 18, color: '#E1E3E9'},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
+  compactSheet: {position: 'absolute', bottom: 0, maxHeight: '48%', zIndex: 157, backgroundColor: '#14161D',
+    borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden'},
+  compactTrack: {minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 10},
   portraitSettings: {position: 'absolute', zIndex: 155, backgroundColor: '#07080C'},
-  mini: {position: 'absolute', zIndex: 121, height: miniHeight, flexDirection: 'row', alignItems: 'center',
-    borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'transparent'},
-  miniTitle: {fontFamily: 'PlusJakartaSans', color: '#FFF', fontWeight: '700', fontSize: 14},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   // Android uses drawing siblings to compute the transparent region above a SurfaceView.
   // Keep a full-window drawable even between HUD fades; a transparent color alone is elided by RN.

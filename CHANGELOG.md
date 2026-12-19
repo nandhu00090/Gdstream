@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.3]
+
+- Collapse playback into a floating video card, drag it between corners, or swipe it down to close.
+- Start inline Details with the action row and show quality below the synopsis.
+- Choose audio and subtitles separately in a compact portrait settings sheet.
+
 ## [2.0.17-miniplayer.2]
 
 - Inline portrait playback replaces the Details backdrop and duplicate Back button for movies and series.

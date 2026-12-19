@@ -36,7 +36,7 @@ On collapse the app SHALL reveal the original Home, Movies or TV feed without re
 - **THEN** the latest browsing position is preserved without snapping to the original launch position
 
 ### Requirement: Docked controls and browsing
-The miniplayer SHALL display live video, title, Play/Pause and Close above the navigation bar. It SHALL allow interaction with the remaining feed, navigation and other Details pages.
+The miniplayer SHALL show the live 16:9 picture and a thin progress bar in a rounded card about 48% of the screen width above the bottom-right navigation area. It SHALL allow interaction with the remaining feed, navigation and other Details pages.
 
 #### Scenario: Safe dock position
 - **WHEN** the miniplayer appears on a gesture or three-button navigation device
@@ -45,11 +45,20 @@ The miniplayer SHALL display live video, title, Play/Pause and Close above the n
 
 #### Scenario: Independent control targets
 - **WHEN** the viewer presses Play/Pause or Close
-- **THEN** only the requested action fires and the bar does not expand
-- **AND** Close removes the bar and releases playback without resetting the current browsing screen
+- **THEN** only the requested action fires and the card stays compact
+- **AND** Close removes the card and releases playback without resetting the current browsing screen
 
-#### Scenario: Expand with a tap
-- **WHEN** the viewer taps the mini picture or title
+#### Scenario: Drag or dismiss
+- **WHEN** the viewer drags the floating picture horizontally
+- **THEN** the card snaps to the left or right corner above navigation
+- **AND** a deliberate downward swipe closes playback and releases the session
+
+#### Scenario: Reveal controls and expand
+- **WHEN** the viewer taps the floating picture
+- **THEN** Expand, Play/Pause and Close appear briefly and hide automatically
+
+#### Scenario: Return to portrait
+- **WHEN** the viewer taps Expand in either corner
 - **THEN** the current video expands to the portrait watch screen with the same session and playback state
 
 #### Scenario: Other Details while docked
