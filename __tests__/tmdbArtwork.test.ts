@@ -344,3 +344,59 @@ test('appended artwork survives restart while the worldwide image lookup stays e
   expect(await restored.load(target, true)).toEqual(restored.snapshot(target));
   expect(request).toHaveBeenCalledWith(expect.stringContaining('/movie/85613/images'));
 });
+
+test('Hero refreshes a checked but logo-less poster once, publishes the pair and persists it across restart', async () => {
+  const id = 10231;
+  const target = artworkTarget({tmdbId: id, originalLanguage: 'ta', title: 'Melcow Pondicherry'}, false);
+  const art = selectArtwork({...artwork, logos: [], posters: [asset('old.jpg', 'ta', 500, 750)]});
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/' + id, JSON.stringify({
+    at: Date.now(), heroPairChecked: true, landscapeChecked: true, art,
+  }));
+  const cache = new TitleArtworkCache();
+  await cache.hydrate();
+  const changed = jest.fn();
+  cache.subscribe(changed);
+  expect((await cache.load(target, true))?.posterUrl).toContain('/old.jpg');
+  expect(request).not.toHaveBeenCalled();
+  request.mockResolvedValue({id, ...artwork});
+  const refresh = () => cache.load(target, true, false, undefined, true);
+  const [a, b] = await Promise.all([refresh(), refresh()]);
+  expect(a).toBe(b);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(cache.snapshot(target)).toMatchObject({logoUrl: cdn + 'w500/title.png', posterUrl: cdn + 'w500/poster.jpg'});
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.every(([, mode]) => mode === 'reload')).toBe(true);
+  request.mockClear();
+  expect(await new TitleArtworkCache().load(target, true, false, undefined, true)).toEqual(a);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('a worldwide result with no logo is throttled across restarts and an offline retry keeps the poster', async () => {
+  const id = 10232;
+  const target = artworkTarget({tmdbId: id, originalLanguage: 'ta'}, false);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1800000000000);
+  try {
+    request.mockResolvedValue({id, ...artwork, logos: []});
+    const first = await new TitleArtworkCache().load(target, true, false, undefined, true);
+    request.mockClear();
+    const cache = new TitleArtworkCache();
+    const refresh = () => cache.load(target, true, false, undefined, true);
+    expect(await refresh()).toEqual(first);
+    expect(request).not.toHaveBeenCalled();
+    clock.mockReturnValue(1800000000000 + 7 * 3600000);
+    request.mockRejectedValue(new Error('offline'));
+    expect(await refresh()).toEqual(first);
+    expect(await refresh()).toEqual(first);
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally { clock.mockRestore(); }
+});
+
+test('cached original-size logo URLs are normalized to w500 before Hero prefetch', async () => {
+  const art = {...selectArtwork(artwork), logoUrl: cdn + 'original/title.png'};
+  await AsyncStorage.setItem('onyx.tmdb.artwork.v1.movie/10233', JSON.stringify({
+    at: Date.now(), heroPairChecked: true, landscapeChecked: true, art,
+  }));
+  const cache = new TitleArtworkCache();
+  await cache.hydrate();
+  expect(cache.snapshot(artworkTarget({tmdbId: 10233}, false))?.logoUrl).toBe(cdn + 'w500/title.png');
+});

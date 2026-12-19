@@ -3,7 +3,7 @@ import {ObsidianShimmer} from './ObsidianShimmer';
 import {HeroAmbientSource} from './HeroAmbientFrame';
 import {useReducedMotion} from './OnyxGlass';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, DeviceEventEmitter, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Animated, DeviceEventEmitter, FlatList, Image, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
 import {distinctBackdrop} from './tmdbBackdrops';
@@ -22,7 +22,7 @@ interface SlideProps {
 }
 
 const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
-  const art = useTitleArtwork(props.target || '', undefined, false, props.warm);
+  const art = useTitleArtwork(props.target || '', undefined, false, props.warm, true);
   const landscape = distinctBackdrop(art?.heroBackdropUrl, art?.posterUrl);
   const image = displayArtwork(landscape || props.fallback || art?.posterUrl, 'hero', props.large);
   const logo = landscape && art?.heroBackdropIsTextless ? displayArtwork(art.logoUrl, 'thumbnail') : undefined;
@@ -50,7 +50,14 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   // views to display their bitmaps: Fresco can evict a decoded image between visits.
   const [seen] = useState(() => heroImageLoaded(image) && (!logo || decision === 'hide' || heroImageLoaded(logo)));
   const [backdropReady, setBackdropReady] = useState(!image);
-  const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  // SlideArtwork is keyed by the sized URL. Retry once per mount, leaving the
+  // text visible until the replacement bitmap actually reaches the view.
+  const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed' | 'retrying' | 'unavailable'>('loading');
+  useEffect(() => {
+    if (!warm || !logo || logoState !== 'failed') return;
+    const timer = setTimeout(() => setLogoState('retrying'), 1500);
+    return () => clearTimeout(timer);
+  }, [warm, logo, logoState]);
   useEffect(() => {
     if (!warm || !backdrop || decision !== 'pending') return;
     let live = true;
@@ -112,9 +119,10 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
           <Animated.View testID={'hero-title-plane-' + slot} pointerEvents="none" style={[s.content, motion?.front]}>
             <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
               transform: [{translateY: reveal.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
-              {(!logo || logoState === 'failed' || (timedOut && logoState === 'loading')) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-              {!!logo && logoState !== 'failed' && <Image accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
-                onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }} onError={() => setLogoState('failed')}
+              {(!logo || (logoState !== 'loaded' && (logoState !== 'loading' || timedOut))) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+              {!!logo && logoState !== 'failed' && logoState !== 'unavailable' && <Image accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
+                onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }}
+                onError={() => setLogoState(logoState === 'retrying' ? 'unavailable' : 'failed')}
                 style={{position: 'absolute', left: 0, bottom: 0, opacity: logoState === 'loaded' ? 1 : 0, width: logoWidth, height: logoWidth / ratio,
                   filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}}/>}
             </Animated.View>
@@ -147,14 +155,13 @@ function HeroMetadata({card, selected}: {card: HeroCard; selected: boolean}) {
 
 export function heroPosition(slot: number, count: number) {
   if (count < 2) return {real: 0, canonical: 0};
-  const real = (Math.max(0, Math.min(count + 1, slot)) - 1 + count) % count;
-  return {real, canonical: real + 1};
+  const real = ((slot % count) + count) % count;
+  return {real, canonical: count + real};
 }
 
 function footerMotion(scrollX: Animated.Value, width: number, count: number, parallax: boolean) {
   if (width <= 0 || count < 2) return;
-  // The scroll view has a copy of the last title at slot zero and the first after the real titles.
-  const offsets = Array.from({length: count + 2}, (_, i) => i * width);
+  const offsets = Array.from({length: count * 3}, (_, i) => i * width);
   const rows = offsets.map(x => ({
     opacity: scrollX.interpolate({inputRange: [x - 0.35 * width, x, x + 0.35 * width], outputRange: [0, 1, 0], extrapolate: 'clamp'}),
     transform: parallax ? [
@@ -196,45 +203,57 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
   const [touching, setTouching] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [tvFocus, setTvFocus] = useState(false);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scroll = useRef<FlatList<HeroCard>>(null);
   const count = cards.length;
   const loop = count > 1;
   const reduced = useReducedMotion();
   const mobileMotion = !Platform.isTV && !reduced;
-  const reveals = useMemo(() => Array.from({length: loop ? count + 2 : count}, () => new Animated.Value(0)), [count, loop]);
-  const firstSlot = loop ? 1 : 0;
-  const slots = loop ? [cards[count - 1], ...cards, cards[0]] : cards;
+  const firstSlot = loop ? count : 0;
+  const slots = useMemo(() => loop ? [...cards, ...cards, ...cards] : cards, [cards, loop]);
+  const reveals = useMemo(() => Array.from({length: slots.length}, () => new Animated.Value(0)), [slots.length]);
+  const getItemLayout = useCallback((_: unknown, index: number) =>
+    ({length: width, offset: width * index, index}), [width]);
   const scrollX = useRef(new Animated.Value(firstSlot * width)).current;
   const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count, mobileMotion), [scrollX, measuredWidth, count, mobileMotion]);
   const real = useRef(0);
+  const dragStart = useRef<number | null>(null);
   const movingTo = useRef<number | null>(null);
   const selected = Math.min(page, count - 1);
   const current = cards[selected];
-  const settle = useCallback((slot: number) => {
+  const settle = useCallback((landed: number) => {
+    const start = dragStart.current;
+    const slot = start === null ? landed : Math.max(start - 1, Math.min(start + 1, landed));
     const position = heroPosition(slot, count);
+    dragStart.current = null;
+    setDragging(false);
+    setTouching(false);
     movingTo.current = null;
     real.current = position.real;
     setPage(position.real);
-    if (slot !== position.canonical) {
-      const x = position.canonical * width;
-      scrollX.setValue(x);
-      scroll.current?.scrollTo({x, animated: false});
+    if (landed !== position.canonical) {
+      // Let the native scroll event update parallax and dots together. Writing
+      // scrollX before the offset changes briefly moves the outgoing artwork.
+      scroll.current?.scrollToOffset({offset: position.canonical * width, animated: false});
     }
-  }, [count, scrollX, width]);
+  }, [count, width]);
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {x: scrollX}}}], {
     useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
-      // Some Android versions finish scrollTo without a momentum-end event.
+      // Some Android versions finish a programmatic scroll without momentum-end.
+      // Never perform a seam jump from an intermediate scroll event.
       const slot = movingTo.current;
-      if (slot !== null && Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) settle(slot);
+      if (slot !== null && slot >= count && slot < count * 2 &&
+        Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) movingTo.current = null;
     },
-  }), [scrollX, settle, width]);
+  }), [scrollX, count, width]);
   React.useLayoutEffect(() => {
     real.current = Math.max(0, Math.min(real.current, count - 1));
     setPage(real.current);
+    dragStart.current = null;
+    setDragging(false);
     movingTo.current = null;
     const x = (firstSlot + real.current) * width;
     scrollX.setValue(x);
-    scroll.current?.scrollTo({x, animated: false});
+    scroll.current?.scrollToOffset({offset: x, animated: false});
   }, [width, count, firstSlot, scrollX]);
   useEffect(() => {
     if (active) return;
@@ -242,20 +261,21 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
     setDragging(false);
     // A covered ScrollView can miss momentum-end. Anchor the selected card so
     // the first timer after returning can advance without a pending native event.
-    if (movingTo.current !== null) {
+    if (movingTo.current !== null || dragStart.current !== null) {
+      dragStart.current = null;
       movingTo.current = null;
       const x = (real.current + firstSlot) * width;
       scrollX.setValue(x);
-      scroll.current?.scrollTo({x, animated: false});
+      scroll.current?.scrollToOffset({offset: x, animated: false});
     }
   }, [active, firstSlot, scrollX, width]);
   const step = useCallback((direction: number) => {
-    if (count < 2 || movingTo.current !== null) return;
-    const slot = real.current + 1 + direction;
+    if (count < 2 || movingTo.current !== null || dragStart.current !== null) return;
+    const slot = real.current + count + direction;
     movingTo.current = slot;
     real.current = heroPosition(slot, count).real;
     setPage(real.current);
-    scroll.current?.scrollTo({x: slot * width, animated: true});
+    scroll.current?.scrollToOffset({offset: slot * width, animated: true});
   }, [count, width]);
   useEffect(() => {
     if (!active || touching || dragging || tvFocus || !loop) return;
@@ -278,23 +298,35 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
       focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
       onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
       style={s.hero} onPress={openCurrent}>
-      <Animated.ScrollView horizontal focusable={false} accessible={false} importantForAccessibility="no-hide-descendants"
-        accessibilityElementsHidden pointerEvents={Platform.isTV ? 'none' : 'auto'} pagingEnabled snapToInterval={width} decelerationRate="fast" ref={scroll}
+      <Animated.FlatList<HeroCard> horizontal focusable={false} accessible={false} importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden pointerEvents={Platform.isTV ? 'none' : 'auto'} pagingEnabled snapToInterval={width}
+        disableIntervalMomentum snapToAlignment="start" bounces={false} decelerationRate="fast" ref={scroll}
+        data={slots} getItemLayout={getItemLayout} keyExtractor={(card, i) => Math.floor(i / count) + ':' + card.key}
+        removeClippedSubviews={false} initialNumToRender={slots.length} windowSize={7}
         contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
         onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
-        onScrollBeginDrag={() => { movingTo.current = null; setDragging(true); }} onScrollEndDrag={() => setDragging(false)}
+        onScrollBeginDrag={() => {
+          dragStart.current = firstSlot + real.current;
+          movingTo.current = null;
+          setDragging(true);
+        }}
         scrollEventThrottle={16} onScroll={onScroll}
-        onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}>
-        {slots.map((card, i) => {
-          const clone = loop && (i === 0 || i === count + 1);
+        onMomentumScrollEnd={e => settle(Math.round(e.nativeEvent.contentOffset.x / width))}
+        renderItem={({item: card, index: i}) => {
           const index = heroPosition(i, count).real;
           const distance = Math.abs(selected - index);
-          return <HeroSlide key={(clone ? 'edge-' + i : 'real') + card.key} id={card.key} title={card.title}
+          // Keep cheap fixed-width cells for all three cycles, but decode only
+          // the current card, its neighbours and the corresponding seam twins.
+          const acrossSeam = dragging && ((selected === count - 1 && i === firstSlot + 1) ||
+            (selected === 0 && i === firstSlot + count - 2));
+          if (!acrossSeam && (i < firstSlot - 1 || i > firstSlot + count || Math.min(distance, count - distance) > 1)) {
+            return <View style={{width, aspectRatio: 16 / 9}}/>;
+          }
+          return <HeroSlide id={card.key} title={card.title}
             target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
-            warm={artworkActive && Math.min(distance, count - distance) <= 1} selected={!clone && index === selected}
+            warm={artworkActive} selected={i === firstSlot + selected}
             mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} scrollX={scrollX} />;
-        })}
-      </Animated.ScrollView>
+        }}/>
     </Button>
     <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: metadataHeight(fontScale)}]}>
       {(motion ? slots : [current]).map((card, slot) => {

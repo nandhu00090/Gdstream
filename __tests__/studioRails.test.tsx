@@ -1,7 +1,7 @@
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {AccessibilityInfo, Animated, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
+import {AccessibilityInfo, Animated, FlatList, Image, Text, View, Platform, DeviceEventEmitter, PanResponder, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
 import {HeroAmbientFrame} from '../src/components/HeroAmbientFrame';
 import {cinemaTint, defaultAmbient, heroAmbientColor} from '../src/components/heroAmbient';
 import {HeroCarousel, HeroPlaceholder, heroPosition} from '../src/components/StudioRails';
@@ -54,10 +54,10 @@ test('hero paging pauses during touch and while Home is covered', async () => {
   }
 }, 20000);
 
-test('edge clones settle at the matching real slide and the timer always moves forward through the seam', async () => {
-  expect(heroPosition(0, 7)).toEqual({real: 6, canonical: 7});
-  expect(heroPosition(8, 7)).toEqual({real: 0, canonical: 1});
-  expect(heroPosition(3, 7)).toEqual({real: 2, canonical: 3});
+test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings and paused auto-advance', async () => {
+  expect(heroPosition(6, 7)).toEqual({real: 6, canonical: 13});
+  expect(heroPosition(14, 7)).toEqual({real: 0, canonical: 7});
+  expect(heroPosition(8, 7)).toEqual({real: 1, canonical: 8});
   expect(heroPosition(0, 1)).toEqual({real: 0, canonical: 0});
   jest.useFakeTimers();
   const cards = Array.from({length: 7}, (_, i) => ({key: String(i), title: String(i + 1), details: jest.fn()}));
@@ -65,22 +65,45 @@ test('edge clones settle at the matching real slide and the timer always moves f
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(render()); });
-    const scroll = tree.root.findByType(ScrollView);
-    const go = scroll.instance.scrollTo as jest.Mock;
-    const width = scroll.props.snapToInterval!;
-    const end = async (slot: number) => act(async () => scroll.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: slot * width}}} as any));
-    expect(scroll.props.contentOffset?.x).toBe(width);
-    await end(0);
-    expect(go).toHaveBeenLastCalledWith({x: 7 * width, animated: false});
-    expect(tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • 7');
-    await act(async () => { jest.advanceTimersByTime(5500); });
-    expect(go).toHaveBeenLastCalledWith({x: 8 * width, animated: true});
+    const list = tree.root.findByType(FlatList);
+    const go = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
+    const width = list.props.snapToInterval!;
+    expect(list.props).toMatchObject({pagingEnabled: true, disableIntervalMomentum: true, bounces: false,
+      snapToAlignment: 'start', decelerationRate: 'fast', removeClippedSubviews: false});
+    expect(list.props.data).toEqual([...cards, ...cards, ...cards]);
+    expect(list.props.contentOffset?.x).toBe(width * 7);
+    expect(list.props.getItemLayout(null, 13)).toEqual({length: width, offset: 13 * width, index: 13});
+    const end = async (slot: number) => act(async () => list.props.onMomentumScrollEnd({nativeEvent: {contentOffset: {x: slot * width}}}));
+    const title = () => tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel;
+    const drag = async () => act(async () => list.props.onScrollBeginDrag());
+    await drag();
+    await end(6);
+    expect(go).toHaveBeenLastCalledWith({offset: 13 * width, animated: false});
+    expect(title()).toBe('Details • 7');
+    const first = tree.root.findByProps({testID: 'hero-slide-7'});
+    await drag();
+    const second = tree.root.findByProps({testID: 'hero-slide-8'});
+    go.mockClear();
+    await act(async () => { jest.advanceTimersByTime(6000); });
+    expect(go).not.toHaveBeenCalled();
+    await end(14);
+    expect(go).toHaveBeenLastCalledWith({offset: width * 7, animated: false});
+    expect(title()).toBe('Details • 1');
+    expect(tree.root.findByProps({testID: 'hero-slide-7'})).toBe(first);
+    expect(tree.root.findByProps({testID: 'hero-slide-8'})).toBe(second);
+    await drag();
     await end(8);
-    expect(go).toHaveBeenLastCalledWith({x: width, animated: false});
-    expect(tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • 1');
+    expect(title()).toBe('Details • 2');
+    expect(go).toHaveBeenCalledTimes(1);
+    await drag();
+    await end(11);
+    expect(title()).toBe('Details • 3');
+    expect(go).toHaveBeenLastCalledWith({offset: 9 * width, animated: false});
+    await act(async () => { jest.advanceTimersByTime(5500); });
+    expect(go).toHaveBeenLastCalledWith({offset: 10 * width, animated: true});
     await act(async () => tree.update(render(cards.slice(0, 1))));
-    expect(scroll.props.scrollEnabled).toBe(false);
-    expect(scroll.props.contentOffset?.x).toBe(0);
+    expect(list.props.scrollEnabled).toBe(false);
+    expect(list.props.contentOffset?.x).toBe(0);
     const calls = go.mock.calls.length;
     await act(async () => { jest.advanceTimersByTime(11000); });
     expect(go).toHaveBeenCalledTimes(calls);
@@ -387,7 +410,7 @@ test('Hero has a static readable strip with zero width or a single title', async
     await measureHero(tree, 0);
     expectStatic();
     await measureHero(tree, 320);
-    expect(layers()).toHaveLength(4);
+    expect(layers()).toHaveLength(6);
     const style = StyleSheet.flatten(strip().props.style);
     expect(style.overflow).toBe('hidden');
     expect(style.height).toBeGreaterThanOrEqual(30);
@@ -409,7 +432,8 @@ test('the native scroll binding drives both layers and dots through a fractional
     await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false}
       Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />); });
     await measureHero(tree, 320);
-    const pager = tree.root.findByType(ScrollView);
+    const pager = tree.root.findByType(FlatList);
+    const go = jest.spyOn(pager.instance, 'scrollToOffset').mockImplementation(() => {});
     const step = pager.props.snapToInterval!;
     expect(step).toBe(320);
     expect(pager.props.scrollEventThrottle).toBe(16);
@@ -426,37 +450,38 @@ test('the native scroll binding drives both layers and dots through a fractional
     const lift = (slot: number) => numeric(style(layers()[slot]).transform[0].translateY);
     const scale = (i: number) => numeric(style(dots()[i]).transform[0].scaleX);
     expect(layers().filter(layer => !layer.props.accessibilityElementsHidden)).toHaveLength(1);
-    expect(opacity(layers()[1])).toBe(1);
-    await swipe(1.2);
-    expect(opacity(layers()[1])).toBeGreaterThan(0);
-    expect(opacity(layers()[2])).toBe(0);
-    await swipe(1.8);
-    expect(opacity(layers()[1])).toBe(0);
-    expect(opacity(layers()[2])).toBeGreaterThan(0);
-    for (const position of [1.35, 1.65, 1.5]) {
+    expect(opacity(layers()[3])).toBe(1);
+    await swipe(3.2);
+    expect(opacity(layers()[3])).toBeGreaterThan(0);
+    expect(opacity(layers()[4])).toBe(0);
+    await swipe(3.8);
+    expect(opacity(layers()[3])).toBe(0);
+    expect(opacity(layers()[4])).toBeGreaterThan(0);
+    for (const position of [3.35, 3.65, 3.5]) {
       await swipe(position);
-      expect(opacity(layers()[1])).toBeCloseTo(0);
-      expect(opacity(layers()[2])).toBeCloseTo(0);
+      expect(opacity(layers()[3])).toBeCloseTo(0);
+      expect(opacity(layers()[4])).toBeCloseTo(0);
     }
-    expect(lift(1)).toBeCloseTo(-2);
-    expect(lift(2)).toBeCloseTo(3);
+    expect(lift(3)).toBeCloseTo(-2);
+    expect(lift(4)).toBeCloseTo(3);
     for (const i of [0, 1]) {
       expect(opacity(dots()[i])).toBeCloseTo(0.675);
       expect(scale(i)).toBeCloseTo(1.75);
     }
-    await swipe(2);
-    await settle(2);
-    expect(opacity(layers()[2])).toBe(1);
+    await swipe(4);
+    await settle(4);
+    expect(opacity(layers()[4])).toBe(1);
     expect(scale(1)).toBe(2.5);
     const button = tree.root.findByProps({focusId: 'featured_details'});
     await act(async () => button.props.onPress());
     expect(cards[1].details).toHaveBeenCalledTimes(1);
-    for (const [clone, real, canonical] of [[0, 2, 3], [4, 0, 1]]) {
+    for (const [clone, real, canonical] of [[2, 2, 5], [6, 0, 3]]) {
       await swipe(clone);
       expect(opacity(layers()[clone])).toBe(1);
       expect(scale(real)).toBe(2.5);
       await settle(clone);
-      expect(pager.instance.scrollTo).toHaveBeenLastCalledWith({x: canonical * step, animated: false});
+      expect(go).toHaveBeenLastCalledWith({offset: canonical * step, animated: false});
+      await swipe(canonical);
       expect(opacity(layers()[canonical])).toBe(1);
       expect(scale(real)).toBe(2.5);
       expect(button.props.accessibilityLabel).toBe('Details • ' + cards[real].title);
@@ -478,7 +503,7 @@ test('Hero keeps quality at the right and centers the active page dots below the
     await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false} Button={Button}
       focused={jest.fn()} restoreFocus={jest.fn()} />); });
     const action = tree.root.findByType(Button);
-    const pager = action.findByType(ScrollView);
+    const pager = action.findByType(FlatList);
     await measureHero(tree, 375);
     const row = () => tree.root.findByProps({testID: 'hero-metadata'});
     const labels = () => row().findAllByType(Text).map(n => n.props.children);
@@ -501,7 +526,7 @@ test('Hero keeps quality at the right and centers the active page dots below the
       .toEqual(['Details • Scene', 'hero-metadata-strip', 'Featured title 1 of 4']);
     const width = pager.props.snapToInterval!;
     for (const [i, meta] of [['2025', '1080p'], ['TV-14', 'Sci-Fi'], []].entries()) {
-      await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: (i + 2) * width}}} as any));
+      await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: (i + cards.length + 1) * width}}} as any));
       expect(labels()).toEqual(meta);
       expect(dots(i + 2).findAllByType(Animated.View)).toHaveLength(cards.length);
       expect(action.props.accessibilityLabel).toBe('Details • ' + cards[i + 1].title);
@@ -514,8 +539,11 @@ test('Hero keeps quality at the right and centers the active page dots below the
     expect(cards.every(card => !card.details.mock.calls.length)).toBe(true);
     await act(async () => action.props.onPress!({} as any));
     expect(cards[3].details).toHaveBeenCalledTimes(1);
-    // Slot zero is the loop clone. The second real card is at slot two.
-    await act(async () => pager.findByProps({testID: 'hero-slide-2'}).props.onPress());
+    // Move back to the second title before tapping its visible slide.
+    for (const slot of [6, 5]) {
+      await act(async () => pager.props.onMomentumScrollEnd({nativeEvent: {contentOffset: {x: slot * width}}}));
+    }
+    await act(async () => pager.findByProps({testID: 'hero-slide-5'}).props.onPress());
     expect(cards[1].details).toHaveBeenCalledTimes(1);
   } finally { await act(async () => tree?.unmount()); }
 });
@@ -608,15 +636,15 @@ test('Home warms the adjacent loop pages and blends the selected backdrop under 
     const incoming = () => StyleSheet.flatten(byId('hero-ambient-blend').props.style).backgroundImage;
     expect(incoming()).toContain(cinemaTint('#FFA000'));
     await act(async () => finishBlend!());
-    const image = (ext: string) => byId('hero-slide-1').findAllByType(Image)
+    const image = (ext: string) => byId('hero-slide-4').findAllByType(Image)
       .find(node => (node.props.source as any)?.uri === base + 'Amber' + ext)!;
-    const opacity = () => numeric(StyleSheet.flatten(byId('hero-reveal-1').props.style).opacity);
+    const opacity = () => numeric(StyleSheet.flatten(byId('hero-reveal-4').props.style).opacity);
     await act(async () => image('.jpg').props.onLoad!({} as any));
     expect(opacity()).toBe(0);
     await act(async () => image('.png').props.onLoad!({} as any));
     expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220, useNativeDriver: true}));
     const pager = tree.root.findByType(ScrollView);
-    await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: 2 * pager.props.snapToInterval!}}} as any));
+    await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: 5 * pager.props.snapToInterval!}}} as any));
     expect(incoming()).toContain(cinemaTint('#0088FF'));
     expect(NativeModules.HeroAmbient.sample).toHaveBeenCalledWith(base + 'Blue.jpg');
     expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 420, useNativeDriver: true}));
@@ -652,15 +680,15 @@ test.each([[false, false], [false, true], [true, false]])('swipe depth on TV=%s 
     await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false} Button={Pressable}
       focused={jest.fn()} restoreFocus={jest.fn()}/>); });
     await measureHero(tree, 320);
-    const back = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-art-plane-1'}).props.style);
-    const front = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-title-plane-1'}).props.style);
+    const back = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-art-plane-2'}).props.style);
+    const front = StyleSheet.flatten(tree.root.findByProps({testID: 'hero-title-plane-2'}).props.style);
     if (tv || reduced) {
       expect(back.transform).toBeUndefined();
       expect(front.transform).toBeUndefined();
     } else {
       const [mapping, config] = binding.mock.calls[binding.mock.calls.length - 1];
       expect(config?.useNativeDriver).toBe(true);
-      (mapping[0] as any).nativeEvent.contentOffset.x.setValue(480);
+      (mapping[0] as any).nativeEvent.contentOffset.x.setValue(800);
       expect(numeric(back.transform[0].translateX)).toBe(16);
       expect(numeric(front.transform[0].translateX)).toBe(-6);
       expect(numeric(front.opacity)).toBeCloseTo(0.675);
@@ -668,5 +696,37 @@ test.each([[false, false], [false, true], [true, false]])('swipe depth on TV=%s 
   } finally {
     await act(async () => tree?.unmount());
     hook.mockReset(); platform.mockRestore(); preference.mockRestore(); binding.mockRestore();
+  }
+});
+
+test('Hero retries a transient PNG once, keeps text visible and clears failure on a new logo URL', async () => {
+  jest.useFakeTimers();
+  NativeModules.HeroTextDetector = {detectTextInImage: jest.fn().mockResolvedValue({hasText: false, blocks: [], maxTextHeightRatio: 0})};
+  const art = {heroBackdropIsTextless: true, heroBackdropUrl: 'retry-scene.jpg', detailBackdrops: [], posterUrl: null,
+    logoUrl: TMDB_IMAGES + '/original/first.png', logoAspectRatio: 3};
+  const hook = jest.mocked(useTitleArtwork).mockReturnValue(art);
+  const render = () => <HeroCarousel active cards={[{key: 'retry', artTarget: 'retry', title: 'Retry', details: jest.fn()}]}
+    Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}/>;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(render()); });
+    const logo = (name: string) => tree.root.findAllByType(Image).find(n => (n.props.source as any).uri === TMDB_IMAGES + '/w500/' + name + '.png');
+    const text = () => tree.root.findAllByType(Text).some(n => n.props.children === 'Retry');
+    await act(async () => logo('first')!.props.onError!({} as any));
+    expect(text()).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(1500); });
+    expect(text()).toBe(true);
+    await act(async () => logo('first')!.props.onError!({} as any));
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(logo('first')).toBeUndefined();
+    hook.mockReturnValue({...art, logoUrl: TMDB_IMAGES + '/original/updated.png'});
+    await act(async () => tree.update(render()));
+    await act(async () => logo('updated')!.props.onLoad!({} as any));
+    expect(text()).toBe(false);
+  } finally {
+    await act(async () => tree?.unmount());
+    delete NativeModules.HeroTextDetector;
+    hook.mockReset();
+    jest.useRealTimers();
   }
 });

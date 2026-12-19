@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.16]
+
+- Home refreshes missing Hero logos and stale posters in the background and retries a failed logo download.
+- Fast swipes advance one title at a time, with adjacent slides prepared across both ends of the carousel.
+
 ## [2.0.15]
 
 - Home and Details recover retired TMDB IDs and refresh backdrops, logos, overviews and cast photos together.
