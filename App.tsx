@@ -104,8 +104,9 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
+import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import {FloatingControls, useFloatingPlayer} from './src/components/FloatingPlayer';
-import {dockGesture, initialWatchMode, watchBack, watchBounds, type WatchMode, type WatchSession} from './watchPresentation';
+import {dockGesture, dragProgress, initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -1276,7 +1277,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [selectedFile, setSelectedFile] = useState<any>(null);
   const [playMode, setPlayMode] = useState<string | null>(null);
   type Session = WatchSession<any, SeasonFolderItem> & {
-    series?: {path: string; files: any[]; displayPath: string; name: string};
+    series?: {path: string; displayPath: string};
     resume: number | null;
   };
   const [session, setSession] = useState<Session | null>(null);
@@ -1300,10 +1301,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   React.useLayoutEffect(() => () => cancelExternal(), [activeTab, profileId, cancelExternal]);
   const appInForeground = useIsAppActive();
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
-  // Keep the originating Detail mounted. Play in App opens a different, local file above Downloads.
-  // The return destination already includes the Home bar during a portrait drag.
-  const dockBottom = activeTab === 'catalog' && !searchOpen && (portrait || (!selectedFile && !isInsideFolder)) ? dockClearance : 0;
-  const bounds = watchBounds(width, dockInsets.top, dockInsets.bottom, dockBottom, dockInsets.left, dockInsets.right);
+  const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
+  const reduceChromeMotion = useReducedMotion();
+  const floating = useFloatingPlayer(presentation, session, reduceChromeMotion,
+    {...dockInsets, width, height, navigation: dockClearance, header: chromeHeight});
+  const {bounds} = floating;
   const miniClearance = docked ? bounds.miniHeight + 24 : 0;
   const downloadsOverDetail = typeof activeTab === 'object' && activeTab.fromDetail === selectedFile;
   const downloadsOnTop = activeTab !== 'catalog' && (!selectedFile || downloadsOverDetail);
@@ -1405,8 +1407,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     lastHomeCardIdRef.current = 'featured_details';
   }, [profileId, homeViewport.reset, isInsideFolder]);
   const homeScrollY = useRef(new Animated.Value(0)).current;
-  const reduceChromeMotion = useReducedMotion();
-  const floating = useFloatingPlayer(presentation, session, reduceChromeMotion, width, height, bounds);
   const headerOpacity = useMemo(() => homeScrollY.interpolate({
     inputRange: reduceChromeMotion ? [31, 32] : [16, 48], outputRange: [0, 1], extrapolate: 'clamp',
   }), [homeScrollY, reduceChromeMotion]);
@@ -1427,7 +1427,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     scrolled.current = false;
     setHeaderScrolled(false);
   }, [viewMode, numColumns, homeScrollY]);
-  const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const measureChrome = useCallback(({nativeEvent: {layout}}: LayoutChangeEvent) => {
     if (layout.height > 0) setChromeHeight(layout.height);
   }, []);
@@ -1645,6 +1644,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
   const [showAudioBrowserModal, setShowAudioBrowserModal] = useState(false);
   const zoomPctRef = useRef(0);
+  const [zoomed, setZoomed] = useState(false);
   const pinchActiveRef = useRef(false);
   const pinchStartDistRef = useRef(1);
   const pinchStartZoomRef = useRef(0);
@@ -2199,6 +2199,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const resetPlayerZoom = useCallback((immediate = false) => {
     zoomPctRef.current = 0;
+    setZoomed(false);
     panXRef.current = 0;
     panYRef.current = 0;
     pinchActiveRef.current = false;
@@ -2308,19 +2309,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     selectedFileRef.current = session.file;
     setSelectedFile(session.file);
     setVersionGroup(session.editions);
-    if (session.series) {
-      directoryRequest.current++;
-      zipParentBackupRef.current = null;
-      setPathStack(['/0:/', session.series.path]);
-      setCurrentPath(session.series.displayPath);
-      setFolderFiles(session.series.files);
-      setSeasonFolders(session.seasons);
-      setActiveSeason(session.season);
-      setSeriesParentTitle(session.series.name);
-      setFolderLoading(false);
-      looseSeriesListKey.current = session.listKey;
-    }
+    // The browser owns the current folder, season and scroll position. Reopen
+    // the playing item over that stack even if another series is now visible.
     showMode('portrait');
+  };
+  const expandPlaying = (item?: any, mediaKey?: string) => {
+    if (!docked || !session || owner.current !== session) return false;
+    const key = historyKey(session.file, session.path);
+    const matches = (candidate: any) => candidate === session.file ||
+      !!key && historyKey(candidate, item?._parentPath || currentPath) === key;
+    if (!(mediaKey ? mediaKey === key : matches(item) || item?._versions?.some(matches))) return false;
+    expandMini();
+    return true;
   };
   const playerBack = (immediate = false) => {
     if (owner.current !== session || !session) return;
@@ -2335,20 +2335,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (owner.current !== session || modeRef.current !== 'portrait') return;
       closeDetails();
       fromContinueWatching.current = false;
-      if (isInsideFolder) {
-        // No directory request or category reset on the return path.
-        directoryRequest.current++;
-        zipParentBackupRef.current = null;
-        setPathStack(['/0:/']);
-        setCurrentPath('/0:/');
-        setFolderFiles([]);
-        setSeasonFolders([]);
-        setSeriesParentTitle('');
-        setActiveSeason(null);
-        setFolderLoading(false);
-        if (folderFromSearch.current !== null) setSearchQuery(folderFromSearch.current);
-        folderFromSearch.current = null;
-      }
       showMode(next);
     }, immediate === true);
   };
@@ -4254,7 +4240,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         listKey: inSeries ? seriesListKey : file.name,
         resume: requestedResume.current,
         series: inSeries && (!selectedFile || session?.series && !docked)
-          ? {path: seriesPath, files: folderFiles, displayPath: currentPath, name: seriesParentTitle} : undefined,
+          ? {path: seriesPath, displayPath: currentPath} : undefined,
       };
       if (replacing && !releaseSession()) return;
       if (replacing) {
@@ -4307,6 +4293,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const resumeFromHistory = async (row: WatchEntry) => {
+    if (expandPlaying(undefined, row.mediaKey)) return;
     stopIntroSound();
     const request = ++archiveOpenRequestRef.current;
     fromContinueWatching.current = true;
@@ -4409,6 +4396,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const selectEdition = (file: any, editions: any[], play = false) => {
+    if (expandPlaying(file)) return;
     cancelExternal();
     if (!file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name)) {
       void openZipArchiveFile(file, file._parentPath, play, editions);
@@ -4423,6 +4411,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const handlePress = (item: any) => {
+    if (expandPlaying(item)) return;
+    if (portrait && owner.current) {
+      const key = historyKey(item, currentPath);
+      if (item === session.file || (key && key === historyKey(session.file, session.path))) return;
+      latestBack.current(true);
+    }
     if (item?._versions?.length > 1 || (item?._movieFolder && item?._versions?.length)) {
       const editions = item._versions;
       selectEdition(editions.find((file: any) => progressFor(file).seconds > 3) || editions[0], editions);
@@ -4663,7 +4657,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [isLocked, triggerStepSeek]);
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
-  const canDock = portrait && !isLocked && !isScrubbing && !activeMenu && !updateModalOpen && !showHdrChoiceModal;
+  const canDock = portrait && !zoomed && !isLocked && !isScrubbing && !activeMenu && !watchPreview && !updateModalOpen && !showHdrChoiceModal;
   const dragPolicy = useRef({allowed: canDock, motion: floating});
   dragPolicy.current = {allowed: canDock, motion: floating};
   const playerPanResponder = useMemo(() => {
@@ -4676,7 +4670,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       finishGesture();
     }
     // PanResponder sets x0 when it grants the responder, after movement can already have crossed an edge.
-    let touchStartX = 0;
+    let touchStartX = 0, touchStartY = 0, anchorY = 0, grantedY = 0;
+    const progress = (dy: number) => {
+      const {topTravel, shrink} = dragPolicy.current.motion;
+      return dragProgress(dy, topTravel, shrink, anchorY);
+    };
     const centerStart = () => {
       const width = (playerBounds.current ?? windowBounds.current).width;
       return touchStartX >= width * 0.22 && touchStartX <= width * 0.78;
@@ -4700,6 +4698,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
 
     function finishGesture() {
+      if (pinchActiveRef.current) setZoomed(zoomPctRef.current !== 0);
       pinchActiveRef.current = false;
       if (gestureStartRef.current.isSwiping) {
         setVolumeLevel(volumeRef.current);
@@ -4714,7 +4713,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onStartShouldSetPanResponder: () => false,
       onStartShouldSetPanResponderCapture: evt => {
         rejected = evt.nativeEvent.touches.length !== 1;
-        if (!rejected) touchStartX = evt.nativeEvent.touches[0].pageX;
+        if (!rejected) {
+          const point = evt.nativeEvent.touches[0];
+          touchStartX = point.pageX;
+          touchStartY = point.pageY;
+          anchorY = point.locationY ?? 0;
+        }
         return false;
       },
       onMoveShouldSetPanResponder: (evt, gestureState) => {
@@ -4742,6 +4746,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         }
         pinchActiveRef.current = false;
         dragging = !rejected && dragPolicy.current.allowed && zoomPctRef.current === 0;
+        // PanResponder zeros dy at grant. Include the slop before that point.
+        grantedY = (touches[0]?.pageY ?? touchStartY) - touchStartY;
         const side = touchStartX < (playerBounds.current ?? windowBounds.current).width / 2 ? 'left' : 'right';
         clearTimeout(singleTapTimer.current);
         clearTimeout(multiTapTimer.current);
@@ -4758,7 +4764,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         const touches = evt.nativeEvent.touches || [];
         if (dragging) {
           if (touches.length !== 1 || !dragPolicy.current.allowed) rejected = true;
-          if (!rejected) dragPolicy.current.motion.drag(gestureState.dy);
+          if (!rejected) dragPolicy.current.motion.drag(progress(grantedY + gestureState.dy));
           return;
         }
         if (touches.length >= 2) {
@@ -4826,7 +4832,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         }
         levelOsd.set({ visible: true, type: brightness ? 'brightness' : 'volume', value });
       },
-      onPanResponderRelease: (_, g) => endDrag(!!g && dockGesture(g.dx, g.dy, g.vy)),
+      onShouldBlockNativeResponder: () => !dragging,
+      onPanResponderRelease: (_, g) => {
+        const dy = grantedY + (g?.dy || 0);
+        endDrag(!!g && dockGesture(g.dx, dy, g.vy, progress(dy)));
+      },
       onPanResponderTerminate: () => endDrag(false),
     });
   }, [videoScaleAnim, videoPanXAnim, videoPanYAnim]);
@@ -5171,7 +5181,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   React.useLayoutEffect(() => { chooseTrayRef.current = chooseTrayCard; });
   const onChooseTrayCard = useCallback((card: TrayCard) => chooseTrayRef.current(card), []);
 
-  const renderSettings = (canSwitchDvHdr: boolean) => {
+  const renderSettings = (canSwitchDvHdr: boolean, scroll?: React.ComponentProps<typeof ScrollView>) => {
     if (activeMenu !== 'settings') return null;
     const rowStyle = (active: boolean, external = false) => portrait ? styles.compactTrack
       : [styles.menuItem, external && styles.externalOption, active && styles.trackActive];
@@ -5273,10 +5283,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <StudioSettings portrait={portrait} Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
         {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>}
         {(settingsTab === 'audio' || settingsTab === 'subtitles') &&
-          <ScrollView key={settingsTab} testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
+          <ScrollView {...scroll} key={settingsTab} testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
             {column(settingsTab === 'audio')}
           </ScrollView>}
-        {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
+        {settingsTab === 'sound' && <ScrollView {...scroll} showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
             <Text style={styles.menuItemText}>Display format • {activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10'}</Text></FocusableButton>}
           {stepper('Sound Boost', Math.round(Math.max(1, volumeLevel) * 100) + '%', () => changeBoost(-0.2), () => changeBoost(0.2))}
@@ -5284,7 +5294,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {stepper('Subtitle Delay', subtitleDelay.toFixed(1) + 's', () => setSubtitleDelay(d => d - 0.5), () => setSubtitleDelay(d => d + 0.5))}
           {stepper('Subtitle Size', subtitleSize + 'sp', () => setSubtitleSize(n => Math.max(10, n - 2)), () => setSubtitleSize(n => Math.min(40, n + 2)))}
         </ScrollView>}
-        {settingsTab === 'speed' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
+        {settingsTab === 'speed' && <ScrollView {...scroll} showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton catalog touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
             style={rowStyle(rate === playbackRate)} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
             <Text style={rowLabel(rate === playbackRate)}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
@@ -5331,11 +5341,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <AnimationActiveProvider active={true}>
       <Animated.View testID="watch-frame" collapsable={false} pointerEvents={docked ? 'none' : 'box-none'}
         style={[styles.playerWrapper, {backgroundColor: 'transparent'},
-          !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, transform: floating.transform},
-          docked && {borderRadius: floating.radius, elevation: 8, backgroundColor: '#07080C'}]}>
+          !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, transform: floating.transform,
+            borderRadius: floating.radius, overflow: 'hidden'},
+          docked && {opacity: floating.fade, elevation: 8, backgroundColor: '#07080C'}]}>
       <SafeAreaListener collapsable={false} testID="player-root"
-        style={[styles.playerWrapper, docked && {borderRadius: floating.radius, overflow: 'hidden'}]}
-        onChange={({insets}) => setPlayerInsets(insets)} onLayout={({nativeEvent: {layout}}) => {
+        style={styles.playerWrapper}
+        onChange={({insets}) => setPlayerInsets(prev => prev.top === insets.top && prev.bottom === insets.bottom &&
+          prev.left === insets.left && prev.right === insets.right ? prev : insets)} onLayout={({nativeEvent: {layout}}) => {
         syncPlayerFrame(layout);
       }}>
         <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
@@ -5475,6 +5487,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!docked && <Animated.View style={[StyleSheet.absoluteFill, portrait && {opacity: floating.opacity}]} pointerEvents="box-none">
         <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
           enabled={!isLocked && !activeMenu && !watchPreview && !isScrubbing && !updateModalOpen}
+          nativeDrag={canDock && !reduceChromeMotion ? floating : undefined}
           controlsVisible={showControls} panHandlers={playerPanResponder.panHandlers} onLock={lockPlayer}
           onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />
 
@@ -5559,13 +5572,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {portrait && activeMenu === 'settings' && <>
         <Pressable testID="portrait-scrim" accessibilityRole="button" accessibilityLabel="Dismiss settings"
           style={[StyleSheet.absoluteFill, {zIndex: 156, backgroundColor: 'rgba(0,0,0,0.55)'}]} onPress={dismissPanel}/>
-        <View testID="portrait-settings" style={[styles.compactSheet,
-          {height: Math.min(height * 0.45, Math.max(0, height - bounds.below)), left: dockInsets.left, right: dockInsets.right}]}>
-          {renderSettings(canSwitchDvHdr)}
-        </View>
+        <PortraitSettingsSheet tab={settingsTab} screenHeight={height} below={bounds.below} left={dockInsets.left}
+          right={dockInsets.right} dismiss={dismissPanel}>
+          {scroll => renderSettings(canSwitchDvHdr, scroll)}
+        </PortraitSettingsSheet>
       </>}
-      {docked && <FloatingControls motion={floating} bounds={bounds} clock={currentTimeRef} duration={duration}
-        paused={isPaused} toggle={() => setIsPaused(!isPaused)} close={() => closeInternalPlayer()}
+      {docked && <FloatingControls motion={floating} clock={currentTimeRef} duration={duration}
+        close={() => { if (owner.current === session && modeRef.current === 'mini') closeInternalPlayer(); }}
         expand={expandMini} Button={FocusableButton}/>}
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -5648,7 +5661,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       open={qualityPicker.visible} show={qualityPicker.show}/>;
     const nextCard = nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
-              onPress={() => { navigationHaptics.selection(); setVersionGroup([nextEpisode]); openFile(nextEpisode); }}>
+              onPress={() => { navigationHaptics.selection(); handlePress(nextEpisode); }}>
               <Icon name="skip-next" size={22} color="#E2CDD4" />
               <View style={{flex: 1}}>
                 <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
@@ -5750,7 +5763,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </StaggeredSection>
 
           {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
-          {inline ? qualityCard : nextCard}
+          {inline && qualityCard}
+          {nextCard}
           <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
           <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_specs_btn"
             accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
@@ -5763,7 +5777,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
           <DeferredDetailDiscovery loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={resolved?.data} Button={FocusableButton} open={selectRelated} />
-          {inline && !watchingSeries && nextCard}
           {!watchingSeries && <DetailAbout meta={meta} data={resolved?.data} />}
         </View>;
 
@@ -6125,6 +6138,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const startCollection = useCallback((movie: CollectionMovie) => collectionTarget.current(movie), []);
   const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
   const playCatalogItem = (item: any) => {
+    if (expandPlaying(item)) return;
     const versions = item._versions?.length ? item._versions : [item];
     const file = versions.find((v: any) => progressFor(v).seconds > 0) || versions[0];
     if (!canPlayFromCatalog(file)) {
@@ -6292,7 +6306,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
     browseMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
 
-  const watchingSeries = portrait && !!session?.series && selectedFile === session.file && !!seriesPage;
+  const watchingSeries = portrait && session.series?.path === seriesPath &&
+    session.series?.displayPath === currentPath && selectedFile === session.file && !!seriesPage;
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
   useEffect(() => {
@@ -6437,6 +6452,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const heroRequest = useRef(0);
   React.useLayoutEffect(() => () => { heroRequest.current++; }, [currentActiveLayer, currentPath, activeCategory, searchOpen, homeVisible]);
   const openHeroDetails = async (entry: StudioEntry) => {
+    if (!entry.series && expandPlaying(entry.item)) return;
     const request = ++heroRequest.current;
     const cancelled = () => request !== heroRequest.current;
     const item = entry.item;
@@ -6539,6 +6555,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       details: selectHeroCard};
   }, [metadataMap, folderClassifications, mediaInfoMap, selectHeroCard]);
   const openHistoryDetails = async (row: WatchEntry) => {
+    if (expandPlaying(undefined, row.mediaKey)) return;
     navigationHaptics.selection();
     const parent = row.filePath?.slice(0, row.filePath.lastIndexOf('/') + 1);
     const source = {name: row.fileName, id: row.trackFileId, _parentPath: parent};
@@ -7127,8 +7144,6 @@ const styles = StyleSheet.create({
     marginBottom: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.12)'},
   discErrorText: {flex: 1, fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, lineHeight: 18, color: '#E1E3E9'},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
-  compactSheet: {position: 'absolute', bottom: 0, maxHeight: '48%', zIndex: 157, backgroundColor: '#14161D',
-    borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden'},
   compactTrack: {minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 10},
   portraitSettings: {position: 'absolute', zIndex: 155, backgroundColor: '#07080C'},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },

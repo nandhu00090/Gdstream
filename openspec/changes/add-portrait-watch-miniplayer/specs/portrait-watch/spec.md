@@ -23,7 +23,7 @@ The portrait watch screen SHALL keep the video at the top in a 16:9 viewport and
 
 #### Scenario: Inline video replaces the backdrop
 - **WHEN** the portrait player is pinned over movie or series Details
-- **THEN** the scrollable pane starts with the actions, synopsis and available quality selector before MEDIAINFO
+- **THEN** the scrollable pane starts with the actions, synopsis and available quality selector followed by Next Episode when available, then MEDIAINFO
 - **AND** the backdrop, Back button, poster, title, badges and Play or Resume button stay hidden for the playing item
 - **AND** opening Details while a video is docked retains the standard header, quality position and Play or Resume button
 
@@ -61,6 +61,7 @@ The portrait gear SHALL open a dark bottom sheet that fits below the playing vid
 - **THEN** Audio, Subtitles, Sound & Sync and Speed share one row below the Settings title and close button, with an underline on the selected tab
 - **AND** each track list scrolls independently above the safe inset, with a checkmark for the active choice
 - **AND** tapping the scrim or close button dismisses the sheet without interrupting playback
+- **AND** pulling down from the handle, header or top of the list dismisses the sheet after a quarter-length pull or downward flick
 - **AND** the sheet stays usable with gesture navigation or three-button navigation
 
 #### Scenario: Changes carry across modes

@@ -120,6 +120,7 @@ export function StudioSettings({portrait, tab, select, closing, dismiss, closed,
   return <Animated.View testID="studio-settings" accessibilityViewIsModal style={[styles.sheet, portrait && styles.compact, {opacity: phase,
     transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [portrait ? 40 : 12, 0]})}]}]}>
     {portrait ? <>
+      <View testID="settings-handle" pointerEvents="none" style={styles.handle}/>
       <View style={styles.titleBar}>
         <Text accessibilityRole="header" style={styles.title}>Settings</Text>
         {close}
@@ -151,6 +152,7 @@ const styles = StyleSheet.create({
   heading: {flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)', marginBottom: 10},
   tabs: {flex: 1, maxWidth: 570, flexDirection: 'row'},
   compact: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 0, backgroundColor: '#14161D'},
+  handle: {alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#FFFFFF50'},
   titleBar: {flexDirection: 'row', alignItems: 'center', paddingLeft: 6},
   title: {fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF', fontSize: 18},
   portraitTabs: {flexDirection: 'row', flexWrap: 'nowrap', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#FFFFFF30'},

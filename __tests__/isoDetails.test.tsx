@@ -69,6 +69,7 @@ jest.mock('../src/profiles/ui/ProfileExperience', () => ({
   ProfileExperience: ({children}: {children: Function}) => children({covered:false, openProfiles:jest.fn()}),
 }));
 jest.mock('react-native-orientation-locker', () => ({ lockToLandscape: jest.fn(), lockToPortrait: jest.fn() }));
+jest.mock('react-native-vector-icons/Feather', () => 'Feather');
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('react-native-video', () => 'Video');
 jest.mock('axios', () => ({ get: jest.fn().mockRejectedValue(new Error('offline')) }));
@@ -122,7 +123,7 @@ async function openLogsShortcut() {
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress());
 }
 async function settleDock() {
-  await Renderer.act(async () => { jest.advanceTimersByTime(320); });
+  await Renderer.act(async () => { jest.advanceTimersByTime(850); });
 }
 async function revealMini() {
   await Renderer.act(async () => renderer.root.findByProps({testID: 'mini-toggle'}).props.onPress());
@@ -401,6 +402,7 @@ test.each([false, true])('Series Detail rebinds stale ZIP registrations for prob
     await settleDock();
     await revealMini();
     await pressControl('mini_close');
+    await pressControl('f_back');
     await pressControl('card_0');
     id = 9;
     await pressControl('fcard_0');
@@ -3491,6 +3493,10 @@ test('a long single-season series windows vertical rows and resumes its partiall
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}))).toContain('Resume');
     expect(renderedText(renderer.toJSON())).toContain('S01E02');
+    const order = () => renderer.root.findByProps({testID: 'detail-content'}).findAll(n =>
+      n.props.focusId === 'detail_next_ep_btn' || n.type === Text && n.props.children === 'MEDIAINFO')
+      .map(n => n.props.focusId || 'MEDIAINFO');
+    expect(order()).toEqual(['detail_next_ep_btn', 'MEDIAINFO']);
     await pressControl('detail_back_btn');
     await pressControl('series_start');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
@@ -3503,15 +3509,18 @@ test('a long single-season series windows vertical rows and resumes its partiall
     expect(inline.findAllByProps({focusId: 'series_start'})).toHaveLength(0);
     expect(inline.findByProps({focusId: 'detail_specs_btn'})).toBeTruthy();
     expect(inline.findByProps({focusId: 'detail_dl_btn'})).toBeTruthy();
+    expect(order()).toEqual(['detail_next_ep_btn', 'MEDIAINFO']);
     await tapPoster('series_fav_btn');
     expect(renderer.root.findByProps({focusId: 'series_fav_btn'}).props.accessibilityState.selected).toBe(true);
     await tapPoster('fcard_2');
+    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
     await tapPoster('detail_play_btn');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E03');
     await pressControl('player_back');
     await settleDock();
-    expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(inline);
+    expect(renderer.root.findByProps({focusId: 'series_start'})).toBeTruthy();
     expect(renderer.root.findAllByType(FlatList)[0]).toBe(home);
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);
@@ -3703,7 +3712,20 @@ test('Series Detail groups archive entry paths by season and plays the selected 
     await pressControl('fcard_0');
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     await pressControl('detail_play_btn');
-    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(second.link);
+    const playing = renderer.root.findByType('Video' as any);
+    expect(playing.props.source.uri).toBe(second.link);
+    const source = playing.props.source;
+    const prepares = vault.prepareArchivePlayback.mock.calls.length;
+    await pressControl('player_back');
+    await settleDock();
+    expect(renderer.root.findByProps({focusId: 'fcard_0'})).toBe(row);
+    expect(renderer.root.findByProps({focusId: 'fcard_0'}).props.accessibilityLabel).toContain('S2 E1');
+    await pressControl('fcard_0');
+    await settleDock();
+    expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+    expect(renderer.root.findByType('Video' as any)).toBe(playing);
+    expect(playing.props.source).toBe(source);
+    expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(prepares);
   } finally {
     vault.securePostDirectory.mockImplementation(previous);
     vault.listZipMediaEntries.mockImplementation(previousArchive);
@@ -4392,12 +4414,21 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
       expect(mini.findByProps({testID: 'mini-progress'})).toBeTruthy();
       expect(mini.findAllByProps({focusId: 'mini_pause'})).toHaveLength(0);
       await revealMini();
-      await tapPoster('mini_pause');
-      expect(video.props.paused).toBe(true);
-      await tapPoster('mini_expand');
+      expect(mini.findAllByProps({focusId: 'mini_pause'})).toHaveLength(0);
+      expect(mini.findByProps({focusId: 'mini_resize'})).toBeTruthy();
+      if (i === 0) {
+        await tapPoster('mini_resize');
+        await settleDock();
+        expect(StyleSheet.flatten(mini.props.style).width).toBeCloseTo(Dimensions.get('window').width * 0.72);
+        await tapPoster('mini_resize');
+        await settleDock();
+        expect(StyleSheet.flatten(mini.props.style).width).toBeCloseTo(Dimensions.get('window').width * 0.48);
+      }
+      if (i === 1) await pressControl('card_0');
+      else await tapPoster('mini_expand');
       await settleDock();
-      expect(video.props.paused).toBe(true);
-      await pressControl('player_play_btn');
+      expect(video.props.paused).toBe(false);
+      expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
       expect(renderer.root.findByType('Video' as any)).toBe(video);
       expect(video.props.source).toBe(source);
       expect(video.props.rate).toBe(1.25);
@@ -4435,6 +4466,13 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
   checkDetails(true);
   const a = renderer.root.findByType('Video' as any);
   const props = a.props;
+  await pressControl('player_back');
+  await settleDock();
+  await tapPoster('card_0');
+  await settleDock();
+  checkDetails(true);
+  expect(renderer.root.findByType('Video' as any)).toBe(a);
+  expect(a.props.source).toBe(props.source);
   await pressControl('player_back');
   await settleDock();
   await tapPoster('card_1');
@@ -4500,7 +4538,7 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
     expect(renderer.root.findByProps({testID: 'portrait-settings'})).toBeTruthy();
     await pressControl('player_panel_close');
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
-    await Renderer.act(async () => drag(0, 96));
+    await Renderer.act(async () => drag(0, 600));
     await settleDock();
     expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
     await revealMini();
@@ -4519,7 +4557,14 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
     await Renderer.act(async () => slide(-220, 0));
     await settleDock();
     expect(renderer.root.findByType('Video' as any)).toBeTruthy();
-    await Renderer.act(async () => slide(0, 150));
+    await Renderer.act(async () => slide(0, -140));
+    await settleDock();
+    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+    await Renderer.act(async () => slide(0, 900));
+    await settleDock();
+    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+    await Renderer.act(async () => slide(1000, 0));
+    await settleDock();
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     expect(renderer.root.findAllByType(FlatList)[0]).toBe(list);
     expect(scroll).not.toHaveBeenCalled();
@@ -4542,4 +4587,27 @@ test('inline movie shows actions, synopsis, quality and MEDIAINFO in order witho
   expect(page().findAllByProps({testID: 'detail-meta-row'})).toHaveLength(0);
   expect(renderedText(page())).not.toContain('TMDB Movie Title');
   expect(order()).toEqual(['detail_trailer_btn', 'synopsis', 'detail_quality_btn', 'detail_specs_btn']);
+}, 20000);
+
+test('Continue Watching expands the exact playing movie without preparing another stream', async () => {
+  const vault = NativeModules.SecurityVault;
+  const movie = {name: 'North.2024.mkv', id: 'tracked', mimeType: 'video/x-matroska'};
+  const row = watchRecord(movie, '/0:/', 'https://library', {}, 80, 800, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [movie]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  const source = video.props.source;
+  const count = vault.prepareArchivePlayback.mock.calls.length;
+  await pressControl('player_back');
+  await settleDock();
+  await pressControl('cw_play_0');
+  await settleDock();
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+  expect(video.props.source).toBe(source);
+  expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+  expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+  expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(count);
 }, 20000);

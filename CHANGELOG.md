@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.4]
+
+- Drag the live picture into a resizable floating player, dock it along either side or swipe right to close.
+- Collapse back to the episode list and tap the playing title to expand it without restarting.
+- Find Next Episode before MEDIAINFO and swipe down to dismiss portrait Settings.
+
 ## [2.0.17-miniplayer.3]
 
 - Collapse playback into a floating video card, drag it between corners, or swipe it down to close.

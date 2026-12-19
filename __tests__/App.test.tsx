@@ -12,6 +12,7 @@ jest.mock('react-native-orientation-locker', () => ({
   lockToLandscape: jest.fn(),
   lockToPortrait: jest.fn(),
 }));
+jest.mock('react-native-vector-icons/Feather', () => 'Feather');
 jest.mock('react-native-vector-icons/MaterialIcons', () => 'Icon');
 jest.mock('@react-native-async-storage/async-storage', () => ({
   getItem: jest.fn().mockResolvedValue(null),

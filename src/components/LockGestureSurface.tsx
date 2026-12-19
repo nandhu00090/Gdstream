@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Animated, AppState, DeviceEventEmitter, Easing, Platform, StyleSheet, View,
-  type GestureResponderEvent, type GestureResponderHandlers} from 'react-native';
+  requireNativeComponent, type ViewProps, type GestureResponderEvent, type GestureResponderHandlers} from 'react-native';
 
 type Point = {x: number; y: number};
 type Aura = Point & {phase: 'charging' | 'cancelled' | 'pulse'};
@@ -31,7 +31,15 @@ function TouchAura({aura, done}: {aura: Aura; done: (aura: Aura) => void}) {
   </Animated.View>;
 }
 
+type NativeDrag = {topTravel: number; shrink: number; nativeDrag: ReturnType<typeof Animated.event>};
+// A direct native event updates the Animated graph on the Android UI thread.
+// JS still owns tap/hold arbitration and commits navigation only on release.
+const TouchPlane = Platform.OS === 'android' ? Animated.createAnimatedComponent(
+  requireNativeComponent<ViewProps & {topTravel?: number; shrink?: number; onWatchDrag?: NativeDrag['nativeDrag']}>('OnyxPortraitDrag')
+) : View;
+
 type Props = {
+  nativeDrag?: NativeDrag;
   enabled: boolean; locked: boolean; controlsVisible: boolean; viewport: {width: number; height: number};
   panHandlers: GestureResponderHandlers; onLock: () => void; onTap: (forward: boolean) => void;
   showControls: () => void; selectOrb: (down: boolean) => void;
@@ -106,7 +114,9 @@ export function LockGestureSurface(props: Props) {
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none" {...props.panHandlers}>
     {Platform.isTV && props.enabled && !props.controlsVisible && <View focusable hasTVPreferredFocus
       accessibilityLabel="Video display" style={StyleSheet.absoluteFill} />}
-    {!Platform.isTV && <View testID="player-gesture-surface" accessible={false} style={StyleSheet.absoluteFill}
+    {!Platform.isTV && <TouchPlane {...(Platform.OS === 'android' ? {topTravel: props.nativeDrag?.topTravel ?? 0,
+      shrink: props.nativeDrag?.shrink ?? 0, onWatchDrag: props.nativeDrag?.nativeDrag} : {})}
+      testID="player-gesture-surface" accessible={false} style={StyleSheet.absoluteFill}
       onStartShouldSetResponder={() => latest.current.enabled}
       onResponderGrant={event => {
         const {touches, locationX, locationY} = event.nativeEvent;
