@@ -67,7 +67,7 @@ Claim a downward, predominantly vertical, single-finger drag starting on free po
 
 Use one non-clipping root with pass-through touch handling outside the docked bar. Position the bar from the measured navigation top or bottom safe inset when navigation is absent. Reserve end-of-list clearance without moving the first visible row. Keep the live picture, title and separate accessible controls inside the bar. Maintain readable contrast, 44 dp minimum touch targets and focus visibility.
 
-Reuse `StudioSettings` tab content, selection and callbacks. Give portrait a constrained dark lower sheet with stacked tab choices, scrollable content and inset padding. Place the sheet below the measured video as a sibling in normal Android composition. This avoids overlap with the HDR surface and avoids moving the player into a dialog. Preserve the native shutter, retained frame and single-owner detach policy in `scripts/patch-player-mount.js`. Keep the fullscreen HUD attached to the full viewport.
+Reuse `StudioSettings` tab content, selection and callbacks. In portrait, keep the close button next to a horizontally scrollable tab strip. Scroll all audio and subtitle rows together above the bottom inset. Place the sheet below the measured video as a sibling in normal Android composition. This avoids overlap with the HDR surface and avoids moving the player into a dialog. Preserve the native shutter, retained frame and single-owner detach policy in `scripts/patch-player-mount.js`. Keep the fullscreen HUD attached to the full viewport.
 
 ## Risks / Trade-offs
 

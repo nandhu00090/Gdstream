@@ -21,6 +21,11 @@ On Android phones, ordinary catalog card taps SHALL open Details first. In-app P
 ### Requirement: Pinned video and useful content
 The portrait watch screen SHALL keep the video at the top in a 16:9 viewport and provide an independently scrollable area containing title metadata, Watchlist and relevant browsing options.
 
+#### Scenario: Inline video replaces the backdrop
+- **WHEN** the portrait player is pinned over movie or series Details
+- **THEN** the scrollable pane starts with the title information without a second backdrop or Back button
+- **AND** opening Details while a video is docked retains the standard backdrop and Back button
+
 #### Scenario: Episodic content
 - **WHEN** the viewer scrolls the episode list below a playing show
 - **THEN** the picture remains pinned, the current show and episode are identifiable and the Watchlist action targets the show
@@ -52,7 +57,8 @@ The portrait gear SHALL open a dark sheet below the visible video with the exist
 
 #### Scenario: Narrow phone with HDR playback
 - **WHEN** the viewer opens Settings during HDR playback
-- **THEN** all three choices remain legible in a stacked layout, controls scroll above the safe inset and the video neither covers the sheet nor disappears
+- **THEN** the three tabs share a single horizontally scrollable row with a fixed close button and an underline on the selected tab
+- **AND** audio and subtitles scroll together above the safe inset and the video neither covers the sheet nor disappears
 - **AND** the sheet stays usable with gesture navigation or three-button navigation
 
 #### Scenario: Changes carry across modes

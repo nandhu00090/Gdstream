@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.2]
+
+- Inline portrait playback replaces the Details backdrop and duplicate Back button for movies and series.
+- Portrait settings keep the tabs in one row and scroll audio and subtitles together.
+
 ## [2.0.17-miniplayer.1]
 
 - Watch in portrait, enter fullscreen or dock the same video above navigation while browsing.

@@ -5181,7 +5181,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const column = (isAudio: boolean) => {
       const tracks = isAudio ? audioTracks : dvdTracks.length ? [] : textTracks;
       const isSubtitleDisabled = selectedText?.type === 'disabled' || (!selectedText && !textTracks.some(t => t.selected));
-      return <ScrollView style={[{flex: 1, paddingHorizontal: 10}, !portrait && !isAudio && styles.columnDivider]} showsVerticalScrollIndicator={false}>
+      const rows = <>
         <Text style={styles.trackHeading}>{isAudio ? 'AUDIO' : 'SUBTITLES'}</Text>
         {!isAudio && pgsHint}
         {!isAudio && (
@@ -5245,8 +5245,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </FocusableButton>
           );
         })}
-      </ScrollView>;
+      </>;
+      if (portrait) return rows;
+      return <ScrollView style={[{flex: 1, paddingHorizontal: 10}, !isAudio && styles.columnDivider]}
+        showsVerticalScrollIndicator={false}>{rows}</ScrollView>;
     };
+    // The portrait sheet already ends above dockInsets.bottom. Leave room
+    // after the final row without reserving that system inset twice.
+    const listStyle = portrait ? [styles.settingsList, {paddingBottom: 28}] : styles.settingsList;
     const changeBoost = (delta: number) => {
       if (delta < 0 && volumeLevel <= 1) return;
       const next = Math.max(1, Math.min(2, Math.round((Math.max(1, volumeLevel) + delta) * 10) / 10));
@@ -5264,8 +5270,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </View>;
     return <FocusLayerContext.Provider value="playerMenu">
       <StudioSettings portrait={portrait} Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
-        {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: portrait ? 'column' : 'row'}}>{column(true)}{column(false)}</View>}
-        {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.settingsList}>
+        {settingsTab === 'tracks' && (portrait
+          ? <ScrollView testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
+              {column(true)}{column(false)}
+            </ScrollView>
+          : <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>)}
+        {settingsTab === 'sound' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
             <Text style={styles.menuItemText}>Display format • {activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10'}</Text></FocusableButton>}
           {stepper('Sound Boost', Math.round(Math.max(1, volumeLevel) * 100) + '%', () => changeBoost(-0.2), () => changeBoost(0.2))}
@@ -5273,7 +5283,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {stepper('Subtitle Delay', subtitleDelay.toFixed(1) + 's', () => setSubtitleDelay(d => d - 0.5), () => setSubtitleDelay(d => d + 0.5))}
           {stepper('Subtitle Size', subtitleSize + 'sp', () => setSubtitleSize(n => Math.max(10, n - 2)), () => setSubtitleSize(n => Math.min(40, n + 2)))}
         </ScrollView>}
-        {settingsTab === 'speed' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.settingsList}>
+        {settingsTab === 'speed' && <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton catalog touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
             style={[styles.menuItem, rate === playbackRate && styles.trackActive]} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
             <Text style={[styles.menuItemText, rate === playbackRate && styles.chosenText]}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
@@ -5658,7 +5668,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
             { useNativeDriver: true },
           )}>
-        <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
+        {!portrait && <StaggeredSection style={[styles.detailHero, {height: heroHeight}]}>
           <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {
             transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
               outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
@@ -5671,9 +5681,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </DetailBackdrops>
           </Animated.View>
           <View pointerEvents="none" style={styles.detailHeroShade} />
-        </StaggeredSection>
+        </StaggeredSection>}
 
-        <View style={styles.detailContent}>
+        <View testID="detail-content" style={[styles.detailContent, portrait && {marginTop: 16}]}>
           <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
               {poster ? <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
@@ -6869,7 +6879,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {seriesPage && <FocusLayerContext.Provider value="series">
         <ActiveLayerContext.Provider value={watchingSeries && !activeMenu ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, docked && {bottom: bounds.dock + miniHeight}]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} reduced={reduceChromeMotion} Button={FocusableButton}
+        <SeriesDetail key={seriesPath} {...seriesPage} inline={watchingSeries} reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
             saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
           chooseSeason={handleSelectSeason}

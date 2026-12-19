@@ -3257,8 +3257,10 @@ test.each([false, true])('studio player routes movie and series actions (series=
   await Renderer.act(async () => { jest.advanceTimersByTime(1400); });
   await press('player_settings');
   expect(require('react-native').StyleSheet.flatten(renderer.root.findByProps({testID: 'settings-tab-indicator'}).props.style)).toMatchObject({height: 2, backgroundColor: '#FFFFFF'});
-  expect(renderedText(renderer.toJSON())).toContain('Tamil • DD+ 5.1 • 192k');
-  expect(renderedText(renderer.toJSON())).toContain('English • SRT');
+  const columns = renderer.root.findByProps({testID: 'studio-settings'}).findAllByType(ScrollView);
+  expect(columns).toHaveLength(2);
+  expect(renderedText(columns[0])).toContain('Tamil • DD+ 5.1 • 192k');
+  expect(renderedText(columns[1])).toContain('English • SRT');
   await press('studio_tab_sound');
   const boost = renderer.root.findByProps({accessibilityLabel: 'Increase Sound Boost'});
   await Renderer.act(async () => boost.props.onPress());
@@ -3474,7 +3476,13 @@ test('a long single-season series windows vertical rows and resumes its partiall
     await pressControl('detail_back_btn');
     await pressControl('series_start');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
-    expect(renderer.root.findByProps({testID: 'series-detail'}).props.pointerEvents).toBe('auto');
+    const inline = renderer.root.findByProps({testID: 'series-detail'});
+    expect(inline.props.pointerEvents).toBe('auto');
+    expect(inline.findAllByProps({testID: 'series-hero'})).toHaveLength(0);
+    expect(inline.findAllByProps({testID: 'series-status-ambient'})).toHaveLength(0);
+    expect(inline.findAllByProps({focusId: 'f_back'})).toHaveLength(0);
+    expect(renderedText(inline.findByProps({accessibilityRole: 'header'}))).toContain('Crest');
+    expect(inline.findByProps({testID: 'series-metadata'})).toBeTruthy();
     await tapPoster('series_fav_btn');
     expect(renderer.root.findByProps({focusId: 'series_fav_btn'}).props.accessibilityState.selected).toBe(true);
     await tapPoster('fcard_2');
@@ -4270,6 +4278,52 @@ test('mobile Search stays over the ambient Hero, fades its glow for results and 
   } finally { timing.mockRestore(); }
 });
 
+test('portrait settings pin Close beside one tab strip and scroll the whole track list together', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {
+    files: [{id: 'audio', name: 'Film.2025.mkv', mimeType: 'video/x-matroska'}],
+  }}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  const audioTracks = ['ta', 'hi', 'en', 'ml', 'kn', 'te'].map((language, index) => ({
+    index, language, type: 'audio/ac3', channelCount: 6, bitrate: 640000,
+  }));
+  await Renderer.act(async () => {
+    await video.props.onLoad({duration: 600, audioTracks, textTracks: [{language: 'en', type: 'application/x-subrip'}]});
+    video.props.onBuffer({isBuffering: false});
+  });
+  await pressControl('player_settings');
+  const sheet = renderer.root.findByProps({testID: 'portrait-settings'});
+  const lists = sheet.findAllByType(ScrollView);
+  expect(lists).toHaveLength(2);
+  const [strip, body] = lists;
+  expect(strip.props.horizontal).toBe(true);
+  const tabs = strip.findByProps({accessibilityRole: 'tablist'});
+  expect(StyleSheet.flatten(tabs.props.style)).toMatchObject({flexDirection: 'row', flexWrap: 'nowrap'});
+  expect(tabs.findAll(n => n.props.focusId?.startsWith('studio_tab_')).map(n => n.props.focusId))
+    .toEqual(['studio_tab_tracks', 'studio_tab_sound', 'studio_tab_speed']);
+  await Renderer.act(async () => {
+    strip.props.onLayout({nativeEvent: {layout: {width: 238}}});
+    tabs.props.onLayout({nativeEvent: {layout: {width: 420}}});
+  });
+  const indicator = tabs.findByProps({testID: 'settings-tab-indicator'});
+  expect(StyleSheet.flatten(indicator.props.style)).toMatchObject({height: 2, width: 140});
+  expect(sheet.findByProps({focusId: 'player_panel_close'})).toBeTruthy();
+  expect(strip.findAllByProps({focusId: 'player_panel_close'})).toHaveLength(0);
+  expect(body.props.horizontal).toBeFalsy();
+  expect(StyleSheet.flatten(body.props.contentContainerStyle).paddingBottom).toBeGreaterThanOrEqual(24);
+  expect(renderedText(body)).toMatch(/AUDIO.*Tamil.*Telugu.*640k.*SUBTITLES.*English • SRT/);
+  await pressControl('studio_tab_sound');
+  expect(sheet.findByProps({accessibilityLabel: 'Increase Sound Boost'})).toBeTruthy();
+  await pressControl('studio_tab_tracks');
+  expect(renderedText(sheet.findByProps({testID: 'portrait-tracks'}))).toContain('Telugu');
+  await pressControl('player_panel_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+  expect(renderer.root.findAllByProps({testID: 'portrait-settings'})).toHaveLength(0);
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+}, 20000);
+
 test('one disc view survives repeated fullscreen, portrait, settings and mini transitions', async () => {
   const vault = NativeModules.SecurityVault;
   const link = 'http://127.0.0.1:42/zip/a/feature.m2ts';
@@ -4333,12 +4387,22 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
     ({name: name + '.2024.mkv', id: String(id), mimeType: 'video/x-matroska'}));
   vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   await mount();
+  const checkDetails = (inline: boolean) => {
+    expect(renderer.root.findAllByType(DetailBackdrops)).toHaveLength(inline ? 0 : 1);
+    expect(renderer.root.findAllByProps({focusId: 'detail_back_btn'})).toHaveLength(inline ? 0 : 1);
+    const content = renderer.root.findByProps({testID: 'detail-content'});
+    expect(StyleSheet.flatten(content.props.style).marginTop).toBe(inline ? 16 : -65);
+    expect(content.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+  };
   await pressControl('card_0');
+  checkDetails(false);
   await pressControl('detail_play_btn');
+  checkDetails(true);
   const a = renderer.root.findByType('Video' as any);
   const props = a.props;
   await pressControl('player_back');
   await tapPoster('card_1');
+  checkDetails(false);
   await tapPoster('detail_fav_btn');
   expect(a.props.source).toBe(props.source);
   expect(a.props.paused).toBe(false);

@@ -97,14 +97,14 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
+  inline?: boolean; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, inline = false, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -174,23 +174,25 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
       onRefresh={Platform.isTV ? undefined : refresh} refreshing={refreshing}
       contentContainerStyle={{paddingBottom: insets.bottom + 24}}
       ListHeaderComponent={<>
-        <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
-          {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
-        </View>
-        <View testID="series-hero" style={s.hero}>
-          <CatalogArtMotion active={visible}>
-            {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
-            {titled ? <>
-              {loadedImage !== image && <ObsidianShimmer/>}
-              <Image pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
-                source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
-                fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
-            </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}
-          </CatalogArtMotion>
-          <View style={s.gradient} pointerEvents="none"/>
-          {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
-        </View>
+        {inline ? <Text accessibilityRole="header" style={[s.heading, gutters, {paddingTop: 16}]} numberOfLines={2}>{title}</Text> : <>
+          <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
+            {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
+          </View>
+          <View testID="series-hero" style={s.hero}>
+            <CatalogArtMotion active={visible}>
+              {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
+              {titled ? <>
+                {loadedImage !== image && <ObsidianShimmer/>}
+                <Image pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
+                  source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
+                  fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
+              </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}
+            </CatalogArtMotion>
+            <View style={s.gradient} pointerEvents="none"/>
+            {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
+          </View>
+        </>}
         <View style={[s.controls, gutters]}>
           <ScrollView testID="series-metadata" horizontal focusable={false} showsHorizontalScrollIndicator={false}
             style={s.chipViewport} contentContainerStyle={s.chips}>
@@ -263,7 +265,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
         <Button key={file.id || file.name} catalog touchScaleOnly focusId={'series_file_' + index} style={s.pick} focusedStyle={s.focus}
           onPress={() => details(file)}><Text numberOfLines={2} style={s.body}>{file.name}</Text><Icon name="chevron-right" color="white" size={18}/></Button>)}</View> : undefined}
     />
-    <View pointerEvents="box-none" style={s.sticky}>
+    {!inline && <View pointerEvents="box-none" style={s.sticky}>
       <DetailHeaderGlass scrollY={scroll} active={visible}/>
       <View style={[s.nav, gutters, {marginTop: insets.top}]} pointerEvents="box-none">
         <Button catalog touchScaleOnly focusId="f_back" style={s.back} focusedStyle={s.focus}
@@ -272,7 +274,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           inputRange: [0, 1], outputRange: [8, 0],
         })}]}]}>{title}</Animated.Text>
       </View>
-    </View>
+    </View>}
   </SafeAreaListener>;
 }
 
