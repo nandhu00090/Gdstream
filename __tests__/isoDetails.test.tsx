@@ -4763,7 +4763,8 @@ test('inline episode keeps only matching encodes between Next Episode and MEDIAI
 describe('Series episode navigation', () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();
-  const files = ['S01E01.Pilot.1080p', 'S01E02.Theseus.2160p', 'S01E02.Theseus.720p', 'S01E03.Return.1080p']
+  const files = ['S01E01.Pilot.1080p', 'S01E02.Theseus.2160p', 'S01E02.Theseus.720p', 'S01E03.Return.1080p',
+    ...[4, 5, 6, 7, 8, 9].map(n => 'S01E0' + n + '.Story.1080p')]
     .map((suffix, i) => ({name: 'Crest.' + suffix + '.mkv', id: 'crest-' + i, mimeType: 'video/x-matroska'}));
   beforeEach(() => {
     vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
@@ -4794,7 +4795,8 @@ describe('Series episode navigation', () => {
     let finish!: () => void;
     vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
     await tapPoster('detail_next_ep_btn');
-    expect(nextLabel()).toContain('S01E02');
+    expect(nextLabel()).toContain('S01E03');
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
     expect(video.props.source.uri).toContain('S01E01');
     expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
     await Renderer.act(async () => finish());
@@ -4825,6 +4827,76 @@ describe('Series episode navigation', () => {
     expect(video.props.source.uri).toContain('S01E02.Theseus');
   }, 30000);
 
+  test('rapid Next previews each episode but loads only the final stream and ignores cancelled callbacks', async () => {
+    await openEpisodeList();
+    await tapPoster('fcard_0');
+    await tapPoster('detail_play_btn');
+    const video = renderer.root.findByType('Video' as any);
+    const previous = video.props;
+    const httpError = {error: {errorString: 'ExoPlaybackException: ERROR_CODE_IO_BAD_HTTP_STATUS'}};
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    vault.prepareArchivePlayback.mockClear();
+    try {
+      for (let n = 2; n <= 8; n++) {
+        await tapPoster('detail_next_ep_btn');
+        expect(renderedText(renderer.root.findByProps({focusId: 'detail_next_ep_btn'}))).toContain('S01E0' + (n + 1));
+        await Renderer.act(async () => { jest.advanceTimersByTime(60); });
+      }
+      expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
+      await Renderer.act(async () => {
+        previous.onError(httpError);
+        previous.onEnd();
+        jest.advanceTimersByTime(340);
+      });
+      expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+      expect(video.props.source.uri).toContain('S01E08');
+      await Renderer.act(async () => {
+        video.props.onError(httpError);
+        video.props.onLoadStart();
+        previous.onError(httpError);
+      });
+      expect(alert).not.toHaveBeenCalled();
+      expect(renderer.root.findByType('Video' as any)).toBe(video);
+      expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+      // A real failure from the newly started source must still reach the user.
+      await Renderer.act(async () => video.props.onError(httpError));
+      expect(alert).toHaveBeenCalledWith('Playback error', expect.any(String));
+    } finally { alert.mockRestore(); }
+  }, 30000);
+
+  test('two presses before repaint advance twice and retire the old proxy only after replacement', async () => {
+    await openEpisodeList();
+    const old = 'http://127.0.0.1:42/zip/prior/episode.mkv';
+    vault.prepareArchivePlayback.mockResolvedValueOnce(old);
+    await tapPoster('series_start');
+    const video = renderer.root.findByType('Video' as any);
+    const next = renderer.root.findByProps({focusId: 'detail_next_ep_btn'}).props.onPress;
+    await Renderer.act(async () => { next(); next(); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    expect(video.props.source.uri).toContain('S01E03');
+    expect(vault.stopArchivePlayback).not.toHaveBeenCalledWith(old);
+    await Renderer.act(async () => video.props.onLoadStart());
+    expect(vault.stopArchivePlayback).toHaveBeenCalledWith(old);
+  }, 20000);
+
+  test('a superseded native registration is retired before starting the latest episode', async () => {
+    await openEpisodeList();
+    await tapPoster('series_start');
+    let finish!: (url: string) => void;
+    vault.prepareArchivePlayback.mockClear();
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { finish = done; }));
+    for (let i = 0; i < 2; i++) {
+      await tapPoster('detail_next_ep_btn');
+      await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    }
+    expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+    const stale = 'http://127.0.0.1:42/zip/stale/episode.mkv';
+    await Renderer.act(async () => finish(stale));
+    expect(vault.stopArchivePlayback).toHaveBeenCalledWith(stale);
+    expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(2);
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E03');
+  }, 20000);
+
   test('static Next Episode replaces Details without starting playback or losing the series list', async () => {
     const list = await openEpisodeList();
     await tapPoster('fcard_0');
@@ -4848,6 +4920,7 @@ describe('Series episode navigation', () => {
     let finish!: (uri: string) => void;
     vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { finish = done; }));
     await tapPoster('detail_next_ep_btn');
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
     await tapPoster('player_back');
     await settleDock();
     const stale = 'http://127.0.0.1:42/zip/abandoned/episode.mkv';
@@ -4862,3 +4935,31 @@ describe('Series episode navigation', () => {
     expect(renderer.root.findByProps({testID: 'dock-tabs'})).toBeTruthy();
   }, 20000);
 });
+
+test.each(['From', 'Beacon'])('More Like This opens %s at the correct level and keeps playback in PiP', async name => {
+  const files = ['Alpha.2024.mkv', 'Beacon.2024.mkv', 'From.S01E02.1080p.mkv', 'From.S01E01.1080p.mkv']
+    .map((filename, i) => ({id: 'related-' + i, name: filename, mimeType: 'video/x-matroska',
+      modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+      metadata: {title: filename.split('.')[0], originalLanguage: 'en', genreIds: [18]}}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  await tapPoster('card_0');
+  await tapPoster('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  await settleDock();
+  const card = renderer.root.find(node => node.props.focusId?.startsWith('detail_related_') &&
+    node.props.accessibilityLabel === 'Details • ' + name);
+  await tapPoster(card.props.focusId);
+  await settleDock();
+  expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+  expect(video.props.source.uri).toContain('Alpha');
+  if (name === 'From') {
+    expect(renderer.root.findByProps({testID: 'series-detail'})).toBeTruthy();
+    expect(renderer.root.findByProps({focusId: 'fcard_1'})).toBeTruthy();
+    expect(renderer.root.findAllByProps({testID: 'detail-content'})).toHaveLength(0);
+  } else {
+    expect(renderedText(renderer.root.findByProps({testID: 'detail-content'}))).toContain('Beacon');
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+  }
+}, 30000);

@@ -10,7 +10,7 @@ function rewrite(source, marker, edits) {
 }
 
 function patchMount(java) {
-  return rewrite(java, 'private void gdAfterFrame(', [
+  const mounted = rewrite(java, 'private void gdAfterFrame(', [
     // A Handler post alone can run twice before the same traversal. Commit core
     // and source on separate turns after traversal, always on the player looper.
     ['    private void initializePlayer() {', `    private void gdAfterFrame(long generation, Runnable step) {
@@ -62,6 +62,15 @@ function patchMount(java) {
     [`                player.clearVideoSurface();
                 player.stop();
 `, ''],
+  ]);
+  return rewrite(mounted, 'GD_REPLACE_MEDIA', [
+    ['boolean isSourceEqual = source.isEquals(this.source);', `boolean isSourceEqual = source.isEquals(this.source);
+            // GD_REPLACE_MEDIA: cancel reads on the player looper before the
+            // deferred prepare. Keep the same player and SurfaceView attached.
+            if (!isSourceEqual && player != null && this.source.getUri() != null) {
+                player.stop();
+                player.clearMediaItems();
+            }`],
   ]);
 }
 

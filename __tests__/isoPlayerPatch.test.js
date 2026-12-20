@@ -147,6 +147,8 @@ const picture = require('fs').readFileSync(require.resolve(
 
 test('RNV startup builds transport off-thread and checks the live generation at each frame boundary', () => {
   expect(patchMount(installedPlayer)).toBe(installedPlayer);
+  const replace = installedPlayer.split('public void setSrc(')[1].split('public void clearSrc')[0];
+  expect(replace).toMatch(/!isSourceEqual[\s\S]*player\.stop\(\);[\s\S]*player\.clearMediaItems\(\);[\s\S]*initializePlayer\(\)/);
   expect(() => patchMount('upstream changed')).toThrow('anchor');
   const gate = installedPlayer.split('private void gdAfterFrame(')[1].split('\n    }')[0];
   expect(gate).toMatch(/postFrameCallback[\s\S]*generation != gdInitGeneration[\s\S]*mainHandler.post[\s\S]*!viewHasDropped && generation == gdInitGeneration\) step.run/);

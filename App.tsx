@@ -70,6 +70,7 @@ import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
 import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
+import {useEpisodeSwitch} from './src/player/useEpisodeSwitch';
 import {editionIndex, playbackEditions} from './src/components/playbackEditions';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
@@ -1272,22 +1273,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   useEffect(() => {
     if (navigationReady) onHomeReady?.(uid);
   }, [navigationReady, onHomeReady, uid]);
-  const [selectedFile, setSelectedFile] = useState<any>(null);
-  const specsPicker = useChoiceModal(!!selectedFile);
-  const qualityPicker = useChoiceModal(!!selectedFile);
-  const formatPicker = useChoiceModal(!!selectedFile);
+  const [committedFile, setSelectedFile] = useState<any>(null);
+  const specsPicker = useChoiceModal(!!committedFile);
+  const qualityPicker = useChoiceModal(!!committedFile);
+  const formatPicker = useChoiceModal(!!committedFile);
   const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
   const [playMode, setPlayMode] = useState<string | null>(null);
   type Session = WatchSession<any, SeasonFolderItem> & {
     series?: {path: string; displayPath: string};
     resume: number | null;
   };
-  type InlineSwitch = {from: Session; kind: 'quality' | 'episode'};
+  type InlineSwitch = {from: Session; kind: 'quality' | 'episode'; signal?: AbortSignal};
   const [session, setSession] = useState<Session | null>(null);
   const owner = useRef<Session | null>(null);
   const modeRef = useRef(presentation);
   const docked = !!session && presentation === 'mini';
   const portrait = !!session && presentation === 'portrait';
+  const {preview, pending: episodePending, queue: queueEpisode, cancel: cancelEpisode} = useEpisodeSwitch<Session>();
+  const previewing = portrait && preview?.from === session ? preview : null;
+  const selectedFile = previewing?.file ?? committedFile;
   const immersive = !!session && presentation === 'fullscreen';
   const browseMode = docked || portrait ? null : playMode;
   const playerFile = session?.file ?? selectedFile;
@@ -1616,7 +1620,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [selectedFile, vaultReady, browseMode]);
 
   const selectedFileRef = useRef<any>(null);
-  useEffect(() => { selectedFileRef.current = selectedFile; }, [selectedFile]);
+  useEffect(() => { selectedFileRef.current = committedFile; }, [committedFile]);
   const [versionGroup, setVersionGroup] = useState<any[]>([]);
   const requestedResume = useRef<number | null>(null);
   const fromContinueWatching = useRef(false);
@@ -1718,6 +1722,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [sourceRevision, setSourceRevision] = useState(0);
   const sourceStartMs = useRef(0);
   const [preparedUrl, setPreparedUrl] = useState('');
+  const loadRequestId = useRef(0);
+  const awaitingSource = useRef<Session | null>(null);
   const preparingFile = useRef<{file: any} | null>(null);
   const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + sourceRevision : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
@@ -2242,6 +2248,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // Claim release synchronously. A stale onEnd or view callback must never
   // detach a newer surface or checkpoint against a different profile.
+  const retiringProxy = useRef<string | null>(null);
+  const releaseRetiredProxy = useCallback(() => {
+    const previous = retiringProxy.current;
+    retiringProxy.current = null;
+    if (previous) void SecurityVault?.stopArchivePlayback?.(previous);
+  }, []);
+
   const releaseSession = useCallback((cancelProxy = true, keepVideo = false) => {
     if (!session || owner.current !== session) return false;
     owner.current = null;
@@ -2257,12 +2270,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       persistPlaybackProgress(session.file.name, currentTimeRef.current, durationRef.current, true, session.file);
     if (!keepVideo) videoRef.current?.setSource?.();
     externalAudioRef.current?.setSource?.();
-    if (cancelProxy && isArchiveProxyUrl(playbackSource.uri)) void SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
+    releaseRetiredProxy();
+    if (cancelProxy && isArchiveProxyUrl(playbackSource.uri)) {
+      // A reused native view may still be reading until setSrc runs on its looper.
+      if (keepVideo) retiringProxy.current = playbackSource.uri;
+      else void SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
+    }
     return true;
-  }, [session, trackSession, persistPlaybackProgress, playbackSource.uri]);
+  }, [session, trackSession, persistPlaybackProgress, playbackSource.uri, releaseRetiredProxy]);
 
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
     if (!releaseSession(cancelProxy !== false)) return;
+    cancelEpisode();
+    awaitingSource.current = null;
     preparingFile.current = null;
     setSession(null);
     modeRef.current = initialWatchMode(IS_TV);
@@ -2289,7 +2309,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       selectedFileRef.current = null;
       setSelectedFile(null);
     }
-  }, [releaseSession, docked, immersive, playerFile, resetPlayerZoom]);
+  }, [releaseSession, docked, immersive, playerFile, resetPlayerZoom, cancelEpisode]);
 
   const teardown = useRef(closeInternalPlayer);
   React.useLayoutEffect(() => { teardown.current = closeInternalPlayer; });
@@ -2299,6 +2319,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [scope]);
 
   const showMode = (next: WatchMode) => {
+    if (next !== 'portrait') cancelEpisode();
     clearTimeout(singleTapTimer.current);
     modeRef.current = next;
     setPresentation(next);
@@ -2326,7 +2347,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     expandMini();
     return true;
   };
-  const playerBack = (immediate = false) => {
+  const playerBack = (immediate = false, afterDock?: () => void) => {
     if (owner.current !== session || !session) return;
     if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return; }
     if (isLocked) { lockControl.current?.wake(); return; }
@@ -2336,12 +2357,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (next === modeRef.current) return;
     if (next !== 'mini') return showMode(next);
     // Back wins over a pending source handoff, even before the spring settles.
+    cancelEpisode();
     preparingFile.current = null;
     floating.collapse(() => {
       if (owner.current !== session || modeRef.current !== 'portrait') return;
       closeDetails();
       fromContinueWatching.current = false;
       showMode(next);
+      afterDock?.();
     }, immediate === true);
   };
   const latestBack = useRef(playerBack);
@@ -2532,10 +2555,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [currentPath]);
 
   const standaloneSources = useRef(new Map<string, Promise<string>>());
-  const resolvePlaybackUrl = useCallback(async (file: any, rejectedUrl?: string) => {
+  const resolvePlaybackUrl = useCallback(async (file: any, rejectedUrl?: string, signal?: AbortSignal) => {
+    const checkCancelled = () => {
+      if (signal?.aborted) throw new Error('Playback request cancelled');
+    };
     if (file.archiveFormat === 'ISO' && file.link) {
       if (!file.outerUrl || !SecurityVault?.hasArchiveRegistration ||
           await SecurityVault.hasArchiveRegistration(file.link)) return file.link;
+      checkCancelled();
       const rows = JSON.parse(await SecurityVault.listSavedIsoTitle(file.outerUrl, Number(file.outerSize || 0),
         file.playlistId || '', file.vobGroup || '', String(file.selectedTitleId || '')));
       if (rows.length !== 1 || !rows[0].link || (file.innerName && file.innerName !== rows[0].name))
@@ -2544,6 +2571,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     const candidate = getStreamUrl(file);
     const listedUrl = /^(file|content):/i.test(candidate) ? await checkedLocalUrl(file, candidate) : candidate;
+    checkCancelled();
     if (isArchiveMember(file) && !/^(file|content):/i.test(listedUrl)) {
       return resolveArchiveMember(file, vaultRef.current.baseUrl, (source, size, path) => rejectedUrl
         ? SecurityVault.reregisterArchiveMember(source, size, path, rejectedUrl)
@@ -2563,6 +2591,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const meta = file?.metadata ?? metadataMap[name];
     const originalLanguage = meta?.originalLanguage ?? (name.toLowerCase().endsWith('.m2ts') || /mp2t/i.test(file?.mimeType || '')
       ? (await fetchSingleMetadata(parseMediaFilename(name), true))?.originalLanguage : '') ?? '';
+    checkCancelled();
     const key = JSON.stringify([url, file?.size, name, originalLanguage]);
     let pending = standaloneSources.current.get(key);
     if (!pending) {
@@ -3054,6 +3083,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
   const closeDetails = () => {
+    cancelEpisode();
     preparingFile.current = null;
     cancelExternal();
     archiveOpenRequestRef.current++;
@@ -3231,21 +3261,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   }, [portrait, selectedFile, browseMode, resolvePlaybackUrl]);
 
-  const inlineSession = portrait && session.file === selectedFile ? session : null;
+  const inlineSession = portrait && session.file === committedFile ? session : null;
   const currentEntry = useMemo(() => library.find(entry => currentTitle(entry, playerFile)), [library, playerFile]);
   const qualityVersions = useMemo(() => {
+    if (previewing) return previewing.editions;
     if (!inlineSession) return versionGroup;
     const {file, path, editions, siblings, show} = inlineSession;
     return playbackEditions(file, path,
       [editions, versionGroup, file._editionGroup, file._versions, currentEntry?.item._versions],
       [...siblings, ...(currentEntry?.episodes || [])], show);
-  }, [inlineSession, versionGroup, currentEntry]);
+  }, [inlineSession, versionGroup, currentEntry, previewing]);
 
   // A terminal registration failure ends inspection for this visit, including metadata-driven rerenders.
   const inspectedKey = selectedFile && mediaInfoKey(selectedFile);
   const missingMemberProbes = useMemo(() => new Set<string>(), [scope, inspectedKey, browseMode]);
   useEffect(() => {
-    if (!selectedFile || selectedFile.isoPending || browseMode !== null) return;
+    if (previewing || !selectedFile || selectedFile.isoPending || browseMode !== null) return;
     // Never scan sibling streams while playing. A live change can select a version
     // whose static Details probe was cancelled by Play.
     if (inlineSession && (qualityVersions.length < 2 || selectedFile.mediaInfo)) return;
@@ -3331,7 +3362,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       clearTimeout(miTimer);
       setSpecProbe(null);
     };
-  }, [inlineSession, qualityVersions.length, selectedFile, versionGroup, browseMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
+  }, [previewing, inlineSession, qualityVersions.length, selectedFile, versionGroup, browseMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -3482,7 +3513,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const selectedVersionIndex = qualityVersions.length < 2 ? -1 :
     editionIndex(qualityVersions, selectedFile, inlineSession?.path || currentPath);
-  const playingIndex = inlineSession ? selectedVersionIndex : undefined;
+  const playingIndex = inlineSession && !previewing ? selectedVersionIndex : undefined;
   const versionOptions = useMemo(() => {
     if (selectedVersionIndex < 0) return [];
     return qualityVersions.map((file, index) => {
@@ -4185,6 +4216,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const openFile = (file: any) => {
+    cancelEpisode();
     cancelExternal();
     preparingFile.current = null;
     if (!owner.current) resetPlayback(file);
@@ -4217,13 +4249,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const live = transition?.from;
     const changingQuality = transition?.kind === 'quality';
     cancelExternal();
-    if (!file || file.isoPending || preparingFile.current?.file === file) return;
+    if (!file || file.isoPending || transition?.signal?.aborted || preparingFile.current?.file === file) return;
+    const generation = ++loadRequestId.current;
     playbackOwner.current = scope;
     stopIntroSound();
     const replacing = owner.current;
     const request = {file};
     preparingFile.current = request;
-    const current = () => preparingFile.current === request && selectedFileRef.current === (live?.file ?? file) &&
+    const current = () => generation === loadRequestId.current && !transition?.signal?.aborted &&
+      preparingFile.current === request && selectedFileRef.current === (live?.file ?? file) &&
       (!live || (owner.current === live && modeRef.current === 'portrait'));
     if (!owner.current) setPlayMode('resuming');
     closeFormatModal();
@@ -4241,7 +4275,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     let unclaimed: string | undefined;
     try {
-      const source = await resolvePlaybackUrl(file);
+      const source = await resolvePlaybackUrl(file, undefined, transition?.signal);
+      if (!current()) return;
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
       if (!current()) return;
       let startMs = 0;
@@ -4287,6 +4322,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         setActiveMenu(null);
         setClosingPanel(false);
       }
+      awaitingSource.current = live ? next : null;
       owner.current = next;
       setSession(next);
       showMode(replacing && immersive ? 'fullscreen' : initialWatchMode(IS_TV));
@@ -4305,7 +4341,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       Alert.alert('Playback error', playbackErrorMessage(error, error instanceof Error ? error.message : 'Could not open the stream.'));
       return;
     } finally {
-      if (unclaimed) void SecurityVault?.stopArchivePlayback?.(unclaimed);
+      if (unclaimed) {
+        // The next queued episode must not race a late proxy unreserve.
+        await SecurityVault?.stopArchivePlayback?.(unclaimed).catch(() => {});
+      }
       if (preparingFile.current === request) preparingFile.current = null;
     }
     hasRestoredResumeRef.current = false;
@@ -4436,7 +4475,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   };
 
-  const switchInlineSource = (file: any, editions: any[], live: Session, kind: InlineSwitch['kind']) => {
+  const switchInlineSource = async (file: any, editions: any[], live: Session, kind: InlineSwitch['kind'], signal?: AbortSignal) => {
     if (owner.current !== live || modeRef.current !== 'portrait' || selectedFileRef.current !== live.file) return;
     const route = hdrPlaybackRoute(file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), hdrCaps);
     if (route.mode === 'blocked' || route.mode === 'wait') {
@@ -4445,13 +4484,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     const mode = route.mode === 'choose' ? (activeHdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
     const target = file._parentPath || currentPath === live.path ? file : {...file, _parentPath: live.path};
-    void startPlaybackWithMode(mode, target, editions, {from: live, kind});
+    await startPlaybackWithMode(mode, target, editions, {from: live, kind, signal});
+  };
+
+  const previewEpisode = (file: any, editions: any[], from: Session) => {
+    loadRequestId.current++;
+    preparingFile.current = null;
+    archiveOpenRequestRef.current++;
+    queueEpisode({file, editions, from}, async signal => {
+      try {
+        await switchInlineSource(file, editions, from, 'episode', signal);
+      } catch (error) {
+        if (!signal.aborted && owner.current === from)
+          Alert.alert('Playback error', playbackErrorMessage(error, 'Could not open the episode.'));
+      }
+    });
   };
 
   const chooseQuality = (index: number) => {
     const file = qualityVersions[index];
     if (!file || index === selectedVersionIndex) return;
     if (!inlineSession) return selectEdition(file, qualityVersions);
+    if (previewing) return previewEpisode(file, qualityVersions, inlineSession);
     preparingFile.current = null;
     archiveOpenRequestRef.current++;
     if (!file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name)) {
@@ -4477,6 +4531,57 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (play) handlePlayInAppPress(file, undefined, editions);
   };
 
+  const openCatalogFolder = (item: any, parents = pathStack) => {
+    zipParentBackupRef.current = null;
+    const folderPath = (item._parentPath || currentPath) + encodeLibraryName(item.name) + '/';
+    const kind = folderClassifications[folderPath]?.kind;
+    if (kind !== 'series' && knownTvRef.current(item.name, item))
+      setFolderClassifications(prev => ({...prev, [folderPath]: classifyFolderContents(item.name, [], folderPath, true)}));
+    if (!isInsideFolder && searchOpen) {
+      folderFromSearch.current = searchQuery;
+      searchReturnCard.current = catalogItemKey(item);
+      Keyboard.dismiss();
+    }
+    const cachedSeries = seriesViews.get(directoryKey(folderPath));
+    setFolderFiles(cachedSeries?.files || []);
+    setSeasonFolders(cachedSeries?.seasons || []);
+    setActiveSeason(cachedSeries?.season || null);
+    setSeriesParentTitle(cachedSeries?.title || '');
+    lastFolderCardIdRef.current = 'fcard_0';
+    setPathStack([...parents, folderPath]);
+    setCurrentPath(cachedSeries?.displayPath || folderPath);
+    fetchDirectory(folderPath, false, false, item);
+  };
+
+  // Hero and recommendations represent the show, even if the representative
+  // item is an episode. Resolve its parent from the catalog, not the open season.
+  const openSeriesList = (entry: StudioEntry) => {
+    const item = entry.item;
+    const parent = item._parentPath || '/0:/';
+    if (item.mimeType?.includes('folder')) {
+      openCatalogFolder({...item, _parentPath: parent}, ['/0:/']);
+      return;
+    }
+    if (!item.isZipEntry && /\.(zip|rar)$/i.test(item.name)) {
+      void openZipArchiveFile(item, parent);
+      return;
+    }
+    directoryRequest.current++;
+    zipParentBackupRef.current = null;
+    archiveListing.current = null;
+    setFolderLoading(false);
+    setRefreshing(false);
+    setSeasonFolders([]);
+    setActiveSeason(null);
+    const title = parseMediaFilename(item.name).searchTitle;
+    looseSeriesListKey.current = detailsTarget(entry)?.name || item.name;
+    setSeriesParentTitle(title);
+    setCurrentPath(parent);
+    setPathStack(['/0:/', 'episodes:' + encodeLibraryName(title)]);
+    setFolderFiles(entry.episodes.map(ep => ({...ep, _parentPath: ep._parentPath || parent})));
+    lastFolderCardIdRef.current = 'fcard_0';
+  };
+
   const handlePress = (item: any) => {
     if (expandPlaying(item)) return;
     if (portrait && owner.current) {
@@ -4493,9 +4598,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       openZipArchiveFile(item, item._parentPath);
       return;
     }
-    if (item?.mimeType?.includes('folder')) {
-      zipParentBackupRef.current = null;
-    }
     if (item?.isZipEntry && item?.zipCompression === 'RAR_COMPRESSED') {
       Alert.alert(
         'Compressed RAR Detected',
@@ -4504,24 +4606,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return;
     }
     if (item.mimeType?.includes('folder')) {
-      const folderPath = (item._parentPath || currentPath) + encodeLibraryName(item.name) + '/';
-      const kind = folderClassifications[folderPath]?.kind;
-      if (kind !== 'series' && knownTvRef.current(item.name, item))
-        setFolderClassifications(prev => ({...prev, [folderPath]: classifyFolderContents(item.name, [], folderPath, true)}));
-      if (!isInsideFolder && searchOpen) {
-        folderFromSearch.current = searchQuery;
-        searchReturnCard.current = catalogItemKey(item);
-        Keyboard.dismiss();
-      }
-      const cachedSeries = seriesViews.get(directoryKey(folderPath));
-      setFolderFiles(cachedSeries?.files || []);
-      setSeasonFolders(cachedSeries?.seasons || []);
-      setActiveSeason(cachedSeries?.season || null);
-      setSeriesParentTitle(cachedSeries?.title || '');
-      lastFolderCardIdRef.current = 'fcard_0';
-      setPathStack([...pathStack, folderPath]);
-      setCurrentPath(cachedSeries?.displayPath || folderPath);
-      fetchDirectory(folderPath, false, false, item);
+      openCatalogFolder(item);
     } else {
       const vers = item._versions && item._versions.length > 1 ? item._versions : [item];
       setVersionGroup(item._editionGroup || vers);
@@ -4954,13 +5039,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setRecommendations({session: playbackIdentity, entries: watchNext(library, playerFile)});
   }, [trayReady, playbackIdentity, library, playerFile, recommendations]);
 
-  const playEpisode = (file: any) => {
+  const playEpisode = (file: any, previewFirst = false) => {
     if (playingEpisode) file = {...file, _discoveryTitle: playingEpisode.show.title};
     if (playerFile?._archiveSiblings) file = {...file, _archiveSiblings: playerFile._archiveSiblings};
     if (inlineSession) {
       const editions = playbackEditions(file, file._parentPath || inlineSession.path,
         [file._editionGroup, file._versions], inlineSession.siblings, inlineSession.show);
-      switchInlineSource(file, editions, inlineSession, 'episode');
+      if (previewFirst) previewEpisode(file, editions, inlineSession);
+      else void switchInlineSource(file, editions, inlineSession, 'episode');
       return;
     }
     setActiveMenu(null);
@@ -5365,7 +5451,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const canSwitchDvHdr = (effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri) &&
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
-    const loading = loadedPlayer !== playbackIdentity;
+    const loading = !!previewing || loadedPlayer !== playbackIdentity;
     const busy = loading || isVideoBuffering;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
@@ -5420,7 +5506,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           source={playbackSource}
           style={styles.videoPlayer}
           resizeMode={resizeMode}
-          paused={userPaused}
+          paused={!!previewing || userPaused}
           onAudioBecomingNoisy={() => {
             if (activeTrackSession.current !== trackSession) return;
             setInterruption(null);
@@ -5440,8 +5526,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           rate={playbackRate}
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
-          onLoadStart={() => { if (activeTrackSession.current === trackSession) setLoadedPlayer(null); }}
-          onLoad={meta => { if (activeTrackSession.current === trackSession) { setLoadedPlayer(playbackIdentity); void handleVideoLoad(meta); } }}
+          onLoadStart={() => {
+            if (activeTrackSession.current !== trackSession) return;
+            releaseRetiredProxy();
+            awaitingSource.current = null;
+            setLoadedPlayer(null);
+          }}
+          onLoad={meta => {
+            if (activeTrackSession.current !== trackSession) return;
+            releaseRetiredProxy();
+            awaitingSource.current = null;
+            setLoadedPlayer(playbackIdentity);
+            void handleVideoLoad(meta);
+          }}
           onBuffer={(b: any) => {
             if (activeTrackSession.current !== trackSession) return;
             setIsVideoBuffering(!!b?.isBuffering);
@@ -5481,9 +5578,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               }
             }
           }}
-          onEnd={() => { if (activeTrackSession.current === trackSession) void handleVideoEnd(); }}
+          onEnd={() => {
+            if (activeTrackSession.current === trackSession && !episodePending.current && awaitingSource.current !== session)
+              void handleVideoEnd();
+          }}
           onError={(err: any) => {
-            if (activeTrackSession.current !== trackSession) return;
+            if (activeTrackSession.current !== trackSession || episodePending.current) return;
+            // On a reused native view, an old transport error can already be in
+            // the bridge queue before the replacement emits its load-start.
+            if (awaitingSource.current === session) {
+              const code = String(err?.error?.errorCode ?? '');
+              if (/^2?2004$/.test(code) || /BAD_HTTP_STATUS|abort|cancel/i.test([code, err?.error?.errorString, err?.message].join(' '))) return;
+            }
             const errDetail = JSON.stringify(err?.error || err || 'Unknown playback error');
             writeDebugLog('EXO_PLAY_ERR', `${playerFile?.name || ''}: ${errDetail}`);
             if (isIsoPlayback) {
@@ -5650,26 +5756,37 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const detailEpisodes = inlineSession ? playerEpisodes : playableFolderEpisodes;
   const nextEpisode = useMemo(() => followingEpisode(selectedFile, detailEpisodes), [selectedFile, detailEpisodes]);
   const openNextEpisode = () => {
-    if (!nextEpisode || selectedFileRef.current !== selectedFile) return;
+    // Multiple presses can arrive before React commits the first preview.
+    const pendingFile = episodePending.current?.file;
+    const target = inlineSession && pendingFile && pendingFile !== selectedFile
+      ? followingEpisode(pendingFile, detailEpisodes) : nextEpisode;
+    if (!target || selectedFileRef.current !== committedFile) return;
     navigationHaptics.selection();
-    if (nextEpisode.zipCompression === 'RAR_COMPRESSED') {
+    if (target.zipCompression === 'RAR_COMPRESSED') {
       Alert.alert('Compressed RAR', 'This episode cannot be streamed from a compressed RAR archive.');
       return;
     }
     // Catalog taps deliberately dock playback. Next replaces only the visible
     // episode, with no intermediate navigation or change of presentation.
-    if (inlineSession) return playEpisode(nextEpisode);
+    if (inlineSession) return playEpisode(target, true);
     if (portrait) return;
     detailScrollY.setValue(0);
-    setVersionGroup(nextEpisode._editionGroup || nextEpisode._versions || [nextEpisode]);
-    openFile(nextEpisode);
+    setVersionGroup(target._editionGroup || target._versions || [target]);
+    openFile(target);
   };
-  const openRelatedRef = useRef(openRelatedDetails);
-  React.useLayoutEffect(() => { openRelatedRef.current = openRelatedDetails; });
-  const selectRelated = useCallback((entry: StudioEntry) => {
-    if (modeRef.current === 'portrait' && owner.current) latestBack.current(true);
-    openRelatedRef.current(entry);
-  }, []);
+  const openRelatedRef = useRef<(entry: StudioEntry) => void>(() => {});
+  React.useLayoutEffect(() => {
+    openRelatedRef.current = entry => {
+      const navigate = () => {
+        if (entry.series || entry.episodes.length || entry.item.type === 'series') openSeriesList(entry);
+        else openRelatedDetails(entry);
+      };
+      if (modeRef.current === 'portrait' && owner.current) return latestBack.current(false, navigate);
+      closeDetails();
+      navigate();
+    };
+  });
+  const selectRelated = useCallback((entry: StudioEntry) => openRelatedRef.current(entry), []);
   const renderDetails = () => {
     if (!selectedFile || (browseMode !== null && browseMode !== 'external')) return null;
     const info = selectedFileInfo!;
@@ -6372,7 +6489,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     browseMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
 
   const watchingSeries = portrait && session.series?.path === seriesPath &&
-    session.series?.displayPath === currentPath && selectedFile === session.file && !!seriesPage;
+    session.series?.displayPath === currentPath && committedFile === session.file && !!seriesPage;
   const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
   const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
   const seriesId = seriesPage?.seriesId;
@@ -6525,17 +6642,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const item = entry.item;
     const file = item._versions?.find((v: any) => progressFor(v).seconds > 3) || item._versions?.[0] || item;
     const isArchive = (f: any) => !f.isZipEntry && /\.(zip|rar)$/i.test(f.name);
-    if (entry.series) {
-      if (item.mimeType?.includes('folder') || isArchive(item)) { onCatalogCardPress(item); return; }
-      // A Hero can represent loose episodes at the library root, without a Drive folder.
-      const title = parseMediaFilename(item.name).searchTitle;
-      looseSeriesListKey.current = detailsTarget(entry)?.name || item.name;
-      setSeriesParentTitle(title);
-      setPathStack(['/0:/', 'episodes:' + encodeLibraryName(title)]);
-      setFolderFiles(entry.episodes.map(ep => ({...ep, _parentPath: ep._parentPath || '/0:/'})));
-      lastFolderCardIdRef.current = 'fcard_0';
-      return;
-    }
+    if (entry.series) return openSeriesList(entry);
     if (!isArchive(file)) { onCatalogCardPress(item); return; }
     try {
       const path = file._parentPath || item._parentPath || '/0:/';

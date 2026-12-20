@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.9]
+
+- Open recommended shows in their episode list. Rapid Next Episode taps update Details immediately and load only the final choice.
+
 ## [2.0.17-miniplayer.8]
 
 - Keep Next Episode in the portrait player and return to the episode list on collapse. Static Details opens the next episode without starting playback.
