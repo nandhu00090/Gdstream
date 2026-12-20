@@ -105,8 +105,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
-import {FloatingControls, useFloatingPlayer} from './src/components/FloatingPlayer';
-import {dockGesture, dragProgress, initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
+import Motion from 'react-native-reanimated';
+import {FloatingControls, useFloatingPlayer, usePortraitPan} from './src/components/FloatingPlayer';
+import {initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
   ParsedMediaInfo,
@@ -1303,7 +1304,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
   const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const reduceChromeMotion = useReducedMotion();
-  const floating = useFloatingPlayer(presentation, session, reduceChromeMotion,
+  const floating = useFloatingPlayer(presentation, session,
     {...dockInsets, width, height, navigation: dockClearance, header: chromeHeight});
   const {bounds} = floating;
   const miniClearance = docked ? bounds.miniHeight + 24 : 0;
@@ -4658,23 +4659,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
   const canDock = portrait && !zoomed && !isLocked && !isScrubbing && !activeMenu && !watchPreview && !updateModalOpen && !showHdrChoiceModal;
-  const dragPolicy = useRef({allowed: canDock, motion: floating});
-  dragPolicy.current = {allowed: canDock, motion: floating};
+  const commitDock = useCallback(() => {
+    if (owner.current === session && modeRef.current === 'portrait') latestBack.current(true);
+  }, [session]);
+  const closeDock = useCallback(() => {
+    if (owner.current === session && modeRef.current === 'mini') closeInternalPlayer();
+  }, [session, closeInternalPlayer]);
+  const portraitPan = usePortraitPan(floating, canDock, commitDock);
   const playerPanResponder = useMemo(() => {
-    let dragging = false;
-    let rejected = false;
-    function endDrag(commit: boolean) {
-      if (dragging && commit && !rejected && dragPolicy.current.allowed) latestBack.current();
-      else if (dragging) dragPolicy.current.motion.cancel();
-      dragging = false;
-      finishGesture();
-    }
-    // PanResponder sets x0 when it grants the responder, after movement can already have crossed an edge.
-    let touchStartX = 0, touchStartY = 0, anchorY = 0, grantedY = 0;
-    const progress = (dy: number) => {
-      const {topTravel, shrink} = dragPolicy.current.motion;
-      return dragProgress(dy, topTravel, shrink, anchorY);
-    };
+    let touchStartX = 0;
     const centerStart = () => {
       const width = (playerBounds.current ?? windowBounds.current).width;
       return touchStartX >= width * 0.22 && touchStartX <= width * 0.78;
@@ -4712,22 +4705,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onStartShouldSetPanResponderCapture: evt => {
-        rejected = evt.nativeEvent.touches.length !== 1;
-        if (!rejected) {
-          const point = evt.nativeEvent.touches[0];
-          touchStartX = point.pageX;
-          touchStartY = point.pageY;
-          anchorY = point.locationY ?? 0;
-        }
+        touchStartX = evt.nativeEvent.touches[0]?.pageX ?? 0;
         return false;
       },
       onMoveShouldSetPanResponder: (evt, gestureState) => {
         if (isLockedRef.current) return false;
         const touchCount = evt.nativeEvent.touches?.length || 0;
-        if (touchCount >= 2) { rejected = true; return true; }
-        if (Math.abs(gestureState.dx) > 10 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy)) rejected = true;
-        if (owner.current && modeRef.current === 'portrait' && zoomPctRef.current === 0)
-          return !rejected && dragPolicy.current.allowed && touchCount === 1 && gestureState.dy > Math.max(10, Math.abs(gestureState.dx) * 1.35);
+        if (touchCount >= 2) return true;
+        // The UI-thread pan owns one-finger portrait drags. Keep JS for
+        // pinch, zoom panning and the existing fullscreen level gestures.
+        if (owner.current && modeRef.current === 'portrait' && zoomPctRef.current === 0) return false;
         if (touchCount === 1 && centerStart() && zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
           return true;
         }
@@ -4745,9 +4732,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           return;
         }
         pinchActiveRef.current = false;
-        dragging = !rejected && dragPolicy.current.allowed && zoomPctRef.current === 0;
-        // PanResponder zeros dy at grant. Include the slop before that point.
-        grantedY = (touches[0]?.pageY ?? touchStartY) - touchStartY;
         const side = touchStartX < (playerBounds.current ?? windowBounds.current).width / 2 ? 'left' : 'right';
         clearTimeout(singleTapTimer.current);
         clearTimeout(multiTapTimer.current);
@@ -4762,11 +4746,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onPanResponderMove: (evt, gestureState) => {
         if (isLockedRef.current) return;
         const touches = evt.nativeEvent.touches || [];
-        if (dragging) {
-          if (touches.length !== 1 || !dragPolicy.current.allowed) rejected = true;
-          if (!rejected) dragPolicy.current.motion.drag(progress(grantedY + gestureState.dy));
-          return;
-        }
         if (touches.length >= 2) {
           clearTimeout(singleTapTimer.current);
           clearTimeout(multiTapTimer.current);
@@ -4832,12 +4811,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         }
         levelOsd.set({ visible: true, type: brightness ? 'brightness' : 'volume', value });
       },
-      onShouldBlockNativeResponder: () => !dragging,
-      onPanResponderRelease: (_, g) => {
-        const dy = grantedY + (g?.dy || 0);
-        endDrag(!!g && dockGesture(g.dx, dy, g.vy, progress(dy)));
-      },
-      onPanResponderTerminate: () => endDrag(false),
+      onPanResponderRelease: finishGesture,
+      onPanResponderTerminate: finishGesture,
     });
   }, [videoScaleAnim, videoPanXAnim, videoPanYAnim]);
 
@@ -5339,17 +5314,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <Animated.View testID="watch-frame" collapsable={false} pointerEvents={docked ? 'none' : 'box-none'}
-        style={[styles.playerWrapper, {backgroundColor: 'transparent'},
-          !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, transform: floating.transform,
-            borderRadius: floating.radius, overflow: 'hidden'},
-          docked && {opacity: floating.fade, elevation: 8, backgroundColor: '#07080C'}]}>
-      <SafeAreaListener collapsable={false} testID="player-root"
-        style={styles.playerWrapper}
+      <SafeAreaListener collapsable={false} testID="player-root" pointerEvents={docked ? 'none' : 'box-none'}
+        style={[styles.playerWrapper, {backgroundColor: 'transparent'}]}
         onChange={({insets}) => setPlayerInsets(prev => prev.top === insets.top && prev.bottom === insets.bottom &&
-          prev.left === insets.left && prev.right === insets.right ? prev : insets)} onLayout={({nativeEvent: {layout}}) => {
-        syncPlayerFrame(layout);
-      }}>
+          prev.left === insets.left && prev.right === insets.right ? prev : insets)}
+        onLayout={({nativeEvent: {layout}}) => { if (immersive) syncPlayerFrame(layout); }}>
+      <Motion.View testID="watch-frame" collapsable={false} pointerEvents="box-none"
+        onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
+        style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
+          !immersive && floating.frameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
         <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
           testID="player-picture" collapsable={false}
@@ -5484,12 +5457,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
           <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay} size={subtitleSize} />}
 
-        {!docked && <Animated.View style={[StyleSheet.absoluteFill, portrait && {opacity: floating.opacity}]} pointerEvents="box-none">
-        <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
+        {!docked && <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
           enabled={!isLocked && !activeMenu && !watchPreview && !isScrubbing && !updateModalOpen}
-          nativeDrag={canDock && !reduceChromeMotion ? floating : undefined}
+          collapseGesture={portrait ? portraitPan : undefined}
           controlsVisible={showControls} panHandlers={playerPanResponder.panHandlers} onLock={lockPlayer}
-          onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />
+          onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />}
+        {!docked && <Motion.View style={[StyleSheet.absoluteFill, portrait && floating.detailStyle]} pointerEvents="box-none">
 
         <SeekBurstOverlay
           visible={seekOverlay.visible}
@@ -5564,11 +5537,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!portrait && renderSettings(canSwitchDvHdr)}
         {!updateModalOpen && <PlayerLock key={'orb-' + playbackIdentity} ref={lockControl} locked={isLocked}
           height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
-        </Animated.View>}
+        </Motion.View>}
         </View>
+      </Motion.View>
       </SafeAreaListener>
-      </Animated.View>
-      {portrait && <View pointerEvents="none" style={[styles.portraitSettings, {top: 0, left: 0, right: 0, height: dockInsets.top}]}/>}
+      {portrait && <Motion.View pointerEvents="none" style={[styles.portraitSettings, floating.detailStyle,
+        {top: 0, left: 0, right: 0, height: dockInsets.top}]}/>}
       {portrait && activeMenu === 'settings' && <>
         <Pressable testID="portrait-scrim" accessibilityRole="button" accessibilityLabel="Dismiss settings"
           style={[StyleSheet.absoluteFill, {zIndex: 156, backgroundColor: 'rgba(0,0,0,0.55)'}]} onPress={dismissPanel}/>
@@ -5578,7 +5552,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </PortraitSettingsSheet>
       </>}
       {docked && <FloatingControls motion={floating} clock={currentTimeRef} duration={duration}
-        close={() => { if (owner.current === session && modeRef.current === 'mini') closeInternalPlayer(); }}
+        paused={isPaused} toggle={() => setIsPaused(paused => !paused)} close={closeDock}
         expand={expandMini} Button={FocusableButton}/>}
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
@@ -5785,7 +5759,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
       {!watchingSeries && <CatalogArtMotion active={detailActive}>
-      <Animated.View style={[styles.detailScreen, portrait && {top: bounds.below, opacity: floating.opacity}]} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
+      <Motion.View testID="watch-details" style={[styles.detailScreen, portrait && {top: bounds.below}, portrait && floating.detailStyle]} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Animated.ScrollView
           key={selectedFile._detailEntryKey || 'library-details'}
@@ -5830,7 +5804,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Animated.Text>
           </View>
         </View>}
-      </Animated.View>
+      </Motion.View>
       </CatalogArtMotion>}
       {specsPicker.visible && <FocusLayerContext.Provider value="specs">
             <MediaSpecsCard instant={reduceChromeMotion} key={vItem.name} filename={vItem.name} control={specsPicker}
@@ -6895,7 +6869,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
       {seriesPage && <FocusLayerContext.Provider value="series">
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
-        <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below, opacity: floating.opacity}]}>
+        {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
+        <Motion.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? floating.detailStyle : {opacity: 1}]}>
         <SeriesDetail key={seriesPath} {...seriesPage} inlineHeader={watchingSeries ? details?.content : null} bottomClearance={miniClearance}
           reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
@@ -6905,7 +6880,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
           refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={onCatalogCardPress}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
-        </Animated.View>
+        </Motion.View>
         </ActiveLayerContext.Provider>
       </FocusLayerContext.Provider>}
       {inCollection && <FocusLayerContext.Provider value="collection">
@@ -6927,6 +6902,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <HomeFilterSheet instant={reduceChromeMotion} control={filterSheet} value={homeFilters} change={changeHomeFilters} inset={dockInsets.bottom} Button={FocusableButton}/>
       </FocusLayerContext.Provider>}
       {renderDownloadsOverlay()}
+      {portrait && !watchingSeries && <Motion.View testID="watch-scrim" pointerEvents="none" style={[styles.watchScrim, {zIndex: 49}, floating.scrimStyle]}/>}
       <ActiveLayerContext.Provider value={portrait && currentActiveLayer === 'player' ? 'detail' : currentActiveLayer}>
         {details?.overlay}
       </ActiveLayerContext.Provider>
@@ -7041,6 +7017,7 @@ const styles = StyleSheet.create({
   cardSubText: {color: '#C1B9C6', fontSize: 12}, listEnd: {alignItems: 'flex-end', gap: 6, paddingRight: 6},
   listPlay: {width: 43, height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F2EEF4'},
   tvFocused: { borderColor: '#FFD700', borderWidth: 2, backgroundColor: 'rgba(255, 215, 0, 0.22)' },
+  watchScrim: {...StyleSheet.absoluteFill, backgroundColor: '#000000'},
   detailScreen: {...StyleSheet.absoluteFill, zIndex: 50, backgroundColor: '#07070B'},
   detailStickyBar: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 60 },
   detailStickyRow: { paddingTop: (StatusBar.currentHeight || (Platform.OS === 'android' ? 28 : 44)) + 6, paddingBottom: 10, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },

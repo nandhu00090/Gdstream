@@ -195,14 +195,14 @@ number, counters, screen coordinates and observed results. Omit URLs and headers
    appears. Remove the anchor in a separate run and check the nearest surviving
    card. Scroll again before the next loop and compare with the new position.
 4. Check the rounded picture clears navigation at both corners and the last
-   row remains reachable. Tap to show controls and check auto-hide. Resize, drag up and down,
-   inspect B and toggle its My List status. Expand A and verify position, tracks,
+   row remains reachable. Pause and resume at top left. Drag vertically, flick to either side,
+   inspect B and toggle its My List status. Tap the picture to expand A and verify position, tracks,
    subtitle placement and speed. Seek far ahead. Test a call and Bluetooth
    disconnect. Check audio focus loss and deliberate resume. Test failed Play B,
    then successful replacement, and closing A while still inspecting B.
    Repeat with a right swipe past the edge to dismiss playback. From an episode
    list, play an episode, collapse and check the same row and season. Tap it
-   again and verify reverse expansion. Test a short pull, a pull over 30%
+   again and verify reverse expansion. Test a short pull, a pull over 25%
    and a downward flick on the player. Pull down on the Settings handle and
    at the top of the list, then verify a scrolled list still scrolls normally.
 5. Count player mounts, source assignments, prepares, seeks, buffering events

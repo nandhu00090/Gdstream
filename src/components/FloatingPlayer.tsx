@@ -1,188 +1,170 @@
-import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, PanResponder, Platform, Pressable, StyleSheet, View} from 'react-native';
+import React, {useLayoutEffect, useMemo} from 'react';
+import {Pressable, StyleSheet, View} from 'react-native';
+import {Gesture, GestureDetector} from 'react-native-gesture-handler';
+import Motion, {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
+import {scheduleOnRN} from 'react-native-worklets';
 import Icon from 'react-native-vector-icons/Feather';
-import {clamp, miniDestination, watchBounds, type WatchWindow, type WatchMode} from '../../watchPresentation';
+import {clamp, collapseDistance, miniDestination, shouldDock, watchBounds, watchTransform,
+  type WatchWindow, type WatchMode} from '../../watchPresentation';
 import type {PlayerValue} from '../player/playerValue';
 
-const settle = {stiffness: 390, damping: 37, mass: 1, overshootClamping: true, useNativeDriver: true};
+const spring = {stiffness: 324, damping: 36, mass: 1, overshootClamping: true};
 
-// The live HDR surface keeps its portrait layout. The picture and hit targets
-// share the same position and size values, including while switching sizes.
-export function useFloatingPlayer(mode: WatchMode, session: object | null, reduced: boolean, window: WatchWindow) {
-  const {width, height, top, bottom, navigation, header, left, right} = window;
-  const [large, setLarge] = useState(false);
-  const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}, large),
-    [width, height, top, bottom, navigation, header, left, right, large]);
-  const [phase] = useState(() => new Animated.Value(0));
-  const [x] = useState(() => new Animated.Value(bounds.maxX));
-  const [y] = useState(() => new Animated.Value(bounds.maxY));
-  const [size] = useState(() => new Animated.Value(bounds.picture));
-  const position = useRef({left: false, y: bounds.maxY});
-  const moving = useRef(false);
-  const previousSize = useRef(large);
-  const topTravel = bounds.maxY - top;
-  const shrink = 1 - bounds.picture / width;
-  const nativeDrag = useMemo(() => Animated.event([{nativeEvent: {progress: phase}}], {useNativeDriver: true}), [phase]);
-
-  const animate = useCallback((to: number, done?: () => void) => {
-    phase.stopAnimation();
-    if (reduced) { phase.setValue(to); done?.(); return; }
-    Animated.spring(phase, {...settle, toValue: to}).start(({finished}) => { if (finished) done?.(); });
-  }, [phase, reduced]);
-
-  useLayoutEffect(() => {
-    position.current = {left: false, y: Infinity};
-    setLarge(false);
-    return () => { phase.stopAnimation(); x.stopAnimation(); y.stopAnimation(); size.stopAnimation(); };
-  }, [session, phase, x, y, size]);
-
-  useLayoutEffect(() => {
-    const resize = previousSize.current !== large;
-    previousSize.current = large;
-    const targetX = position.current.left ? bounds.minX : bounds.maxX;
-    const targetY = clamp(position.current.y, bounds.minY, bounds.maxY);
-    position.current.y = targetY;
-    if (resize && !reduced && mode === 'mini') {
-      // Identical non-overshooting curves keep both edges in bounds throughout.
-      const config = {duration: 210, easing: Easing.out(Easing.cubic), useNativeDriver: true};
-      Animated.parallel([Animated.timing(size, {...config, toValue: bounds.picture}),
-        Animated.timing(x, {...config, toValue: targetX}), Animated.timing(y, {...config, toValue: targetY})]).start();
-    } else {
-      size.setValue(bounds.picture);
-      x.setValue(targetX);
-      y.setValue(targetY);
-    }
-  }, [bounds, large, reduced, session, x, y, size]);
-
-  useLayoutEffect(() => {
-    moving.current = false;
-    if (mode === 'portrait' && session) {
-      // Reverse from the actual side and height. Once fully expanded, the
-      // next downward pull always has the full distance to the safe bottom.
-      animate(0, () => { position.current.y = bounds.maxY; y.setValue(bounds.maxY); });
-    } else phase.setValue(mode === 'mini' ? 1 : 0);
-  }, [mode, session, phase, animate, bounds.maxY, y]);
-
-  const collapse = (finish: () => void, immediate: boolean) => {
-    if (moving.current && !immediate) return;
-    moving.current = true;
-    if (immediate) { phase.setValue(1); finish(); }
-    else animate(1, finish);
-  };
-  const drag = (progress: number) => {
-    if (Platform.OS !== 'android' && !moving.current && !reduced) phase.setValue(progress);
-  };
-  const cancel = () => { if (!moving.current) animate(0); };
-
-  const visual = useMemo(() => {
-    const half = Animated.multiply(size, 0.5);
-    const centerX = Animated.add(x, half);
-    const centerY = Animated.add(y, Animated.multiply(half, 9 / 16));
-    const scale = Animated.add(1, Animated.multiply(phase, Animated.subtract(Animated.divide(size, width), 1)));
-    const transform = [
-      {translateX: Animated.multiply(phase, Animated.subtract(centerX, width / 2))},
-      {translateY: Animated.multiply(phase, Animated.subtract(centerY, top + bounds.height / 2))},
-      {scale},
-    ];
-    const cardTransform = [
-      {translateX: Animated.subtract(centerX, bounds.picture / 2)},
-      {translateY: Animated.subtract(centerY, bounds.miniHeight / 2)},
-      {scale: Animated.divide(size, bounds.picture)},
-    ];
-    // Fade only the part dragged beyond the right edge. During resize the
-    // right edge stays stationary even though both x and size change.
-    const fade = Animated.add(x, size).interpolate({
-      inputRange: [bounds.maxX + bounds.picture, width + bounds.picture], outputRange: [1, 0], extrapolate: 'clamp',
-    });
-    const opacity = Animated.subtract(1, phase);
-    const radius = Animated.divide(Animated.multiply(phase, 12), scale);
-    return {transform, cardTransform, opacity, radius, fade};
-  }, [phase, bounds, width, top, x, y, size]);
-
-  return {...visual, bounds, drag, cancel, collapse, x, y, size, position, width, reduced, large, setLarge,
-    nativeDrag, topTravel, shrink};
+function edgeOpacity(width: number, rightDock: number, x: number) {
+  'worklet';
+  return clamp((width - x) / (width - rightDock), 0, 1);
 }
 
-function MiniProgress({clock, duration}: {clock: PlayerValue<number>; duration: number}) {
-  const time = React.useSyncExternalStore(clock.subscribe, clock.snapshot);
-  const fraction = duration > 0 ? clamp(time / duration, 0, 1) : 0;
+export function useFloatingPlayer(mode: WatchMode, session: object | null, window: WatchWindow) {
+  const {width, height, top, bottom, navigation, header, left, right} = window;
+  const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}),
+    [width, height, top, bottom, navigation, header, left, right]);
+  const phase = useSharedValue(0);
+  const x = useSharedValue(bounds.maxX);
+  const y = useSharedValue(bounds.maxY);
+
+  useLayoutEffect(() => {
+    x.value = bounds.maxX;
+    y.value = bounds.maxY;
+  }, [session, bounds, x, y]);
+
+  useLayoutEffect(() => {
+    // Keep the actual dock coordinates throughout reverse expansion.
+    if (mode === 'portrait' && session) phase.value = withSpring(0, spring);
+    else phase.value = mode === 'mini' ? 1 : 0;
+  }, [mode, session, phase]);
+
+  const collapse = (finish: () => void, immediate: boolean) => {
+    if (immediate) {
+      phase.value = 1;
+      finish();
+      return;
+    }
+    y.value = bounds.maxY;
+    phase.value = withSpring(1, spring, finished => {
+      if (finished) scheduleOnRN(finish);
+    });
+  };
+
+  const frameStyle = useAnimatedStyle(() => ({
+    ...watchTransform(bounds, phase.value, x.value, y.value),
+    opacity: edgeOpacity(width, bounds.maxX, x.value),
+  }));
+  const detailStyle = useAnimatedStyle(() => ({opacity: clamp(1 - phase.value / 0.35, 0, 1)}));
+  const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
+  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse};
+}
+
+type MotionState = ReturnType<typeof useFloatingPlayer>;
+
+export function usePortraitPan({bounds, phase, y}: MotionState, enabled: boolean, dock: () => void) {
+  const distance = useSharedValue(1);
+  const origin = useSharedValue(0);
+  return useMemo(() => Gesture.Pan().withTestId('portrait-pan').enabled(enabled)
+    .maxPointers(1).activeOffsetY(4).failOffsetX([-14, 14])
+    .onBegin(event => {
+      'worklet';
+      distance.value = collapseDistance(bounds, event.y);
+      origin.value = event.absoluteY;
+    })
+    .onStart(() => {
+      'worklet';
+      cancelAnimation(phase);
+      y.value = bounds.maxY;
+    })
+    .onUpdate(event => {
+      'worklet';
+      // Use screen coordinates: the detector itself scales under the finger
+      // and Android resets relative translation when activation slop passes.
+      const translationY = event.absoluteY - origin.value;
+      phase.value = clamp(translationY / distance.value, 0, 1);
+    })
+    .onEnd((event, success) => {
+      'worklet';
+      const velocity = success ? event.velocityY : 0;
+      const commit = success && shouldDock(phase.value, velocity);
+      phase.value = withSpring(commit ? 1 : 0, {...spring, velocity: velocity / distance.value}, finished => {
+        if (finished && commit) scheduleOnRN(dock);
+      });
+    }), [bounds, enabled, distance, origin, phase, y, dock]);
+}
+
+function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; duration: number; width: number}) {
+  const fraction = useSharedValue(0);
+  useLayoutEffect(() => {
+    const update = () => { fraction.value = duration > 0 ? clamp(clock.snapshot() / duration, 0, 1) : 0; };
+    update();
+    return clock.subscribe(update);
+  }, [clock, duration, fraction]);
+  const fill = useAnimatedStyle(() => ({transform: [{translateX: (fraction.value - 1) * width}]}));
   return <View pointerEvents="none" style={styles.track}>
-    <View testID="mini-progress" style={{width: `${fraction * 100}%`, height: 2, backgroundColor: '#E11D48'}}/>
+    <Motion.View testID="mini-progress" style={[styles.fill, fill]}/>
   </View>;
 }
 
-export function FloatingControls({motion, clock, duration, close, expand, Button}: {
-  motion: ReturnType<typeof useFloatingPlayer>; clock: PlayerValue<number>; duration: number;
-  close: () => void; expand: () => void; Button: React.ComponentType<any>;
+export function FloatingControls({motion, clock, duration, paused, toggle, close, expand, Button}: {
+  motion: MotionState; clock: PlayerValue<number>; duration: number; paused: boolean;
+  toggle: () => void; close: () => void; expand: () => void; Button: React.ComponentType<any>;
 }) {
-  const {x, y, size, position, bounds, width, reduced, large, setLarge} = motion;
-  const [visible, setVisible] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const reveal = () => {
-    clearTimeout(timer.current);
-    setVisible(true);
-    timer.current = setTimeout(() => setVisible(false), 2800);
-  };
-  const dismiss = useRef(close);
-  useLayoutEffect(() => { dismiss.current = close; }, [close]);
-  const pan = useMemo(() => {
-    let startX = 0, startY = 0;
-    const land = (dx: number, dy: number, vx: number) => {
-      const target = miniDestination(bounds, startX + dx, startY + dy, dx, vx);
+  const {x, y, bounds} = motion;
+  const startX = useSharedValue(0);
+  const startY = useSharedValue(0);
+  const pan = useMemo(() => Gesture.Pan().withTestId('mini-pan').maxPointers(1).minDistance(5)
+    .onBegin(event => {
+      'worklet';
+      startX.value = x.value - event.absoluteX;
+      startY.value = y.value - event.absoluteY;
+    })
+    .onStart(() => {
+      'worklet';
+      cancelAnimation(x);
+      cancelAnimation(y);
+    })
+    .onUpdate(event => {
+      'worklet';
+      x.value = clamp(startX.value + event.absoluteX, bounds.minX, bounds.width);
+      y.value = clamp(startY.value + event.absoluteY, bounds.minY, bounds.maxY);
+    })
+    .onEnd((event, success) => {
+      'worklet';
+      const vx = success ? event.velocityX : 0;
+      const vy = success ? event.velocityY : 0;
+      const target = miniDestination(bounds, x.value, y.value, success ? event.translationX : 0, vx, vy);
       if (target.dismiss) {
-        const finish = dismiss.current;
-        if (reduced) return finish();
-        Animated.timing(x, {toValue: width, duration: 160, useNativeDriver: true,
-          easing: Easing.out(Easing.cubic)}).start(({finished}) => { if (finished) finish(); });
+        x.value = withTiming(bounds.width, {duration: 160}, finished => {
+          if (finished) scheduleOnRN(close);
+        });
         return;
       }
-      position.current = target;
-      y.setValue(target.y);
-      const toValue = target.left ? bounds.minX : bounds.maxX;
-      if (reduced) x.setValue(toValue);
-      else Animated.spring(x, {...settle, toValue}).start();
-    };
-    return PanResponder.create({
-      onMoveShouldSetPanResponderCapture: (_, g) => g.numberActiveTouches === 1 && (Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8),
-      onPanResponderGrant: () => {
-        startX = position.current.left ? bounds.minX : bounds.maxX;
-        startY = position.current.y;
-        x.stopAnimation(value => { startX = value; });
-        // Finish an interrupted resize at its safe target before dragging.
-        y.setValue(startY);
-        size.setValue(bounds.picture);
-        setVisible(false);
-      },
-      onPanResponderMove: (_, g) => {
-        x.setValue(clamp(startX + g.dx, bounds.minX, width));
-        y.setValue(clamp(startY + g.dy, bounds.minY, bounds.maxY));
-      },
-      onPanResponderRelease: (_, g) => land(g.dx, g.dy, g.vx),
-      onPanResponderTerminate: () => land(0, 0, 0),
-    });
-  }, [bounds, position, width, reduced, x, y, size]);
-  const control = (id: string, label: string, icon: string, press: () => void) =>
-    <Button catalog touchScaleOnly focusId={id} accessibilityRole="button" accessibilityLabel={label}
-      style={styles.button} onPress={press}><Icon name={icon} size={20} color="#FFFFFF"/></Button>;
-  return <Animated.View testID="miniplayer" {...pan.panHandlers} style={[styles.card,
-    {width: bounds.picture, transform: motion.cardTransform, opacity: motion.fade}]}>
-    <Pressable testID="mini-toggle" accessibilityLabel="Miniplayer controls" accessibilityRole="button"
-      accessibilityState={{expanded: visible}} style={StyleSheet.absoluteFill}
-      onPress={() => visible ? setVisible(false) : reveal()}/>
-    {visible && <View pointerEvents="box-none" style={styles.overlay}>
-      {control('mini_resize', large ? 'Shrink player' : 'Enlarge player', large ? 'minimize-2' : 'maximize-2',
-        () => { reveal(); setLarge(!large); })}
-      {control('mini_expand', 'Expand player', 'maximize', expand)}
-      {control('mini_close', 'Close player', 'x', close)}
-    </View>}
-    <MiniProgress clock={clock} duration={duration}/>
-  </Animated.View>;
+      x.value = withSpring(target.left ? bounds.minX : bounds.maxX, {...spring, velocity: vx});
+      y.value = withSpring(target.y, {...spring, velocity: vy});
+    }), [bounds, close, startX, startY, x, y]);
+
+  const cardStyle = useAnimatedStyle(() => ({
+    transform: [{translateX: x.value}, {translateY: clamp(y.value, bounds.minY, bounds.maxY)}],
+    opacity: edgeOpacity(bounds.width, bounds.maxX, x.value),
+  }));
+  return <GestureDetector gesture={pan}>
+    <Motion.View testID="miniplayer" collapsable={false} style={[styles.card, {width: bounds.picture}, cardStyle]}>
+      <Pressable testID="mini-body" accessibilityLabel="Expand player" accessibilityRole="button"
+        style={StyleSheet.absoluteFill} onPress={expand}/>
+      <Button catalog touchScaleOnly focusId="mini_pause" accessibilityRole="button" accessibilityLabel={paused ? 'Play' : 'Pause'}
+        style={[styles.button, {left: 3}]} onPress={toggle}>
+        <Icon name={paused ? 'play' : 'pause'} size={20} color="#FFFFFF"/>
+      </Button>
+      <Button catalog touchScaleOnly focusId="mini_close" accessibilityRole="button" accessibilityLabel="Close player"
+        style={[styles.button, {right: 3}]} onPress={close}>
+        <Icon name="x" size={22} color="#FFFFFF"/>
+      </Button>
+      <MiniProgress clock={clock} duration={duration} width={bounds.picture}/>
+    </Motion.View>
+  </GestureDetector>;
 }
 
 const styles = StyleSheet.create({
   card: {position: 'absolute', top: 0, left: 0, aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden', zIndex: 121, elevation: 9},
-  overlay: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(7,8,12,0.34)', flexDirection: 'row', justifyContent: 'space-between', padding: 2},
-  button: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: 'rgba(7,8,12,0.34)'},
-  track: {position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(255,255,255,0.3)'},
+  button: {position: 'absolute', top: 3, width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
+    borderRadius: 22, backgroundColor: 'rgba(7,8,12,0.54)'},
+  fill: {height: 2, backgroundColor: '#E11D48'},
+  track: {position: 'absolute', overflow: 'hidden', bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(255,255,255,0.3)'},
 });

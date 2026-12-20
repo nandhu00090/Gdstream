@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Animated, AppState, DeviceEventEmitter, Easing, Platform, StyleSheet, View,
-  requireNativeComponent, type ViewProps, type GestureResponderEvent, type GestureResponderHandlers} from 'react-native';
+  type GestureResponderEvent, type GestureResponderHandlers} from 'react-native';
+import {GestureDetector, type Gesture} from 'react-native-gesture-handler';
 
 type Point = {x: number; y: number};
 type Aura = Point & {phase: 'charging' | 'cancelled' | 'pulse'};
@@ -31,15 +32,8 @@ function TouchAura({aura, done}: {aura: Aura; done: (aura: Aura) => void}) {
   </Animated.View>;
 }
 
-type NativeDrag = {topTravel: number; shrink: number; nativeDrag: ReturnType<typeof Animated.event>};
-// A direct native event updates the Animated graph on the Android UI thread.
-// JS still owns tap/hold arbitration and commits navigation only on release.
-const TouchPlane = Platform.OS === 'android' ? Animated.createAnimatedComponent(
-  requireNativeComponent<ViewProps & {topTravel?: number; shrink?: number; onWatchDrag?: NativeDrag['nativeDrag']}>('OnyxPortraitDrag')
-) : View;
-
 type Props = {
-  nativeDrag?: NativeDrag;
+  collapseGesture?: ReturnType<typeof Gesture.Pan>;
   enabled: boolean; locked: boolean; controlsVisible: boolean; viewport: {width: number; height: number};
   panHandlers: GestureResponderHandlers; onLock: () => void; onTap: (forward: boolean) => void;
   showControls: () => void; selectOrb: (down: boolean) => void;
@@ -52,6 +46,7 @@ export function LockGestureSurface(props: Props) {
   const reveal = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const commit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const remote = useRef<'display' | 'orb' | 'control' | null>(null);
+  const charging = useRef(false);
   const [aura, setAura] = useState<Aura | null>(null);
   const done = useCallback((finished: Aura) => setAura(current => current === finished ? null : current), []);
   const clear = useCallback(() => {
@@ -61,15 +56,21 @@ export function LockGestureSurface(props: Props) {
   }, []);
   const cancel = useCallback(() => {
     clear();
+    if (!charging.current) return;
+    charging.current = false;
     setAura(current => current?.phase === 'charging' ? {...current, phase: 'cancelled'} : current);
   }, [clear]);
   const begin = useCallback((point: Point) => {
     if (!latest.current.enabled) return;
     clear();
     contact.current = point;
-    reveal.current = setTimeout(() => setAura({...point, phase: 'charging'}), AURA_DELAY);
+    reveal.current = setTimeout(() => {
+      charging.current = true;
+      setAura({...point, phase: 'charging'});
+    }, AURA_DELAY);
     commit.current = setTimeout(() => {
       clear();
+      charging.current = false;
       if (!latest.current.enabled) return;
       setAura({...point, phase: 'pulse'});
       latest.current.onLock();
@@ -111,11 +112,7 @@ export function LockGestureSurface(props: Props) {
     const {touches, locationX, locationY} = event.nativeEvent;
     if (touches.length !== 1 || Math.hypot(locationX - start.x, locationY - start.y) > SLOP) cancel();
   };
-  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none" {...props.panHandlers}>
-    {Platform.isTV && props.enabled && !props.controlsVisible && <View focusable hasTVPreferredFocus
-      accessibilityLabel="Video display" style={StyleSheet.absoluteFill} />}
-    {!Platform.isTV && <TouchPlane {...(Platform.OS === 'android' ? {topTravel: props.nativeDrag?.topTravel ?? 0,
-      shrink: props.nativeDrag?.shrink ?? 0, onWatchDrag: props.nativeDrag?.nativeDrag} : {})}
+  const plane = <View collapsable={false}
       testID="player-gesture-surface" accessible={false} style={StyleSheet.absoluteFill}
       onStartShouldSetResponder={() => latest.current.enabled}
       onResponderGrant={event => {
@@ -131,7 +128,13 @@ export function LockGestureSurface(props: Props) {
         if (start && latest.current.enabled && Math.hypot(locationX - start.x, locationY - start.y) <= SLOP) {
           latest.current.onTap(locationX >= latest.current.viewport.width / 2);
         }
-      }} />}
+      }} />;
+  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none" {...props.panHandlers}>
+    {Platform.isTV && props.enabled && !props.controlsVisible && <View focusable hasTVPreferredFocus
+      accessibilityLabel="Video display" style={StyleSheet.absoluteFill} />}
+    {!Platform.isTV && (props.collapseGesture
+      ? <GestureDetector gesture={props.collapseGesture}>{plane}</GestureDetector>
+      : plane)}
     {aura && <TouchAura aura={aura} done={done} />}
   </View>;
 }

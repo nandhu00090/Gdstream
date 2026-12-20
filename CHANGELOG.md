@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.5]
+
+- Pull the live video down to shrink it under your finger and glide it to either side above navigation.
+- Pause or close from the two corners, tap the picture to expand, or swipe past the right edge to dismiss.
+
 ## [2.0.17-miniplayer.4]
 
 - Drag the live picture into a resizable floating player, dock it along either side or swipe right to close.

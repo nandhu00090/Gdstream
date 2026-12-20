@@ -125,8 +125,8 @@ async function openLogsShortcut() {
 async function settleDock() {
   await Renderer.act(async () => { jest.advanceTimersByTime(850); });
 }
-async function revealMini() {
-  await Renderer.act(async () => renderer.root.findByProps({testID: 'mini-toggle'}).props.onPress());
+function watchGesture(id: string) {
+  return renderer.root.find(node => node.props.gesture?.config?.withTestId === id).props.gesture.config;
 }
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
@@ -400,7 +400,6 @@ test.each([false, true])('Series Detail rebinds stale ZIP registrations for prob
     expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(link(8));
     await pressControl('player_back');
     await settleDock();
-    await revealMini();
     await pressControl('mini_close');
     await pressControl('f_back');
     await pressControl('card_0');
@@ -516,7 +515,6 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   await pressControl('player_back');
   await settleDock();
   expect(hero()).toBe(true);
-  await revealMini();
   await pressControl('mini_close');
   expect(writes().at(-1)).toBe('18');
   expect(hero()).toBe(true);
@@ -1089,7 +1087,6 @@ test.each(['entry', 'press'])('Detail uses online playback if local file disappe
   expect(NativeModules.SecurityVault.prepareArchivePlayback).toHaveBeenCalledWith(savedMovie.url);
   await pressControl('player_back');
   await settleDock();
-  await revealMini();
   await pressControl('mini_close');
   await pressControl('card_0');
   expect(action()).toBe('Download');
@@ -4412,20 +4409,19 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
       expect(StyleSheet.flatten(mini.props.style)).toMatchObject({aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden'});
       expect(mini.findAllByType(Text)).toHaveLength(0);
       expect(mini.findByProps({testID: 'mini-progress'})).toBeTruthy();
-      expect(mini.findAllByProps({focusId: 'mini_pause'})).toHaveLength(0);
-      await revealMini();
-      expect(mini.findAllByProps({focusId: 'mini_pause'})).toHaveLength(0);
-      expect(mini.findByProps({focusId: 'mini_resize'})).toBeTruthy();
+      expect(mini.findAll(node => !!node.props.focusId).map(node => node.props.focusId))
+        .toEqual(['mini_pause', 'mini_close']);
+      expect(StyleSheet.flatten(find('mini_pause').props.style)).toMatchObject({top: 3, left: 3});
+      expect(StyleSheet.flatten(find('mini_close').props.style)).toMatchObject({top: 3, right: 3});
+      expect(StyleSheet.flatten(mini.props.style).width).toBeCloseTo(Dimensions.get('window').width * 0.48);
       if (i === 0) {
-        await tapPoster('mini_resize');
-        await settleDock();
-        expect(StyleSheet.flatten(mini.props.style).width).toBeCloseTo(Dimensions.get('window').width * 0.72);
-        await tapPoster('mini_resize');
-        await settleDock();
-        expect(StyleSheet.flatten(mini.props.style).width).toBeCloseTo(Dimensions.get('window').width * 0.48);
+        await tapPoster('mini_pause');
+        expect(video.props.paused).toBe(true);
+        expect(find('mini_pause').props.accessibilityLabel).toBe('Play');
+        await tapPoster('mini_pause');
       }
       if (i === 1) await pressControl('card_0');
-      else await tapPoster('mini_expand');
+      else await Renderer.act(async () => mini.findByProps({testID: 'mini-body'}).props.onPress());
       await settleDock();
       expect(video.props.paused).toBe(false);
       expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
@@ -4437,7 +4433,6 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
     }
     await pressControl('player_back');
     await settleDock();
-    await revealMini();
     const close = find('mini_close').props.onPress;
     await Renderer.act(async () => { close(); close(); });
     expect(vault.stopArchivePlayback).toHaveBeenCalledTimes(1);
@@ -4503,72 +4498,73 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
   await settleDock();
   await pressControl('card_1');
   const details = renderer.root.findByProps({focusId: 'detail_play_btn'});
-  await revealMini();
   await tapPoster('mini_close');
   expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBe(details);
   expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
 }, 30000);
 
 test('only a deliberate unobstructed portrait drag docks and the list keeps its scroll offset', async () => {
-  const create = jest.spyOn(PanResponder, 'create');
   const files = Array.from({length: 30}, (_, i) => ({id: String(i), name: 'Drama' + i + '.2022.mkv', mimeType: 'video/x-matroska'}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
-  try {
-    await mount();
-    const list = renderer.root.findAllByType(FlatList)[0];
-    const scroll = jest.spyOn(list.instance, 'scrollToOffset');
-    await Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {y: 560}}}));
-    await pressControl('card_0');
-    await pressControl('detail_play_btn');
-    const responder = create.mock.calls.map(([config]) => config).find(c => c.onStartShouldSetPanResponderCapture)!;
-    const event = {nativeEvent: {touches: [{pageX: 150, pageY: 55}]}} as any;
-    function drag(dx: number, dy: number, interrupted = false) {
-      const g = {dx, dy, vy: 0} as any;
-      responder.onStartShouldSetPanResponderCapture!(event, g);
-      if (!responder.onMoveShouldSetPanResponder!(event, g)) return;
-      responder.onPanResponderGrant!(event, g);
-      responder.onPanResponderMove!(event, g);
-      if (interrupted) responder.onPanResponderTerminate!(event, g);
-      else responder.onPanResponderRelease!(event, g);
-    }
-    await Renderer.act(async () => { drag(60, 10); drag(1, 40); drag(1, 120, true); });
-    expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
-    await pressControl('player_settings');
-    await Renderer.act(async () => drag(0, 96));
-    expect(renderer.root.findByProps({testID: 'portrait-settings'})).toBeTruthy();
-    await pressControl('player_panel_close');
-    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
-    await Renderer.act(async () => drag(0, 600));
-    await settleDock();
-    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
-    await revealMini();
-    await Renderer.act(async () => { jest.advanceTimersByTime(3000); });
-    expect(renderer.root.findAllByProps({focusId: 'mini_close'})).toHaveLength(0);
-    const card = renderer.root.findByProps({testID: 'miniplayer'});
-    const panIndex = create.mock.results.findIndex(r => r.value.panHandlers.onResponderGrant === card.props.onResponderGrant);
-    const miniPan = create.mock.calls[panIndex][0];
-    const slide = (dx: number, dy: number) => {
-      const gesture = {dx, dy, vx: 0, vy: 0, numberActiveTouches: 1} as any;
-      expect(miniPan.onMoveShouldSetPanResponderCapture!(event, gesture)).toBe(true);
-      miniPan.onPanResponderGrant!(event, gesture);
-      miniPan.onPanResponderMove!(event, gesture);
-      miniPan.onPanResponderRelease!(event, gesture);
-    };
-    await Renderer.act(async () => slide(-220, 0));
-    await settleDock();
-    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
-    await Renderer.act(async () => slide(0, -140));
-    await settleDock();
-    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
-    await Renderer.act(async () => slide(0, 900));
-    await settleDock();
-    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
-    await Renderer.act(async () => slide(1000, 0));
-    await settleDock();
-    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
-    expect(renderer.root.findAllByType(FlatList)[0]).toBe(list);
-    expect(scroll).not.toHaveBeenCalled();
-  } finally { create.mockRestore(); }
+  await mount();
+  const list = renderer.root.findAllByType(FlatList)[0];
+  const scroll = jest.spyOn(list.instance, 'scrollToOffset');
+  await Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {y: 560}}}));
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const frame = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-frame'}).props.style);
+  const pan = watchGesture('portrait-pan');
+  expect(pan).toMatchObject({maxPointers: 1, activeOffsetY: 4, failOffsetX: [-14, 14], enabled: true});
+  const begin = () => { pan.onBegin({y: 55, absoluteY: 85}); pan.onStart(); };
+  begin();
+  pan.onUpdate({absoluteY: 112});
+  const opacity = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style).opacity;
+  const progress = (1 - frame().transform[2].scale) / 0.52;
+  expect(progress).toBeGreaterThan(0);
+  expect(opacity('watch-details')).toBeCloseTo(1 - progress / 0.35);
+  expect(opacity('watch-scrim')).toBeCloseTo(0.5 * (1 - progress));
+  pan.onEnd({velocityY: 0}, true);
+  expect(frame().transform[2].scale).toBe(1);
+  begin();
+  pan.onUpdate({absoluteY: 580});
+  expect(opacity('watch-details')).toBe(0);
+  pan.onEnd({velocityY: 1200}, false);
+  expect(frame().transform[2].scale).toBe(1);
+  expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+  await pressControl('player_settings');
+  expect(watchGesture('portrait-pan').enabled).toBe(false);
+  await pressControl('player_panel_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+  await Renderer.act(async () => {
+    const gesture = watchGesture('portrait-pan');
+    gesture.onBegin({y: 55, absoluteY: 85});
+    gesture.onStart();
+    gesture.onUpdate({absoluteY: 107});
+    gesture.onEnd({velocityY: 800}, true);
+  });
+  await settleDock();
+  expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+  const slide = (dx: number, dy: number) => {
+    const gesture = watchGesture('mini-pan');
+    gesture.onBegin({absoluteX: 100, absoluteY: 100});
+    gesture.onStart();
+    gesture.onUpdate({absoluteX: 100 + dx, absoluteY: 100 + dy});
+    gesture.onEnd({translationX: dx, velocityX: 0, velocityY: 0}, true);
+  };
+  await Renderer.act(async () => slide(-220, 0));
+  await settleDock();
+  expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+  await Renderer.act(async () => slide(0, -140));
+  await settleDock();
+  expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+  await Renderer.act(async () => slide(0, 900));
+  await settleDock();
+  expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+  await Renderer.act(async () => slide(1000, 0));
+  await settleDock();
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  expect(renderer.root.findAllByType(FlatList)[0]).toBe(list);
+  expect(scroll).not.toHaveBeenCalled();
 }, 20000);
 
 test('inline movie shows actions, synopsis, quality and MEDIAINFO in order without a second header or Play', async () => {

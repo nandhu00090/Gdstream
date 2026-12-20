@@ -20,7 +20,7 @@
 - [x] 3.1 Preserve the live list key, portrait geometry, inputs, scroll offset, anchor item and rail positions through coverage and rotation. Test Home, Movies and TV with the same list ref, no reset to zero and equal card coordinates after collapse.
 - [x] 3.2 Handle header changes and a removed anchor in `useCatalogViewport` or its caller. Test a new Continue Watching row, deletion, clamping and subsequent expand/collapse after user scrolling. Verify compensation occurs at most once per return.
 - [x] 3.3 Add gesture arbitration and the native-driven transition. Test deliberate drag, cancelled drag, horizontal seek, controls, lock, pinch, lower-pane scroll and reduced motion. Assert only committed collapse dismisses the launching Details layer.
-- [x] 3.4 Float the live picture above `LiquidBottomBar` with vertical side docking, resizing, right-swipe dismissal, progress and temporary controls. Test independent hit targets, expand, last-row visibility and pass-through touches with gesture and three-button navigation.
+- [x] 3.4 Float the live picture above `LiquidBottomBar` with velocity-based side docking, right-swipe dismissal, progress and two corner controls. Test independent hit targets, expand, last-row visibility and pass-through touches with gesture and three-button navigation.
 - [x] 3.5 Allow tab changes, recommendation inspection and other Details pages while docked. Test Watchlist edits, hardware Back, closing A while viewing B and explicit Play on B. Confirm only the accepted Play switches the session.
 
 ## 4. Verify source and native compatibility

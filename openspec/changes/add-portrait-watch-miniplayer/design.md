@@ -45,10 +45,9 @@ On Close, persist the final position against the playing item, invalidate pendin
 | Portrait Fullscreen | Enter landscape and immersive bars |
 | Landscape arrow or hardware Back | Return to portrait |
 | Portrait arrow, hardware Back or committed swipe | Dismiss the launching Details layer and dock |
-| Mini body tap | Show or hide temporary controls |
-| Mini Expand | Return the current session to portrait |
+| Mini body tap | Return the current session to portrait |
 | Mini drag or swipe past the right edge | Snap to either side at the chosen height or dismiss playback |
-| Mini Resize or X | Toggle picture size or close without expanding |
+| Mini Play/Pause or X | Toggle playback or close without expanding |
 | Hardware Back during mini browsing | Dispatch to the visible browsing layer |
 
 Handle overlays, lock and current panel dismissal before presentation Back. Route both player Back inputs through one transition function. Coalesce duplicate callbacks during rotation. Use current window dimensions, the non-collapsible viewport's layout and safe insets as geometry inputs. Restrict the unconditional landscape lock, hidden status bar and `setPlayerWindowActive` immersive behavior to fullscreen. Keep native PiP events separate from mini state and restore the prior presentation on return. The manifest already handles configuration changes. Avoid launching a second Activity or applying a portrait lock to TV.
@@ -65,9 +64,9 @@ Release the hold as soon as browsing resumes. Capture the user's latest browsing
 
 ### 4. Coordinate gestures, surfaces and sheets
 
-Claim a downward, predominantly vertical, single-finger drag starting on free portrait video space. Exclude buttons, scrub, lock, active sheets, pinch, horizontal seeking and lower-pane scrolling. Preserve existing landscape brightness, volume and zoom gestures. Use Android raw touch coordinates and a direct Animated event to move the picture on the UI thread. Account for the shrinking distance from the touched point to the top edge. Commit past 30% or on a downward flick and spring back for shorter pulls. Reduce motion when requested. Animate transforms and opacity with the native driver, then commit final viewport bounds in place. Avoid driving layout from React state every frame.
+Claim a downward, predominantly vertical, single-finger drag starting on free portrait video space. Exclude buttons, scrub, lock, active sheets, pinch, horizontal seeking and lower-pane scrolling. Preserve existing landscape brightness, volume and zoom gestures. Use Gesture Handler and Reanimated on the UI thread. Measure travel in screen coordinates and account for the shrinking distance from the touched point to the top edge. Fade Details in the first 35% of travel and fade the underlying scrim throughout. Commit past 25% or above 650 dp/s downward. Spring back for shorter pulls. Honor reduced motion when settling and commit navigation only on completion.
 
-Keep the 16:9 player mounted at portrait size. Scale, round and translate the picture to the floating position while fading Details. Reverse the same transform to expand. Constrain both card sizes between the measured header and bottom navigation including system insets. Reserve end-of-list clearance without moving the first visible row. Handle touch in a separate overlay matching the card bounds, leaving the rest of the screen interactive. Maintain readable contrast, 44 dp minimum touch targets and focus visibility.
+Keep the 16:9 player mounted at portrait size. Scale, round and translate the picture to the floating position while fading Details. Reverse the same transform to expand. Constrain the projected dock position and each frame between the measured header and bottom navigation including system insets. Reserve end-of-list clearance without moving the first visible row. Handle touch in a separate overlay matching the card bounds, leaving the rest of the screen interactive. Maintain readable contrast, 44 dp minimum touch targets and focus visibility.
 
 Reuse `StudioSettings` tab content, selection and callbacks. In portrait, put the title and close button above a four-tab row. Give audio and subtitles separate scrollable lists with bottom inset padding. Place the sheet below the measured video as a sibling in normal Android composition. This avoids overlap with the HDR surface and avoids moving the player into a dialog. Preserve the native shutter, retained frame and single-owner detach policy in `scripts/patch-player-mount.js`. Keep the fullscreen HUD attached to the full viewport.
 

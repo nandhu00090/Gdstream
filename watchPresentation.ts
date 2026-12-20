@@ -22,16 +22,14 @@ export function watchBack(current: WatchMode, from: WatchMode, tv: boolean): Wat
   return from === 'fullscreen' ? 'portrait' : 'mini';
 }
 
-export const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
-
-// The point touched moves up within the shrinking picture. Match PortraitDragView
-// so that the native tracking and JS release decision use exactly the same path.
-export function dragProgress(dy: number, topTravel: number, shrink: number, touchY: number) {
-  return clamp(dy / Math.max(1, topTravel - shrink * touchY), 0, 1);
+export function clamp(value: number, min: number, max: number) {
+  'worklet';
+  return Math.max(min, Math.min(value, max));
 }
 
-export function dockGesture(dx: number, dy: number, vy: number, progress: number) {
-  return dy > Math.abs(dx) * 1.35 && (progress > 0.30 || (dy >= 18 && vy > 0.65));
+export function shouldDock(progress: number, velocityY: number) {
+  'worklet';
+  return progress > 0.25 || velocityY > 650;
 }
 
 export type WatchWindow = {
@@ -39,28 +37,49 @@ export type WatchWindow = {
   navigation: number; header: number;
 };
 
-export function watchBounds(window: WatchWindow, large = false) {
+export function watchBounds(window: WatchWindow) {
   const {width, height: screen, top, bottom, navigation, header, left, right} = window;
   const height = width * 9 / 16;
   // The floating bar's top edge is 4dp below the clearance reserved by Home.
   // Keep that space even while a Details overlay temporarily hides navigation.
   const dock = bottom + (navigation ? navigation + 8 : 12);
   const minY = Math.max(top, header) + 8;
-  const picture = Math.max(1, Math.min(width * (large ? 0.72 : 0.48), width - left - right - 24,
+  const picture = Math.max(1, Math.min(width * 0.48, width - left - right - 24,
     (screen - dock - minY) * 16 / 9));
   const miniHeight = picture * 9 / 16;
-  return {height, below: top + height, dock, picture, miniHeight, minY, maxY: screen - dock - miniHeight,
+  return {width, top, height, below: top + height, dock, picture, miniHeight, minY, maxY: screen - dock - miniHeight,
     minX: left + 12, maxX: width - right - 12 - picture};
 }
 
 export type MiniBounds = ReturnType<typeof watchBounds>;
-export function miniDestination(b: MiniBounds, x: number, y: number, dx: number, vx: number) {
+
+// A point below the top edge moves upward inside the shrinking frame.
+// Account for that shift so the touched pixel travels exactly translationY.
+export function collapseDistance(b: MiniBounds, touchY: number) {
+  'worklet';
+  return Math.max(1, b.maxY - b.top - clamp(touchY, 0, b.height) * (1 - b.picture / b.width));
+}
+
+// The surface always measures the full portrait slot. Only its compositor
+// transform, corner mask and opacity change, in either direction.
+export function watchTransform(b: MiniBounds, progress: number, x: number, y: number) {
+  'worklet';
+  const p = clamp(progress, 0, 1);
+  const scale = 1 - p * (1 - b.picture / b.width);
+  const translateX = p * (x + (b.picture - b.width) / 2);
+  const translateY = p * (clamp(y, b.minY, b.maxY) - b.top + (b.miniHeight - b.height) / 2);
+  return {transform: [{translateX}, {translateY}, {scale}], borderRadius: 12 * p / scale};
+}
+
+export function miniDestination(b: MiniBounds, x: number, y: number, dx: number, vx: number, vy: number) {
+  'worklet';
+  // RNGH velocities are dp/s. Project a short coast; reaching the right
+  // dock from the left isn't a dismissal unless we actually cross it.
+  const coast = 0.14;
   const beyond = x - b.maxX;
-  // Crossing from the left edge should dock on the right unless the drag
-  // continues past that edge. Vertical drags never dismiss the session.
-  const dismiss = dx > 0 && (beyond > b.picture * 0.32 || (beyond > 12 && vx > 0.9));
-  const left = x + vx * 90 < (b.minX + b.maxX) / 2;
-  return {dismiss, left, y: clamp(y, b.minY, b.maxY)};
+  const dismiss = dx > 0 && (beyond > b.picture * 0.32 || (beyond > 12 && vx > 900));
+  const left = x + vx * coast < (b.minX + b.maxX) / 2;
+  return {dismiss, left, y: clamp(y + vy * coast, b.minY, b.maxY)};
 }
 
 export function dismissSettings(dy: number, vy: number, height: number) {

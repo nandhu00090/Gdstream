@@ -17,7 +17,7 @@ A deliberate downward swipe on the portrait video, the portrait collapse arrow o
 #### Scenario: Interactive pull
 - **WHEN** a viewer drags the picture down
 - **THEN** the touched point follows the finger while the picture shrinks, corners round and Details fades
-- **AND** releasing beyond 30% of the path or flicking down commits the collapse, otherwise the picture springs back
+- **AND** releasing beyond 25% of the path or flicking down above 650 dp/s commits the collapse, otherwise the picture springs back
 
 #### Scenario: Return to episodes
 - **WHEN** the viewer opens an episode from a season list, plays it and collapses playback
@@ -53,26 +53,18 @@ The miniplayer SHALL show the live 16:9 picture and a thin progress bar in a rou
 - **AND** the user can scroll the last feed row clear of the dock and select navigation tabs
 
 #### Scenario: Independent control targets
-- **WHEN** the viewer presses Resize or Close
-- **THEN** only the requested action fires and playback never toggles pause
+- **WHEN** the viewer presses Play/Pause at top left or Close at top right
+- **THEN** only the requested action fires without expanding the picture
 - **AND** Close removes the card and releases playback without resetting the current browsing screen
 
 #### Scenario: Drag or dismiss
 - **WHEN** the viewer drags the floating picture vertically or horizontally
-- **THEN** the card snaps to either edge at the chosen height between the header and bottom tabs
+- **THEN** the card snaps to either edge at the velocity-projected height between the header and bottom tabs
 - **AND** dragging the picture beyond the right edge fades it out and releases the session
 
-#### Scenario: Reveal controls and expand
-- **WHEN** the viewer taps the floating picture
-- **THEN** Expand, Resize and Close appear briefly and hide automatically
-
 #### Scenario: Return to portrait
-- **WHEN** the viewer taps Expand or selects the exact playing movie or episode again
+- **WHEN** the viewer taps the picture outside the two controls or selects the exact playing movie or episode again
 - **THEN** the current video expands to the portrait watch screen with the same session and playback state
-
-#### Scenario: Resize
-- **WHEN** the viewer presses Resize
-- **THEN** the picture alternates between 48% and 72% of the screen width while remaining clear of both bars throughout
 
 #### Scenario: Other Details while docked
 - **WHEN** the viewer opens another Details page and uses Watchlist while the dock plays
