@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.7]
+
+- Switch quality during portrait playback at the current timestamp and see which version is playing above MEDIAINFO.
+
 ## [2.0.17-miniplayer.6]
 
 - Restore tapping and scrolling below the portrait player and around the floating miniplayer on Android.

@@ -33,7 +33,7 @@ export function versionPresentation(name: string, probe: VersionProbe | undefine
 }
 
 type VersionOption = ReturnType<typeof versionPresentation> & {key: string};
-type PickerProps = {instant?: boolean; Button: React.ComponentType<any>; options: VersionOption[]; selectedIndex: number};
+type PickerProps = {playingIndex?: number; instant?: boolean; Button: React.ComponentType<any>; options: VersionOption[]; selectedIndex: number};
 
 function VersionText({option, selected}: {option: VersionOption; selected: boolean}) {
   return <View style={s.copy}>
@@ -51,24 +51,33 @@ function tierHeight(tier: string) {
   return parseInt(tier, 10) || 0;
 }
 
-export function SelectedVersionCard({instant, Button, options, selectedIndex, open, show}: PickerProps & {open: boolean; show: () => void}) {
+function PlayingBadge({dropdown = false}: {dropdown?: boolean}) {
+  return <View style={s.morePill}>
+    <Icon name={dropdown ? "check-circle" : "fiber-manual-record"} size={dropdown ? 14 : 8} color="#FFFFFF" />
+    <Text style={[s.moreText, s.white]}>Playing</Text>
+    {dropdown && <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" />}
+  </View>;
+}
+
+export function SelectedVersionCard({playingIndex, instant, Button, options, selectedIndex, open, show}: PickerProps & {open: boolean; show: () => void}) {
   const selected = options[selectedIndex];
   if (options.length < 2 || !selected) return null;
   const tiers = [...new Set(options.map(option => option.tier).filter(Boolean))].sort((a, b) => tierHeight(b) - tierHeight(a));
+  const playing = selectedIndex === playingIndex;
   const more = `+${options.length - 1} more`;
   return <View style={s.selector}>
     <Text accessibilityRole="header" numberOfLines={1} style={s.eyebrow}>{tiers.length ? 'QUALITY • ' + tiers.join(', ') : 'QUALITY'}</Text>
     <Button catalog touchScaleOnly focusId="detail_quality_btn" accessibilityRole="button" accessibilityState={{expanded: open}}
-      accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, more].filter(Boolean).join(', ')}
+      accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, playing ? 'Playing' : more].filter(Boolean).join(', ')}
       activeScale={instant ? 1 : 0.96} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
       <VersionText option={selected} selected />
-      <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
-        <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" /></View>
+      {playing ? <PlayingBadge dropdown /> : <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
+        <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" /></View>}
     </Button>
   </View>;
 }
 
-export function VersionSheet({instant, Button, options, selectedIndex, control, choose}: PickerProps & {
+export function VersionSheet({playingIndex, instant, Button, options, selectedIndex, control, choose}: PickerProps & {
   control: React.ComponentProps<typeof ChoiceModal>['control']; choose: (index: number) => void;
 }) {
   const {height} = useWindowDimensions();
@@ -84,7 +93,7 @@ export function VersionSheet({instant, Button, options, selectedIndex, control, 
       {options.map((option, index) => {
         const selected = index === selectedIndex;
         return <Button key={option.key} catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio"
-          accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.quality, option.detail].filter(Boolean).join(', ')}
+          accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.quality, option.detail, playingIndex === index && 'Playing'].filter(Boolean).join(', ')}
           focusScale={1} activeScale={instant ? 1 : 0.96} glowBorderRadius={12}
           focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={() => {
             if (control.closing) return;
@@ -92,6 +101,7 @@ export function VersionSheet({instant, Button, options, selectedIndex, control, 
             if (!selected) choose(index);
           }}>
           <VersionText option={option} selected={selected} />
+          {playingIndex === index && <PlayingBadge />}
           <View style={[s.ring, selected && s.checked]}>{selected && <Icon name="check" size={13} color="#07080C" />}</View>
         </Button>;
       })}

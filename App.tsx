@@ -70,6 +70,7 @@ import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
 import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
+import {editionIndex, playbackEditions} from './src/components/playbackEditions';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
 import {detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
@@ -1713,11 +1714,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
   }, [currentPath, completedDownloads]);
 
-  const discStartMs = useRef(0);
+  const [qualityRevision, setQualityRevision] = useState(0);
+  const sourceStartMs = useRef(0);
   const [preparedUrl, setPreparedUrl] = useState('');
   const preparingFile = useRef<{file: any} | null>(null);
-  const playbackIdentity = playMode === 'internal' ? String(playerInstanceKey) : null;
-  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', discStartMs.current);
+  const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + qualityRevision : null;
+  const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
 
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
 
@@ -2239,7 +2241,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // Claim release synchronously. A stale onEnd or view callback must never
   // detach a newer surface or checkpoint against a different profile.
-  const releaseSession = useCallback((cancelProxy = true) => {
+  const releaseSession = useCallback((cancelProxy = true, keepVideo = false) => {
     if (!session || owner.current !== session) return false;
     owner.current = null;
     activeTrackSession.current = {...trackSession, id: null};
@@ -2252,7 +2254,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     lastTapDirection.current = null;
     if (currentTimeRef.current > 0)
       persistPlaybackProgress(session.file.name, currentTimeRef.current, durationRef.current, true, session.file);
-    videoRef.current?.setSource?.();
+    if (!keepVideo) videoRef.current?.setSource?.();
     externalAudioRef.current?.setSource?.();
     if (cancelProxy && isArchiveProxyUrl(playbackSource.uri)) void SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
     return true;
@@ -3062,7 +3064,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setVersionGroup([]);
   };
 
-  const openZipArchiveFile = async (zipItem: any, basePathOverride?: string, playOnOpen = false, editions: any[] = []) => {
+  const openZipArchiveFile = async (zipItem: any, basePathOverride?: string, playOnOpen = false, editions: any[] = [], live?: Session) => {
     cancelExternal();
     directoryRequest.current++;
     const requestId = ++archiveOpenRequestRef.current;
@@ -3091,7 +3093,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const choosingEdition = editions.length > 1;
       setOpeningIso(isIso || choosingEdition);
       setIsoInspectionError(false);
-      if (isIso || choosingEdition) {
+      if (!live && (isIso || choosingEdition)) {
         retryInspection.current = () => { void openZipArchiveFile(zipItem, effectiveBasePath, playOnOpen, editions); };
         const pending = { ...zipItem, isoPending: true };
         setVersionGroup(choosingEdition ? editions : [pending]);
@@ -3139,18 +3141,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               !savedTimesRef.current[movie.name] && savedTimesRef.current[previousName]) {
             persistPlaybackProgress(movie.name, savedTimesRef.current[previousName], movie.durationSec || savedDurationsRef.current[previousName] || 0);
           }
+          if (live) return switchPlayingEdition(movie, editions, live);
           setVersionGroup(choosingEdition ? editions : [movie]);
           selectedFileRef.current = movie;
           setSelectedFile(movie);
-          if (playOnOpen) handlePlayInAppPress(movie);
+          if (playOnOpen) handlePlayInAppPress(movie, undefined, editions);
           return;
         }
         if (entries.length > 0 && !isIso) {
           if (choosingEdition && registered.length === 1 && registered[0].zipCompression !== 'RAR_COMPRESSED') {
+            if (live) return switchPlayingEdition(registered[0], editions, live);
             openFile(registered[0]);
-            if (playOnOpen) handlePlayInAppPress(registered[0]);
+            if (playOnOpen) handlePlayInAppPress(registered[0], undefined, editions);
             return;
           }
+          if (live) throw new Error('Ambiguous archive edition');
           if (choosingEdition) {
             setSelectedFile(null);
             selectedFileRef.current = null;
@@ -3186,6 +3191,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       Alert.alert('Archive / Disc Info', 'Indha .zip / .rar / .iso file-kulla playable video streams edhuvum kidaikala.');
     } catch (e: any) {
       if (requestId !== archiveOpenRequestRef.current) return;
+      if (live) {
+        ToastAndroid.show('Could not open this archive version.', ToastAndroid.SHORT);
+        return;
+      }
       if (e instanceof MissingDownload) {
         ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
         if (zipItem._localDownload) closeDetails();
@@ -3219,12 +3228,25 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   }, [portrait, selectedFile, browseMode, resolvePlaybackUrl]);
 
+  const inlineSession = portrait && session.file === selectedFile ? session : null;
+  const currentEntry = useMemo(() => library.find(entry => currentTitle(entry, playerFile)), [library, playerFile]);
+  const qualityVersions = useMemo(() => {
+    if (!inlineSession) return versionGroup;
+    const {file, path, editions, siblings, show} = inlineSession;
+    return playbackEditions(file, path,
+      [editions, versionGroup, file._editionGroup, file._versions, currentEntry?.item._versions],
+      [...siblings, ...(currentEntry?.episodes || [])], show);
+  }, [inlineSession, versionGroup, currentEntry]);
+
   // A terminal registration failure ends inspection for this visit, including metadata-driven rerenders.
   const inspectedKey = selectedFile && mediaInfoKey(selectedFile);
   const missingMemberProbes = useMemo(() => new Set<string>(), [scope, inspectedKey, browseMode]);
   useEffect(() => {
-    if (!selectedFile || selectedFile.isoPending || browseMode !== null || (portrait && selectedFile === playerFile)) return;
-    const targets = [selectedFile, ...versionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
+    if (!selectedFile || selectedFile.isoPending || browseMode !== null) return;
+    // Never scan sibling streams while playing. A live change can select a version
+    // whose static Details probe was cancelled by Play.
+    if (inlineSession && (qualityVersions.length < 2 || selectedFile.mediaInfo)) return;
+    const targets = inlineSession ? [selectedFile] : [selectedFile, ...versionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
     const inspection = new AbortController();
     mediaInspection.current = inspection;
     const { signal } = inspection;
@@ -3306,7 +3328,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       clearTimeout(miTimer);
       setSpecProbe(null);
     };
-  }, [portrait, playerFile, selectedFile, versionGroup, browseMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
+  }, [inlineSession, qualityVersions.length, selectedFile, versionGroup, browseMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -3455,25 +3477,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
-  const selectedVersionIndex = useMemo(() => {
-    if (!selectedFile || versionGroup.length < 2) return -1;
-    return versionGroup.findIndex(file => {
-      if (file.isZipEntry) return mediaInfoKey(file) === mediaInfoKey(selectedFile);
-      if (!selectedFile.isZipEntry && file.id && file.id === selectedFile.id) return true;
-      return (file._parentPath || currentPath) === (selectedFile._parentPath || currentPath) &&
-        file.name === (selectedFile.outerName || selectedFile.name);
-    });
-  }, [selectedFile, versionGroup, currentPath]);
+  const selectedVersionIndex = qualityVersions.length < 2 ? -1 :
+    editionIndex(qualityVersions, selectedFile, inlineSession?.path || currentPath);
+  const playingIndex = inlineSession ? selectedVersionIndex : undefined;
   const versionOptions = useMemo(() => {
     if (selectedVersionIndex < 0) return [];
-    return versionGroup.map((file, index) => {
+    return qualityVersions.map((file, index) => {
       const selectedProbe = index === selectedVersionIndex ? selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)] : undefined;
       const probe = selectedProbe ?? file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)];
       const bytes = Number(probe?.totalBytes || file.size);
       return {key: file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)]),
         ...versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index)};
     });
-  }, [selectedFile, selectedVersionIndex, versionGroup, mediaInfoMap]);
+  }, [selectedFile, selectedVersionIndex, qualityVersions, mediaInfoMap]);
 
   const currentActiveLayer = profileNavigation.covered ? 'profiles' : qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics || hubOpen ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
@@ -4140,7 +4156,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
   };
 
-  const resetPlayback = (file: any) => {
+  const resetPlayback = (file: any, position = 0) => {
     switchingEpisode.current = false;
     lastCheckpointMs.current = -Infinity;
     hasRestoredResumeRef.current = false;
@@ -4148,7 +4164,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setAudioTracks([]);
     setSelectedText({ type: 'disabled' });
     setTextTracks([]);
-    currentTimeRef.set(0);
+    currentTimeRef.set(position);
     const knownDuration = playbackDuration(file, 0);
     setDuration(knownDuration);
     durationRef.current = knownDuration;
@@ -4193,7 +4209,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       saved.subtitlePref && !saved.subtitlePref.subtitleDisabled ? undefined : DISABLED_TRACK);
   };
 
-  const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile) => {
+  const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile,
+    editions = versionGroup, live?: Session) => {
     cancelExternal();
     if (!file || file.isoPending || preparingFile.current?.file === file) return;
     playbackOwner.current = scope;
@@ -4201,6 +4218,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const replacing = owner.current;
     const request = {file};
     preparingFile.current = request;
+    const current = () => preparingFile.current === request && selectedFileRef.current === (live?.file ?? file) &&
+      (!live || (owner.current === live && modeRef.current === 'portrait'));
     if (!owner.current) setPlayMode('resuming');
     closeFormatModal();
     if (removedHistoryRef.current.delete(file.name)) {
@@ -4219,47 +4238,59 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     try {
       const source = await resolvePlaybackUrl(file);
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
-      if (selectedFileRef.current !== file || preparingFile.current !== request) return;
+      if (!current()) return;
       let startMs = 0;
-      if (file.archiveFormat === 'ISO') {
+      if (!live && file.archiveFormat === 'ISO') {
         const record = history.rows.find(row => row.mediaKey === historyKey(file, currentPath));
         const durationSec = playbackDuration(file, 0, (record?.durationMs || 0) / 1000 || savedDurationsRef.current[file.name]);
         startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, requestedResume.current) * 1000);
       }
-      if (selectedFileRef.current !== file || preparingFile.current !== request) return;
+      if (!current()) return;
       const prepared = await SecurityVault?.prepareArchivePlayback?.(url);
       if (typeof prepared === 'string' && isArchiveProxyUrl(prepared)) unclaimed = prepared;
-      if (preparingFile.current !== request || selectedFileRef.current !== file) return;
+      if (!current()) return;
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
-      if (selectedFileRef.current !== file || preparingFile.current !== request) return;
+      if (!current()) return;
       mediaInspection.current?.abort();
-      const next: Session = {
+      // Read the live clock at handoff, after all asynchronous preparation. Let
+      // the native source start there, rather than seeking back to a saved checkpoint.
+      if (live) startMs = Math.round(currentTimeRef.current * 1000);
+      const next: Session = live ? {
+        ...live, file, editions, path: file._parentPath || live.path, resume: startMs / 1000,
+      } : {
         file, path: file._parentPath || currentPath, show: file._discoveryTitle || seriesParentTitle,
         season: activeSeason, seasons: seasonFolders,
         siblings: sameShowEpisodes(file, file._archiveSiblings || displayedFiles, parseMediaFilename),
-        editions: versionGroup.includes(file) ? versionGroup : file._versions || [file],
+        editions: editionIndex(editions, file, file._parentPath || currentPath) >= 0 ? editions : file._editionGroup || file._versions || [file],
         listKey: inSeries ? seriesListKey : file.name,
         resume: requestedResume.current,
         series: inSeries && (!selectedFile || session?.series && !docked)
           ? {path: seriesPath, displayPath: currentPath} : undefined,
       };
-      if (replacing && !releaseSession()) return;
+      const nextUrl = typeof prepared === 'string' ? prepared : url;
+      if (replacing && !releaseSession(!live || playbackSource.uri !== nextUrl, !!live)) return;
+      if (live) {
+        selectedFileRef.current = file;
+        setSelectedFile(file);
+        setVersionGroup(editions);
+        requestedResume.current = null;
+      }
       if (replacing) {
-        resetPlayback(file);
+        resetPlayback(file, live ? startMs / 1000 : 0);
         setActiveMenu(null);
         setClosingPanel(false);
       }
       owner.current = next;
       setSession(next);
       showMode(replacing && immersive ? 'fullscreen' : initialWatchMode(IS_TV));
-      discStartMs.current = startMs;
-      setPreparedUrl(typeof prepared === 'string' ? prepared : url);
+      sourceStartMs.current = startMs;
+      setPreparedUrl(nextUrl);
       unclaimed = undefined;
     } catch (error) {
-      if (selectedFileRef.current !== file || preparingFile.current !== request) return;
+      if (!current()) return;
       if (!owner.current) setPlayMode(null);
       if (error instanceof MissingDownload) {
-        if (file._localDownload) closeDetails();
+        if (!live && file._localDownload) closeDetails();
         ToastAndroid.show(deletedMessage, ToastAndroid.SHORT);
         return;
       }
@@ -4276,7 +4307,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setShowControls(true);
     lastPlayerActivityRef.current = Date.now();
     prepareTrackSelection(file);
-    setPlayerInstanceKey(k => k + 1);
+    // Keep the video view mounted but invalidate callbacks for the old source.
+    if (live) setQualityRevision(k => k + 1);
+    else setPlayerInstanceKey(k => k + 1);
     setIsPaused(false);
     setIsVideoBuffering(true);
     setPlayMode('internal');
@@ -4323,7 +4356,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   };
 
-  const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode) => {
+  const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode, editions = versionGroup) => {
     cancelExternal();
     if (!fileToPlay || fileToPlay.isoPending) return;
     if (session && owner.current === session && (fileToPlay === session.file ||
@@ -4340,9 +4373,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const realMi: RealMediaInfo | undefined = fileToPlay.mediaInfo ?? mediaInfoMap[mediaInfoKey(fileToPlay)];
     const route = hdrPlaybackRoute(realMi ?? info, hdrCaps);
     if (route.mode === 'choose') {
-      if (episodeMode === 'dv' || episodeMode === 'hdr') void startPlaybackWithMode(episodeMode, fileToPlay);
+      if (episodeMode === 'dv' || episodeMode === 'hdr') void startPlaybackWithMode(episodeMode, fileToPlay, editions);
       else openFormatModal();
-    } else if (route.mode !== 'blocked' && route.mode !== 'wait') void startPlaybackWithMode(route.mode, fileToPlay);
+    } else if (route.mode !== 'blocked' && route.mode !== 'wait') void startPlaybackWithMode(route.mode, fileToPlay, editions);
   };
 
   const toggleLiveHdrModeInPlayer = async () => {
@@ -4355,7 +4388,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (activeTrackSession.current !== trackSession || owner.current !== session) return;
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(nextMode);
-    if (isIsoPlayback) discStartMs.current = Math.round(modePosition * 1000);
+    sourceStartMs.current = isIsoPlayback ? Math.round(modePosition * 1000) : 0;
     hdrResume.current = { uri: playbackSource.uri, time: modePosition };
     prepareTrackSelection(playerFile);
     setPlayerInstanceKey(k => k + 1);
@@ -4396,6 +4429,32 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   };
 
+  const switchPlayingEdition = (file: any, editions: any[], live: Session) => {
+    if (owner.current !== live || modeRef.current !== 'portrait' || selectedFileRef.current !== live.file) return;
+    const route = hdrPlaybackRoute(file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), hdrCaps);
+    if (route.mode === 'blocked' || route.mode === 'wait') {
+      ToastAndroid.show(route.notice || 'This quality is unavailable on this display.', ToastAndroid.SHORT);
+      return;
+    }
+    const mode = route.mode === 'choose' ? (activeHdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
+    const target = file._parentPath || currentPath === live.path ? file : {...file, _parentPath: live.path};
+    void startPlaybackWithMode(mode, target, editions, live);
+  };
+
+  const chooseQuality = (index: number) => {
+    const file = qualityVersions[index];
+    if (!file || index === selectedVersionIndex) return;
+    if (!inlineSession) return selectEdition(file, qualityVersions);
+    preparingFile.current = null;
+    archiveOpenRequestRef.current++;
+    if (!file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name)) {
+      void openZipArchiveFile(file, file._parentPath || inlineSession.path, true, qualityVersions, inlineSession);
+      return;
+    }
+    setOpeningIso(false);
+    switchPlayingEdition(file, qualityVersions, inlineSession);
+  };
+
   const selectEdition = (file: any, editions: any[], play = false) => {
     if (expandPlaying(file)) return;
     cancelExternal();
@@ -4408,7 +4467,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setIsoInspectionError(false);
     setVersionGroup(editions);
     openFile(file);
-    if (play) handlePlayInAppPress(file);
+    if (play) handlePlayInAppPress(file, undefined, editions);
   };
 
   const handlePress = (item: any) => {
@@ -4837,7 +4896,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     hasRestoredResumeRef.current = true;
     const modeSeek = hdrResume.current;
     hdrResume.current = null;
-    if (isIsoPlayback) {
+    if (isIsoPlayback || (!modeSeek && playbackSource.startPosition)) {
       const seconds = (playbackSource.startPosition ?? 0) / 1000;
       currentTimeRef.set(seconds);
       return;
@@ -4857,7 +4916,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     } catch {}
   };
 
-  const currentEntry = useMemo(() => library.find(entry => currentTitle(entry, playerFile)), [library, playerFile]);
   const knownNext = useMemo(() => {
     const episodes = currentEntry?.episodes || [];
     const current = episodes.find(file => file.name === playerFile?.name &&
@@ -5344,7 +5402,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             },
           ]}>
         <VolumeVideo level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
-          key={playbackIdentity}
+          key={playerInstanceKey}
           ref={videoRef}
           source={playbackSource}
           style={styles.videoPlayer}
@@ -5579,7 +5637,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const detailEpisodes = portrait && session?.file === selectedFile ? playerEpisodes : playableFolderEpisodes;
   const episodeIndex = useMemo(() => selectedFile ? detailEpisodes.findIndex(episode => episode.name === selectedFile.name) : -1,
     [detailEpisodes, selectedFile]);
-  const nextEpisode = episodeIndex >= 0 ? detailEpisodes[episodeIndex + 1] : undefined;
+  const nextEpisode = episodeIndex < 0 ? undefined : inlineSession && qualityVersions.length > 1
+    ? detailEpisodes.find((file, index) => index > episodeIndex && editionIndex(qualityVersions, file, inlineSession.path) < 0)
+    : detailEpisodes[episodeIndex + 1];
   const openRelatedRef = useRef(openRelatedDetails);
   React.useLayoutEffect(() => { openRelatedRef.current = openRelatedDetails; });
   const selectRelated = useCallback((entry: StudioEntry) => {
@@ -5607,8 +5667,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const heroHeight = detailHeroHeight(width, height);
     const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
     const dlTask = recorded && recorded.status !== 'missing' ? {...recorded, status: recorded.status} : undefined;
-    const inline = portrait && session?.file === selectedFile;
-    const listKey = inline ? session.listKey : selectedFile.name;
+    const inline = !!inlineSession;
+    const listKey = inlineSession?.listKey ?? selectedFile.name;
     const isFav = !!watchlist[listKey];
 
     const effectiveResolution = realMi?.resolution || info.resolution;
@@ -5637,7 +5697,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const trailerDisabled = trailerState.loading || !trailerState.available;
 
     const qualityCard = selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion}
-      Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
+      Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
       open={qualityPicker.visible} show={qualityPicker.show}/>;
     const nextCard = nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
@@ -5743,8 +5803,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </StaggeredSection>
 
           {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
-          {inline && qualityCard}
           {nextCard}
+          {inline && qualityCard}
           <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
           <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_specs_btn"
             accessibilityRole="button" accessibilityLabel="Technical specs" onPress={specsPicker.show} style={styles.specStrip}>
@@ -5816,7 +5876,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <MediaSpecsCard instant={reduceChromeMotion} key={vItem.name} filename={vItem.name} control={specsPicker}
               closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
                 onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
-              title={versionGroup.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
+              title={qualityVersions.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
               status={specStatus}
               footer={<CopySpecPill Button={SourceCopyButton} label="SOURCE FILE" text={vItem.name} onCopy={copyTextSafely}
                 renderIcon={(copied: boolean) => (
@@ -6913,8 +6973,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {details?.overlay}
       </ActiveLayerContext.Provider>
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
-        <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex}
-          control={qualityPicker} choose={index => selectEdition(versionGroup[index], versionGroup)} />
+        <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
+          control={qualityPicker} choose={chooseQuality} />
       </FocusLayerContext.Provider>}
       <ActiveLayerContext.Provider value={docked ? 'player' : currentActiveLayer}>
         {renderPlayerOverlay()}

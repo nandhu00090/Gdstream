@@ -4676,3 +4676,86 @@ test('Continue Watching expands the exact playing movie without preparing anothe
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(count);
 }, 20000);
+
+test('inline quality from Continue Watching switches the mounted stream at the live clock and moves Playing and specs', async () => {
+  const vault = NativeModules.SecurityVault;
+  const files = ['2160p', '1080p'].map((resolution, i) => ({
+    name: 'Summit.2024.' + resolution + '.WEB-DL.mkv', mimeType: 'video/x-matroska', id: 'summit-' + i,
+    mediaInfo: {resolution, videoCodec: i ? 'AVC' : 'HEVC', width: i ? 1920 : 3840},
+  }));
+  const row = watchRecord(files[0], '/0:/', 'https://library', {}, 80, 800, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  await pressControl('cw_play_0');
+  const video = renderer.root.findByType('Video' as any);
+  const card = () => renderer.root.findByProps({focusId: 'detail_quality_btn'});
+  const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
+  expect(renderedText(card())).toContain('Playing');
+  expect(renderedText(card())).toContain('4K');
+  await Renderer.act(async () => video.props.onLoad({duration: 800}));
+  await Renderer.act(async () => video.props.onProgress({currentTime: 123}));
+  await tapPoster('detail_quality_btn');
+  expect(renderer.root.findByType(ChoiceModal).props.sheet).toBe(true);
+  expect(renderedText(option(0))).toContain('Playing');
+  expect(renderedText(option(1))).not.toContain('Playing');
+  let prepared!: () => void;
+  vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(resolve => { prepared = resolve; }));
+  await tapPoster('detail_ver_1');
+  await settleDock();
+  expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+  expect(video.props.source.uri).toContain(files[0].name);
+  expect(renderedText(card())).toContain('4K');
+  await Renderer.act(async () => video.props.onProgress({currentTime: 125.375}));
+  await Renderer.act(async () => prepared());
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+  expect(video.props.source).toMatchObject({uri: expect.stringContaining(files[1].name), startPosition: 125375});
+  expect(video.props.paused).toBe(false);
+  expect(renderedText(card())).toContain('1080p');
+  expect(renderedText(card())).toContain('Playing');
+  expect(renderedText(renderer.root.findByProps({focusId: 'detail_specs_btn'}))).toContain('1080p');
+  await tapPoster('detail_quality_btn');
+  expect(renderedText(option(0))).not.toContain('Playing');
+  expect(renderedText(option(1))).toContain('Playing');
+  expect(option(1).props.accessibilityState.checked).toBe(true);
+  const source = video.props.source;
+  await tapPoster('detail_ver_1');
+  await settleDock();
+  expect(video.props.source).toBe(source);
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  try {
+    vault.prepareArchivePlayback.mockRejectedValueOnce(new Error('unavailable'));
+    await tapPoster('detail_quality_btn');
+    await tapPoster('detail_ver_0');
+    await settleDock();
+    expect(alert).toHaveBeenCalled();
+    expect(video.props.source).toBe(source);
+    expect(renderedText(card())).toContain('1080p');
+    expect(renderedText(card())).toContain('Playing');
+  } finally { alert.mockRestore(); }
+}, 30000);
+
+test('inline episode keeps only matching encodes between Next Episode and MEDIAINFO', async () => {
+  const vault = NativeModules.SecurityVault;
+  const previous = vault.securePostDirectory.getMockImplementation();
+  const files = ['S01E01.2160p', 'S01E01.1080p', 'S01E02.1080p'].map((suffix, i) => ({
+    name: 'Crest.' + suffix + '.mkv', mimeType: 'video/x-matroska', id: 'ep-' + i,
+  }));
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+    [{name: 'Crest', mimeType: 'application/vnd.google-apps.folder'}] : files}}));
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('fcard_0');
+    await pressControl('detail_play_btn');
+    const page = renderer.root.findByProps({testID: 'detail-content'});
+    const order = page.findAll(n => ['detail_next_ep_btn', 'detail_quality_btn', 'detail_specs_btn'].includes(n.props.focusId))
+      .map(n => n.props.focusId);
+    expect([...new Set(order)]).toEqual(['detail_next_ep_btn', 'detail_quality_btn', 'detail_specs_btn']);
+    await pressControl('detail_quality_btn');
+    expect(renderedText(renderer.root.findByType(ChoiceModal))).toContain('2 versions');
+    await pressControl('detail_ver_1');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E01');
+    expect(renderedText(renderer.root.findByProps({focusId: 'detail_quality_btn'}))).toContain('Playing');
+  } finally { vault.securePostDirectory.mockImplementation(previous); }
+}, 20000);
