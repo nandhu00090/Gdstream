@@ -1472,15 +1472,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 HttpByteRange.parse(rangeHeader, entry.uncompressedSize)
             } catch (_: java.io.IOException) { null } else null
             val secondaryProbe = userAgent.contains("GDStream/2.0", ignoreCase = true)
-            val primary = playbackRange != null && !secondaryProbe && if (isoPlayback) playbackRange.openEnded && isPlaybackUserAgent(userAgent)
-                else playbackRange.start == 0L && playbackRange.end == entry.uncompressedSize - 1
+            val primary = playbackRange != null && primaryArchiveRead(playbackRange, entry.uncompressedSize, userAgent, isoPlayback)
             val clock = if (kind == ProxyAccess.Kind.PLAYBACK) ArchiveProxyStreams.transferClock(entryId, token) else null
             val reconnect = isoPlayback && entry.isBdavM2ts && clock != null && !secondaryProbe && method == "GET"
             val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary, allowRangeReconnect = reconnect)
             isoSession = session
             registration = (if (downloading) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary, !downloading && isPlaybackUserAgent(userAgent)) { reason ->
-                try { socket.close() } catch (_: java.io.IOException) { }
                 session.cancel(reason)
+                try { socket.close() } catch (_: java.io.IOException) { }
             }
             // Close the gap between initial authorization and socket registration.
             if (archiveEntryRegistry[entryId]?.access !== access || access.authorize(token) != kind ||
@@ -1506,8 +1505,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             val out = BufferedOutputStream(proxyOutput(socket, clock), 65536)
-            if (entry.archiveFormat == "ISO") {
+            if (entry.archiveFormat == "ISO" || (!downloading && primary && userAgent.equals("GDStream", true))) {
                 clientWatch = IsoClientWatch(socket, session, ioExecutor, connection.input)
+            }
+            if (entry.archiveFormat == "ISO") {
                 session.log("ISO_PROXY_SOURCE", "$requestDetails url=${safeStreamUrl(entry.archiveUrl)}")
                 val file = IsoVirtualFile(entry.segments ?: throw java.io.IOException("Missing ISO extent map"), entry.isBdavM2ts)
                 isoFile = file

@@ -137,6 +137,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile
         private var currentVolumeScale: Double = 0.8
 
+        private val playbackCalls = PlaybackCalls()
         private val directClient by lazy {
             OkHttpClientProvider.getOkHttpClient().newBuilder()
                 .connectTimeout(25, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
@@ -209,7 +210,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                         .setUserAgent("GDStream").setDefaultRequestProperties(headers)
                     return android.util.Pair(proxy, DirectMediaLoadPolicy())
                 }
-                val http = OkHttpDataSource.Factory(directClient).setDefaultRequestProperties(headers)
+                val http = OkHttpDataSource.Factory(playbackCalls.factory(url, directClient)).setDefaultRequestProperties(headers)
                 if (headers.keys.none { it.equals("User-Agent", true) }) http.setUserAgent("GDStream")
                 // Workers can expose a movie under an opaque ID or a signed download.aspx path.
                 val extension = uri.lastPathSegment.orEmpty().substringAfterLast('.', "").lowercase()
@@ -366,6 +367,18 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     }
 
     override fun getName(): String = "VideoPlayerManager"
+
+    // RNV queues setSource(undefined) on the UI looper. Acknowledge that clear
+    // before JS resolves the next source. Cancel blocked HTTP reads off the UI thread.
+    @ReactMethod
+    fun finishPlaybackHandoff(url: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            reactApplicationContext.runOnNativeModulesQueueThread {
+                playbackCalls.cancel(url)
+                promise.resolve(true)
+            }
+        }
+    }
 
     override fun getConstants(): Map<String, Any> {
         val memory = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager

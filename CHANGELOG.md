@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.13]
+
+- Stop the previous stream before opening another title, episode or quality and cancel superseded ZIP range reads on seek.
+- Show cached technical specs immediately and give new playback a head start before scanning uncached streams.
+
 ## [2.0.17-miniplayer.12]
 
 - Give Full Specs a solid dark background so Details stays out of view.

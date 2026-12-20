@@ -22,6 +22,15 @@ internal fun isPlaybackUserAgent(agent: String): Boolean =
     agent.equals("GDStream", true) || (!agent.contains("GDStream/2.0", true) &&
         !agent.startsWith("Mozilla/", true) && externalPlayerAgent.containsMatchIn(agent))
 
+// Media3 seeks open a new bytes=N- read. Waiting for a write failure on
+// the abandoned socket can leave the old upstream competing for seconds.
+internal fun primaryArchiveRead(range: HttpByteRange, size: Long, agent: String, isoPlayback: Boolean): Boolean {
+    if (agent.contains("GDStream/2.0", true)) return false
+    if (isoPlayback) return range.openEnded && isPlaybackUserAgent(agent)
+    if (agent.equals("GDStream", true)) return range.openEnded
+    return range.start == 0L && range.end == size - 1
+}
+
 internal fun dvdPlayerNeedsAvc(player: String, platformMpeg2: () -> Boolean): Boolean = when {
     dvdVlcPlayer(player) ||
         player == "is.xyz.mpv" || player.startsWith("is.xyz.mpv.") || player == "live.mehiz.mpvkt" ||

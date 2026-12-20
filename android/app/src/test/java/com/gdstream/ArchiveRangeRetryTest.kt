@@ -19,6 +19,53 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveRangeRetryTest {
+    @Test fun nonzeroZipSeekCancelsThePriorUpstreamBeforeItsNextWrite() {
+        val registry = ProxyStreamRegistry()
+        val size = 4_000_000_000L
+        fun primary(range: String, agent: String = "GDStream", iso: Boolean = false) =
+            primaryArchiveRead(HttpByteRange.parse(range, size), size, agent, iso)
+        val closed = mutableListOf<Long>()
+        fun read(offset: Long): IsoReadSession {
+            val session = IsoReadSession()
+            session.track(object : HttpURLConnection(URL("https://media.test/archive")) {
+                override fun connect() {}
+                override fun usingProxy() = false
+                override fun disconnect() { closed += offset }
+            })
+            registry.register("zip", primary("bytes=$offset-"), true) { session.cancel(it) }
+            return session
+        }
+        val old = read(1672263739L)
+        assertFalse(primary("bytes=42-80"))
+        assertFalse(primary("bytes=0-", MEDIA_PROBE_USER_AGENT))
+        assertFalse(primary("bytes=100-", "VLC"))
+        assertTrue(primary("bytes=100-", "VLC", iso = true))
+        registry.register("zip", primary("bytes=42-80")) {}
+        registry.register("other", true) {}
+        assertTrue(closed.isEmpty())
+        val next = read(2515823610L)
+        assertTrue(old.isCancelled)
+        assertFalse(next.isCancelled)
+        assertEquals(listOf(1672263739L), closed)
+        registry.cancelStream("zip", "player stopped", stopPlayback = true)
+        assertTrue(next.isCancelled)
+        assertEquals(listOf(1672263739L, 2515823610L), closed)
+    }
+
+    @Test fun directHandoffCancelsOnlyOldMediaCallsIncludingLateRetries() {
+        val client = okhttp3.OkHttpClient()
+        val calls = PlaybackCalls()
+        val request = okhttp3.Request.Builder().url("https://media.test/movie").build()
+        val old = calls.factory("movie", client)
+        val first = old.newCall(request)
+        val unrelated = calls.factory("other", client).newCall(request)
+        calls.cancel("movie")
+        assertTrue(first.isCanceled())
+        assertTrue(old.newCall(request).isCanceled())
+        assertFalse(unrelated.isCanceled())
+        assertFalse(calls.factory("movie", client).newCall(request).isCanceled())
+    }
+
     private fun connection(from: Long, to: Long, size: Long, input: InputStream, knownSize: Boolean = true) =
         object : HttpURLConnection(URL("http://origin.test/archive")) {
             override fun connect() {}

@@ -2405,16 +2405,32 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       persistPlaybackProgress(playerFile.name, currentTimeRef.current, durationRef.current, true);
   }, [isPaused, playerVisible, playerFile, persistPlaybackProgress]);
 
+  // Retain the UI owner and clock until commit, but retire its I/O before
+  // *any* target lookup (including Continue Watching's archive listing).
+  // Rapid Next taps share the same stop. Presentation changes never call this.
+  const handoff = useRef<{from: Session; stopped: Promise<void>; restoring: boolean} | null>(null);
+  const beginHandoff = () => {
+    if (!session || owner.current !== session) return;
+    const pending = handoff.current;
+    if (pending?.from === session) {
+      if (pending.restoring) handoff.current = {...pending, restoring: false};
+      return pending.stopped;
+    }
+    activeTrackSession.current = {...trackSession, id: null};
+    videoRef.current?.setSource?.();
+    externalAudioRef.current?.setSource?.();
+    const uri = playbackSource.uri;
+    const stopped = Promise.all([
+      VideoPlayerManager?.finishPlaybackHandoff?.(uri),
+      isArchiveProxyUrl(uri) && SecurityVault?.stopArchivePlayback?.(uri),
+    ]).then(() => {});
+    handoff.current = {from: session, stopped, restoring: false};
+    return stopped;
+  };
+
   // Claim release synchronously. A stale onEnd or view callback must never
   // detach a newer surface or checkpoint against a different profile.
-  const retiringProxy = useRef<string | null>(null);
-  const releaseRetiredProxy = useCallback(() => {
-    const previous = retiringProxy.current;
-    retiringProxy.current = null;
-    if (previous) void SecurityVault?.stopArchivePlayback?.(previous);
-  }, []);
-
-  const releaseSession = useCallback((cancelProxy = true, keepVideo = false) => {
+  const releaseSession = useCallback((cancelProxy = true) => {
     if (!session || owner.current !== session) return false;
     owner.current = null;
     activeTrackSession.current = {...trackSession, id: null};
@@ -2427,16 +2443,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     lastTapDirection.current = null;
     if (currentTimeRef.current > 0)
       persistPlaybackProgress(session.file.name, currentTimeRef.current, durationRef.current, true, session.file);
-    if (!keepVideo) videoRef.current?.setSource?.();
-    externalAudioRef.current?.setSource?.();
-    releaseRetiredProxy();
-    if (cancelProxy && isArchiveProxyUrl(playbackSource.uri)) {
-      // A reused native view may still be reading until setSrc runs on its looper.
-      if (keepVideo) retiringProxy.current = playbackSource.uri;
-      else void SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
+    if (handoff.current?.from !== session) {
+      videoRef.current?.setSource?.();
+      externalAudioRef.current?.setSource?.();
+      if (cancelProxy && isArchiveProxyUrl(playbackSource.uri))
+        void SecurityVault?.stopArchivePlayback?.(playbackSource.uri);
     }
+    handoff.current = null;
     return true;
-  }, [session, trackSession, persistPlaybackProgress, playbackSource.uri, releaseRetiredProxy]);
+  }, [session, trackSession, persistPlaybackProgress, playbackSource.uri]);
 
   const closeInternalPlayer = useCallback((cancelProxy: unknown = true) => {
     if (!releaseSession(cancelProxy !== false)) return;
@@ -2477,8 +2492,39 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     teardown.current();
   }, [scope]);
 
+  // A failed lookup or Back can leave the previous title on screen. Reload
+  // it at its saved clock, with a fresh grant if the old one was revoked.
+  const restoreHandoff = async () => {
+    const pending = handoff.current;
+    if (!pending || pending.restoring || pending.from !== session || owner.current !== session) return;
+    pending.restoring = true;
+    try {
+      await pending.stopped;
+      if (handoff.current !== pending) return;
+      const uri = playbackSource.uri;
+      const restored = isArchiveProxyUrl(uri) ? await SecurityVault.prepareArchivePlayback(uri) : uri;
+      if (handoff.current !== pending) {
+        if (typeof restored === 'string' && isArchiveProxyUrl(restored))
+          await SecurityVault.stopArchivePlayback(restored);
+        return;
+      }
+      handoff.current = null;
+      sourceStartMs.current = Math.round(currentTimeRef.current * 1000);
+      hasRestoredResumeRef.current = false;
+      awaitingSource.current = session;
+      setPreparedUrl(typeof restored === 'string' ? restored : uri);
+      setSourceRevision(k => k + 1);
+      if (auxiliarySource.uri) externalAudioRef.current?.setSource?.(auxiliarySource);
+    } catch {
+      if (handoff.current === pending) teardown.current();
+    }
+  };
+
   const showMode = (next: WatchMode) => {
-    if (next !== 'portrait') cancelEpisode();
+    if (next !== 'portrait') {
+      cancelEpisode();
+      void restoreHandoff();
+    }
     clearTimeout(singleTapTimer.current);
     modeRef.current = next;
     setPresentation(next);
@@ -3243,6 +3289,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const retryInspection = useRef<(() => void) | null>(null);
   const closeDetails = () => {
     cancelEpisode();
+    void restoreHandoff();
     preparingFile.current = null;
     cancelExternal();
     archiveOpenRequestRef.current++;
@@ -3304,6 +3351,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (!isIso && !choosingEdition) enterArchiveFolder();
 
       if (SecurityVault?.listZipMediaEntries) {
+        if (playOnOpen && owner.current) {
+          await beginHandoff();
+          if (requestId !== archiveOpenRequestRef.current) return;
+        }
         const rawJson = await fetchZipRawJsonFast(zipUrl, sizeHint);
         if (requestId !== archiveOpenRequestRef.current) return;
         const rawEntries = rawJson ? JSON.parse(rawJson) : [];
@@ -3407,7 +3458,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       writeDebugLog('APP_ARCHIVE_ERR', `${zipItem?.name || ''}: ${e?.message || e}`);
       Alert.alert('Archive Error', String(e?.message || 'Indha archive file-a open panna mudiyala.'));
     } finally {
-      if (requestId === archiveOpenRequestRef.current) setOpeningIso(false);
+      if (requestId === archiveOpenRequestRef.current) {
+        setOpeningIso(false);
+        if (playOnOpen && !preparingFile.current) void restoreHandoff();
+      }
     }
   };
 
@@ -3432,6 +3486,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   // The visible file owns its own inspection, across preview -> playback.
   // Changing player generations or unrelated catalog metadata must not restart it.
   const inspectionGroup = inlineSession ? null : versionGroup;
+  // Only a frame from the committed source can release the visible episode's
+  // probe. A preview may already show the next episode while the old ID is ready.
+  const frameReady = !!inlineSession && !previewing && playbackIdentity !== null &&
+    displayedPlayer === playbackIdentity;
+  const waitingProbe = useRef<{file: any; release: () => void} | null>(null);
+  React.useLayoutEffect(() => {
+    const waiting = waitingProbe.current;
+    if (frameReady && waiting?.file === selectedFile) waiting?.release();
+  }, [frameReady, selectedFile]);
   const inspectionInputs = useRef({mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl});
   React.useLayoutEffect(() => {
     inspectionInputs.current = {mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl};
@@ -3445,10 +3508,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     mediaInspection.current = inspection;
     const { signal } = inspection;
 
-    // Read cached specs immediately. Defer only expensive native work while
-    // the user skips episodes, independently of the stream preparation timer.
-    let miTimer: ReturnType<typeof setTimeout>;
-    const settled = new Promise<void>(resolve => { miTimer = setTimeout(resolve, 350); });
+    // Cache reads bypass this gate. Keep browsing's 350ms debounce, but yield
+    // uncached player probes until the first frame or a bounded safety deadline.
+    let timer: ReturnType<typeof setTimeout>;
+    const settled = new Promise<void>(resolve => {
+      if (inline) {
+        waitingProbe.current = {file: selectedFile, release: resolve};
+        if (frameReady) resolve();
+      }
+      timer = setTimeout(resolve, inline ? 2500 : 350);
+    });
     const runMultiMediaInfo = async () => {
       for (const fileObj of targets) {
         if (signal.aborted || !fileObj?.name) break;
@@ -3487,6 +3556,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
         await settled;
         if (signal.aborted) break;
+        // Play from PiP can still have a static Details visit until commit.
+        // Its replacement starts its own frame gate. Bound the wait on failure.
+        if (!inline && (preparingFile.current || handoff.current)) {
+          await new Promise<void>(resolve => { timer = setTimeout(resolve, 2500); });
+          if (signal.aborted) break;
+        }
         if (!MediaInfoModule?.inspectMedia) {
           if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
           continue;
@@ -3537,7 +3612,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return () => {
       inspection.abort();
       mediaInspection.current = null;
-      clearTimeout(miTimer);
+      if (inline) waitingProbe.current = null;
+      clearTimeout(timer);
       clearTimeout(deadline);
       setSpecProbe(null);
     };
@@ -4444,6 +4520,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     let unclaimed: string | undefined;
     try {
+      if (replacing) {
+        if (replacing !== session) return;
+        await beginHandoff();
+        if (!current()) return;
+      }
       const source = await resolvePlaybackUrl(file, undefined, transition?.signal);
       if (!current()) return;
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
@@ -4478,7 +4559,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           ? {path: seriesPath, displayPath: currentPath} : undefined,
       };
       const nextUrl = typeof prepared === 'string' ? prepared : url;
-      if (replacing && !releaseSession(!live || playbackSource.uri !== nextUrl, !!live)) return;
+      if (replacing && !releaseSession()) return;
       if (live) {
         selectedFileRef.current = file;
         setSelectedFile(file);
@@ -4513,7 +4594,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         // The next queued episode must not race a late proxy unreserve.
         await SecurityVault?.stopArchivePlayback?.(unclaimed).catch(() => {});
       }
-      if (preparingFile.current === request) preparingFile.current = null;
+      if (preparingFile.current === request) {
+        preparingFile.current = null;
+        if (replacing && owner.current === replacing) void restoreHandoff();
+      }
     }
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(mode);
@@ -4551,6 +4635,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     openFile({name: row.fileName, isoPending: true,
       _resumeArt: {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl}});
     try {
+      if (owner.current) {
+        await beginHandoff();
+        if (request !== archiveOpenRequestRef.current) return;
+      }
       const file = await resolveHistoryFile(row);
       if (request !== archiveOpenRequestRef.current) return;
       setVersionGroup([file]);
@@ -4663,12 +4751,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     preparingFile.current = null;
     archiveOpenRequestRef.current++;
     const target = file._parentPath || currentPath === from.path ? file : {...file, _parentPath: from.path};
+    // Observe a possible bridge rejection now and handle it in the queued load.
+    void beginHandoff()?.catch(() => {});
     queueEpisode({file: target, editions, from}, async signal => {
       try {
         await switchInlineSource(target, editions, from, 'episode', signal);
       } catch (error) {
         if (!signal.aborted && owner.current === from)
           Alert.alert('Playback error', playbackErrorMessage(error, 'Could not open the episode.'));
+      } finally {
+        if (!signal.aborted && owner.current === from) void restoreHandoff();
       }
     });
   };
@@ -5721,13 +5813,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           }}
           onLoadStart={() => {
             if (activeTrackSession.current !== trackSession) return;
-            releaseRetiredProxy();
             awaitingSource.current = null;
             setLoadedPlayer(null);
           }}
           onLoad={meta => {
             if (activeTrackSession.current !== trackSession) return;
-            releaseRetiredProxy();
             awaitingSource.current = null;
             setLoadedPlayer(playbackIdentity);
             void handleVideoLoad(meta);

@@ -61,6 +61,7 @@ jest.mock('react-native', () => {
     getDeviceHdrCapabilities: jest.fn().mockResolvedValue({dv: true, hdr10: true, hdr10Plus: false, hlg: true}),
     setSystemVolume: jest.fn(),
     setPreferredHdrMode: jest.fn().mockResolvedValue(true),
+    finishPlaybackHandoff: jest.fn().mockResolvedValue(true),
     removeWatchProgress: jest.fn().mockResolvedValue(true),
   };
   return rn;
@@ -171,10 +172,13 @@ async function closeSpecs() {
   await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
 }
 
+const clearSource = jest.fn();
 async function mount(onRender?: React.ProfilerOnRenderCallback, onLogout = jest.fn()) {
   const app = <AuthenticatedApp uid="test-user" onLogout={onLogout} />;
   await Renderer.act(async () => {
-    renderer = Renderer.create(onRender ? <React.Profiler id="details" onRender={onRender}>{app}</React.Profiler> : app);
+    renderer = Renderer.create(onRender ? <React.Profiler id="details" onRender={onRender}>{app}</React.Profiler> : app, {
+      createNodeMock: element => element.type === 'Video' ? {setSource: clearSource, seek: jest.fn()} : null,
+    });
   });
   await Renderer.act(async () => { jest.advanceTimersByTime(500); });
 }
@@ -428,7 +432,10 @@ test('inline ZIP Next Episode inspects a separate probe handle without replacing
     await pressControl('detail_play_btn');
     await pressControl('detail_next_ep_btn');
     await Renderer.act(async () => { jest.advanceTimersByTime(500); });
-    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(live.link);
+    const next = renderer.root.findByType('Video' as any);
+    expect(next.props.source.uri).toBe(live.link);
+    expect(inspect).not.toHaveBeenCalled();
+    await Renderer.act(async () => { next.props.onLoadStart(); next.props.onReadyForDisplay(); });
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(inspect).toHaveBeenCalledWith(alternate, live.name, '');
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_specs_btn'}))).toContain('AAC');
@@ -4633,6 +4640,8 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
       expect(video.props.rate).toBe(1.25);
       expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
       expect(vault.stopArchivePlayback).not.toHaveBeenCalled();
+      expect(clearSource).not.toHaveBeenCalled();
+      expect(NativeModules.VideoPlayerManager.finishPlaybackHandoff).not.toHaveBeenCalled();
     }
     await pressControl('player_back');
     await settleDock();
@@ -4642,6 +4651,38 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
   } finally { back.mockRestore(); }
 }, 30000);
+
+test('PiP hands off the old source before Continue Watching can read a ZIP header', async () => {
+  const vault = NativeModules.SecurityVault;
+  const member = {name: 'Crest.S01E01.mkv', isZipEntry: true, archiveFormat: 'ZIP',
+    outerName: 'Crest.zip', outerPath: '/0:/Crest.zip', outerSize: 5000,
+    archiveEntryPath: 'Crest.S01E01.mkv', link: 'http://127.0.0.1/zip/new/episode.mkv'};
+  const row = watchRecord(member, '/0:/', 'https://library', {}, 80, 800, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Summit.2026.HEVC.mkv', mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const old = renderer.root.findByType('Video' as any).props;
+  await pressControl('player_back');
+  await settleDock();
+  const barrier = NativeModules.VideoPlayerManager.finishPlaybackHandoff;
+  let stopped!: () => void;
+  barrier.mockImplementationOnce(() => new Promise<void>(done => { stopped = done; }));
+  vault.listZipMediaEntries.mockClear()
+    .mockResolvedValueOnce(JSON.stringify([member]))  // History listing
+    .mockResolvedValueOnce(JSON.stringify([member])); // Playback registration
+  await pressControl('cw_play_0');
+  expect(clearSource).toHaveBeenCalledWith();
+  expect(barrier).toHaveBeenCalledWith(old.source.uri);
+  expect(clearSource.mock.invocationCallOrder[0]).toBeLessThan(barrier.mock.invocationCallOrder[0]);
+  expect(vault.listZipMediaEntries).not.toHaveBeenCalled();
+  await Renderer.act(async () => stopped());
+  expect(vault.listZipMediaEntries).toHaveBeenCalled();
+  expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(member.link);
+}, 20000);
 
 test('browsing and saving B leaves A intact, and a late cancelled B cannot replace C', async () => {
   const vault = NativeModules.SecurityVault;
@@ -4683,7 +4724,8 @@ test('browsing and saving B leaves A intact, and a late cancelled B cannot repla
     vault.prepareArchivePlayback.mockRejectedValueOnce(new Error('unavailable'));
     await pressControl('detail_play_btn');
     expect(alert).toHaveBeenCalled();
-    expect(a.props.source).toBe(props.source);
+    expect(a.props.source.uri).toBe(props.source.uri);
+    expect(a.props.source).not.toBe(props.source);
   } finally { alert.mockRestore(); }
   let resolve!: (uri: string) => void;
   vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { resolve = done; }));
@@ -4855,7 +4897,7 @@ test('inline quality from Continue Watching switches the mounted stream at the l
   await Renderer.act(async () => { firstReady(); await video.props.onLoad({duration: 800}); });
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(covers()).toHaveLength(0);
-  await Renderer.act(async () => video.props.onProgress({currentTime: 123}));
+  await Renderer.act(async () => video.props.onProgress({currentTime: 125.375}));
   await tapPoster('detail_quality_btn');
   expect(renderer.root.findByType(ChoiceModal).props.sheet).toBe(true);
   expect(renderedText(option(0))).toContain('Playing');
@@ -4868,7 +4910,7 @@ test('inline quality from Continue Watching switches the mounted stream at the l
   expect(video.props.source.uri).toContain(files[0].name);
   expect(covers().length).toBeGreaterThan(0);
   expect(renderedText(card())).toContain('4K');
-  await Renderer.act(async () => video.props.onProgress({currentTime: 125.375}));
+  await Renderer.act(async () => video.props.onProgress({currentTime: 0}));
   await Renderer.act(async () => prepared());
   expect(renderer.root.findByType('Video' as any)).toBe(video);
   expect(video.props.source).toMatchObject({uri: expect.stringContaining(files[1].name), startPosition: 125375});
@@ -4897,7 +4939,7 @@ test('inline quality from Continue Watching switches the mounted stream at the l
     await tapPoster('detail_ver_0');
     await settleDock();
     expect(alert).toHaveBeenCalled();
-    expect(video.props.source).toBe(source);
+    expect(video.props.source).toMatchObject({uri: source.uri, startPosition: 125375});
     expect(renderedText(card())).toContain('1080p');
     expect(renderedText(card())).toContain('Playing');
   } finally { alert.mockRestore(); }
@@ -5102,14 +5144,20 @@ describe('Series episode navigation', () => {
     inspect.mockImplementationOnce(() => new Promise(done => { old = done; }))
       .mockImplementationOnce(() => new Promise(done => { finish = done; }));
     await Renderer.act(async () => { jest.advanceTimersByTime(360); });
+    expect(inspect).not.toHaveBeenCalled();
+    await Renderer.act(async () => video.props.onReadyForDisplay());
     expect(inspect).toHaveBeenCalledWith(expect.any(String), files[0].name, '');
     for (let n = 2; n <= 8; n++) await tapPoster('detail_next_ep_btn');
     await Renderer.act(async () => { jest.advanceTimersByTime(360); });
-    expect(inspect).toHaveBeenCalledTimes(2);
-    expect(inspect).toHaveBeenLastCalledWith(expect.stringContaining('S01E08'), files[8].name, '');
+    expect(inspect).toHaveBeenCalledTimes(1);
     expect(video.props.source.uri).toContain('S01E01');
     await Renderer.act(async () => { jest.advanceTimersByTime(50); });
     expect(video.props.source.uri).toContain('S01E08');
+    await Renderer.act(async () => video.props.onLoadStart());
+    expect(inspect).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => video.props.onReadyForDisplay());
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(inspect).toHaveBeenLastCalledWith(expect.stringContaining('S01E08'), files[8].name, '');
     await pressControl('detail_specs_btn');
     const card = renderer.root.findByType(MediaSpecsCard);
     await finishSpecsEntrance();
@@ -5143,7 +5191,10 @@ describe('Series episode navigation', () => {
     NativeModules.MediaInfoModule.inspectMedia.mockResolvedValueOnce(null);
     await tapPoster('detail_next_ep_btn');
     expect(strip()).not.toContain('13.93 Mbps');
-    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(2499); });
+    expect(NativeModules.MediaInfoModule.inspectMedia).not.toHaveBeenCalled();
+    await Renderer.act(async () => { jest.advanceTimersByTime(1); });
+    expect(NativeModules.MediaInfoModule.inspectMedia).toHaveBeenCalledTimes(1);
     await pressControl('detail_specs_btn');
     expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
   }, 20000);
@@ -5154,7 +5205,7 @@ describe('Series episode navigation', () => {
     let finish!: (data: unknown) => void;
     NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(done => { finish = done; }));
     await tapPoster('detail_next_ep_btn');
-    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    await Renderer.act(async () => { jest.advanceTimersByTime(2500); });
     await pressControl('detail_specs_btn');
     const card = renderer.root.findByType(MediaSpecsCard);
     expect(card.props.status).toBe('scanning');
@@ -5202,19 +5253,23 @@ describe('Series episode navigation', () => {
     } finally { alert.mockRestore(); }
   }, 30000);
 
-  test('two presses before repaint advance twice and retire the old proxy only after replacement', async () => {
+  test('two presses before repaint stop the old proxy once before resolving the last episode', async () => {
     await openEpisodeList();
     const old = 'http://127.0.0.1:42/zip/prior/episode.mkv';
     vault.prepareArchivePlayback.mockResolvedValueOnce(old);
     await tapPoster('series_start');
     const video = renderer.root.findByType('Video' as any);
     const next = renderer.root.findByProps({focusId: 'detail_next_ep_btn'}).props.onPress;
+    let stopped!: () => void;
+    vault.stopArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { stopped = done; }));
     await Renderer.act(async () => { next(); next(); });
-    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
-    expect(video.props.source.uri).toContain('S01E03');
-    expect(vault.stopArchivePlayback).not.toHaveBeenCalledWith(old);
-    await Renderer.act(async () => video.props.onLoadStart());
+    expect(clearSource).toHaveBeenCalledTimes(1);
     expect(vault.stopArchivePlayback).toHaveBeenCalledWith(old);
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => stopped());
+    expect(video.props.source.uri).toContain('S01E03');
+    expect(vault.stopArchivePlayback).toHaveBeenCalledTimes(1);
   }, 20000);
 
   test('a superseded native registration is retired before starting the latest episode', async () => {
