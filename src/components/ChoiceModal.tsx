@@ -108,7 +108,7 @@ function DraggableSheet({control, onLightweightEntry, virtualizedBody, compact, 
           height.current = measured;
           setExtent(measured);
         }}>
-        <GlassSurface active={!onLightweightEntry}/>
+        {!onLightweightEntry && <GlassSurface/>}
         <View collapsable={false} testID="sheet-drag-header" style={[styles.dragHeader, compact && styles.compactHeader]} {...gestures.header}>
           {staticContent
             ? <View collapsable={false} onStartShouldSetResponder={claimStaticTouch}>{dragHeader}</View>

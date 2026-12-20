@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.12]
+
+- Give Full Specs a solid dark background so Details stays out of view.
+- Show episode stills or clean landscape artwork until the player is ready, including episode and quality changes.
+
 ## [2.0.17-miniplayer.11]
 
 - Speed up Full Specs, reset sticky headers and ease into portrait playback.

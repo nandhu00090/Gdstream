@@ -50,6 +50,12 @@ test('language, landscape geometry, resolution, votes and unique paths select re
   expect(pick([])).toMatchObject({heroBackdropIsTextless: false, heroBackdropUrl: cdn + 'w500/poster.jpg', detailBackdrops: []});
 });
 
+test('playback keeps a neutral scene even when a higher-rated titled Hero wins', () => {
+  const picked = selectArtwork({...artwork, logos: [], backdrops: [en, {...frame, vote_average: 2}]});
+  expect(picked.heroBackdropUrl).toBe(cdn + 'w1280/english.jpg');
+  expect(picked.neutralBackdropUrl).toBe(cdn + 'w780/frame.jpg');
+});
+
 test('Watch Next retains the original-language title independently of the textless Hero and records a missing alternative', () => {
   expect(selectArtwork(artwork, 'ta')).toMatchObject({heroBackdropUrl: cdn + 'w1280/frame.jpg', watchBackdropUrl: cdn + 'w780/tamil.jpg'});
   expect(selectArtwork({...artwork, backdrops: [frame, en]}, 'ta').watchBackdropUrl).toBe(cdn + 'w780/english.jpg');

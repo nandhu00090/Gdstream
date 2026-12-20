@@ -17,7 +17,7 @@ interface Asset {
 interface Images {backdrops: Asset[]; posters: Asset[]; logos: Asset[]}
 export interface TitleArtwork {
   heroBackdropIsTextless: boolean; heroBackdropUrl: string | null; detailBackdrops: string[]; logoUrl: string | null; posterUrl: string | null;
-  watchBackdropUrl?: string | null;
+  watchBackdropUrl?: string | null; neutralBackdropUrl?: string | null;
   logoAspectRatio: number | null; unverifiedTextlessBackdrop?: boolean;
 }
 type Kind = 'movie' | 'tv';
@@ -70,7 +70,8 @@ export function selectArtwork(images: Images, original = '', primaryPoster = '',
     const tag = imageLanguage(asset.iso_639_1);
     return tag && tag !== 'xx';
   }).sort((a, b) => preference(a, [lang, 'en']) - preference(b, [lang, 'en']))[0];
-  return {unverifiedTextlessBackdrop, watchBackdropUrl: url('w780', titled), heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
+  return {unverifiedTextlessBackdrop, neutralBackdropUrl: url('w780', neutral[0]),
+    watchBackdropUrl: url('w780', titled), heroBackdropUrl: paths[0] || posterUrl, heroBackdropIsTextless: backdrops[0]?.iso_639_1 === null,
     detailBackdrops: paths.length > 1 ? paths.slice(1, 7) : paths,
     logoUrl: url('w500', logo), logoAspectRatio: Number.isFinite(aspect) && aspect > 0 ? aspect : null, posterUrl};
 }
@@ -104,6 +105,7 @@ function validSavedArtwork(row: any): row is SavedArtwork {
   if (!Number.isFinite(row?.at)) return false;
   const art = row.art;
   return art === null || (Array.isArray(art?.detailBackdrops) && art.detailBackdrops.every((uri: unknown) => typeof uri === 'string')
+    && (art.neutralBackdropUrl == null || typeof art.neutralBackdropUrl === 'string')
     && (art.logoUrl == null || typeof art.logoUrl === 'string') && ['heroBackdropUrl', 'posterUrl'].every(field => art[field] === null || typeof art[field] === 'string'));
 }
 
@@ -166,6 +168,7 @@ export class TitleArtworkCache {
               // Re-select legacy titled images once, preserving the cached fallback offline.
               if (!row.heroPairChecked && (!art.heroBackdropIsTextless || !art.logoUrl)) row.at = -Infinity;
               if (art.watchBackdropUrl) art.watchBackdropUrl = tmdbImageUrl(art.watchBackdropUrl);
+              if (art.neutralBackdropUrl) art.neutralBackdropUrl = tmdbImageUrl(art.neutralBackdropUrl);
               art.detailBackdrops = art.detailBackdrops.map(uri => tmdbImageUrl(uri));
               const hasRatio = art.logoAspectRatio === null || (Number.isFinite(art.logoAspectRatio) && art.logoAspectRatio > 0);
               if (typeof art.heroBackdropIsTextless !== 'boolean' || !hasRatio ||

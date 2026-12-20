@@ -31,6 +31,7 @@ import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/componen
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
+import {StreamLoadingCover} from './src/player/StreamLoadingCover';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
@@ -836,20 +837,6 @@ const SubtitleSpecRows = React.memo(function SubtitleSpecRows({vMi, specTracks, 
   );
 });
 
-function PortraitLaunchFade({reduced}: {reduced: boolean}) {
-  const veil = useRef(new Animated.Value(1)).current;
-  const [complete, setComplete] = useState(false);
-  React.useLayoutEffect(() => {
-    if (reduced) return;
-    const fade = Animated.timing(veil, {toValue: 0, duration: 180, easing: Easing.out(Easing.cubic),
-      isInteraction: false, useNativeDriver: true});
-    fade.start(({finished}) => { if (finished) setComplete(true); });
-    return () => fade.stop();
-  }, [veil, reduced]);
-  return reduced || complete ? null : <Animated.View testID="portrait-launch-fade" pointerEvents="none"
-    style={[StyleSheet.absoluteFill, {backgroundColor: '#07080C', opacity: veil}]}/>;
-}
-
 function VolumeVideo({level, ducked, externalTrack, ...props}: React.ComponentPropsWithRef<typeof Video> & {
   level: PlayerValue<number>; ducked?: boolean; externalTrack?: {uri: string; syncMs: number};
 }) {
@@ -1435,7 +1422,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   type Session = WatchSession<any, SeasonFolderItem> & {
     series?: {path: string; displayPath: string};
     resume: number | null;
-    episodeSwitch?: boolean;
   };
   type InlineSwitch = {from: Session; kind: 'quality' | 'episode'; signal?: AbortSignal};
   const [session, setSession] = useState<Session | null>(null);
@@ -1879,7 +1865,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + sourceRevision : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
 
-  const [displayedRevision, setDisplayedRevision] = useState(0);
+  const [displayedPlayer, setDisplayedPlayer] = useState<string | null>(null);
+  const [qualityPending, setQualityPending] = useState<{from: Session} | null>(null);
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
 
   const videoRef = useRef<any>(null);
@@ -4477,7 +4464,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       // its own history on load, keeping the existing browser stack and siblings.
       if (changingQuality) startMs = Math.round(currentTimeRef.current * 1000);
       const next: Session = live ? {
-        ...live, file, editions, episodeSwitch: !changingQuality, path: file._parentPath || live.path,
+        ...live, file, editions, path: file._parentPath || live.path,
         listKey: !changingQuality && live.listKey === live.file.name ? file.name : live.listKey,
         resume: changingQuality ? startMs / 1000 : null,
       } : {
@@ -4559,7 +4546,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const request = ++archiveOpenRequestRef.current;
     fromContinueWatching.current = true;
     if (!owner.current) setPlayMode('resuming');
-    openFile({name: row.fileName, isoPending: true});
+    // A bare E01 filename has no season until the archive entry resolves.
+    // Keep the interim image out of episode discovery and its hydration queue.
+    openFile({name: row.fileName, isoPending: true,
+      _resumeArt: {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl}});
     try {
       const file = await resolveHistoryFile(row);
       if (request !== archiveOpenRequestRef.current) return;
@@ -4690,12 +4680,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (previewing) return previewEpisode(file, qualityVersions, inlineSession);
     preparingFile.current = null;
     archiveOpenRequestRef.current++;
-    if (!file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name)) {
-      void openZipArchiveFile(file, file._parentPath || inlineSession.path, true, qualityVersions, inlineSession);
-      return;
-    }
-    setOpeningIso(false);
-    switchInlineSource(file, qualityVersions, inlineSession, 'quality');
+    const request = {from: inlineSession};
+    setQualityPending(request);
+    const archive = !file.isZipEntry && /\.(iso|zip|rar)$/i.test(file.name);
+    if (!archive) setOpeningIso(false);
+    const preparation = archive
+      ? openZipArchiveFile(file, file._parentPath || inlineSession.path, true, qualityVersions, inlineSession)
+      : switchInlineSource(file, qualityVersions, inlineSession, 'quality');
+    void preparation.finally(() => setQualityPending(current => current === request ? null : current));
   };
 
   const selectEdition = (file: any, editions: any[], play = false) => {
@@ -5625,10 +5617,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // 🔥 1. INTERNAL VIDEO PLAYER OVERLAY (Keeps Home & Series FlatLists mounted underneath!) 🔥
   const renderPlayerOverlay = () => {
+    if (playMode !== 'resuming' && (!session || playMode !== 'internal')) return null;
+    // Preview points at the requested episode throughout the debounce. A docked
+    // player must never borrow the artwork of another open Details page.
+    const file = previewing?.file ?? playerFile;
+    const episode = previewing ? selectedEpisode : playingEpisode || (file === selectedFile ? selectedEpisode : undefined);
+    const loading = playMode === 'resuming' || !!previewing || (portrait && qualityPending?.from === session) ||
+      displayedPlayer !== playbackIdentity;
+    const cover = file && <StreamLoadingCover file={file} episode={episode} loading={loading}
+      reduced={reduceChromeMotion} meta={file._resumeArt ?? (previewing ? inspectedArt : playingArt)}
+      parent={episode ? metadataMap[episode.show.title] || (file === selectedFile ? seriesArt : undefined) : undefined}/>;
     if (playMode === 'resuming') return <Animated.View testID="stream-start" pointerEvents="none"
       style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'},
         launchingInline && {height: bounds.below, bottom: undefined, paddingTop: dockInsets.top, opacity: inlineReveal}]}>
-      <StudioSpinner centered caption="Loading stream..." />
+      {cover}
     </Animated.View>;
     if (!session || playMode !== 'internal') return null;
     const art = playerFile.metadata || metadataMap[playerFile.outerName || playerFile.name];
@@ -5639,8 +5641,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const canSwitchDvHdr = (effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri) &&
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
-    const switchingPicture = !!previewing || (session.episodeSwitch && displayedRevision !== sourceRevision);
-    const loading = switchingPicture || loadedPlayer !== playbackIdentity;
     const busy = loading || isVideoBuffering;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
@@ -5716,8 +5716,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           focusable={false}
           progressUpdateInterval={dvdSelected ? 80 : 500}
           onReadyForDisplay={() => {
-            if (session.episodeSwitch && owner.current === session && activeTrackSession.current === trackSession &&
-                awaitingSource.current !== session) setDisplayedRevision(sourceRevision);
+            if (owner.current === session && activeTrackSession.current === trackSession &&
+                awaitingSource.current !== session) setDisplayedPlayer(playbackIdentity);
           }}
           onLoadStart={() => {
             if (activeTrackSession.current !== trackSession) return;
@@ -5801,8 +5801,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         />
         </Animated.View>
         </PlayerViewport>
-        {/* Reveal the native SurfaceView without changing its alpha or ownership. */}
-        {!IS_TV && <PortraitLaunchFade reduced={reduceChromeMotion}/>}
 
         {separateAudioPlayer && !!externalAudio && (
           <VolumeVideo level={volumeRef} ducked={interruption === 'duck'}
@@ -5835,10 +5833,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
           <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay} size={subtitleSize} />}
 
-        {switchingPicture && <View testID="episode-loading-cover" pointerEvents="none"
-          style={[styles.playerBufferingOverlay, {backgroundColor: '#07080C'}]}>
-          <StudioSpinner centered caption="Loading stream..." />
-        </View>}
+        {cover}
         {!docked && <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
           enabled={!isLocked && !activeMenu && !watchPreview && !isScrubbing && !updateModalOpen}
           collapseGesture={portrait ? portraitPan : undefined}
@@ -5906,8 +5901,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </StudioHud>
         <PlayerLevelHud sample={levelOsd} leftInset={horizontalGutters.paddingLeft}
           rightInset={horizontalGutters.paddingRight} />
-        {busy && !switchingPicture && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
-          <StudioSpinner centered caption={loading ? 'Loading stream...' : 'Buffering...'} />
+        {isVideoBuffering && !loading && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
+          <StudioSpinner centered caption="Buffering..." />
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {!portrait && trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">

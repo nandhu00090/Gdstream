@@ -93,7 +93,7 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
   }, [status, cadence, instant]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
   // Keep the header stationary when the placeholder gives way to measured rows.
-  return <ChoiceModal onLightweightEntry={entered} instant={instant} control={control} sheet staticContent
+  return <ChoiceModal cardStyle={styles.surface} onLightweightEntry={entered} instant={instant} control={control} sheet staticContent
     scrollProps={{style: {height: Math.min(height * 0.68, 510)}}} dragHeader={<>
     <View style={styles.handle} />
     <View style={styles.header}>
@@ -120,6 +120,7 @@ export const specStyles = StyleSheet.create({
   secondary: {fontSize: 11, fontWeight: '500', lineHeight: 16, color: '#9DA7B8', marginTop: 3},
 });
 const styles = StyleSheet.create({
+  surface: {backgroundColor: '#12141B'},
   handle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},
   header: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 52},
   headerCopy: {flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7},
