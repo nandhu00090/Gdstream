@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.15]
+
+- Choose Dolby Vision or HDR10 from two compact, evenly sized tiles.
+- Keep the floating player above the keyboard and return it to the dock when typing ends.
+- Reduce the gap between Cast & Crew and More Like This.
+
 ## [2.0.17-miniplayer.14]
 
 - Tighten Full Specs and Profile spacing and keep Log Out in Profile & Settings.

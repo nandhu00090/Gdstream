@@ -1054,6 +1054,9 @@ test('notification Details hydrates a punctuated movie before Home has credits o
     expect(StyleSheet.flatten(chips().style).minHeight).toBe(rowHeight);
     expect(renderer.root.findAllByProps({testID: 'cast-placeholder'})).toHaveLength(0);
     expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'cast-loaded'}).props.style).minHeight).toBe(reserve);
+    const sectionMargin = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style).marginTop;
+    expect(sectionMargin('cast-loaded')).toBe(24);
+    expect(sectionMargin('detail-related')).toBe(12);
     const screen = renderedText(renderer.toJSON());
     expect(screen).toContain(movie.title);
     expect(screen).toContain('★ 7.5');
@@ -1277,7 +1280,7 @@ test('downloads render a clean episode caption and route glass controls to the n
   } finally { animate.mockRestore(); }
 });
 
-test('tapping outside the format card exits without selecting an engine, then HDR10 can be chosen', async () => {
+test.each(['dv', 'hdr'])('compact format tiles dismiss without playback, then start the chosen %s engine', async mode => {
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
     name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
     mediaInfo: {hasDV: true, hasHDR: true, languages: []},
@@ -1294,15 +1297,24 @@ test('tapping outside the format card exits without selecting an engine, then HD
     await press('card_0');
     await press('detail_play_btn');
     const modal = renderer.root.findByType(ChoiceModal);
-    const backdrop = modal.findByProps({testID: 'choice-backdrop'});
-    await Renderer.act(async () => backdrop.props.onPress());
+    expect(StyleSheet.flatten(modal.props.cardStyle).backgroundColor).toBe('#12141B');
+    const tiles = modal.findByProps({testID: 'format-tiles'});
+    expect(StyleSheet.flatten(tiles.props.style)).toMatchObject({flexDirection: 'row', alignItems: 'stretch'});
+    const choices = tiles.findAll(node => !!node.props.focusId);
+    expect(choices.map(node => node.props.focusId)).toEqual(['hdr_dv_btn', 'hdr_10_btn']);
+    for (const tile of choices) expect(StyleSheet.flatten(tile.props.style)).toMatchObject({flex: 1, minHeight: 88});
+    const labels = renderedText(modal);
+    for (const label of ['Play Format', 'Dolby Vision', 'Dynamic HDR', 'HDR10', 'Standard HDR']) expect(labels).toContain(label);
+    expect(labels).not.toMatch(/Cancel|TMDB Movie Title|SELECT DISPLAY FORMAT/);
+    if (mode === 'dv') await press('hdr_close_btn');
+    else await Renderer.act(async () => modal.findByProps({testID: 'choice-backdrop'}).props.onPress());
     expect(modal.props.control.closing).toBe(true);
     expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).not.toHaveBeenCalled();
     await Renderer.act(async () => finish({finished: true}));
     expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
     await press('detail_play_btn');
-    await press('hdr_10_btn');
-    expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
+    await press(mode === 'dv' ? 'hdr_dv_btn' : 'hdr_10_btn');
+    expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).toHaveBeenCalledWith(mode);
   } finally { motion.mockRestore(); }
 }, 20000);
 
@@ -4877,6 +4889,30 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   assertStableDock();
   await Renderer.act(async () => slide(-220, 0));
   await settleDock();
+  const card = () => StyleSheet.flatten(get('miniplayer').props.style);
+  const dockX = () => card().transform[0].translateX;
+  const dockY = () => card().transform[1].translateY;
+  const left = dockX();
+  const restingY = dockY();
+  const screenY = restingY + card().width * 9 / 16 - 96;
+  const video = renderer.root.findByType('Video' as any);
+  try {
+    await Renderer.act(async () => {
+      DeviceEventEmitter.emit('keyboardDidShow', {endCoordinates: {height: 180, screenY}});
+    });
+    const lifted = restingY - 108;
+    expect(dockY()).toBeCloseTo(lifted);
+    expect(dockX()).toBe(left);
+    await Renderer.act(async () => slide(0, 400));
+    expect(dockY()).toBeCloseTo(lifted);
+    await Renderer.act(async () => slide(0, -24));
+    expect(dockY()).toBeCloseTo(lifted - 24);
+  } finally {
+    await Renderer.act(async () => { DeviceEventEmitter.emit('keyboardDidHide', {}); });
+  }
+  expect(dockY()).toBeCloseTo(restingY);
+  expect(dockX()).toBe(left);
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
   assertStableDock();
   await Renderer.act(async () => get('mini-body').props.onPress());
   assertStableDock();

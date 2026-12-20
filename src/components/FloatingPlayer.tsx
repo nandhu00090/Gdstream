@@ -1,5 +1,5 @@
 import React, {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Pressable, StyleSheet, View} from 'react-native';
+import {Keyboard, Pressable, StyleSheet, View} from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Motion, {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
@@ -26,8 +26,19 @@ export function useWatchDetailOpacity(phase: {value: number}, inline: boolean) {
 
 export function useFloatingPlayer(mode: WatchMode, session: object | null, window: WatchWindow) {
   const {width, height, top, bottom, navigation, header, left, right} = window;
-  const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}),
-    [width, height, top, bottom, navigation, header, left, right]);
+  // Keep the dock geometry through reverse expansion if Search still owns the IME.
+  const trackKeyboard = mode !== 'fullscreen' && !!session;
+  const [ime, setIme] = useState<ReturnType<typeof Keyboard.metrics>>();
+  useLayoutEffect(() => {
+    if (!trackKeyboard) return;
+    const show = Keyboard.addListener('keyboardDidShow', event => setIme(event.endCoordinates));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setIme(undefined));
+    setIme(Keyboard.metrics());
+    return () => { show.remove(); hide.remove(); };
+  }, [trackKeyboard]);
+  const keyboard = trackKeyboard ? ime ?? undefined : undefined;
+  const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}, keyboard),
+    [width, height, top, bottom, navigation, header, left, right, keyboard]);
   const phase = useSharedValue(0);
   const [settling, setSettling] = useState(false);
   const revision = useRef(0);
@@ -35,10 +46,25 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   const x = useSharedValue(bounds.maxX);
   const y = useSharedValue(bounds.maxY);
 
+  // A Search header/IME resize must preserve the chosen horizontal dock.
+  useLayoutEffect(() => { x.value = bounds.maxX; }, [session, bounds.maxX, x]);
+
+  // Move the render limit with the picture and its hit targets. The gesture
+  // itself always clamps against the new target, even midway through a lift.
+  const limitY = useSharedValue(bounds.maxY);
+  const previous = useRef({session, maxY: bounds.maxY});
   useLayoutEffect(() => {
-    x.value = bounds.maxX;
-    y.value = bounds.maxY;
-  }, [session, bounds, x, y]);
+    const last = previous.current;
+    previous.current = {session, maxY: bounds.maxY};
+    if (last.session === session && last.maxY === bounds.maxY) return;
+    if (trackKeyboard && last.session === session) {
+      limitY.value = withTiming(bounds.maxY, {duration: 210});
+      y.value = withTiming(bounds.maxY, {duration: 210});
+    } else {
+      limitY.value = bounds.maxY;
+      y.value = bounds.maxY;
+    }
+  }, [trackKeyboard, session, bounds.maxY, limitY, y]);
 
   useLayoutEffect(() => {
     ++revision.current;
@@ -84,12 +110,12 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   };
 
   const frameStyle = useAnimatedStyle(() => ({
-    ...watchTransform(bounds, phase.value, x.value, y.value),
+    ...watchTransform(bounds, phase.value, x.value, y.value, limitY.value),
     opacity: edgeOpacity(width, bounds.maxX, x.value),
   }));
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
+  return {bounds, phase, x, y, limitY, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;
@@ -142,7 +168,7 @@ export function FloatingControls({motion, clock, duration, paused, toggle, close
   motion: MotionState; clock: PlayerValue<number>; duration: number; paused: boolean;
   toggle: () => void; close: () => void; expand: () => void; Button: React.ComponentType<any>;
 }) {
-  const {x, y, bounds, phase, settling} = motion;
+  const {x, y, bounds, phase, settling, limitY} = motion;
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
   const pan = useMemo(() => Gesture.Pan().withTestId('mini-pan').enabled(!settling).maxPointers(1).minDistance(5)
@@ -183,7 +209,7 @@ export function FloatingControls({motion, clock, duration, paused, toggle, close
     return {
       transform: [
         {translateX: p * x.value + (1 - p) * (bounds.width - bounds.picture) / 2},
-        {translateY: p * clamp(y.value, bounds.minY, bounds.maxY) + (1 - p) * (bounds.top + (bounds.height - bounds.miniHeight) / 2)},
+        {translateY: p * clamp(y.value, bounds.minY, limitY.value) + (1 - p) * (bounds.top + (bounds.height - bounds.miniHeight) / 2)},
         {scale: p + (1 - p) * bounds.width / bounds.picture},
       ],
       opacity: edgeOpacity(bounds.width, bounds.maxX, x.value),

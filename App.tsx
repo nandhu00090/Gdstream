@@ -5327,31 +5327,30 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const renderHdrChoiceModal = () => {
     if (!showHdrChoiceModal) return null;
-    const title = selectedFile ? catalogTitle(metadataMap[selectedFile.name]?.title, parseMediaFilename(selectedFile.name, false).cleanTitle) : '';
-    return <ChoiceModal control={formatPicker}>
+    return <ChoiceModal control={formatPicker} cardStyle={styles.formatCard} instant={reduceChromeMotion}>
       <FocusLayerContext.Provider value="hdrModal">
-        <ScrollView bounces={false} keyboardShouldPersistTaps="handled">
-          <Text style={styles.formatEyebrow}>SELECT DISPLAY FORMAT</Text>
-          <Text style={styles.formatTitle} numberOfLines={2}>{title}</Text>
+        <View style={styles.formatHeader}>
+          <Text accessibilityRole="header" style={styles.formatTitle}>Play Format</Text>
+          <FocusableButton catalog touchScaleOnly focusId="hdr_close_btn" accessibilityRole="button"
+            accessibilityLabel="Close format picker" activeScale={0.92} glowBorderRadius={18} hitSlop={4}
+            style={styles.formatClose} onPress={closeFormatModal}>
+            <Icon name="close" size={20} color="#FFFFFF"/>
+          </FocusableButton>
+        </View>
+        <View testID="format-tiles" style={styles.formatTiles}>
           {(['dv', 'hdr'] as const).map(mode => {
             const dv = mode === 'dv';
-            return <FocusableButton key={mode} catalog focusId={dv ? 'hdr_dv_btn' : 'hdr_10_btn'}
+            return <FocusableButton key={mode} catalog touchScaleOnly focusId={dv ? 'hdr_dv_btn' : 'hdr_10_btn'}
               accessibilityRole="button" activeScale={0.97} glowBorderRadius={14} disabled={formatPicker.closing}
-              style={styles.formatOption} onPress={() => startPlaybackWithMode(mode)}>
-              <View style={[styles.formatAccent, dv ? styles.formatViolet : styles.formatAmber]}>
-                <Text style={[styles.formatBadge, {color: dv ? '#D7C4EB' : '#E8CC9E'}]}>{dv ? 'DOLBY VISION' : 'HDR10'}</Text>
-              </View>
-              <View style={styles.formatBody}>
-                <Text style={styles.formatName}>{dv ? 'Play in Dolby Vision (DV)' : 'Play in HDR10'}</Text>
-                <Text style={styles.formatDesc}>{dv ? 'Dynamic scene metadata' : '10-bit HEVC base layer'}</Text>
-              </View>
-              <View style={styles.formatPlay}><Icon name="play-arrow" size={18} color="#E7E2EB" /></View>
+              style={[styles.formatOption, dv ? styles.formatViolet : styles.formatAmber]}
+              onPress={() => startPlaybackWithMode(mode)}>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={styles.formatName}>{dv ? 'Dolby Vision' : 'HDR10'}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.formatDesc, {color: dv ? '#D7C4FF' : '#F4CF91'}]}>
+                {dv ? 'Dynamic HDR' : 'Standard HDR'}
+              </Text>
             </FocusableButton>;
           })}
-          <FocusableButton catalog focusId="hdr_cancel_btn" accessibilityRole="button" style={styles.formatCancel} onPress={closeFormatModal}>
-            <Text style={styles.formatDesc}>Cancel</Text>
-          </FocusableButton>
-        </ScrollView>
+        </View>
       </FocusLayerContext.Provider>
     </ChoiceModal>;
   };
@@ -7443,20 +7442,19 @@ const styles = StyleSheet.create({
   rawFileLabel: { color: '#6C7789', fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
   seasonCheck: {width: 25, height: 25, alignItems: 'center', justifyContent: 'center', borderRadius: 13,
     backgroundColor: 'rgba(229,9,20,0.12)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(229,9,20,0.45)'},
-  formatEyebrow: {fontSize: 11, fontWeight: '700', letterSpacing: 1.4, color: '#D4B4C1'},
-  formatTitle: {fontSize: 22, fontWeight: '700', color: '#FAF7FA', marginTop: 5, marginBottom: 14},
-  formatOption: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 8, padding: 12,
-    borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(20,22,32,0.92)'},
-  formatAccent: {paddingVertical: 4, paddingHorizontal: 7, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth},
-  formatViolet: {backgroundColor: 'rgba(118,83,154,0.18)', borderColor: 'rgba(188,158,219,0.38)'},
-  formatAmber: {backgroundColor: 'rgba(132,98,45,0.18)', borderColor: 'rgba(226,187,123,0.38)'},
-  formatBadge: {fontSize: 10, fontWeight: '700', letterSpacing: 0.4},
-  formatBody: {flex: 1, gap: 3},
-  formatName: {fontSize: 15, fontWeight: '700', color: '#F0ECF3'},
-  formatDesc: {fontSize: 12, color: '#B7B1BF'},
-  formatPlay: {width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: StyleSheet.hairlineWidth, borderColor: '#45404D'},
-  formatCancel: {alignSelf: 'center', paddingHorizontal: 22, minHeight: 36, justifyContent: 'center', borderRadius: 18},
+  formatCard: {backgroundColor: '#12141B', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.18)',
+    padding: 16, paddingTop: 12, maxWidth: 400},
+  formatHeader: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12},
+  formatTitle: {fontSize: 18, fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF'},
+  formatClose: {width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.07)'},
+  formatTiles: {flexDirection: 'row', alignItems: 'stretch', gap: 12},
+  formatOption: {flex: 1, minHeight: 88, alignItems: 'center', justifyContent: 'center', gap: 6, padding: 8,
+    borderRadius: 14, borderWidth: 1},
+  formatViolet: {backgroundColor: 'rgba(157,111,255,0.09)', borderColor: 'rgba(185,147,255,0.32)'},
+  formatAmber: {backgroundColor: 'rgba(243,182,75,0.08)', borderColor: 'rgba(246,199,111,0.32)'},
+  formatName: {fontSize: 16, fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF'},
+  formatDesc: {fontSize: 12, fontFamily: 'PlusJakartaSans-Medium'},
   hdrModalCard: { width: '100%', maxWidth: 400, backgroundColor: '#141821', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#2D3546' },
   hdrModalEyebrow: { color: '#E50914', fontSize: 11, fontWeight: '900', letterSpacing: 1.2 },
   hdrModalTitle: { color: 'white', fontSize: 20, fontWeight: '800', marginTop: 4 },

@@ -70,3 +70,20 @@ it('projects both velocities, docks on either edge and clamps above the tabs', (
   expect(miniDestination(b, b.maxX + 20, 300, 20, 1300, 0).dismiss).toBe(true);
   expect(miniDestination(b, b.maxX + b.picture / 2, 250, 120, 0, 0).dismiss).toBe(true);
 });
+
+it.each([840, 620, 520])('uses the keyboard edge once, including adjustResize to %i dp', height => {
+  const keyboard = {height: 304, screenY: 520};
+  const b = watchBounds({...screen, height}, keyboard);
+  expect(b.maxY + b.miniHeight).toBe(508);
+  expect(miniDestination(b, b.minX, 350, 0, 0, 2200).y).toBe(b.maxY);
+  const frame = watchTransform(b, 1, b.minX, 999);
+  expect(frame.transform[1].translateY! + b.top + (b.height + b.miniHeight) / 2).toBeCloseTo(508);
+});
+
+it('uses height when IME coordinates are unavailable and restores the navigation clearance after hide', () => {
+  const lifted = watchBounds(screen, {height: 320});
+  expect(lifted.maxY + lifted.miniHeight).toBe(508);
+  const resting = watchBounds(screen, {height: 0});
+  expect(resting).toEqual(watchBounds(screen));
+  expect(resting.maxY + resting.miniHeight).toBe(744);
+});

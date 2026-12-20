@@ -37,12 +37,18 @@ export type WatchWindow = {
   navigation: number; header: number;
 };
 
-export function watchBounds(window: WatchWindow) {
+export function watchBounds(window: WatchWindow, keyboard?: {height: number; screenY?: number}) {
   const {width, height: screen, top, bottom, navigation, header, left, right} = window;
   const height = width * 9 / 16;
   // The floating bar's top edge is 4dp below the clearance reserved by Home.
   // Keep that space even while a Details overlay temporarily hides navigation.
-  const dock = bottom + (navigation ? navigation + 8 : 12);
+  // Android adjustResize may already have shortened the window. screenY is
+  // the IME's top edge, so don't subtract its height from that edge again.
+  const keyboardOpen = keyboard && keyboard.height > 0;
+  const visibleBottom = keyboardOpen
+    ? Math.min(screen, keyboard.screenY && keyboard.screenY > 0 ? keyboard.screenY : screen - keyboard.height)
+    : screen;
+  const dock = keyboardOpen ? screen - visibleBottom + 12 : bottom + (navigation ? navigation + 8 : 12);
   const minY = Math.max(top, header) + 8;
   const picture = Math.max(1, Math.min(width * 0.48, width - left - right - 24,
     (screen - dock - minY) * 16 / 9));
@@ -62,12 +68,12 @@ export function collapseDistance(b: MiniBounds, touchY: number) {
 
 // The surface always measures the full portrait slot. Only its compositor
 // transform, corner mask and opacity change, in either direction.
-export function watchTransform(b: MiniBounds, progress: number, x: number, y: number) {
+export function watchTransform(b: MiniBounds, progress: number, x: number, y: number, maxY = b.maxY) {
   'worklet';
   const p = clamp(progress, 0, 1);
   const scale = 1 - p * (1 - b.picture / b.width);
   const translateX = p * (x + (b.picture - b.width) / 2);
-  const translateY = p * (clamp(y, b.minY, b.maxY) - b.top + (b.miniHeight - b.height) / 2);
+  const translateY = p * (clamp(y, b.minY, maxY) - b.top + (b.miniHeight - b.height) / 2);
   return {transform: [{translateX}, {translateY}, {scale}], borderRadius: 12 * p / scale};
 }
 

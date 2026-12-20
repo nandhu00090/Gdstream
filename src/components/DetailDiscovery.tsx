@@ -111,7 +111,7 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
       {!!people.length && <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={people} keyExtractor={personKey} renderItem={renderPerson} getItemLayout={castLayout} ItemSeparatorComponent={gap} />}
     </View>}
-    {!!related.length && <View style={s.section}>
+    {!!related.length && <View testID="detail-related" style={[s.section, (loading || people.length > 0) && s.afterCast]}>
       <Text accessibilityRole="header" style={s.heading}>MORE LIKE THIS</Text>
       <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={related} keyExtractor={relatedKey} renderItem={renderRelated} getItemLayout={posterLayout} ItemSeparatorComponent={gap} />
@@ -120,6 +120,7 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
 });
 const s = StyleSheet.create({
   section: {marginTop: 24, gap: 9},
+  afterCast: {marginTop: 12},
   // Allow two lines each for name and role, plus the director and heading.
   castSection: {minHeight: 214},
   placeholderRail: {flexDirection: 'row', gap: 10, overflow: 'hidden'},
