@@ -136,7 +136,7 @@ test('the spotlight glides to a new tab on the native driver and realigns immedi
 test('Fire TV confirmations and filters keep focusable controls without a drag surface', async () => {
   jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(true);
   const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};
-  await tap(() => { tree = Renderer.create(<StudioDiagnostics page="logout" control={control} show={jest.fn()}
+  await tap(() => { tree = Renderer.create(<StudioDiagnostics page="logout" control={control}
     confirm={jest.fn()} caps={null} version="test" instant/>); });
   expect(tree.root.findByType(GlassSurface)).toBeTruthy();
   expect(tree.root.findAllByProps({testID: 'swipe-sheet'})).toHaveLength(0);
@@ -311,10 +311,10 @@ test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(
           options={[{key: 'last', title: 'REMUX', quality: '1080p', tier: '1080p', detail: 'AVC'}]}/>
       : page === 'media'
         ? <MediaSpecsCard instant control={control} closeButton={<View/>} title="Full Specs" status="ready"
-            filename="film.mkv" footer={null}>{() => <View/>}</MediaSpecsCard>
+            filename="film.mkv">{() => <View/>}</MediaSpecsCard>
         : page === 'filter'
           ? <HomeFilterSheet Button={View} control={control} change={jest.fn()} value={defaultFilters} inset={0} instant/>
-          : <StudioDiagnostics page={page} control={control} show={jest.fn()} confirm={jest.fn()} caps={null} version="test" instant/>;
+          : <StudioDiagnostics page={page} control={control} confirm={jest.fn()} caps={null} version="test" instant/>;
     const render = (bottom: number) => <SafeAreaInsetsContext.Provider value={{top: 32, left: 0, right: 0, bottom}}>
       {content}
     </SafeAreaInsetsContext.Provider>;
@@ -326,6 +326,7 @@ test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(
       await tap(() => tree.update(render(bottom)));
       const style = StyleSheet.flatten(sheet.props.style);
       if (page === 'filter') expect(style.marginBottom).toBe(bottom + 68);
+      else if (page === 'media') expect(style.paddingBottom).toBe(Math.max(18, bottom));
       else expect(style.paddingBottom).toBe(bottom + 12);
       expect(sheet.findByProps({testID: 'sheet-drag-header'})).toBeTruthy();
     }

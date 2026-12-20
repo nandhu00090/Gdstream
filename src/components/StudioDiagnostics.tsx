@@ -12,16 +12,16 @@ const emerald = '#83DDB1';
 
 type ActionProps = {
   focusId: string; label: string; onPress: () => void; icon?: string; text?: string;
-  tone?: 'destructive' | 'destructivePrimary' | 'success'; preferred?: boolean;
+  tone?: 'destructivePrimary' | 'success'; preferred?: boolean;
 };
 
 function Action({focusId, label, onPress, icon, text, tone, preferred}: ActionProps) {
   const [focused, setFocused] = useState(false);
-  const color = tone === 'success' ? emerald : tone === 'destructive' ? '#FFACB5' : '#F0F1F5';
+  const color = tone === 'success' ? emerald : '#F0F1F5';
   return <Pressable nativeID={focusId} accessibilityRole="button" accessibilityLabel={label}
     focusable hasTVPreferredFocus={Platform.isTV && preferred}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPress={onPress}
-    style={({pressed}) => [styles.action, tone === 'destructive' && styles.destructive, tone === 'destructivePrimary' && styles.destructivePrimary,
+    style={({pressed}) => [styles.action, tone === 'destructivePrimary' && styles.destructivePrimary,
       focused && styles.focus, pressed && styles.dimmed]}>
     {icon && <Icon name={icon} size={19} color={color} />}
     {text && <Text accessibilityLiveRegion={tone === 'success' ? 'polite' : 'none'} style={[styles.actionText, {color}]}>{text}</Text>}
@@ -90,9 +90,7 @@ function Logs({control, instant}: Pick<Props, 'control' | 'instant'>) {
   </ChoiceModal>;
 }
 
-function Specs({caps, version, logout, control, instant}: Pick<Props, 'caps' | 'version' | 'control' | 'instant'> & {
-  logout: () => void;
-}) {
+function Specs({caps, version, control, instant}: Pick<Props, 'caps' | 'version' | 'control' | 'instant'>) {
   const model = [caps?.manufacturer, caps?.model].filter(Boolean).join(' ');
   const android = [caps?.androidVersion && 'Android ' + caps.androidVersion, caps?.sdkInt && 'SDK ' + caps.sdkInt].filter(Boolean).join(' • ');
   const capabilities = caps && [
@@ -103,7 +101,6 @@ function Specs({caps, version, logout, control, instant}: Pick<Props, 'caps' | '
       {!Platform.isTV && <View style={styles.handle}/>}
       <View style={styles.header}>
         <Text accessibilityRole="header" style={styles.heading}>Device &amp; Display Specs</Text>
-        <Action focusId="account_logout" label="Logout" text="Logout" tone="destructive" onPress={logout}/>
         <Action focusId="diagnostics_close" label="Back" icon="arrow-back" preferred onPress={control.close}/>
       </View>
     </>}>
@@ -133,21 +130,17 @@ function Specs({caps, version, logout, control, instant}: Pick<Props, 'caps' | '
   </ChoiceModal>;
 }
 
-function LogoutConfirmation({control, confirm, instant, directLogout}: Pick<Props, 'control' | 'confirm' | 'instant' | 'directLogout'>) {
-  // Cancelling logout returns to Device Specs. Finish sliding away before changing that page.
-  const [returning, setReturning] = useState(false);
-  const cancel = React.useCallback(() => setReturning(true), []);
-  const dismiss = !directLogout && !Platform.isTV ? cancel : control.close;
+function LogoutConfirmation({control, confirm, instant}: Pick<Props, 'control' | 'confirm' | 'instant'>) {
   const content = <>
     <Text accessibilityRole="header" style={styles.heading}>Log out of Onyx?</Text>
     <Text style={styles.bodyText}>You can sign in again on this device.</Text>
     <View style={styles.confirmActions}>
-      <Action focusId="studio_cancel" label="Cancel" text="Cancel" preferred onPress={dismiss}/>
+      <Action focusId="studio_cancel" label="Cancel" text="Cancel" preferred onPress={control.close}/>
       <Action focusId="studio_confirm" label="Log Out" text="Log Out" tone="destructivePrimary" onPress={confirm}/>
     </View>
   </>;
   return <ChoiceModal compact instant={instant} staticContent cardStyle={styles.confirmSize}
-    control={{...control, close: dismiss, closing: returning || control.closing, onClosed: returning ? control.close : control.onClosed}}
+    control={control}
     dragHeader={<View style={styles.handle}/>}>
     {Platform.isTV ? <ScrollView style={styles.scroll} contentContainerStyle={styles.confirmBody}>{content}</ScrollView>
       : <View style={styles.confirmBody}>{content}</View>}
@@ -155,17 +148,17 @@ function LogoutConfirmation({control, confirm, instant, directLogout}: Pick<Prop
 }
 
 type Props = {
-  instant?: boolean; directLogout?: boolean;
-  page: StudioPage; show: (page: StudioPage) => void; control: ReturnType<typeof useChoiceModal>;
+  instant?: boolean;
+  page: StudioPage; control: ReturnType<typeof useChoiceModal>;
   caps: DeviceHdrCaps | null | undefined; version: string; confirm: () => void;
 };
-export function StudioDiagnostics({page, show, control, caps, version, confirm, directLogout, instant}: Props) {
+export function StudioDiagnostics({page, control, caps, version, confirm, instant}: Props) {
   if (page === 'logout') {
-    return <LogoutConfirmation control={control} confirm={confirm} instant={instant} directLogout={directLogout}/>;
+    return <LogoutConfirmation control={control} confirm={confirm} instant={instant}/>;
   }
   return page === 'logs'
     ? <Logs control={control} instant={instant}/>
-    : <Specs caps={caps} version={version} logout={() => show('logout')} control={control} instant={instant}/>;
+    : <Specs caps={caps} version={version} control={control} instant={instant}/>;
 }
 
 const styles = StyleSheet.create({
@@ -178,7 +171,6 @@ const styles = StyleSheet.create({
   action: {minHeight: 44, minWidth: 44, paddingHorizontal: 10, flexDirection: 'row', gap: 5, alignItems: 'center',
     justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: border, borderRadius: 12},
   actionText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12},
-  destructive: {backgroundColor: '#331B23', borderColor: '#59303C'},
   destructivePrimary: {backgroundColor: '#752B3A', borderColor: '#8C394B'},
   focus: {borderWidth: 2, borderColor: '#FFFFFF'}, dimmed: {opacity: 0.6},
   scroll: {flexShrink: 1}, sections: {gap: 12}, console: {padding: 12, gap: 5},

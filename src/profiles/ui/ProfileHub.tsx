@@ -89,7 +89,7 @@ export function ProfileHub({debugModeEnabled, disableDebug, nav, version, close,
   }, []);
   return <ProfileOverlay close={close} underSystemBars>
     <View testID="profile-hub" style={s.page}>
-      <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: Math.max(72, bottom + 24)}]} scrollEventThrottle={16}
+      <Animated.ScrollView contentContainerStyle={[s.body, !Platform.isTV && {paddingBottom: bottom + 16}]} scrollEventThrottle={16}
         onScroll={Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true})}>
         <Text style={s.section} accessibilityRole="header">Profiles</Text>
         <ScrollView horizontal style={s.rail} showsHorizontalScrollIndicator={false} contentContainerStyle={s.profiles}>

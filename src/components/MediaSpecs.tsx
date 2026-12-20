@@ -1,5 +1,5 @@
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, LayoutAnimation, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle} from 'react-native';
+import {Animated, Easing, LayoutAnimation, Platform, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MetallicSweep, useIsAppActive} from '../../LoadingAnimations';
@@ -60,9 +60,9 @@ function SpecsSkeleton({instant, pulse}: {instant?: boolean; pulse: Animated.Ani
   </Animated.View>;
 }
 
-export function MediaSpecsCard({instant, control, closeButton, title, status, filename, footer, children}: {
+export function MediaSpecsCard({instant, control, closeButton, title, status, filename, children}: {
   instant?: boolean; control: React.ComponentProps<typeof ChoiceModal>['control']; closeButton: React.ReactElement;
-  title: string; status: Status; filename: string; footer: React.ReactNode;
+  title: string; status: Status; filename: string;
   children: (cadence: Cadence) => React.ReactNode;
 }) {
   const {height} = useWindowDimensions();
@@ -93,8 +93,8 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
   }, [status, cadence, instant]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
   // Keep the header stationary when the placeholder gives way to measured rows.
-  return <ChoiceModal cardStyle={styles.surface} onLightweightEntry={entered} instant={instant} control={control} sheet staticContent
-    scrollProps={{style: {height: Math.min(height * 0.68, 510)}}} dragHeader={<>
+  return <ChoiceModal cardStyle={styles.surface} onLightweightEntry={entered} compactBottom instant={instant} control={control} sheet staticContent
+    scrollProps={{style: {flexGrow: 0, maxHeight: Math.min(height * 0.68, 510)}}} dragHeader={<>
     <View style={styles.handle} />
     <View style={styles.header}>
       <Icon name="tune" size={17} color="#BFC2CE" />
@@ -105,9 +105,12 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
       {closeButton}
     </View>
   </>}>
-    {status === 'ready' && cadence && presented ? children(cadence) : status === 'unavailable'
-      ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton instant={!presented || instant} pulse={breath} />}
-    {footer}
+    {status === 'ready' && cadence && presented ? children(cadence) : status !== 'unavailable' &&
+      <SpecsSkeleton instant={!presented || instant} pulse={breath} />}
+    <View testID="spec-source-file" style={styles.source}>
+      <Text style={specStyles.label}>SOURCE FILE</Text>
+      <Text style={styles.filename} selectable>{filename}</Text>
+    </View>
   </ChoiceModal>;
 }
 
@@ -121,6 +124,9 @@ export const specStyles = StyleSheet.create({
 });
 const styles = StyleSheet.create({
   surface: {backgroundColor: '#12141B'},
+  source: {marginTop: 14, padding: 11, borderRadius: 10, backgroundColor: '#0D1018',
+    borderWidth: 1, borderColor: '#1F2636'},
+  filename: {color: '#A3B0C4', fontSize: 11.5, lineHeight: 16, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace'},
   handle: {width: 32, height: 3, borderRadius: 2, alignSelf: 'center', backgroundColor: '#71727B'},
   header: {flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 52},
   headerCopy: {flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7},

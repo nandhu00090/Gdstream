@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.14]
+
+- Tighten Full Specs and Profile spacing and keep Log Out in Profile & Settings.
+- Open related titles directly while the current video docks.
+- Keep loading artwork clear of playback controls and fade portrait controls together.
+
 ## [2.0.17-miniplayer.13]
 
 - Stop the previous stream before opening another title, episode or quality and cancel superseded ZIP range reads on seek.

@@ -13,8 +13,8 @@ export const StudioSpinner = React.memo(function StudioSpinner({caption, centere
   </View>;
 });
 
-export function StudioHud({visible, interactive, trayPhase, children}: React.PropsWithChildren<{
-  visible: boolean; interactive: boolean; trayPhase: Animated.Value;
+export function StudioHud({visible, interactive, trayPhase, loading, children}: React.PropsWithChildren<{
+  visible: boolean; interactive: boolean; trayPhase: Animated.Value; loading: boolean;
 }>) {
   const phase = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
@@ -32,7 +32,7 @@ export function StudioHud({visible, interactive, trayPhase, children}: React.Pro
   const enabled = visible && interactive;
   return <Animated.View collapsable={false} testID="player-hud" pointerEvents={enabled ? 'box-none' : 'none'}
     importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity}]}>
-    <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />
+    {!loading && <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />}
     <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}>{children}</View>
   </Animated.View>;
 }

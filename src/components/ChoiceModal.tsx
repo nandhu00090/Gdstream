@@ -28,7 +28,7 @@ export function useChoiceModal(enabled = true) {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  onLightweightEntry?: () => void; diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  onLightweightEntry?: () => void; compactBottom?: boolean; diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   if (Platform.isTV && (props.floating || props.compact || props.diagnostic)) {
@@ -73,13 +73,13 @@ function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor
 // below the pan handlers too, before the native Modal claims it in the bubble phase.
 const claimStaticTouch = () => true;
 
-function DraggableSheet({control, onLightweightEntry, virtualizedBody, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
-  const {top, clearance} = useSheetInsets();
+function DraggableSheet({control, onLightweightEntry, compactBottom, virtualizedBody, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
+  const {top, bottom, clearance} = useSheetInsets();
   const {height: windowHeight} = useWindowDimensions();
   // Reserve the navigation strip outside the scrolling viewport, including
   // the virtualized log console. The filter is already above the entire dock.
   const insetStyle = !Platform.isTV && !floating && {
-    paddingBottom: clearance,
+    paddingBottom: compactBottom ? Math.max(bottom, 18) : clearance,
     maxHeight: Math.min(windowHeight * (virtualizedBody ? .9 : .84), windowHeight - top - 8),
   };
   const content = insetStyle ? styles.insetContent : styles.scrollContent;

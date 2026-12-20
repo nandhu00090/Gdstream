@@ -17,7 +17,6 @@ import {
   ViewStyle,
 } from 'react-native';
 
-import {navigationHaptics} from './src/utils/navigationHaptics';
 import {useReducedMotion} from './src/components/OnyxGlass';
 import {MicroPill} from './src/components/CatalogArt';
 
@@ -1052,60 +1051,6 @@ export const MiniEqualizerPulse: React.FC<{
   </View>;
 });
 
-export const CopySpecPill: React.FC<{
-  label?: string;
-  text: string;
-  onCopy: (text: string) => boolean;
-  Button: React.ComponentType<TactileSpringPressableProps>;
-  style?: StyleProp<ViewStyle>;
-  renderIcon?: (copied: boolean) => React.ReactNode;
-}> = ({ label = 'SOURCE FILE', text, onCopy, Button, style, renderIcon }) => {
-  const reduced = useReducedMotion();
-  const [copied, setCopied] = React.useState(false);
-  const morphScale = useRef(new Animated.Value(1)).current;
-  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => () => {
-    clearTimeout(timerRef.current);
-    morphScale.stopAnimation();
-  }, [morphScale]);
-
-  const handleCopy = () => {
-    if (!onCopy(text)) return;
-    navigationHaptics.selection();
-    setCopied(true);
-    if (!reduced) {
-      morphScale.setValue(0.88);
-      Animated.spring(morphScale, {toValue: 1, speed: 28, bounciness: 5, useNativeDriver: true}).start();
-    }
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1800);
-  };
-
-  return (
-    <View style={[styles.copySpecContainer, style]}>
-      <View style={styles.copySpecHeader}>
-        <Text style={styles.copySpecLabel}>{label}</Text>
-        <Button
-          activeScale={reduced ? 1 : 0.96} onPress={handleCopy}
-          glowColor={copied ? '#46D369' : '#64748B'}
-          glowBorderRadius={8}
-          style={[styles.copyChipBtn, copied && styles.copyChipBtnDone]}>
-          <Animated.View style={[styles.copyChipInner, { transform: [{ scale: morphScale }] }]}>
-            {renderIcon ? renderIcon(copied) : null}
-            <Text style={[styles.copyChipText, copied && styles.copyChipTextDone]}>
-              {copied ? 'Copied' : 'Copy'}
-            </Text>
-          </Animated.View>
-        </Button>
-      </View>
-      <Text style={styles.copySpecMono} selectable={true}>
-        {text}
-      </Text>
-    </View>
-  );
-};
-
 // ---------------------------------------------------------------------------
 // 13. Details Action Buttons — 60fps Signature Micro-Animations
 // ---------------------------------------------------------------------------
@@ -1985,58 +1930,6 @@ const styles = StyleSheet.create({
     width: 2.5,
     height: 11,
     borderRadius: 1.5,
-  },
-  copySpecContainer: {
-    marginTop: 14,
-    padding: 11,
-    borderRadius: 10,
-    backgroundColor: '#0D1018',
-    borderWidth: 1,
-    borderColor: '#1F2636',
-  },
-  copySpecHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 6,
-  },
-  copySpecLabel: {
-    color: '#6C7789',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  copyChipBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 7,
-    backgroundColor: '#181E2B',
-    borderWidth: 1,
-    borderColor: '#2E384D',
-  },
-  copyChipBtnDone: {
-    backgroundColor: 'rgba(70, 211, 105, 0.14)',
-    borderColor: '#46D369',
-  },
-  copyChipInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  copyChipText: {
-    color: '#CBD5E1',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  copyChipTextDone: {
-    color: '#46D369',
-    fontWeight: '800',
-  },
-  copySpecMono: {
-    color: '#A3B0C4',
-    fontSize: 11.5,
-    lineHeight: 16,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   playHeroAuraWrap: {
     position: 'relative',

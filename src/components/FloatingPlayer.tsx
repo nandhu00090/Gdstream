@@ -31,6 +31,7 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   const phase = useSharedValue(0);
   const [settling, setSettling] = useState(false);
   const revision = useRef(0);
+  const dockingOverDestination = useRef(false);
   const x = useSharedValue(bounds.maxX);
   const y = useSharedValue(bounds.maxY);
 
@@ -44,9 +45,17 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
     setSettling(false);
     // Keep the actual dock coordinates throughout reverse expansion.
     if (mode === 'portrait' && session) phase.value = withSpring(0, dockSpring);
-    else phase.value = mode === 'mini' ? 1 : 0;
+    else if (mode === 'mini' && dockingOverDestination.current) {
+      y.value = bounds.maxY;
+      phase.value = withSpring(1, dockSpring);
+    } else phase.value = mode === 'mini' ? 1 : 0;
+    dockingOverDestination.current = false;
     return () => { ++revision.current; };
   }, [mode, session, phase]);
+
+  // Recommendations replace the page immediately. Animate only the video
+  // over that destination instead of fading the outgoing page over Home.
+  const dockOverDestination = () => { dockingOverDestination.current = true; };
 
   const reverseDock = useCallback(() => {
     // Invalidate even a completion already queued on the JS thread.
@@ -80,7 +89,7 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   }));
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock};
+  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;

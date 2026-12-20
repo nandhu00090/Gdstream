@@ -136,6 +136,9 @@ async function settleDock() {
 function watchGesture(id: string) {
   return renderer.root.find(node => node.props.gesture?.config?.withTestId === id).props.gesture.config;
 }
+async function firstFrame() {
+  await Renderer.act(async () => renderer.root.findByType('Video' as any).props.onReadyForDisplay());
+}
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
@@ -233,55 +236,46 @@ test('uncached ISO opens details before inspection resolves; back rejects late c
   expect(renderer.root.findAllByProps({ focusId: 'detail_play_btn' })).toHaveLength(0);
 }, 20000);
 
-test('the Details action row preserves My List, expandable synopsis and source filename copy', async () => {
+test('the Details action row preserves My List, expandable synopsis and selectable source filename', async () => {
   const filename = 'Example.2009.iso';
-  const oldClipboard = NativeModules.Clipboard;
-  const setString = jest.fn();
-  NativeModules.Clipboard = {setString};
-  try {
-    NativeModules.SecurityVault.listZipMediaEntries.mockImplementationOnce(() => new Promise(() => {}));
-    await mount();
-    const control = (focusId: string) => renderer.root.findByProps({focusId});
-    await Renderer.act(async () => control('card_0').props.onPress());
-    const row = control('detail_trailer_btn').parent!;
-    expect(row.children.map(child => typeof child !== 'string' && (child.props.focusId || child.props.buttonId)))
-      .toEqual(['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']);
-    await Renderer.act(async () => control('detail_fav_btn').props.onPress());
-    expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
-    const measure = renderer.root.findAllByType(Text).find(n => n.props.children === 'Card overview' && n.props.onTextLayout)!;
-    await Renderer.act(async () => measure.props.onTextLayout({nativeEvent: {lines: [{}, {}, {}, {}]}}));
-    const toggle = () => control('detail_synopsis');
-    for (const expanded of [false, true]) {
-      expect(toggle().props.accessibilityState.expanded).toBe(expanded);
-      const button = toggle().findByProps({nativeID: 'detail_synopsis'});
-      expect(button.props).toMatchObject({focusable: false, scaleOnly: true});
-      await Renderer.act(async () => button.props.onFocus({}));
-      expect(button.props.highlighted).toBe(false);
-      expect(StyleSheet.flatten(button.props.style)).toMatchObject({borderWidth: 0, borderColor: 'transparent'});
-      await tapPoster('detail_synopsis');
-    }
-    expect(toggle().props.accessibilityState.expanded).toBe(false);
-    const header = renderer.root.findByType(DetailHeaderGlass);
-    const backdrop = header.findByProps({testID: 'detail-header-glass'});
-    expect(backdrop.findByType(GlassSurface)).toBeTruthy();
-    const opacity = StyleSheet.flatten(backdrop.props.style).opacity;
-    for (const [y, expected] of [[0, 0], [16, 0], [32, .5], [48, 1]]) {
-      await Renderer.act(async () => header.props.scrollY.setValue(y));
-      expect(opacity.__getValue()).toBe(expected);
-    }
-    await pressLabel('Full Specs');
-    NativeModules.OnyxHaptics.tick.mockClear();
-    await pressLabel('Copy');
-    expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
-    expect(setString).toHaveBeenCalledWith(filename);
-    expect(renderedText(renderer.toJSON())).toContain('Copied');
-    await Renderer.act(async () => { jest.advanceTimersByTime(1800); });
-    expect(renderedText(renderer.toJSON())).not.toContain('Copied');
-    await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
-    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
-    expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
-    expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
-  } finally { NativeModules.Clipboard = oldClipboard; }
+  NativeModules.SecurityVault.listZipMediaEntries.mockImplementationOnce(() => new Promise(() => {}));
+  await mount();
+  const control = (focusId: string) => renderer.root.findByProps({focusId});
+  await Renderer.act(async () => control('card_0').props.onPress());
+  const row = control('detail_trailer_btn').parent!;
+  expect(row.children.map(child => typeof child !== 'string' && (child.props.focusId || child.props.buttonId)))
+    .toEqual(['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']);
+  await Renderer.act(async () => control('detail_fav_btn').props.onPress());
+  expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
+  const measure = renderer.root.findAllByType(Text).find(n => n.props.children === 'Card overview' && n.props.onTextLayout)!;
+  await Renderer.act(async () => measure.props.onTextLayout({nativeEvent: {lines: [{}, {}, {}, {}]}}));
+  const toggle = () => control('detail_synopsis');
+  for (const expanded of [false, true]) {
+    expect(toggle().props.accessibilityState.expanded).toBe(expanded);
+    const button = toggle().findByProps({nativeID: 'detail_synopsis'});
+    expect(button.props).toMatchObject({focusable: false, scaleOnly: true});
+    await Renderer.act(async () => button.props.onFocus({}));
+    expect(button.props.highlighted).toBe(false);
+    expect(StyleSheet.flatten(button.props.style)).toMatchObject({borderWidth: 0, borderColor: 'transparent'});
+    await tapPoster('detail_synopsis');
+  }
+  expect(toggle().props.accessibilityState.expanded).toBe(false);
+  const header = renderer.root.findByType(DetailHeaderGlass);
+  const backdrop = header.findByProps({testID: 'detail-header-glass'});
+  expect(backdrop.findByType(GlassSurface)).toBeTruthy();
+  const opacity = StyleSheet.flatten(backdrop.props.style).opacity;
+  for (const [y, expected] of [[0, 0], [16, 0], [32, .5], [48, 1]]) {
+    await Renderer.act(async () => header.props.scrollY.setValue(y));
+    expect(opacity.__getValue()).toBe(expected);
+  }
+  await pressLabel('Full Specs');
+  const source = renderer.root.findByProps({testID: 'spec-source-file'});
+  expect(source.findByProps({selectable: true}).props.children).toBe(filename);
+  expect(renderedText(source)).not.toContain('Copy');
+  await Renderer.act(async () => renderer.root.findByProps({testID: 'choice-backdrop'}).props.onPress());
+  await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+  expect(renderer.root.findAllByType(MediaSpecsCard)).toHaveLength(0);
+  expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
 }, 20000);
 
 test('inspection completion enables playback and failures keep details with retry', async () => {
@@ -364,13 +358,19 @@ test('a direct stream scan reveals the bento before its tracks and cached Detail
   expect(React.Children.count(card.findByProps({style: specStyles.grid}).props.children)).toBe(4);
   expect(reveals()).toHaveLength(0);
   await finishSpecsEntrance();
-  const copy = renderer.root.findByProps({focusId: 'detail_source_btn'});
+  const source = card.findByProps({testID: 'spec-source-file'});
+  expect(renderedText(source)).toContain('SOURCE FILE');
+  expect(renderedText(source)).toContain(card.props.filename);
+  expect(renderedText(source)).not.toContain('Copy');
+  expect(card.findAllByProps({focusId: 'detail_source_btn'})).toHaveLength(0);
+  expect(StyleSheet.flatten(card.findByType(ScrollView).props.style)).toMatchObject({flexGrow: 0, maxHeight: expect.any(Number)});
+  expect(StyleSheet.flatten(card.findByType(ScrollView).props.style).height).toBeUndefined();
   const layout = jest.spyOn(LayoutAnimation, 'configureNext');
   try {
     await Renderer.act(async () => finish(info));
     expect(layout).toHaveBeenCalledWith(LayoutAnimation.Presets.easeInEaseOut);
     expect(card.props.status).toBe('ready');
-    expect(renderer.root.findByProps({focusId: 'detail_source_btn'})).toBe(copy);
+    expect(card.findByProps({testID: 'spec-source-file'})).toBe(source);
     expect(reveals().map(n => n.props.delayMs)).toEqual([0, 60, 120, 180, 400, 435, 470]);
     expect(renderer.root.findByType(BitrateMeterBar).props).toMatchObject({bitrateMbps: 72.98, delayMs: 280});
     await closeSpecs();
@@ -516,6 +516,7 @@ test('ducking respects the selected volume and gain never undoes an unplug or pe
   await mount();
   await pressControl('card_0');
   await pressControl('detail_play_btn');
+  await firstFrame();
   const player = () => renderer.root.findByType('Video' as any).props;
   const focus = (change: number) => Renderer.act(async () =>
     player().onAudioFocusChanged({hasAudioFocus: change === 1, focusChange: change}));
@@ -555,6 +556,7 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   await Renderer.act(async () => prepared());
+  await firstFrame();
   await pressControl('player_fullscreen');
   expect(renderer.root.findAllByProps({testID: 'tray-card-list'})).toHaveLength(0);
   const player = renderer.root.findByType('Video' as any);
@@ -660,6 +662,7 @@ test('selecting SAF audio mutes the primary and forwards URI, offset and volume 
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
   const primary = renderer.root.findByType('Video' as any);
+  await firstFrame();
   await pressControl('player_settings');
   await pressLabel('Load External Audio File');
   await pressLabel('System Picker');
@@ -1449,6 +1452,7 @@ test('the avatar rail stays compact and only the footer absorbs spare space with
   await pressControl('hdr_profile');
   const off = layout();
   expect(off.body.flexGrow).toBe(1);
+  expect(off.body.paddingBottom).toBe(16);
   expect(off.body.justifyContent).not.toBe('space-between');
   expect(off.rail).toMatchObject({flexGrow: 0, flexShrink: 0});
   expect(off.footer).toMatchObject({marginTop: 'auto', paddingTop: 24});
@@ -1566,7 +1570,12 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
   const read = () => renderedText(renderer.toJSON());
   for (const text of ['Acme Panel', 'Android 15 • SDK 35', 'Dolby Vision', 'HDR10+', 'HLG', 'Not Supported',
     '1 • 2', 'vendor.hardware.hevc']) expect(read()).toContain(text);
-  await pressControl('account_logout');
+  const specs = renderer.root.findByProps({testID: 'swipe-sheet'});
+  expect(renderedText(specs)).not.toMatch(/log ?out/i);
+  expect(specs.findAllByProps({focusId: 'account_logout'})).toHaveLength(0);
+  await pressControl('diagnostics_close');
+  await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+  await pressLabel('Log Out');
   expect(read()).toContain('Log out of Onyx?');
   expect(logout).not.toHaveBeenCalled();
   const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
@@ -1583,16 +1592,16 @@ test('Device specs shows HDR tiles and decoders, and signs out only on explicit 
   await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
   expect(read()).toContain('Device & Display Specs');
   expect(logout).not.toHaveBeenCalled();
-  await pressControl('account_logout');
+  await pressLabel('Log Out');
   await Renderer.act(async () => renderer.root.findByType(Modal).props.onRequestClose());
   await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
   expect(read()).toContain('Device & Display Specs');
-  await pressControl('account_logout');
+  await pressLabel('Log Out');
   await pressControl('studio_cancel');
   await Renderer.act(async () => { jest.advanceTimersByTime(1000); });
   expect(read()).toContain('Device & Display Specs');
   expect(logout).not.toHaveBeenCalled();
-  await pressControl('account_logout');
+  await pressLabel('Log Out');
   await pressControl('studio_confirm');
   await Renderer.act(async () => { jest.advanceTimersByTime(1500); });
   expect(logout).toHaveBeenCalledTimes(1);
@@ -1943,6 +1952,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     await mount();
     await pressControl('card_0');
     await pressControl('detail_play_btn');
+    await firstFrame();
     await pressControl('player_fullscreen');
     const get = (testID: string) => renderer.root.findByProps({testID});
     const root = get('player-root');
@@ -2050,6 +2060,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     await mount();
     await pressControl('card_0');
     await pressControl('detail_play_btn');
+    await firstFrame();
     await pressControl('player_fullscreen');
     await pressControl('player_menu_fit');
     const media = get('player-media-viewport'), foreground = get('player-overlay-viewport');
@@ -2148,6 +2159,7 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   await mount();
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
+  await firstFrame();
   await pressControl('player_fullscreen');
   const viewport = renderer.root.findByType('GDStreamPlayerViewport' as any);
   const picture = viewport.findByType('Video' as any);
@@ -2755,6 +2767,7 @@ test('Back from internal playback and unmount during playback both release the b
     await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
     const play = async () => Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
     await play();
+    await firstFrame();
     await pressControl('player_fullscreen');
     expect(reset).not.toHaveBeenCalled();
     const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
@@ -2778,6 +2791,7 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
 
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
+  await firstFrame();
   await pressControl('player_settings');
   await pressControl('studio_tab_subtitles');
   await pressLabel('English • DVD Subpicture');
@@ -2829,6 +2843,7 @@ test('manual tracks persist immediately, survive a cold resume and restore from 
   const audio = [{index: 0, language: 'en', selected: true}, {index: 4, language: 'ta', type: 'audio/ac3', channelCount: 6}];
   const text = [{index: 8, language: 'es', title: 'Spanish'}];
   const choose = async (label: string) => {
+    await firstFrame();
     await pressControl('player_settings');
     if (label === 'Spanish' || label === 'Off') await pressControl('studio_tab_subtitles');
     await pressLabel(label);
@@ -2994,6 +3009,47 @@ test('cached episode art falls through to the neutral series scene, then standar
   }
 });
 
+test('portrait loading exposes only collapse, then the resumed timeline and all controls fade together after a seek', async () => {
+  const movie = {name: 'Echo.2026.mkv', mimeType: 'video/x-matroska', id: 'echo'};
+  const row = watchRecord(movie, '/0:/', 'https://library', {}, 135, 600, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [movie]}}));
+  await mount();
+  await pressControl('cw_play_0');
+  const hud = () => renderer.root.findByProps({testID: 'player-hud'});
+  const video = renderer.root.findByType('Video' as any);
+  const advance = (time: number) => Renderer.act(async () => { jest.advanceTimersByTime(time); });
+  const controls = () => hud().findAll(n => !!n.props.focusId).map(n => n.props.focusId);
+  await Renderer.act(async () => video.props.onBuffer({isBuffering: false}));
+  await advance(3300);
+  expect(controls()).toEqual(['player_back']);
+  expect(hud().findAllByProps({testID: 'player-seekbar'})).toHaveLength(0);
+  expect(renderedText(hud())).not.toContain('00:00');
+  for (const accessibilityLabel of ['Forward 10 seconds', 'Rewind 10 seconds'])
+    expect(hud().findAllByProps({accessibilityLabel})).toHaveLength(0);
+  await firstFrame();
+  expect(hud().findAllByProps({testID: 'player-seekbar'})).toHaveLength(0);
+  await Renderer.act(async () => video.props.onLoad({duration: 600}));
+  expect(renderedText(hud())).toContain('02:15');
+  const visible = () => {
+    expect(controls()).toEqual(['player_back', 'player_settings', 'player_fullscreen', 'player_play_btn']);
+    expect(hud().findByProps({testID: 'player-seekbar'})).toBeTruthy();
+    expect(hud().findByProps({accessibilityLabel: 'Rewind 10 seconds'})).toBeTruthy();
+    expect(hud().findByProps({accessibilityLabel: 'Forward 10 seconds'})).toBeTruthy();
+  };
+  await advance(2300);
+  visible();
+  await Renderer.act(async () => hud().findByProps({accessibilityLabel: 'Forward 10 seconds'}).props.onPress());
+  await advance(300);
+  await advance(2700);
+  visible();
+  await advance(110);
+  expect(hud().props.pointerEvents).toBe('none');
+  await advance(250);
+  expect(renderer.root.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+}, 20000);
+
 test('movie stream cover prefers neutral artwork, retries a landscape, and stays black if both fail', async () => {
   const {titleArtwork} = require('../src/components/tmdbArtwork');
   const cached = jest.spyOn(titleArtwork, 'snapshot').mockReturnValue({
@@ -3011,7 +3067,7 @@ test('movie stream cover prefers neutral artwork, retries a landscape, and stays
     const get = (testID: string) => renderer.root.findByProps({testID});
     expect(get('stream-artwork').props).toMatchObject({resizeMode: 'cover', source: {uri: TMDB_IMAGES + '/w780/clean.jpg'}});
     expect(StyleSheet.flatten(get('stream-artwork-scrim').props.style).backgroundColor).toBe('rgba(0,0,0,0.48)');
-    await pressControl('player_fullscreen');
+    expect(renderer.root.findAllByProps({focusId: 'player_fullscreen'})).toHaveLength(0);
     await Renderer.act(async () => video.props.onLoad({duration: 600}));
     expect(get('stream-artwork').props.source.uri).toContain('/clean.jpg');
     await Renderer.act(async () => get('stream-artwork').props.onError());
@@ -3037,6 +3093,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   await mount();
   await pressControl('card_0');
   await pressControl('detail_play_btn');
+  await firstFrame();
   await pressControl('player_fullscreen');
   const video = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { video.props.onReadyForDisplay(); await video.props.onLoad({duration: 600}); });
@@ -3386,6 +3443,7 @@ test.each([false, true])('studio player routes movie and series actions (series=
   const has = (id: string) => renderer.root.findAllByProps({focusId: id}).length > 0;
   await press('card_0');
   await press('detail_play_btn');
+  await firstFrame();
   await pressControl('player_fullscreen');
   const video = renderer.root.findByType('Video' as any);
   expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(1);
@@ -3458,6 +3516,7 @@ test('a single-episode library can browse its season from the Watch Next peek', 
   await mount();
   await pressControl('card_0');
   await pressControl('detail_play_btn');
+  await firstFrame();
   await pressControl('player_fullscreen');
   await pressControl('player_watch');
   expect(renderer.root.findByProps({focusId: 'watch_card_0'}).props.accessibilityLabel).toBe('Browse episodes');
@@ -3512,6 +3571,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   try {
     await mount();
     await pressControl('cw_play_0');
+    await firstFrame();
     await pressControl('player_fullscreen');
     const player = () => renderer.root.findByType('Video' as any);
     const oldDiscovery = player().props.onAudioTracks;
@@ -3535,6 +3595,7 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
     await Renderer.act(async () => player().props.onAudioTracks([{index: 3, language: 'ta'}]));
     expect(player().props.selectedAudioTrack).toEqual({type: 'index', value: '3'});
     expect(player().props.selectedTextTrack).toEqual({type: 'disabled'});
+    await firstFrame();
     await pressControl('player_menu_episodes');
     expect(renderer.root.findByProps({focusId: 'tray_season_4'}).props.accessibilityState.selected).toBe(true);
     expect(renderer.root.findByProps({testID: 'tray-card-list'}).props.data[0].title).toBe('Chapter 4');
@@ -4474,6 +4535,7 @@ test('portrait settings use a compact four-tab sheet with separate audio and sub
     await video.props.onLoad({duration: 600, audioTracks, textTracks: [{language: 'en', type: 'application/x-subrip'}]});
     video.props.onBuffer({isBuffering: false});
   });
+  await firstFrame();
   await pressControl('player_settings');
   const sheet = renderer.root.findByProps({testID: 'portrait-settings'});
   const style = StyleSheet.flatten(sheet.props.style);
@@ -4599,6 +4661,7 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
     await Renderer.act(async () => { await video.props.onLoad({duration: 300}); video.props.onBuffer({isBuffering: false}); });
     await tapPoster('detail_fav_btn');
     expect(find('detail_fav_btn').props.accessibilityState.selected).toBe(true);
+    await firstFrame();
     await tapPoster('player_settings');
     expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'portrait-settings'}).props.style).bottom).toBe(0);
     await pressControl('studio_tab_speed');
@@ -4790,6 +4853,7 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   pan.onEnd({velocityY: 1200}, false);
   expect(frame().transform[2].scale).toBe(1);
   expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+  await firstFrame();
   await pressControl('player_settings');
   expect(watchGesture('portrait-pan').enabled).toBe(false);
   await pressControl('player_panel_close');
@@ -5342,9 +5406,17 @@ test.each(['From', 'Beacon'])('More Like This opens %s at the correct level and 
   await settleDock();
   const card = renderer.root.find(node => node.props.focusId?.startsWith('detail_related_') &&
     node.props.accessibilityLabel === 'Details • ' + name);
-  await tapPoster(card.props.focusId);
-  await settleDock();
-  expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+  // Hold the dock halfway. The destination must already be opaque without
+  // advancing timers or calling the spring completion callback.
+  const spring = require('react-native-reanimated').withSpring;
+  const original = spring.getMockImplementation();
+  spring.mockImplementation((to: number) => to === 1 ? 0.6 : to);
+  try {
+    await tapPoster(card.props.focusId);
+    const destination = name === 'From' ? 'series-viewport' : 'watch-details';
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: destination}).props.style).opacity).toBe(1);
+    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+  } finally { spring.mockImplementation(original); }
   expect(renderer.root.findByType('Video' as any)).toBe(video);
   expect(video.props.source.uri).toContain('Alpha');
   if (name === 'From') {

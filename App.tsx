@@ -5,7 +5,7 @@ import {
   View, Text, FlatList, Pressable, TouchableOpacity, StyleSheet,
   Alert, ToastAndroid, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
   Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
-  Easing, LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, Share, requireNativeComponent, type ViewProps,
+  Easing, LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, requireNativeComponent, type ViewProps,
 } from 'react-native';
 import Video from 'react-native-video';
 import {SafeAreaInsetsContext, SafeAreaListener, initialWindowMetrics} from 'react-native-safe-area-context';
@@ -96,8 +96,6 @@ import {
   DownloadPulseBadge,
   BitrateMeterBar,
   MiniEqualizerPulse,
-  CopySpecPill,
-  type TactileSpringPressableProps,
   AnimationActiveProvider,
   useIsAppActive,
 } from './LoadingAnimations';
@@ -328,18 +326,6 @@ const requestInitialScreenFocus = (id: string) => {
   if (!IS_TV || !id) return;
   pendingInitialFocusId = id;
   focusById(id);
-};
-
-const copyTextSafely = (value: string) => {
-  try {
-    const nativeClip = (NativeModules as any).Clipboard || (NativeModules as any).RNCClipboard;
-    if (nativeClip && typeof nativeClip.setString === 'function') {
-      nativeClip.setString(value);
-      return true;
-    }
-  } catch (_e) {}
-  Share.share({ message: value }).catch(() => {});
-  return false;
 };
 
 const SELECT_HOLD_MS = 350;
@@ -595,9 +581,6 @@ const FocusableButton = ({
     </BtnComp>
   );
 };
-
-const SourceCopyButton = (props: TactileSpringPressableProps) =>
-  <FocusableButton {...props} catalog focusId="detail_source_btn" accessibilityRole="button" accessibilityLabel="Copy source filename" />;
 
 // Use the same hero, poster and action measurements as the destination,
 // including the landscape height limit on TV.
@@ -1372,7 +1355,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (IS_TV) requestInitialScreenFocus('hdr_profile');
   }, []);
   const debugMode = useDebugMode();
-  const studioRoot = useRef<StudioPage>('logs');
   const studio = useChoiceModal();
   const [studioPage, setStudioPage] = useState<StudioPage>('logs');
   const diagnostics = studio.visible && (studioPage !== 'logs' || debugMode.enabled) ? studioPage : null;
@@ -1380,7 +1362,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const studioReturnFocus = useRef('');
   const openStudio = useCallback((page: StudioPage) => {
     if (page === 'logs' && !debugMode.enabled) return;
-    studioRoot.current = page;
     studioReturnFocus.current = page === 'logs' ? 'hdr_brand' : currentFocusedId;
     setStudioPage(page);
     studio.show();
@@ -1392,13 +1373,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (action) action();
     else if (IS_TV && !hubOpen && studioReturnFocus.current) requestInitialScreenFocus(studioReturnFocus.current);
   }, [studio.onClosed, hubOpen]);
-  const closeStudio = useCallback(() => {
-    if (studio.closing || afterStudioClose.current) return;
-    if (studioPage === studioRoot.current) studio.close();
-    else if (studioPage === 'logout') setStudioPage('specs');
-    else if (studioPage === 'specs') setStudioPage('logs');
-    else studio.close();
-  }, [studioPage, studio.close, studio.closing]);
   const closeStudioThen = (action: () => void) => {
     if (studio.closing || afterStudioClose.current) return;
     afterStudioClose.current = action;
@@ -1867,6 +1841,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const [displayedPlayer, setDisplayedPlayer] = useState<string | null>(null);
   const [qualityPending, setQualityPending] = useState<{from: Session} | null>(null);
+  const streamLoading = playMode === 'resuming' || !!previewing || (portrait && qualityPending?.from === session) ||
+    displayedPlayer !== playbackIdentity;
+  const [clockReady, setClockReady] = useState<string | null>(null);
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
 
   const videoRef = useRef<any>(null);
@@ -2552,7 +2529,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     expandMini();
     return true;
   };
-  const playerBack = (immediate = false, afterDock?: () => void, velocity = 0) => {
+  const playerBack = (immediate = false, velocity = 0) => {
     if (owner.current !== session || !session) return;
     if (showAudioBrowserModal) { setShowAudioBrowserModal(false); return; }
     if (isLocked) { lockControl.current?.wake(); return; }
@@ -2569,7 +2546,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       closeDetails();
       fromContinueWatching.current = false;
       showMode(next);
-      afterDock?.();
     }, immediate === true, velocity);
   };
   const latestBack = useRef(playerBack);
@@ -2595,14 +2571,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return () => clearInterval(timer);
   }, [isIsoPlayback, playMode, isPaused, playerInstanceKey, failIsoPlayback]);
 
+  const cancelPreparation = () => {
+    preparingFile.current = null;
+    if (fromContinueWatching.current) closeDetails();
+    setPlayMode(null);
+    fromContinueWatching.current = false;
+  };
   useEffect(() => {
     if (hubOpen || profileNavigation.covered || profileNavigation.revealingHome) return;
     const backAction = () => {
       if (playMode === 'resuming') {
-        preparingFile.current = null;
-        if (fromContinueWatching.current) closeDetails();
-        setPlayMode(null);
-        fromContinueWatching.current = false;
+        cancelPreparation();
         return true;
       }
       if (filterSheet.visible) { filterSheet.close(); return true; }
@@ -3688,6 +3667,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }), [seekBothPlayers]);
 
   const triggerStepSeek = useCallback((isForward: boolean) => {
+    lastPlayerActivityRef.current = Date.now();
     clearTimeout(multiTapTimer.current);
     if (seekBaseTime.current === null) {
       seekBaseTime.current = currentTimeRef.current;
@@ -3710,6 +3690,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const rawTarget = isForward ? base + totalSeek : base - totalSeek;
       const dur = durationRef.current;
       const clampedTarget = dur > 0 ? Math.max(0, Math.min(dur, rawTarget)) : Math.max(0, rawTarget);
+      lastPlayerActivityRef.current = Date.now();
       seekBothPlayers(clampedTarget);
       seekBaseTime.current = null;
       accumulatedSeek.current = 0;
@@ -3949,7 +3930,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     activeSeason,
   ]);
 
-  // Smart 7-Second Auto-Hide for Player Controls
+  // One idle deadline for the entire HUD. Keep the longer landscape/TV window.
   useEffect(() => {
     if (playMode !== 'internal') {
       onGlobalTvActivity = null;
@@ -3959,29 +3940,30 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     onGlobalTvActivity = () => {
       lastPlayerActivityRef.current = Date.now();
     };
-    const eligible = showControls && !isPaused && !isVideoBuffering && !activeMenu && !watchPreview && !isLocked && !isScrubbing;
+    const delay = portrait ? 2800 : 7000;
+    const eligible = !streamLoading && showControls && !isPaused && !isVideoBuffering && !activeMenu && !watchPreview && !isLocked && !isScrubbing;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const hideWhenIdle = () => {
-      const remaining = 7000 - (Date.now() - lastPlayerActivityRef.current);
+      const remaining = delay - (Date.now() - lastPlayerActivityRef.current);
       if (remaining > 0) timer = setTimeout(hideWhenIdle, remaining);
       else setShowControls(false);
     };
-    if (eligible) timer = setTimeout(hideWhenIdle, 7000);
+    if (eligible) timer = setTimeout(hideWhenIdle, delay);
     return () => {
       clearTimeout(timer);
       onGlobalTvActivity = null;
     };
-  }, [playMode, showControls, isPaused, isVideoBuffering, activeMenu, watchPreview, isLocked, isScrubbing]);
+  }, [playMode, portrait, streamLoading, showControls, isPaused, isVideoBuffering, activeMenu, watchPreview, isLocked, isScrubbing]);
 
   useEffect(() => {
-    if (!docked && playMode === 'internal' && showControls && !activeMenu && !isLocked) {
+    if (!docked && !streamLoading && playMode === 'internal' && showControls && !activeMenu && !isLocked) {
       lastPlayerActivityRef.current = Date.now();
       const returnTo = menuOpener.current || 'player_play_btn';
       menuOpener.current = '';
       const t = setTimeout(() => focusById(returnTo), 45);
       return () => clearTimeout(t);
     }
-  }, [docked, playMode, showControls, activeMenu, isLocked]);
+  }, [docked, streamLoading, playMode, showControls, activeMenu, isLocked]);
 
   // Let Android handle focus within each row. Route the boundaries between catalog sections.
   useEffect(() => {
@@ -5077,7 +5059,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
   const canDock = portrait && !zoomed && !isLocked && !isScrubbing && !activeMenu && !watchPreview && !updateModalOpen && !showHdrChoiceModal;
   const commitDock = useCallback((velocity: number) => {
-    if (owner.current === session && modeRef.current === 'portrait') latestBack.current(false, undefined, velocity);
+    if (owner.current === session && modeRef.current === 'portrait') latestBack.current(false, velocity);
   }, [session]);
   const closeDock = useCallback(() => {
     if (owner.current !== session) return;
@@ -5714,15 +5696,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     // player must never borrow the artwork of another open Details page.
     const file = previewing?.file ?? playerFile;
     const episode = previewing ? selectedEpisode : playingEpisode || (file === selectedFile ? selectedEpisode : undefined);
-    const loading = playMode === 'resuming' || !!previewing || (portrait && qualityPending?.from === session) ||
-      displayedPlayer !== playbackIdentity;
+    const loading = streamLoading;
     const cover = file && <StreamLoadingCover file={file} episode={episode} loading={loading}
       reduced={reduceChromeMotion} meta={file._resumeArt ?? (previewing ? inspectedArt : playingArt)}
       parent={episode ? metadataMap[episode.show.title] || (file === selectedFile ? seriesArt : undefined) : undefined}/>;
-    if (playMode === 'resuming') return <Animated.View testID="stream-start" pointerEvents="none"
+    const utility = (id: string, label: string, icon: string, press: () => void) =>
+      <FocusableButton catalog touchScaleOnly activeScale={0.92} glowBorderRadius={22} focusId={id} accessibilityRole="button" accessibilityLabel={label} style={styles.netflixCircleBtn} onPress={press}>
+        <Icon name={icon} size={23} color="white" /></FocusableButton>;
+    if (playMode === 'resuming') return <Animated.View testID="stream-start" pointerEvents="box-none"
       style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'},
         launchingInline && {height: bounds.below, bottom: undefined, paddingTop: dockInsets.top, opacity: inlineReveal}]}>
       {cover}
+      {launchingInline && <FocusLayerContext.Provider value="player">
+        <View style={{position: 'absolute', top: dockInsets.top + 4, left: horizontalGutters.paddingLeft}}>
+          {utility('player_back', 'Cancel loading', 'keyboard-arrow-down', cancelPreparation)}
+        </View>
+      </FocusLayerContext.Provider>}
     </Animated.View>;
     if (!session || playMode !== 'internal') return null;
     const art = playerFile.metadata || metadataMap[playerFile.outerName || playerFile.name];
@@ -5743,9 +5732,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
       setFitHint(true);
     };
-    const utility = (id: string, label: string, icon: string, press: () => void) =>
-      <FocusableButton catalog touchScaleOnly activeScale={0.92} glowBorderRadius={22} focusId={id} accessibilityRole="button" accessibilityLabel={label} style={styles.netflixCircleBtn} onPress={press}>
-        <Icon name={icon} size={23} color="white" /></FocusableButton>;
     const action = (id: string, label: string, icon: string, press: () => void, disabled = false) =>
       <FocusableButton catalog touchScaleOnly disabled={disabled} accessibilityRole="button" accessibilityState={{disabled}} activeScale={0.95} focusId={id} style={[styles.studioAction, disabled && {opacity: 0.4}]} onPress={press}>
         <Icon name={icon} size={19} color="white" /><Text style={styles.netflixActionText}>{label}</Text></FocusableButton>;
@@ -5820,7 +5806,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             if (activeTrackSession.current !== trackSession) return;
             awaitingSource.current = null;
             setLoadedPlayer(playbackIdentity);
-            void handleVideoLoad(meta);
+            // First frame and saved-position restoration may arrive in either order.
+            void handleVideoLoad(meta).then(() => {
+              if (activeTrackSession.current === trackSession) setClockReady(playbackIdentity);
+            });
           }}
           onBuffer={(b: any) => {
             if (activeTrackSession.current !== trackSession) return;
@@ -5932,49 +5921,49 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!docked && <Motion.View style={[StyleSheet.absoluteFill, portrait && floating.detailStyle]} pointerEvents="box-none">
 
         <SeekBurstOverlay
-          visible={seekOverlay.visible}
+          visible={!loading && seekOverlay.visible}
           position={seekOverlay.position}
           time={seekOverlay.time}
           burstKey={seekOverlay.burstKey}
         />
 
-        <StudioHud visible={showControls && !isLocked && (!activeMenu || activeMenu === 'watch')}
+        <StudioHud loading={loading} visible={(loading || showControls) && !isLocked && (!activeMenu || activeMenu === 'watch')}
           interactive={!activeMenu} trayPhase={watchMotion.phase}>
             <View testID="hud-header" pointerEvents="box-none" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: portrait ? 4 : Math.max(8, playerInsets.top)}]}>
               {utility('player_back', portrait ? 'Collapse player' : 'Back', portrait ? 'keyboard-arrow-down' : 'arrow-back', playerBack)}
-              {!portrait && <View pointerEvents="none" style={styles.studioTitleBox}>
+              {!loading && !portrait && <View pointerEvents="none" style={styles.studioTitleBox}>
                 <Text style={styles.netflixMainTitle} numberOfLines={1}>{playerInfo.seasonEpisode ? playerFile?._discoveryTitle || playerShow || art?.title || playerInfo.cleanTitle : art?.title || playerInfo.cleanTitle}</Text>
                 {!!(quality || titleDetails) && <View style={styles.titleMetadataRow}>
                   {!!quality && <Text numberOfLines={1} style={styles.qualityBadge}>{quality}</Text>}
                   {!!titleDetails && <Text numberOfLines={1} style={styles.studioMetadata}>{titleDetails}</Text>}
                 </View>}
               </View>}
-              <View pointerEvents="box-none" style={styles.netflixTopRightRow}>
+              {!loading && <View pointerEvents="box-none" style={styles.netflixTopRightRow}>
                 {!portrait && !IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
                 {utility('player_settings', 'Settings', 'settings', () => openPanel(portrait ? 'audio' : 'tracks', 'player_settings'))}
                 {portrait ? utility('player_fullscreen', 'Fullscreen', 'fullscreen', () => showMode('fullscreen'))
                   : utility('player_menu_fit', resizeMode === 'contain' ? 'Fit' : 'Zoom', resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free', toggleFit)}
-              </View>
+              </View>}
             </View>
 
-            <View style={styles.netflixCenterRow} pointerEvents="box-none">
+            {!loading && <View style={styles.netflixCenterRow} pointerEvents="box-none">
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Rewind 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
                 <Icon name="replay-10" size={31} color="white" />
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel={isPaused ? 'Play' : 'Pause'} glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
-              }} style={[styles.netflixMainPlayBtn, busy && styles.bufferingPlayButton]}>
-                {!busy && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
+              }} style={[styles.netflixMainPlayBtn, !portrait && busy && styles.bufferingPlayButton]}>
+                {(portrait || !busy) && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Forward 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
                 <Icon name="forward-10" size={31} color="white" />
               </FocusableButton>
-            </View>
+            </View>}
 
-            <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
-              <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={duration}
-                progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />
+            {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
+              {clockReady === playbackIdentity && duration > 0 && <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={duration}
+                progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />}
 
               {!portrait && <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openPeek}>
               <View style={styles.netflixActionRow}>
@@ -5987,12 +5976,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 </View>
               </View>
               </WatchPeek>}
-            </View>
+            </View>}
         </StudioHud>
         <PlayerLevelHud sample={levelOsd} leftInset={horizontalGutters.paddingLeft}
           rightInset={horizontalGutters.paddingRight} />
-        {isVideoBuffering && !loading && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
-          <StudioSpinner centered caption="Buffering..." />
+        {isVideoBuffering && !loading && <View testID="buffering-layer" style={[styles.playerBufferingOverlay,
+          portrait && showControls && styles.portraitBuffering]} pointerEvents="none">
+          {portrait && showControls ? <StudioSpinner/> : <StudioSpinner centered caption="Buffering..." />}
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {!portrait && trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
@@ -6063,8 +6053,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (entry.series || entry.episodes.length || entry.item.type === 'series') openSeriesList(entry);
         else openRelatedDetails(entry);
       };
-      if (modeRef.current === 'portrait' && owner.current) return latestBack.current(false, navigate);
       closeDetails();
+      if (modeRef.current === 'portrait' && owner.current) {
+        fromContinueWatching.current = false;
+        floating.dockOverDestination();
+        showMode('mini');
+      }
       navigate();
     };
   });
@@ -6301,11 +6295,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               closeButton={<FocusableButton catalog focusId="specs_close" accessibilityRole="button" accessibilityLabel="Close specs" hasTVPreferredFocus
                 onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
               title={qualityVersions.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
-              status={specStatus}
-              footer={<CopySpecPill Button={SourceCopyButton} label="SOURCE FILE" text={vItem.name} onCopy={copyTextSafely}
-                renderIcon={(copied: boolean) => (
-                  <Icon name={copied ? 'check' : 'content-copy'} size={13} color={copied ? '#46D369' : '#94A3B8'} />
-                )} />}>
+              status={specStatus}>
               {({tileStep, duration, trackStep}) => {
                 if (!vMi) return null;
                 const tracksStart = 3 * tileStep + duration;
@@ -7295,9 +7285,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {hubOpen && <ProfileHub debugModeEnabled={debugMode.enabled} disableDebug={debugMode.disable} nav={profileNavigation} version={updates.model.current}
         close={closeHub} show={openStudio} refresh={() => { closeHub(); handleRefresh(); }}
         check={updates.supported ? () => { closeHub(); updates.check(); } : undefined}/>}
-      {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics} show={setStudioPage}
-        directLogout={studioRoot.current === 'logout'}
-        control={{...studio, close: closeStudio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
+      {diagnostics && <StudioDiagnostics instant={reduceChromeMotion} page={diagnostics}
+        control={{...studio, onClosed: finishStudio}} caps={hdrCaps} version={updates.model.current}
         confirm={() => closeStudioThen(onLogout)} />}
       {showAudioBrowserModal && playMode === 'internal' && (
         <InAppAudioFileBrowser
@@ -7507,6 +7496,7 @@ const styles = StyleSheet.create({
   playerOverlayViewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%', overflow: 'visible', zIndex: 1,
     backgroundImage: Platform.OS === 'android' ? 'linear-gradient(180deg, transparent 0%, transparent 100%)' : undefined},
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
+  portraitBuffering: {justifyContent: 'flex-start', paddingTop: 10},
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
