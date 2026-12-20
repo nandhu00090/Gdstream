@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.10]
+
+- Keep the bottom tabs in place as the portrait player docks and expands.
+- Refresh MediaInfo and Full Specs for the selected episode during playback, including ZIP and RAR episodes.
+
 ## [2.0.17-miniplayer.9]
 
 - Open recommended shows in their episode list. Rapid Next Episode taps update Details immediately and load only the final choice.

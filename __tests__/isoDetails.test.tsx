@@ -368,6 +368,33 @@ test('reopening the same archive member while its native MediaInfo scan is pendi
   expect(inspect).toHaveBeenCalledTimes(1);
 }, 20000);
 
+test('inline ZIP Next Episode inspects a separate probe handle without replacing the playback handle', async () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.listZipMediaEntries.getMockImplementation();
+  const pack = {name: 'Crest.S01.zip', size: '5000000', mimeType: 'application/zip'};
+  const rows = [1, 2].map(n => ({name: 'Crest.S01E0' + n + '.mkv', archiveFormat: 'ZIP',
+    link: 'http://127.0.0.1:42/zip/member' + n + '/episode.mkv', size: '2000000', isZipEntry: true, mimeType: 'video/x-matroska'}));
+  const live = rows[1];
+  const alternate = live.link.replace('member2', 'member2_probe');
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [pack]}}));
+  vault.listZipMediaEntries.mockResolvedValue(JSON.stringify(rows));
+  vault.reregisterArchiveMember.mockResolvedValueOnce(JSON.stringify([{...live, link: alternate}]));
+  const inspect = NativeModules.MediaInfoModule.inspectMedia.mockResolvedValueOnce({width: 1920, totalBytes: 2000000,
+    videoCodec: 'AVC @ 4 Mbps', audioTracks: [{codec: 'AAC'}]});
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('fcard_0');
+    await pressControl('detail_play_btn');
+    await pressControl('detail_next_ep_btn');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toBe(live.link);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(inspect).toHaveBeenCalledWith(alternate, live.name, '');
+    expect(renderedText(renderer.root.findByProps({focusId: 'detail_specs_btn'}))).toContain('AAC');
+  } finally { vault.listZipMediaEntries.mockImplementation(original); }
+}, 20000);
+
 test.each([false, true])('Series Detail rebinds stale ZIP registrations for probes and playback (second 404: %s)', async second404 => {
   const vault = NativeModules.SecurityVault;
   const previous = vault.listZipMediaEntries.getMockImplementation();
@@ -4576,10 +4603,23 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   const files = Array.from({length: 30}, (_, i) => ({id: String(i), name: 'Drama' + i + '.2022.mkv', mimeType: 'video/x-matroska'}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   await mount();
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const track = get('dock-tabs');
+  await Renderer.act(async () => track.props.onLayout({nativeEvent: {layout: {width: 360}}}));
+  const bar = get('liquid-bottom-bar');
+  const pill = get('dock-pill');
+  const assertStableDock = () => {
+    expect(get('liquid-bottom-bar')).toBe(bar);
+    expect(get('dock-tabs')).toBe(track);
+    expect(get('dock-pill')).toBe(pill);
+    expect(StyleSheet.flatten(get('home-navigation').props.style).display).not.toBe('none');
+    expect(bar.findByType(GlassSurface).props.active).toBe(true);
+  };
   const list = renderer.root.findAllByType(FlatList)[0];
   const scroll = jest.spyOn(list.instance, 'scrollToOffset');
   await Renderer.act(async () => list.props.onScroll({nativeEvent: {contentOffset: {y: 560}}}));
   await pressControl('card_0');
+  assertStableDock();
   await pressControl('detail_play_btn');
   const frame = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-frame'}).props.style);
   const pan = watchGesture('portrait-pan');
@@ -4597,6 +4637,7 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   begin();
   pan.onUpdate({absoluteY: 580});
   expect(opacity('watch-details')).toBe(0);
+  assertStableDock();
   pan.onEnd({velocityY: 1200}, false);
   expect(frame().transform[2].scale).toBe(1);
   expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
@@ -4620,8 +4661,17 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
     gesture.onUpdate({absoluteX: 100 + dx, absoluteY: 100 + dy});
     gesture.onEnd({translationX: dx, velocityX: 0, velocityY: 0}, true);
   };
+  assertStableDock();
   await Renderer.act(async () => slide(-220, 0));
   await settleDock();
+  assertStableDock();
+  await Renderer.act(async () => get('mini-body').props.onPress());
+  assertStableDock();
+  await settleDock();
+  await pressControl('player_back');
+  assertStableDock();
+  await settleDock();
+  assertStableDock();
   expect(renderer.root.findByType('Video' as any)).toBeTruthy();
   await Renderer.act(async () => slide(0, -140));
   await settleDock();
@@ -4826,6 +4876,82 @@ describe('Series episode navigation', () => {
     expect(button('dock_movies').props.accessibilityState.selected).toBe(true);
     expect(video.props.source.uri).toContain('S01E02.Theseus');
   }, 30000);
+
+  const fullSpecs = {width: 3840, height: 2160, resolution: '4K', durationSec: 3900, totalBytes: 7400000000,
+    videoCodec: 'HEVC @ 13.93 Mbps', audioTracks: [{language: 'Tamil', codec: 'Dolby Digital Plus', channels: '5.1'}],
+    subtitleTracks: [], languages: []};
+
+  test('Next Episode keeps a single-version MediaInfo scan alive across playback handoff and ignores late specs', async () => {
+    await openEpisodeList();
+    await tapPoster('series_start');
+    const video = renderer.root.findByType('Video' as any);
+    const inspect = NativeModules.MediaInfoModule.inspectMedia;
+    let old!: (data: unknown) => void;
+    let finish!: (data: unknown) => void;
+    inspect.mockImplementationOnce(() => new Promise(done => { old = done; }))
+      .mockImplementationOnce(() => new Promise(done => { finish = done; }));
+    await Renderer.act(async () => { jest.advanceTimersByTime(360); });
+    expect(inspect).toHaveBeenCalledWith(expect.any(String), files[0].name, '');
+    for (let n = 2; n <= 8; n++) await tapPoster('detail_next_ep_btn');
+    await Renderer.act(async () => { jest.advanceTimersByTime(360); });
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(inspect).toHaveBeenLastCalledWith(expect.stringContaining('S01E08'), files[8].name, '');
+    expect(video.props.source.uri).toContain('S01E01');
+    await Renderer.act(async () => { jest.advanceTimersByTime(50); });
+    expect(video.props.source.uri).toContain('S01E08');
+    await pressControl('detail_specs_btn');
+    const card = renderer.root.findByType(MediaSpecsCard);
+    expect(card.props.filename).toContain('S01E08');
+    await Renderer.act(async () => old({...fullSpecs, videoCodec: 'AVC @ 3 Mbps'}));
+    expect(card.props.status).toBe('scanning');
+    await Renderer.act(async () => finish(fullSpecs));
+    expect(card.props.status).toBe('ready');
+    expect(renderer.root.findByType(BitrateMeterBar).props.bitrateMbps).toBe(13.93);
+    // ScanBadge stays mounted for its 160 ms exit fade.
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    expect(renderedText(card)).not.toContain('Scanning streams...');
+    await closeSpecs();
+    const strip = renderedText(renderer.root.findByProps({focusId: 'detail_specs_btn'}));
+    expect(strip).toContain('13.93 Mbps');
+    expect(strip).toContain('Dolby Digital Plus');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(renderer.root.findByType('Video' as any)).toBe(video);
+  }, 30000);
+
+  test('Next Episode reads cached specs immediately and a skipped probe ends the skeleton', async () => {
+    await openEpisodeList();
+    await tapPoster('series_start');
+    await AsyncStorage.setItem('mediainfo_v9_' + files[3].name, JSON.stringify(fullSpecs));
+    await tapPoster('detail_next_ep_btn');
+    await tapPoster('detail_next_ep_btn');
+    const strip = () => renderedText(renderer.root.findByProps({focusId: 'detail_specs_btn'}));
+    expect(strip()).toContain('13.93 Mbps');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    expect(NativeModules.MediaInfoModule.inspectMedia).not.toHaveBeenCalled();
+    NativeModules.MediaInfoModule.inspectMedia.mockResolvedValueOnce(null);
+    await tapPoster('detail_next_ep_btn');
+    expect(strip()).not.toContain('13.93 Mbps');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    await pressControl('detail_specs_btn');
+    expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
+  }, 20000);
+
+  test('a stalled inline inspection stops showing the loader but can still publish valid late specs', async () => {
+    await openEpisodeList();
+    await tapPoster('series_start');
+    let finish!: (data: unknown) => void;
+    NativeModules.MediaInfoModule.inspectMedia.mockImplementationOnce(() => new Promise(done => { finish = done; }));
+    await tapPoster('detail_next_ep_btn');
+    await Renderer.act(async () => { jest.advanceTimersByTime(500); });
+    await pressControl('detail_specs_btn');
+    const card = renderer.root.findByType(MediaSpecsCard);
+    expect(card.props.status).toBe('scanning');
+    await Renderer.act(async () => { jest.advanceTimersByTime(45000); });
+    expect(card.props.status).toBe('unavailable');
+    await Renderer.act(async () => finish(fullSpecs));
+    expect(card.props.status).toBe('ready');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E02');
+  }, 20000);
 
   test('rapid Next previews each episode but loads only the final stream and ignores cancelled callbacks', async () => {
     await openEpisodeList();

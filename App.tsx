@@ -104,7 +104,7 @@ import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
 import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
+import { inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import Motion from 'react-native-reanimated';
@@ -3272,22 +3272,30 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       [...siblings, ...(currentEntry?.episodes || [])], show);
   }, [inlineSession, versionGroup, currentEntry, previewing]);
 
-  // A terminal registration failure ends inspection for this visit, including metadata-driven rerenders.
-  const inspectedKey = selectedFile && mediaInfoKey(selectedFile);
-  const missingMemberProbes = useMemo(() => new Set<string>(), [scope, inspectedKey, browseMode]);
+  // The visible file owns its own inspection, across preview -> playback.
+  // Changing player generations or unrelated catalog metadata must not restart it.
+  const inspectionGroup = inlineSession ? null : versionGroup;
+  const inspectionInputs = useRef({mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl});
+  React.useLayoutEffect(() => {
+    inspectionInputs.current = {mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl};
+  });
   useEffect(() => {
-    if (previewing || !selectedFile || selectedFile.isoPending || browseMode !== null) return;
-    // Never scan sibling streams while playing. A live change can select a version
-    // whose static Details probe was cancelled by Play.
-    if (inlineSession && (qualityVersions.length < 2 || selectedFile.mediaInfo)) return;
-    const targets = inlineSession ? [selectedFile] : [selectedFile, ...versionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
+    if (!selectedFile || selectedFile.isoPending || browseMode !== null) return;
+    const inline = inspectionGroup === null;
+    if (inline && selectedFile.mediaInfo) return;
+    const targets = inline ? [selectedFile] : [selectedFile, ...inspectionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
     const inspection = new AbortController();
     mediaInspection.current = inspection;
     const { signal } = inspection;
 
+    // Read cached specs immediately. Defer only expensive native work while
+    // the user skips episodes, independently of the stream preparation timer.
+    let miTimer: ReturnType<typeof setTimeout>;
+    const settled = new Promise<void>(resolve => { miTimer = setTimeout(resolve, 350); });
     const runMultiMediaInfo = async () => {
       for (const fileObj of targets) {
         if (signal.aborted || !fileObj?.name) break;
+        const {mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl} = inspectionInputs.current;
         const fName = fileObj.name;
         const specKey = mediaInfoKey(fileObj);
         // An outer archive has no video track. Probe the registered member selected in Details.
@@ -3320,21 +3328,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           }
         } catch {}
 
-        if (signal.aborted) break; // The chooser handoff may have happened during the cache lookup.
-        if (!MediaInfoModule?.inspectMedia || missingMemberProbes.has(cacheKey)) {
+        await settled;
+        if (signal.aborted) break;
+        if (!MediaInfoModule?.inspectMedia) {
           if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
           continue;
         }
         if (fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'scanning'});
         try {
-          const streamUrl = await resolvePlaybackUrl(fileObj);
+          const primary = await resolvePlaybackUrl(fileObj, undefined, signal);
+          if (signal.aborted) break;
+          // The local proxy deliberately rejects scans on a player-owned ID.
+          // Use the existing independent probe registration for live ZIP/RAR.
+          const separate = inline && !!isArchiveMember(fileObj) && isArchiveProxyUrl(primary);
+          const streamUrl = separate ? await resolvePlaybackUrl(fileObj, primary, signal) : primary;
           if (signal.aborted) break;
           const originalLanguage = discProbe ? fileObj.metadata?.originalLanguage ?? metadataMap[fName]?.originalLanguage ?? '' : '';
-          const probeKey = JSON.stringify([scope, cacheKey, fileObj.outerPath || streamUrl, originalLanguage]);
+          const probeKey = JSON.stringify([scope, cacheKey, fileObj.outerPath || streamUrl, originalLanguage, separate]);
           const cacheable = (value: RealMediaInfo | null) => !!value && value.totalBytes > 0 && !!value.audioTracks?.length;
           const res = await mediaProbes.inspect(probeKey, async () => {
             const inspect = (url: string): Promise<RealMediaInfo | null> => MediaInfoModule.inspectMedia(url, fName, originalLanguage);
-            const info = isArchiveMember(fileObj)
+            const info = isArchiveMember(fileObj) && !separate
               ? await inspectRegisteredMember(streamUrl, inspect, rejected => resolvePlaybackUrl(fileObj, rejected))
               : await inspect(streamUrl);
             if (cacheable(info)) await AsyncStorage.setItem(cacheKey, JSON.stringify(info)).catch(() => {});
@@ -3348,21 +3362,29 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               if (!profiled) AsyncStorage.setItem(`${scope}dur_${fName}`, res.durationSec.toString()).catch(() => {});
             }
           }
-        } catch (error) {
-          if (archiveRegistrationMissing(error)) missingMemberProbes.add(cacheKey);
+        } catch {
+          // A failed scan ends this visit. Reopening Details can retry.
         } finally {
           if (!signal.aborted && fName === selectedFile.name) setSpecProbe({file: selectedFile, phase: 'finished'});
         }
       }
     };
-    const miTimer = setTimeout(runMultiMediaInfo, 350);
+    // Bound the loading UI even if the native bridge never settles. A valid
+    // late result can still replace unavailable specs for this file.
+    const deadline = setTimeout(() => {
+      if (!signal.aborted) setSpecProbe({file: selectedFile, phase: 'finished'});
+    }, 45000);
+    void runMultiMediaInfo().catch(() => {
+      if (!signal.aborted) setSpecProbe({file: selectedFile, phase: 'finished'});
+    }).finally(() => clearTimeout(deadline));
     return () => {
       inspection.abort();
       mediaInspection.current = null;
       clearTimeout(miTimer);
+      clearTimeout(deadline);
       setSpecProbe(null);
     };
-  }, [previewing, inlineSession, qualityVersions.length, selectedFile, versionGroup, browseMode, mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl, mediaProbes, missingMemberProbes, scope]);
+  }, [inspectionGroup, selectedFile, browseMode, mediaProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -4291,7 +4313,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (!current()) return;
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (!current()) return;
-      mediaInspection.current?.abort();
       // Only encodes of the same episode share a clock. A new episode restores
       // its own history on load, keeping the existing browser stack and siblings.
       if (changingQuality) startMs = Math.round(currentTimeRef.current * 1000);
@@ -4491,9 +4512,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     loadRequestId.current++;
     preparingFile.current = null;
     archiveOpenRequestRef.current++;
-    queueEpisode({file, editions, from}, async signal => {
+    const target = file._parentPath || currentPath === from.path ? file : {...file, _parentPath: from.path};
+    queueEpisode({file: target, editions, from}, async signal => {
       try {
-        await switchInlineSource(file, editions, from, 'episode', signal);
+        await switchInlineSource(target, editions, from, 'episode', signal);
       } catch (error) {
         if (!signal.aborted && owner.current === from)
           Alert.alert('Playback error', playbackErrorMessage(error, 'Could not open the episode.'));
@@ -6860,12 +6882,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen || openingNotice;
-  const showHomeDock = onCatalogRoute && (homeVisible !== false || profileNavigation.covered) &&
+  // Keep the measured phone dock behind Details even on the first covered
+  // render. CatalogSurface freezes that render until the player finishes docking.
+  const showHomeDock = (IS_TV ? onCatalogRoute : activeTab === 'catalog') && (homeVisible !== false || profileNavigation.covered) &&
     !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
   const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
   const liveGlass = !isCatalogCovered && !profileNavigation.covered;
+  const dockGlass = IS_TV ? liveGlass : appInForeground && !profileNavigation.covered && !hubOpen && !diagnostics && !openingNotice;
   const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
     <GlassSurface radius={14}/>
     <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
@@ -7016,7 +7041,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={styles.emptyDownloadsTitle}>Your List is Empty</Text>
             <Text style={styles.emptyDownloadsSub}>Tap the heart icon on any movie or series to save it here for quick access.</Text>
           </View>}
-          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={liveGlass}
+          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={dockGlass}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
