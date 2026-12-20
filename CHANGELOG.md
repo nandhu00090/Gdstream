@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.6]
+
+- Restore tapping and scrolling below the portrait player and around the floating miniplayer on Android.
+
 ## [2.0.17-miniplayer.5]
 
 - Pull the live video down to shrink it under your finger and glide it to either side above navigation.

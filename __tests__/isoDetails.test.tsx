@@ -1874,7 +1874,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     const root = get('player-root');
     await Renderer.act(async () => {
       root.props.onLayout({nativeEvent: {layout: {width: 904, height: 407}}});
-      root.props.onChange({insets: {top: 0, bottom: 0, left: 38, right: 0}});
+      root.findByType(SafeAreaListener).props.onChange({insets: {top: 0, bottom: 0, left: 38, right: 0}});
     });
     const foreground = get('player-overlay-viewport'), media = get('player-media-viewport');
     const picture = get('player-picture'), video = picture.findByType('Video' as any);
@@ -1983,7 +1983,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     expect(get('hud-header').findAllByProps({focusId: 'player_lock'})).toHaveLength(0);
     await Renderer.act(async () => {
       get('player-root').props.onLayout({nativeEvent: {layout: {width: 904, height: 408}}});
-      get('player-root').props.onChange({insets: {top: 0, left: 0, right: 38, bottom: 16}});
+      get('player-root').findByType(SafeAreaListener).props.onChange({insets: {top: 0, left: 0, right: 38, bottom: 16}});
     });
     const display = get('player-gesture-surface');
     expect(display.findAllByProps({focusId: 'player_play_btn'})).toHaveLength(0);
@@ -2914,7 +2914,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   for (const [width, height, left, right] of [[393, 852, 0, 0], [852, 393, 40, 0], [240, 135, 0, 0], [852, 369, 0, 40]]) {
     await Renderer.act(async () => {
       get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}});
-      get('player-root').props.onChange({insets: {top: 0, bottom: 0, left, right}});
+      get('player-root').findByType(SafeAreaListener).props.onChange({insets: {top: 0, bottom: 0, left, right}});
     });
     const fill = {position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, width: '100%', height: '100%'};
     for (const id of ['player-root', 'player-hud', 'hud-controls', 'hud-scrim']) {
@@ -4363,6 +4363,75 @@ test('portrait settings use a compact four-tab sheet with separate audio and sub
   await Renderer.act(async () => renderer.root.findByProps({testID: 'portrait-scrim'}).props.onPress());
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(renderer.root.findAllByProps({testID: 'portrait-settings'})).toHaveLength(0);
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+}, 20000);
+
+test('Android passes touches to portrait Details and to the feed outside the docked picture', async () => {
+  const files = ['Winter', 'Orbit', 'Summer'].map((title, i) => ({
+    name: title + '.2024.mkv', id: String(i), mimeType: 'video/x-matroska',
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  await mount();
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const feed = renderer.root.findAllByType(FlatList)[0];
+  await tapPoster('card_0');
+  await tapPoster('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  const root = get('player-root');
+  const frame = get('watch-frame');
+  // The Android safe-area manager doesn't implement pointerEvents. Checking
+  // that prop on the listener alone would miss a full-screen native hit target.
+  const checkPassThrough = () => {
+    expect(get('player-root')).toBe(root);
+    expect(root.type).toBe(View);
+    expect(root.props.pointerEvents).toBe('box-none');
+    expect(root.props.collapsable).toBe(false);
+    expect(root.props.onMoveShouldSetResponder).toBeUndefined();
+    const listener = root.findByType(SafeAreaListener);
+    expect(listener.parent!.props.pointerEvents).toBe('none');
+    expect(listener.parent!.props.collapsable).toBe(false);
+    expect(listener.findAllByProps({testID: 'watch-frame'})).toHaveLength(0);
+    expect(get('watch-frame')).toBe(frame);
+    expect(frame.props.collapsable).toBe(false);
+    expect(get('player-overlay-viewport').props.pointerEvents).toBe('box-none');
+  };
+  const detectorTarget = (id: string) => renderer.root.find(n => n.props.gesture?.config?.withTestId === id)
+    .props.children.props.testID;
+  checkPassThrough();
+  expect(frame.props.pointerEvents).toBe('box-none');
+  expect(StyleSheet.flatten(frame.props.style).height).toBeCloseTo(Dimensions.get('window').width * 9 / 16);
+  expect(detectorTarget('portrait-pan')).toBe('player-gesture-surface');
+  expect(get('watch-scrim').props.pointerEvents).toBe('none');
+  expect(renderer.root.findAllByProps({testID: 'portrait-scrim'})).toHaveLength(0);
+  const details = get('watch-details');
+  expect(details.props.pointerEvents).toBe('auto');
+  const scroll = details.findAllByType(ScrollView).find(n => !n.props.horizontal)!;
+  expect(scroll.props.scrollEnabled).not.toBe(false);
+  await Renderer.act(async () => { scroll.props.onScroll({nativeEvent: {contentOffset: {x: 0, y: 140}}}); });
+  await tapPoster('detail_fav_btn', details);
+  expect(details.findByProps({focusId: 'detail_fav_btn'}).props.accessibilityState.selected).toBe(true);
+
+  await tapPoster('player_back');
+  await settleDock();
+  checkPassThrough();
+  expect(frame.props.pointerEvents).toBe('none');
+  expect(frame.findAllByProps({testID: 'player-gesture-surface'})).toHaveLength(0);
+  expect(detectorTarget('mini-pan')).toBe('miniplayer');
+  expect(root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+  expect(renderer.root.findAllByProps({testID: 'watch-scrim'})).toHaveLength(0);
+  expect(renderer.root.findAllByType(FlatList)[0]).toBe(feed);
+  expect(feed.props.scrollEnabled).not.toBe(false);
+  await Renderer.act(async () => {
+    const event = {nativeEvent: {contentOffset: {x: 0, y: 260}}};
+    feed.props.onScrollBeginDrag();
+    feed.props.onScroll(event);
+    feed.props.onScrollEndDrag(event);
+  });
+  await tapPoster('dock_movies');
+  expect(renderer.root.findByProps({focusId: 'dock_movies'}).props.accessibilityState.selected).toBe(true);
+  await tapPoster('card_1');
+  expect(get('watch-details').findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+  expect(get('miniplayer')).toBeTruthy();
   expect(renderer.root.findByType('Video' as any)).toBe(video);
 }, 20000);
 

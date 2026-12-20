@@ -5282,7 +5282,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // 🔥 1. INTERNAL VIDEO PLAYER OVERLAY (Keeps Home & Series FlatLists mounted underneath!) 🔥
   const renderPlayerOverlay = () => {
-    if (playMode === 'resuming') return <View style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}]}>
+    if (playMode === 'resuming') return <View pointerEvents="box-none" style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}]}>
       <StudioSpinner centered caption="Loading stream..." />
     </View>;
     if (!session || playMode !== 'internal') return null;
@@ -5314,12 +5314,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
-      <SafeAreaListener collapsable={false} testID="player-root" pointerEvents={docked ? 'none' : 'box-none'}
+      <View testID="player-root" collapsable={false} pointerEvents="box-none"
         style={[styles.playerWrapper, {backgroundColor: 'transparent'}]}
-        onChange={({insets}) => setPlayerInsets(prev => prev.top === insets.top && prev.bottom === insets.bottom &&
-          prev.left === insets.left && prev.right === insets.right ? prev : insets)}
         onLayout={({nativeEvent: {layout}}) => { if (immersive) syncPlayerFrame(layout); }}>
-      <Motion.View testID="watch-frame" collapsable={false} pointerEvents="box-none"
+        {/* Android's safe-area provider ignores pointerEvents. Measure in a
+            touch-disabled sibling so the native provider can't claim the feed. */}
+        <View collapsable={false} pointerEvents="none" style={{flex: 1}}>
+          <SafeAreaListener onChange={({insets}) => setPlayerInsets(prev =>
+            prev.top === insets.top && prev.bottom === insets.bottom &&
+            prev.left === insets.left && prev.right === insets.right ? prev : insets)}/>
+        </View>
+      {/* While docked only the separately sized FloatingControls accept touches. */}
+      <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked ? 'none' : 'box-none'}
         onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
         style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
           !immersive && floating.frameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
@@ -5540,7 +5546,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </Motion.View>}
         </View>
       </Motion.View>
-      </SafeAreaListener>
+      </View>
       {portrait && <Motion.View pointerEvents="none" style={[styles.portraitSettings, floating.detailStyle,
         {top: 0, left: 0, right: 0, height: dockInsets.top}]}/>}
       {portrait && activeMenu === 'settings' && <>

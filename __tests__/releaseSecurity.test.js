@@ -66,7 +66,7 @@ test('only the private Miniplayer job gets write access and only after verificat
   expect(upload.if).toBe("success() && steps.verify.outcome == 'success'");
   expect(upload.env).toEqual({
     GH_REPO: '${{ github.repository }}', GH_TOKEN: '${{ github.token }}',
-    TAG: 'v2.0.17-miniplayer.5', APK: '${{ steps.release.outputs.apk }}',
+    TAG: 'v2.0.17-miniplayer.6', APK: '${{ steps.release.outputs.apk }}',
   });
   expect(steps.find(step => step.id === 'release').run).toContain('apk=Onyx-' + upload.env.TAG + '.apk');
   expect(upload.run).toContain('(.draft and .prerelease)');
