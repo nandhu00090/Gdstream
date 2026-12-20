@@ -107,7 +107,7 @@ import { archiveRegistrationMissing, inspectRegisteredMember, MediaInfoProbes } 
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import Motion from 'react-native-reanimated';
-import {FloatingControls, useFloatingPlayer, usePortraitPan} from './src/components/FloatingPlayer';
+import {FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity} from './src/components/FloatingPlayer';
 import {initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
@@ -1188,8 +1188,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [seasonFolders, setSeasonFolders] = useState<SeasonFolderItem[]>([]);
   const [activeSeason, setActiveSeason] = useState<SeasonFolderItem | null>(null);
   const [seriesParentTitle, setSeriesParentTitle] = useState('');
-  const specsPicker = useChoiceModal();
-  const qualityPicker = useChoiceModal();
 
   const [metadataMap, setMetadataMap] = useState<Record<string, MediaMetadata>>({});
   const [mediaInfoMap, setMediaInfoMap] = useState<Record<string, RealMediaInfo>>({});
@@ -1267,8 +1265,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
   const [hybridMkvUrl, setHybridMkvUrl] = useState<string | null>(null);
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
-  const formatPicker = useChoiceModal();
-  const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
   const [playerInstanceKey, setPlayerInstanceKey] = useState(0);
 
   const archiveListing = useRef<{ path: string; url: string; size: number } | null>(null);
@@ -1277,11 +1273,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (navigationReady) onHomeReady?.(uid);
   }, [navigationReady, onHomeReady, uid]);
   const [selectedFile, setSelectedFile] = useState<any>(null);
+  const specsPicker = useChoiceModal(!!selectedFile);
+  const qualityPicker = useChoiceModal(!!selectedFile);
+  const formatPicker = useChoiceModal(!!selectedFile);
+  const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
   const [playMode, setPlayMode] = useState<string | null>(null);
   type Session = WatchSession<any, SeasonFolderItem> & {
     series?: {path: string; displayPath: string};
     resume: number | null;
   };
+  type InlineSwitch = {from: Session; kind: 'quality' | 'episode'};
   const [session, setSession] = useState<Session | null>(null);
   const owner = useRef<Session | null>(null);
   const modeRef = useRef(presentation);
@@ -1714,11 +1715,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return getPlayableUrl(baseUrl, file._parentPath || currentPath, file.name, file.link);
   }, [currentPath, completedDownloads]);
 
-  const [qualityRevision, setQualityRevision] = useState(0);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const sourceStartMs = useRef(0);
   const [preparedUrl, setPreparedUrl] = useState('');
   const preparingFile = useRef<{file: any} | null>(null);
-  const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + qualityRevision : null;
+  const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + sourceRevision : null;
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
 
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
@@ -2334,6 +2335,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!next) return closeInternalPlayer();
     if (next === modeRef.current) return;
     if (next !== 'mini') return showMode(next);
+    // Back wins over a pending source handoff, even before the spring settles.
+    preparingFile.current = null;
     floating.collapse(() => {
       if (owner.current !== session || modeRef.current !== 'portrait') return;
       closeDetails();
@@ -3141,7 +3144,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               !savedTimesRef.current[movie.name] && savedTimesRef.current[previousName]) {
             persistPlaybackProgress(movie.name, savedTimesRef.current[previousName], movie.durationSec || savedDurationsRef.current[previousName] || 0);
           }
-          if (live) return switchPlayingEdition(movie, editions, live);
+          if (live) return switchInlineSource(movie, editions, live, 'quality');
           setVersionGroup(choosingEdition ? editions : [movie]);
           selectedFileRef.current = movie;
           setSelectedFile(movie);
@@ -3150,7 +3153,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         }
         if (entries.length > 0 && !isIso) {
           if (choosingEdition && registered.length === 1 && registered[0].zipCompression !== 'RAR_COMPRESSED') {
-            if (live) return switchPlayingEdition(registered[0], editions, live);
+            if (live) return switchInlineSource(registered[0], editions, live, 'quality');
             openFile(registered[0]);
             if (playOnOpen) handlePlayInAppPress(registered[0], undefined, editions);
             return;
@@ -4210,7 +4213,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile,
-    editions = versionGroup, live?: Session) => {
+    editions = versionGroup, transition?: InlineSwitch) => {
+    const live = transition?.from;
+    const changingQuality = transition?.kind === 'quality';
     cancelExternal();
     if (!file || file.isoPending || preparingFile.current?.file === file) return;
     playbackOwner.current = scope;
@@ -4252,11 +4257,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (!current()) return;
       mediaInspection.current?.abort();
-      // Read the live clock at handoff, after all asynchronous preparation. Let
-      // the native source start there, rather than seeking back to a saved checkpoint.
-      if (live) startMs = Math.round(currentTimeRef.current * 1000);
+      // Only encodes of the same episode share a clock. A new episode restores
+      // its own history on load, keeping the existing browser stack and siblings.
+      if (changingQuality) startMs = Math.round(currentTimeRef.current * 1000);
       const next: Session = live ? {
-        ...live, file, editions, path: file._parentPath || live.path, resume: startMs / 1000,
+        ...live, file, editions, path: file._parentPath || live.path,
+        listKey: !changingQuality && live.listKey === live.file.name ? file.name : live.listKey,
+        resume: changingQuality ? startMs / 1000 : null,
       } : {
         file, path: file._parentPath || currentPath, show: file._discoveryTitle || seriesParentTitle,
         season: activeSeason, seasons: seasonFolders,
@@ -4308,7 +4315,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     lastPlayerActivityRef.current = Date.now();
     prepareTrackSelection(file);
     // Keep the video view mounted but invalidate callbacks for the old source.
-    if (live) setQualityRevision(k => k + 1);
+    if (live) setSourceRevision(k => k + 1);
     else setPlayerInstanceKey(k => k + 1);
     setIsPaused(false);
     setIsVideoBuffering(true);
@@ -4429,7 +4436,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   };
 
-  const switchPlayingEdition = (file: any, editions: any[], live: Session) => {
+  const switchInlineSource = (file: any, editions: any[], live: Session, kind: InlineSwitch['kind']) => {
     if (owner.current !== live || modeRef.current !== 'portrait' || selectedFileRef.current !== live.file) return;
     const route = hdrPlaybackRoute(file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), hdrCaps);
     if (route.mode === 'blocked' || route.mode === 'wait') {
@@ -4438,7 +4445,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     const mode = route.mode === 'choose' ? (activeHdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
     const target = file._parentPath || currentPath === live.path ? file : {...file, _parentPath: live.path};
-    void startPlaybackWithMode(mode, target, editions, live);
+    void startPlaybackWithMode(mode, target, editions, {from: live, kind});
   };
 
   const chooseQuality = (index: number) => {
@@ -4452,7 +4459,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return;
     }
     setOpeningIso(false);
-    switchPlayingEdition(file, qualityVersions, inlineSession);
+    switchInlineSource(file, qualityVersions, inlineSession, 'quality');
   };
 
   const selectEdition = (file: any, editions: any[], play = false) => {
@@ -4950,6 +4957,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playEpisode = (file: any) => {
     if (playingEpisode) file = {...file, _discoveryTitle: playingEpisode.show.title};
     if (playerFile?._archiveSiblings) file = {...file, _archiveSiblings: playerFile._archiveSiblings};
+    if (inlineSession) {
+      const editions = playbackEditions(file, file._parentPath || inlineSession.path,
+        [file._editionGroup, file._versions], inlineSession.siblings, inlineSession.show);
+      switchInlineSource(file, editions, inlineSession, 'episode');
+      return;
+    }
     setActiveMenu(null);
     setClosingPanel(false);
     openFile(file);
@@ -5634,12 +5647,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   // 🔥 2. MOVIE / EPISODE DETAIL OVERLAY (Keeps Catalog FlatLists mounted underneath!) 🔥
-  const detailEpisodes = portrait && session?.file === selectedFile ? playerEpisodes : playableFolderEpisodes;
-  const episodeIndex = useMemo(() => selectedFile ? detailEpisodes.findIndex(episode => episode.name === selectedFile.name) : -1,
-    [detailEpisodes, selectedFile]);
-  const nextEpisode = episodeIndex < 0 ? undefined : inlineSession && qualityVersions.length > 1
-    ? detailEpisodes.find((file, index) => index > episodeIndex && editionIndex(qualityVersions, file, inlineSession.path) < 0)
-    : detailEpisodes[episodeIndex + 1];
+  const detailEpisodes = inlineSession ? playerEpisodes : playableFolderEpisodes;
+  const nextEpisode = useMemo(() => followingEpisode(selectedFile, detailEpisodes), [selectedFile, detailEpisodes]);
+  const openNextEpisode = () => {
+    if (!nextEpisode || selectedFileRef.current !== selectedFile) return;
+    navigationHaptics.selection();
+    if (nextEpisode.zipCompression === 'RAR_COMPRESSED') {
+      Alert.alert('Compressed RAR', 'This episode cannot be streamed from a compressed RAR archive.');
+      return;
+    }
+    // Catalog taps deliberately dock playback. Next replaces only the visible
+    // episode, with no intermediate navigation or change of presentation.
+    if (inlineSession) return playEpisode(nextEpisode);
+    if (portrait) return;
+    detailScrollY.setValue(0);
+    setVersionGroup(nextEpisode._editionGroup || nextEpisode._versions || [nextEpisode]);
+    openFile(nextEpisode);
+  };
   const openRelatedRef = useRef(openRelatedDetails);
   React.useLayoutEffect(() => { openRelatedRef.current = openRelatedDetails; });
   const selectRelated = useCallback((entry: StudioEntry) => {
@@ -5701,12 +5725,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       open={qualityPicker.visible} show={qualityPicker.show}/>;
     const nextCard = nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
-              onPress={() => { navigationHaptics.selection(); handlePress(nextEpisode); }}>
+              onPress={openNextEpisode}>
               <Icon name="skip-next" size={22} color="#E2CDD4" />
               <View style={{flex: 1}}>
                 <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
                 <Text style={styles.detailActionLabel} numberOfLines={1}>
-                  {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, activeSeason?.seasonNum, episodeIndex + 2)}
+                  {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, nextEpisode._seriesSeason || activeSeason?.seasonNum)}
                 </Text>
               </View>
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
@@ -5825,10 +5849,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
       {!watchingSeries && <CatalogArtMotion active={detailActive}>
-      <Motion.View testID="watch-details" style={[styles.detailScreen, portrait && {top: bounds.below}, portrait && floating.detailStyle]} pointerEvents={downloadsOverDetail ? 'none' : 'auto'}
+      <Motion.View testID="watch-details" style={[styles.detailScreen, inline && {top: bounds.below}, detailsOpacity]}
+        pointerEvents={downloadsOverDetail ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Animated.ScrollView
-          key={selectedFile._detailEntryKey || 'library-details'}
+          key={selectedFile._detailEntryKey || selectedEpisode?.code || 'library-details'}
           focusable={false}
           style={{ flex: 1 }}
           contentContainerStyle={{paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16) + miniClearance}}
@@ -6348,6 +6373,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const watchingSeries = portrait && session.series?.path === seriesPath &&
     session.series?.displayPath === currentPath && selectedFile === session.file && !!seriesPage;
+  const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
+  const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
   useEffect(() => {
@@ -6936,7 +6963,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {seriesPage && <FocusLayerContext.Provider value="series">
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
-        <Motion.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? floating.detailStyle : {opacity: 1}]}>
+        <Motion.View testID="series-viewport" pointerEvents={watchingSeries || !isCatalogCovered ? 'box-none' : 'none'}
+          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, seriesOpacity]}>
         <SeriesDetail key={seriesPath} {...seriesPage} inlineHeader={watchingSeries ? details?.content : null} bottomClearance={miniClearance}
           reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"

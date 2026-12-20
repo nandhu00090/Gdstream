@@ -4404,7 +4404,7 @@ test('Android passes touches to portrait Details and to the feed outside the doc
   expect(get('watch-scrim').props.pointerEvents).toBe('none');
   expect(renderer.root.findAllByProps({testID: 'portrait-scrim'})).toHaveLength(0);
   const details = get('watch-details');
-  expect(details.props.pointerEvents).toBe('auto');
+  expect(details.props.pointerEvents).toBe('box-none');
   const scroll = details.findAllByType(ScrollView).find(n => !n.props.horizontal)!;
   expect(scroll.props.scrollEnabled).not.toBe(false);
   await Renderer.act(async () => { scroll.props.onScroll({nativeEvent: {contentOffset: {x: 0, y: 140}}}); });
@@ -4759,3 +4759,106 @@ test('inline episode keeps only matching encodes between Next Episode and MEDIAI
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_quality_btn'}))).toContain('Playing');
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);
+
+describe('Series episode navigation', () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const files = ['S01E01.Pilot.1080p', 'S01E02.Theseus.2160p', 'S01E02.Theseus.720p', 'S01E03.Return.1080p']
+    .map((suffix, i) => ({name: 'Crest.' + suffix + '.mkv', id: 'crest-' + i, mimeType: 'video/x-matroska'}));
+  beforeEach(() => {
+    vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+      [{name: 'Crest', mimeType: 'application/vnd.google-apps.folder'}] : files}}));
+  });
+  afterEach(() => { vault.securePostDirectory.mockImplementation(original); });
+
+  async function openEpisodeList() {
+    await mount();
+    await tapPoster('card_0');
+    return renderer.root.findByProps({testID: 'series-detail'});
+  }
+
+  test.each(['episode details', 'series start'])('Next Episode from %s keeps portrait playback, the episode list and Home touches', async entry => {
+    const list = await openEpisodeList();
+    const get = (id: string) => renderer.root.findByProps({testID: id});
+    const button = (focusId: string) => renderer.root.findByProps({focusId});
+    const nextLabel = () => renderedText(button('detail_next_ep_btn'));
+    if (entry === 'episode details') {
+      await tapPoster('fcard_0');
+      await tapPoster('detail_play_btn');
+    } else await tapPoster('series_start');
+    const video = renderer.root.findByType('Video' as any);
+    expect(video.props.source.uri).toContain('S01E01');
+    expect(nextLabel()).toContain('S01E02');
+    await Renderer.act(async () => video.props.onProgress({currentTime: 525}));
+    const oldEnd = video.props.onEnd;
+    let finish!: () => void;
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
+    await tapPoster('detail_next_ep_btn');
+    expect(nextLabel()).toContain('S01E02');
+    expect(video.props.source.uri).toContain('S01E01');
+    expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+    await Renderer.act(async () => finish());
+    await Renderer.act(async () => oldEnd());
+    expect(renderer.root.findByType('Video' as any)).toBe(video);
+    expect(video.props.source.uri).toContain('S01E02.Theseus');
+    expect(video.props.source.startPosition).toBeUndefined();
+    expect(video.props.paused).toBe(false);
+    expect(nextLabel()).toContain('S01E03');
+    expect(renderedText(button('detail_quality_btn'))).toContain('Playing');
+    expect(renderedText(button('detail_specs_btn'))).toMatch(/4K|2160p|720p/);
+    expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+    await tapPoster('player_back');
+    await settleDock();
+    expect(get('series-detail')).toBe(list);
+    expect(get('series-viewport').props.pointerEvents).toBe('box-none');
+    expect(StyleSheet.flatten(get('series-viewport').props.style).opacity).toBe(1);
+    expect(get('miniplayer')).toBeTruthy();
+    expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+    await tapPoster('f_back');
+    expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({testID: 'watch-scrim'})).toHaveLength(0);
+    expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
+    expect(get('player-root').props.pointerEvents).toBe('box-none');
+    await tapPoster('dock_movies');
+    expect(button('dock_movies').props.accessibilityState.selected).toBe(true);
+    expect(video.props.source.uri).toContain('S01E02.Theseus');
+  }, 30000);
+
+  test('static Next Episode replaces Details without starting playback or losing the series list', async () => {
+    const list = await openEpisodeList();
+    await tapPoster('fcard_0');
+    await tapPoster('detail_next_ep_btn');
+    const page = renderer.root.findByProps({testID: 'detail-content'});
+    expect(renderedText(page.findByProps({testID: 'detail-meta-row'}))).toContain('S01E02');
+    expect(renderedText(page.findByProps({focusId: 'detail_next_ep_btn'}))).toContain('S01E03');
+    expect(page.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    await tapPoster('detail_back_btn');
+    expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
+    await tapPoster('f_back');
+    await tapPoster('card_0');
+    expect(renderer.root.findByProps({testID: 'series-detail'})).toBeTruthy();
+  }, 20000);
+
+  test('collapsing during Next Episode discards the late source and restores the interactive episode list', async () => {
+    await openEpisodeList();
+    await tapPoster('fcard_0');
+    await tapPoster('detail_play_btn');
+    let finish!: (uri: string) => void;
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<string>(done => { finish = done; }));
+    await tapPoster('detail_next_ep_btn');
+    await tapPoster('player_back');
+    await settleDock();
+    const stale = 'http://127.0.0.1:42/zip/abandoned/episode.mkv';
+    await Renderer.act(async () => finish(stale));
+    expect(vault.stopArchivePlayback).toHaveBeenCalledWith(stale);
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E01');
+    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+    await tapPoster('fcard_1');
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-details'}).props.style).opacity).toBe(1);
+    await tapPoster('detail_back_btn');
+    await tapPoster('f_back');
+    expect(renderer.root.findByProps({testID: 'dock-tabs'})).toBeTruthy();
+  }, 20000);
+});

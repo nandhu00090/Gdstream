@@ -15,6 +15,12 @@ function edgeOpacity(width: number, rightDock: number, x: number) {
   return clamp((width - x) / (width - rightDock), 0, 1);
 }
 
+// Removing a Reanimated style can leave the last opacity on a mounted view.
+// Explicitly restore static Details and the underlying episode list after docking.
+export function useWatchDetailOpacity(phase: {value: number}, inline: boolean) {
+  return useAnimatedStyle(() => ({opacity: inline ? clamp(1 - phase.value / 0.35, 0, 1) : 1}));
+}
+
 export function useFloatingPlayer(mode: WatchMode, session: object | null, window: WatchWindow) {
   const {width, height, top, bottom, navigation, header, left, right} = window;
   const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}),
@@ -50,7 +56,7 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
     ...watchTransform(bounds, phase.value, x.value, y.value),
     opacity: edgeOpacity(width, bounds.maxX, x.value),
   }));
-  const detailStyle = useAnimatedStyle(() => ({opacity: clamp(1 - phase.value / 0.35, 0, 1)}));
+  const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
   return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse};
 }

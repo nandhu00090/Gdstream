@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.8]
+
+- Keep Next Episode in the portrait player and return to the episode list on collapse. Static Details opens the next episode without starting playback.
+
 ## [2.0.17-miniplayer.7]
 
 - Switch quality during portrait playback at the current timestamp and see which version is playing above MEDIAINFO.

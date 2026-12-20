@@ -17,12 +17,14 @@ export function useSheetInsets() {
   return {top, bottom, clearance: Math.max(bottom, 16) + 12};
 }
 
-export function useChoiceModal() {
+export function useChoiceModal(enabled = true) {
   const [state, setState] = useState<'closed' | 'open' | 'closing'>('closed');
   const show = useCallback(() => setState('open'), []);
   const close = useCallback(() => setState(prev => prev === 'open' ? 'closing' : prev), []);
   const onClosed = useCallback(() => setState(prev => prev === 'closing' ? 'closed' : prev), []);
-  return {visible: state !== 'closed', closing: state === 'closing', show, close, onClosed};
+  // A removed Details screen cannot finish a modal's close animation.
+  useLayoutEffect(() => { if (!enabled) setState('closed'); }, [enabled]);
+  return {visible: enabled && state !== 'closed', closing: state === 'closing', show, close, onClosed};
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
