@@ -6,8 +6,8 @@ export function DetailHeaderGlass({scrollY, active}: {scrollY: Animated.Value; a
   const opacity = useMemo(() => scrollY.interpolate({
     inputRange: [16, 48], outputRange: [0, 1], extrapolate: 'clamp',
   }), [scrollY]);
-  return <View pointerEvents="none" style={styles.scrim}>
-    <Animated.View pointerEvents="none" testID="detail-header-glass" style={[StyleSheet.absoluteFill, {opacity}]}>
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Animated.View pointerEvents="none" testID="detail-header-glass" style={[styles.scrim, {opacity}]}>
       <GlassSurface active={active}/>
       {Platform.isTV && <View style={styles.tvShade}/>}
     </Animated.View>

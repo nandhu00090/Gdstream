@@ -66,6 +66,9 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
   children: (cadence: Cadence) => React.ReactNode;
 }) {
   const {height} = useWindowDimensions();
+  // Keep dense track groups off the native slide's critical path.
+  const [presented, setPresented] = useState(!!instant);
+  const entered = React.useCallback(() => setPresented(true), []);
   const [cadence, setCadence] = useState<Cadence | null>(status === 'ready' ? cachedReveal : null);
   const sawScan = useRef(false);
   const loading = status === 'scanning' || status === 'lookup';
@@ -89,7 +92,9 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
     }
   }, [status, cadence, instant]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
-  return <ChoiceModal instant={instant} control={control} sheet staticContent scrollProps={{style: {maxHeight: height * 0.68}}} dragHeader={<>
+  // Keep the header stationary when the placeholder gives way to measured rows.
+  return <ChoiceModal onLightweightEntry={entered} instant={instant} control={control} sheet staticContent
+    scrollProps={{style: {height: Math.min(height * 0.68, 510)}}} dragHeader={<>
     <View style={styles.handle} />
     <View style={styles.header}>
       <Icon name="tune" size={17} color="#BFC2CE" />
@@ -100,8 +105,8 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
       {closeButton}
     </View>
   </>}>
-    {status === 'ready' && cadence ? children(cadence) : status === 'unavailable'
-      ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton instant={instant} pulse={breath} />}
+    {status === 'ready' && cadence && presented ? children(cadence) : status === 'unavailable'
+      ? <Text style={specStyles.secondary}>{filename}</Text> : <SpecsSkeleton instant={!presented || instant} pulse={breath} />}
     {footer}
   </ChoiceModal>;
 }

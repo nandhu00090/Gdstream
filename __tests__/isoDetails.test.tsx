@@ -122,6 +122,11 @@ async function openLogsShortcut() {
   await enableDebugMode();
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'hdr_brand'}).props.onLongPress());
 }
+async function finishSpecsEntrance() {
+  const sheet = renderer.root.findByProps({testID: 'swipe-sheet'});
+  await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height: 520}}}));
+  await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+}
 async function settleDock() {
   await Renderer.act(async () => { jest.advanceTimersByTime(850); });
 }
@@ -297,7 +302,34 @@ test('inspection completion enables playback and failures keep details with retr
   expect(renderedText(renderer.toJSON())).toContain('4K');
   expect(renderedText(renderer.toJSON())).toContain('27.8 Mbps');
   await pressControl('detail_specs_btn');
+  await finishSpecsEntrance();
   expect(renderer.root.findByType(BitrateMeterBar).props.bitrateMbps).toBe(27.8);
+});
+
+test('Full Specs slides in before mounting dense tracks and expanding subtitles keeps memoized tiles and audio', async () => {
+  const name = 'Cinema.2025.mkv';
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name, size: '3000000000', id: 'example', mimeType: 'video/x-matroska'},
+  ]}}));
+  await AsyncStorage.setItem('mediainfo_v9_' + name, JSON.stringify({
+    width: 1920, height: 1080, durationSec: 9660, totalBytes: 3000000000, videoCodec: 'AVC @ 5 Mbps',
+    audioTracks: [{language: 'Tamil', codec: 'AAC'}], languages: [],
+    subtitleTracks: Array.from({length: 32}, (_, i) => ({language: 'Track ' + i, format: 'SRT'})),
+  }));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_specs_btn');
+  const card = renderer.root.findByType(MediaSpecsCard);
+  expect(card.props.status).toBe('ready');
+  expect(card.findByType(GlassSurface).props.active).toBe(false);
+  const rows = () => card.findAllByType(SpecReveal);
+  expect(rows()).toHaveLength(0);
+  await finishSpecsEntrance();
+  expect(rows()).toHaveLength(4 + 1 + 6);
+  const contents = rows().slice(0, 5).map(n => n.props.children);
+  await pressControl('detail_subs_toggle');
+  expect(rows()).toHaveLength(4 + 1 + 32);
+  contents.forEach((children, i) => expect(rows()[i].props.children).toBe(children));
 });
 
 test('a direct stream scan reveals the bento before its tracks and cached Details use the fast cadence', async () => {
@@ -321,6 +353,7 @@ test('a direct stream scan reveals the bento before its tracks and cached Detail
   expect(card.props.status).toBe('scanning');
   expect(React.Children.count(card.findByProps({style: specStyles.grid}).props.children)).toBe(4);
   expect(reveals()).toHaveLength(0);
+  await finishSpecsEntrance();
   const copy = renderer.root.findByProps({focusId: 'detail_source_btn'});
   const layout = jest.spyOn(LayoutAnimation, 'configureNext');
   try {
@@ -334,6 +367,7 @@ test('a direct stream scan reveals the bento before its tracks and cached Detail
     await press('detail_back_btn');
     await press('card_0');
     await pressControl('detail_specs_btn');
+    await finishSpecsEntrance();
     expect(reveals().filter(n => n.props.tile).map(n => n.props.delayMs)).toEqual([0, 30, 60, 90]);
     expect(renderedText(renderer.toJSON())).not.toContain('Scanning streams...');
     expect(inspect).toHaveBeenCalledTimes(1);
@@ -3159,6 +3193,9 @@ test.each([
       expect(StyleSheet.flatten(sheet.props.style)).toMatchObject({borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.14)'});
       const translateY = StyleSheet.flatten(sheet.props.style).transform[0].translateY as Animated.Value;
       await Renderer.act(async () => sheet.props.onLayout({nativeEvent: {layout: {height}}}));
+      if (trigger === 'detail_specs_btn') {
+        expect(timing).toHaveBeenCalledWith(translateY, expect.objectContaining({duration: 210, useNativeDriver: true}));
+      }
       if (source === 'header' && !flick) {
         // Android returns the native entrance position asynchronously, possibly after the first MOVE.
         const header = get('sheet-drag-header').props;
@@ -4828,6 +4865,84 @@ describe('Series episode navigation', () => {
     return renderer.root.findByProps({testID: 'series-detail'});
   }
 
+  test('series focus and episode replacement clear the sticky glass before scrolling', async () => {
+    const list = await openEpisodeList();
+    const seriesScroll = list.findByType(DetailHeaderGlass).props.scrollY;
+    expect(seriesScroll.__getValue()).toBe(0);
+    await Renderer.act(async () => seriesScroll.setValue(78));
+    await tapPoster('fcard_0');
+    const header = () => renderer.root.findByProps({testID: 'watch-details'}).findByType(DetailHeaderGlass);
+    const old = header().props.scrollY;
+    expect(old.__getValue()).toBe(0);
+    await Renderer.act(async () => old.setValue(85));
+    await tapPoster('detail_next_ep_btn');
+    expect(header().props.scrollY).not.toBe(old);
+    expect(header().props.scrollY.__getValue()).toBe(0);
+    const glass = header().findByProps({testID: 'detail-header-glass'});
+    expect(StyleSheet.flatten(glass.props.style).opacity.__getValue()).toBe(0);
+    await tapPoster('detail_back_btn');
+    expect(list.findByType(DetailHeaderGlass).props.scrollY.__getValue()).toBe(0);
+  });
+
+  test('Play reserves the inline slot before stream resolution and reveals the picture in place', async () => {
+    await openEpisodeList();
+    await tapPoster('fcard_0');
+    const header = renderer.root.findByProps({testID: 'watch-details'}).findByType(DetailHeaderGlass);
+    await Renderer.act(async () => header.props.scrollY.setValue(200));
+    let finish!: () => void;
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
+    await tapPoster('detail_play_btn');
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const top = () => StyleSheet.flatten(get('watch-details').props.style).top;
+    const slot = StyleSheet.flatten(get('stream-start').props.style).height;
+    expect(slot).toBeGreaterThan(0);
+    expect(top()).toBe(slot);
+    expect(get('watch-details').findAllByType(DetailBackdrops)).toHaveLength(0);
+    expect(get('watch-details').findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+    const actions = get('detail-content');
+    await Renderer.act(async () => finish());
+    expect(top()).toBe(slot);
+    expect(get('detail-content')).toBe(actions);
+    expect(get('portrait-launch-fade').props.pointerEvents).toBe('none');
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    expect(renderer.root.findAllByProps({testID: 'portrait-launch-fade'})).toHaveLength(0);
+  });
+
+  test('a mini body tap interrupts a pending spring and a late completion cannot pop Details', async () => {
+    await openEpisodeList();
+    await tapPoster('fcard_0');
+    await tapPoster('detail_play_btn');
+    const video = renderer.root.findByType('Video' as any);
+    const source = video.props.source.uri;
+    let complete!: (finished: boolean) => void;
+    const spring = require('react-native-reanimated').withSpring;
+    const originalSpring = spring.getMockImplementation();
+    spring.mockImplementation((...args: any[]) => {
+      if (args[0] === 1 && args[2]) { complete = args[2]; return .84; }
+      return args[0];
+    });
+    try {
+      const pan = watchGesture('portrait-pan');
+      await Renderer.act(async () => {
+        pan.onBegin({y: 55, absoluteY: 85});
+        pan.onStart();
+        pan.onUpdate({absoluteY: 430});
+        pan.onEnd({velocityY: 800}, true);
+      });
+      const mini = renderer.root.findByProps({testID: 'miniplayer'});
+      expect(complete).toBeDefined();
+      expect(mini.findByProps({focusId: 'mini_pause'})).toBeTruthy();
+      expect(mini.findByProps({focusId: 'mini_close'})).toBeTruthy();
+      await Renderer.act(async () => mini.findByProps({testID: 'mini-body'}).props.onPress());
+      await Renderer.act(async () => complete(true));
+      expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+      expect(renderer.root.findByProps({testID: 'watch-details'})).toBeTruthy();
+      expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-frame'}).props.style).transform[2].scale).toBe(1);
+      expect(renderer.root.findByType('Video' as any)).toBe(video);
+      expect(video.props.source.uri).toBe(source);
+    } finally { spring.mockImplementation(originalSpring); }
+  });
+
   test.each(['episode details', 'series start'])('Next Episode from %s keeps portrait playback, the episode list and Home touches', async entry => {
     const list = await openEpisodeList();
     const get = (id: string) => renderer.root.findByProps({testID: id});
@@ -4841,16 +4956,25 @@ describe('Series episode navigation', () => {
     expect(video.props.source.uri).toContain('S01E01');
     expect(nextLabel()).toContain('S01E02');
     await Renderer.act(async () => video.props.onProgress({currentTime: 525}));
+    const oldReady = video.props.onReadyForDisplay;
     const oldEnd = video.props.onEnd;
     let finish!: () => void;
     vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
     await tapPoster('detail_next_ep_btn');
+    const cover = get('episode-loading-cover');
+    expect(StyleSheet.flatten(cover.props.style).backgroundColor).toBe('#07080C');
+    expect(cover.props.pointerEvents).toBe('none');
     expect(nextLabel()).toContain('S01E03');
     await Renderer.act(async () => { jest.advanceTimersByTime(400); });
     expect(video.props.source.uri).toContain('S01E01');
     expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
     await Renderer.act(async () => finish());
-    await Renderer.act(async () => oldEnd());
+    await Renderer.act(async () => { oldEnd(); oldReady(); });
+    expect(get('episode-loading-cover')).toBeTruthy();
+    await Renderer.act(async () => video.props.onLoadStart());
+    expect(get('episode-loading-cover')).toBeTruthy();
+    await Renderer.act(async () => video.props.onReadyForDisplay());
+    expect(renderer.root.findAllByProps({testID: 'episode-loading-cover'})).toHaveLength(0);
     expect(renderer.root.findByType('Video' as any)).toBe(video);
     expect(video.props.source.uri).toContain('S01E02.Theseus');
     expect(video.props.source.startPosition).toBeUndefined();
@@ -4901,6 +5025,7 @@ describe('Series episode navigation', () => {
     expect(video.props.source.uri).toContain('S01E08');
     await pressControl('detail_specs_btn');
     const card = renderer.root.findByType(MediaSpecsCard);
+    await finishSpecsEntrance();
     expect(card.props.filename).toContain('S01E08');
     await Renderer.act(async () => old({...fullSpecs, videoCodec: 'AVC @ 3 Mbps'}));
     expect(card.props.status).toBe('scanning');

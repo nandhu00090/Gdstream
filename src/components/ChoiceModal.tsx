@@ -28,7 +28,7 @@ export function useChoiceModal(enabled = true) {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  onLightweightEntry?: () => void; diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   if (Platform.isTV && (props.floating || props.compact || props.diagnostic)) {
@@ -73,7 +73,7 @@ function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor
 // below the pan handlers too, before the native Modal claims it in the bubble phase.
 const claimStaticTouch = () => true;
 
-function DraggableSheet({control, virtualizedBody, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
+function DraggableSheet({control, onLightweightEntry, virtualizedBody, compact, instant, sheet, backdropColor, dragHeader, staticContent, scrollProps, cardStyle, floating, children}: ModalProps) {
   const {top, clearance} = useSheetInsets();
   const {height: windowHeight} = useWindowDimensions();
   // Reserve the navigation strip outside the scrolling viewport, including
@@ -84,7 +84,7 @@ function DraggableSheet({control, virtualizedBody, compact, instant, sheet, back
   };
   const content = insetStyle ? styles.insetContent : styles.scrollContent;
   const [extent, setExtent] = useState(0);
-  const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed, instant, !!(floating || compact));
+  const {translateY, height, scrollOffset, scroll, gestures} = useSheetDrag(control.close, control.onClosed, instant, !!(floating || compact), onLightweightEntry);
   // One pulse per transition also covers Full Specs and version selection,
   // without doubling the feedback on the triggering buttons.
   useEffect(() => {
@@ -108,7 +108,7 @@ function DraggableSheet({control, virtualizedBody, compact, instant, sheet, back
           height.current = measured;
           setExtent(measured);
         }}>
-        <GlassSurface/>
+        <GlassSurface active={!onLightweightEntry}/>
         <View collapsable={false} testID="sheet-drag-header" style={[styles.dragHeader, compact && styles.compactHeader]} {...gestures.header}>
           {staticContent
             ? <View collapsable={false} onStartShouldSetResponder={claimStaticTouch}>{dragHeader}</View>

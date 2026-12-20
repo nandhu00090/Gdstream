@@ -1,4 +1,4 @@
-import React, {useLayoutEffect, useMemo} from 'react';
+import React, {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Pressable, StyleSheet, View} from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Motion, {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
@@ -9,6 +9,9 @@ import {clamp, collapseDistance, miniDestination, shouldDock, watchBounds, watch
 import type {PlayerValue} from '../player/playerValue';
 
 const spring = {stiffness: 324, damping: 36, mass: 1, overshootClamping: true};
+
+// Reanimated 4 stops on relative energy. Critical damping, ~280 ms to rest.
+const dockSpring = {stiffness: 1156, damping: 68, mass: 1, energyThreshold: 1e-6, overshootClamping: true};
 
 function edgeOpacity(width: number, rightDock: number, x: number) {
   'worklet';
@@ -26,6 +29,8 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}),
     [width, height, top, bottom, navigation, header, left, right]);
   const phase = useSharedValue(0);
+  const [settling, setSettling] = useState(false);
+  const revision = useRef(0);
   const x = useSharedValue(bounds.maxX);
   const y = useSharedValue(bounds.maxY);
 
@@ -35,20 +40,37 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   }, [session, bounds, x, y]);
 
   useLayoutEffect(() => {
+    ++revision.current;
+    setSettling(false);
     // Keep the actual dock coordinates throughout reverse expansion.
-    if (mode === 'portrait' && session) phase.value = withSpring(0, spring);
+    if (mode === 'portrait' && session) phase.value = withSpring(0, dockSpring);
     else phase.value = mode === 'mini' ? 1 : 0;
+    return () => { ++revision.current; };
   }, [mode, session, phase]);
 
-  const collapse = (finish: () => void, immediate: boolean) => {
+  const reverseDock = useCallback(() => {
+    // Invalidate even a completion already queued on the JS thread.
+    ++revision.current;
+    setSettling(false);
+    phase.value = withSpring(0, dockSpring);
+  }, [phase]);
+
+  const collapse = (finish: () => void, immediate: boolean, velocity = 0) => {
+    const id = ++revision.current;
     if (immediate) {
       phase.value = 1;
       finish();
       return;
     }
     y.value = bounds.maxY;
-    phase.value = withSpring(1, spring, finished => {
-      if (finished) scheduleOnRN(finish);
+    setSettling(true);
+    const commit = () => {
+      if (revision.current !== id) return;
+      setSettling(false);
+      finish();
+    };
+    phase.value = withSpring(1, {...dockSpring, velocity}, finished => {
+      if (finished) scheduleOnRN(commit);
     });
   };
 
@@ -58,12 +80,12 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   }));
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse};
+  return {bounds, phase, x, y, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;
 
-export function usePortraitPan({bounds, phase, y}: MotionState, enabled: boolean, dock: () => void) {
+export function usePortraitPan({bounds, phase, y}: MotionState, enabled: boolean, dock: (velocity: number) => void) {
   const distance = useSharedValue(1);
   const origin = useSharedValue(0);
   return useMemo(() => Gesture.Pan().withTestId('portrait-pan').enabled(enabled)
@@ -89,9 +111,8 @@ export function usePortraitPan({bounds, phase, y}: MotionState, enabled: boolean
       'worklet';
       const velocity = success ? event.velocityY : 0;
       const commit = success && shouldDock(phase.value, velocity);
-      phase.value = withSpring(commit ? 1 : 0, {...spring, velocity: velocity / distance.value}, finished => {
-        if (finished && commit) scheduleOnRN(dock);
-      });
+      if (commit) scheduleOnRN(dock, velocity / distance.value);
+      else phase.value = withSpring(0, {...dockSpring, velocity: velocity / distance.value});
     }), [bounds, enabled, distance, origin, phase, y, dock]);
 }
 
@@ -112,10 +133,10 @@ export function FloatingControls({motion, clock, duration, paused, toggle, close
   motion: MotionState; clock: PlayerValue<number>; duration: number; paused: boolean;
   toggle: () => void; close: () => void; expand: () => void; Button: React.ComponentType<any>;
 }) {
-  const {x, y, bounds} = motion;
+  const {x, y, bounds, phase, settling} = motion;
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
-  const pan = useMemo(() => Gesture.Pan().withTestId('mini-pan').maxPointers(1).minDistance(5)
+  const pan = useMemo(() => Gesture.Pan().withTestId('mini-pan').enabled(!settling).maxPointers(1).minDistance(5)
     .onBegin(event => {
       'worklet';
       startX.value = x.value - event.absoluteX;
@@ -144,12 +165,21 @@ export function FloatingControls({motion, clock, duration, paused, toggle, close
       }
       x.value = withSpring(target.left ? bounds.minX : bounds.maxX, {...spring, velocity: vx});
       y.value = withSpring(target.y, {...spring, velocity: vy});
-    }), [bounds, close, startX, startY, x, y]);
+    }), [bounds, close, settling, startX, startY, x, y]);
 
-  const cardStyle = useAnimatedStyle(() => ({
-    transform: [{translateX: x.value}, {translateY: clamp(y.value, bounds.minY, bounds.maxY)}],
-    opacity: edgeOpacity(bounds.width, bounds.maxX, x.value),
-  }));
+  // The controls have the final mini size. Match the moving picture's
+  // center and scale so taps land on the visible frame throughout docking.
+  const cardStyle = useAnimatedStyle(() => {
+    const p = clamp(phase.value, 0, 1);
+    return {
+      transform: [
+        {translateX: p * x.value + (1 - p) * (bounds.width - bounds.picture) / 2},
+        {translateY: p * clamp(y.value, bounds.minY, bounds.maxY) + (1 - p) * (bounds.top + (bounds.height - bounds.miniHeight) / 2)},
+        {scale: p + (1 - p) * bounds.width / bounds.picture},
+      ],
+      opacity: edgeOpacity(bounds.width, bounds.maxX, x.value),
+    };
+  });
   return <GestureDetector gesture={pan}>
     <Motion.View testID="miniplayer" collapsable={false} style={[styles.card, {width: bounds.picture}, cardStyle]}>
       <Pressable testID="mini-body" accessibilityLabel="Expand player" accessibilityRole="button"

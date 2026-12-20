@@ -29,7 +29,7 @@ module.exports = {
   useAnimatedStyle: fn => Object.defineProperties({}, Object.fromEntries(
     Object.keys(fn()).map(key => [key, {enumerable: true, get: () => fn()[key]}]))),
   cancelAnimation: () => {},
-  withSpring: animate,
+  withSpring: jest.fn(animate),
   withTiming: animate,
   scheduleOnRN: (fn, ...args) => fn(...args),
 };

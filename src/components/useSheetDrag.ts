@@ -1,7 +1,7 @@
 import {useLayoutEffect, useMemo, useRef, type ComponentRef} from 'react';
 import {Animated, Easing, PanResponder, Platform, ScrollView, type PanResponderGestureState} from 'react-native';
 
-export function useSheetDrag(close: () => void, onClosed: () => void, instant = false, springExit = false) {
+export function useSheetDrag(close: () => void, onClosed: () => void, instant = false, springExit = false, onLightweightEntry?: () => void) {
   const translateY = useMemo(() => new Animated.Value(420), []);
   const height = useRef(420);
   const scrollOffset = useRef(0);
@@ -25,14 +25,19 @@ export function useSheetDrag(close: () => void, onClosed: () => void, instant = 
     };
     const releaseScroll = () => holdScroll(false);
 
-    const springHome = () => {
+    const springHome = (opening = false) => {
       const id = ++generation;
       dragging = false;
-      if (instant) { animating = false; translateY.setValue(0); return; }
+      if (instant) { animating = false; translateY.setValue(0); onLightweightEntry?.(); return; }
       animating = true;
-      Animated.spring(translateY, {toValue: 0, stiffness: 320, damping: 32, mass: 0.8,
-        overshootClamping: true, isInteraction: false, useNativeDriver: true}).start(() => {
-        if (id === generation) animating = false;
+      const base = {toValue: 0, isInteraction: false, useNativeDriver: true};
+      const motion = opening && onLightweightEntry
+        ? Animated.timing(translateY, {...base, duration: 210, easing: Easing.out(Easing.cubic)})
+        : Animated.spring(translateY, {...base, stiffness: 320, damping: 32, mass: 0.8, overshootClamping: true});
+      motion.start(({finished}) => {
+        if (id !== generation) return;
+        animating = false;
+        if (finished) onLightweightEntry?.();
       });
     };
 
@@ -116,7 +121,7 @@ export function useSheetDrag(close: () => void, onClosed: () => void, instant = 
         closing = false;
         if (!presented) translateY.setValue(height.current);
         presented = true;
-        springHome();
+        springHome(true);
       },
       exit() {
         closing = true;
@@ -139,7 +144,7 @@ export function useSheetDrag(close: () => void, onClosed: () => void, instant = 
         translateY.stopAnimation();
       },
     };
-  }, [close, onClosed, translateY, instant, springExit]);
+  }, [close, onClosed, translateY, instant, springExit, onLightweightEntry]);
   useLayoutEffect(() => gestures.stop, [gestures]);
   return {translateY, height, scrollOffset, scroll, gestures};
 }

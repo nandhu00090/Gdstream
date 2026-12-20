@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
@@ -97,21 +97,30 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  inlineHeader?: React.ReactNode; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
+  inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, inlineHeader, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
   const [flatSeason, setFlatSeason] = useState('');
   const active = seasons.find(option => option.key === (activeKey || flatSeason)) ?? seasons[0];
   const rows = useMemo(() => episodes.filter(ep => ep.season === active?.number), [episodes, active?.number]);
-  const scroll = useRef(new Animated.Value(0)).current;
+  const list = useRef<FlatList<SeriesEpisodeRow>>(null);
+  // The parent keys this page by series path. Keep the episode list mounted
+  // behind Details, but never reuse an outgoing header's native scroll node.
+  const scroll = useMemo(() => new Animated.Value(0), [active?.key, inlineEpisode]);
+  React.useLayoutEffect(() => {
+    if (visible) scroll.setValue(0);
+  }, [visible, scroll]);
+  React.useLayoutEffect(() => {
+    if (inlineEpisode) list.current?.scrollToOffset({offset: 0, animated: false});
+  }, [inlineEpisode]);
   const reveal = useRef(new Animated.Value(0)).current;
   const {width, height} = useWindowDimensions();
   const [insets, setInsets] = useState(initialWindowMetrics?.insets ?? {
@@ -169,7 +178,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
     pointerEvents={visible ? 'auto' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
-    <Animated.FlatList data={rows} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
+    <Animated.FlatList ref={list} data={rows} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
       focusable={false} onScroll={onScroll} scrollEventThrottle={16}
       onRefresh={Platform.isTV ? undefined : refresh} refreshing={refreshing}
       contentContainerStyle={{paddingBottom: insets.bottom + 24 + bottomClearance}}

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.17-miniplayer.11]
+
+- Speed up Full Specs, reset sticky headers and ease into portrait playback.
+- Reopen the floating player while it docks and hide the previous episode until the next picture is ready.
+
 ## [2.0.17-miniplayer.10]
 
 - Keep the bottom tabs in place as the portrait player docks and expands.
