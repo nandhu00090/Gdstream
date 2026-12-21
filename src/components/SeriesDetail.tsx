@@ -43,30 +43,29 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
   phase: Animated.Value; enter: boolean; visible: boolean; reduced: boolean;
 }) {
   const id = 'fcard_' + index;
-  const waitingForStill = useRef(row.pending);
-  const [decoded, setDecoded] = useState('');
   const uri = row.image && tmdbImageUrl(row.image, 'w342');
-  const pending = row.pending || !!(waitingForStill.current && uri && decoded !== uri);
-  const [skeleton, setSkeleton] = useState(pending || enter);
-  const reveal = useRef(new Animated.Value(pending || enter ? 0 : 1)).current;
+  const [failed, setFailed] = useState<string>();
+  // A bitmap can arrive late or never send onLoadEnd. Only the metadata
+  // request owns the row skeleton; the thumbnail has its own fallback.
+  const needsReveal = useRef(row.pending || enter);
+  const reveal = useRef(new Animated.Value(row.pending || enter ? 0 : 1)).current;
   React.useLayoutEffect(() => {
-    if (row.pending) waitingForStill.current = true;
-    if (pending) {
+    if (row.pending) {
+      needsReveal.current = true;
       reveal.setValue(0);
-      setSkeleton(true);
       return;
     }
-    if (!skeleton) return;
-    if (!visible || reduced) {
+    if (!needsReveal.current || !visible || reduced) {
+      needsReveal.current = false;
       reveal.setValue(1);
-      setSkeleton(false);
       return;
     }
+    needsReveal.current = false;
     const fade = Animated.timing(reveal, {toValue: 1, duration: 200, easing: Easing.out(Easing.cubic),
       useNativeDriver: true, isInteraction: false});
-    fade.start(({finished}) => { if (finished) setSkeleton(false); });
+    fade.start();
     return () => fade.stop();
-  }, [row.pending, pending, skeleton, reveal, visible, reduced]);
+  }, [row.pending, reveal, visible, reduced]);
   return <View style={s.episode}>
     <Button catalog mediaCard activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
@@ -77,18 +76,18 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
           inputRange: [0, 1], outputRange: [8, 0],
         })}]}]}>
           <View style={s.thumb}>
-            {uri ? <Image source={{uri}} style={s.cover} resizeMode="cover" fadeDuration={120} onLoadEnd={() => {
-              if (waitingForStill.current) { waitingForStill.current = false; setDecoded(uri); }
-            }}/> : <Icon name="movie" size={24} color="#686877"/>}
+            <Icon name="movie" size={24} color="#686877"/>
+            {!!uri && uri !== failed && <Image key={uri} testID="episode-still" source={{uri}} style={s.cover}
+              resizeMode="cover" fadeDuration={120} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
             {row.progress > 0 && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, row.progress)}%`}]} /></View>}
           </View>
           <View style={s.copy}><Text style={s.name} numberOfLines={3} ellipsizeMode="tail">{row.episode}. {row.title}</Text></View>
         </Animated.View>
-        {(skeleton || pending) && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
-          opacity: reveal.interpolate({inputRange: [0, 1], outputRange: [1, 0]}),
-        }]}><EpisodeSkeleton phase={phase} index={index}/></Animated.View>}
+        {row.pending && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <EpisodeSkeleton phase={phase} index={index}/>
+        </View>}
       </View>
     </Button>
   </View>;
@@ -96,7 +95,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
-  activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
+  episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
@@ -104,7 +103,7 @@ type Props = {
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -142,6 +141,8 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
 
   const emptyLoading = busy && rows.length === 0;
   const pending = emptyLoading || rows.some(row => row.pending);
+  const hydration = useMemo(() => ({season: active?.key, episodeRevision, pending}),
+    [active?.key, episodeRevision, pending]);
   const shimmer = useRef(new Animated.Value(0)).current;
   const wasLoading = useRef(emptyLoading);
   const enter = wasLoading.current;
@@ -178,7 +179,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
     pointerEvents={visible ? 'auto' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
-    <Animated.FlatList ref={list} data={rows} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
+    <Animated.FlatList ref={list} data={rows} extraData={hydration} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
       focusable={false} onScroll={onScroll} scrollEventThrottle={16}
       onRefresh={Platform.isTV ? undefined : refresh} refreshing={refreshing}
       contentContainerStyle={{paddingBottom: insets.bottom + 24 + bottomClearance}}

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.7]
+
+- Load the browsed series independently of floating playback and reveal episode titles without waiting for still images.
+- Leave room to scroll the last episode above the floating player.
+
 ## [2.0.18-trailer.6]
 
 - Keep Details in place when playback starts and show cached credits, suggestions and specs during resume.

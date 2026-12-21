@@ -1,0 +1,51 @@
+import {useEffect, useState} from 'react';
+import {episodeMetadata, type SeriesIdentity} from './episodeMetadata';
+
+type Request = {show: SeriesIdentity; seasons: number[]};
+type Episode = {show: SeriesIdentity; season: number};
+
+// Only show/season identity crosses the effect boundary. Equivalent file rows
+// and progress checkpoints keep the same key. Play the current season first.
+export function episodePlan(episodes: (Episode | undefined)[]) {
+  const requests = new Map<string, Request>();
+  for (const ep of episodes) {
+    if (!ep) continue;
+    const key = JSON.stringify([ep.show.tmdbId, ep.show.title, ep.show.year]);
+    const request: Request = requests.get(key) ?? {show: ep.show, seasons: []};
+    if (!request.seasons.includes(ep.season)) request.seasons.push(ep.season);
+    requests.set(key, request);
+  }
+  return requests.size ? JSON.stringify(Array.from(requests.values(), ({show, seasons: [first, ...others]}) =>
+    ({show, seasons: [first, ...others.sort((a, b) => a - b)]}))) : '';
+}
+
+// The player and the browsed folder have independent lifetimes. The cache
+// coalesces shared requests. A slow lookup may still populate a visible row
+// after its placeholder has given way to the filename.
+export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0) {
+  const [settled, setSettled] = useState('');
+  useEffect(() => {
+    if (!key || !enabled) {
+      setSettled('');
+      return;
+    }
+    let cancelled = false;
+    const finish = () => {
+      if (!cancelled && placeholderMs) setSettled(key);
+    };
+    const timer = placeholderMs ? setTimeout(finish, placeholderMs) : undefined;
+    const load = async () => {
+      const requests: Request[] = JSON.parse(key);
+      for (const {show, seasons} of requests) {
+        if (cancelled) return;
+        await episodeMetadata.load(show, seasons, enabled, () => cancelled);
+      }
+    };
+    void load().then(finish, finish).finally(() => clearTimeout(timer));
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [key, enabled, placeholderMs]);
+  return !!placeholderMs && enabled && !!key && settled !== key;
+}

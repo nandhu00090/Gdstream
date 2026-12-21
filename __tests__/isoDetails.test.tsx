@@ -3863,6 +3863,70 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); vault.listZipMediaEntries.mockImplementation(previousArchive); }
 }, 20000);
 
+test.each(['movie', 'episode'])('uncached series hydrates on first visit during floating %s progress', async kind => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const show = kind === 'movie' ? 'Brookside' : 'Overland';
+  const files = [
+    {id: 'playing', name: kind === 'movie' ? 'Journey.2025.mkv' : 'Journey.S02E04.mkv', mimeType: 'video/x-matroska'},
+    {id: 'browse', name: show, mimeType: 'application/vnd.google-apps.folder'},
+  ];
+  vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+    files : [{name: show + '.S01E01.Pilot.mkv', mimeType: 'video/x-matroska'}]}}));
+  const card = (id: string) => 'card_' + renderer.root.findAllByType(FlatList)[0].props.data.findIndex((f: any) => f.id === id);
+  let api: ReturnType<typeof episodeTmdb> | undefined;
+  try {
+    await mount();
+    await pressControl(card('playing'));
+    await pressControl('detail_play_btn');
+    const video = renderer.root.findByType('Video' as any);
+    await Renderer.act(async () => video.props.onLoad({duration: 900, audioTracks: []}));
+    await firstFrame();
+    await pressControl('player_back');
+    await settleDock();
+    const mini = renderer.root.findByProps({testID: 'miniplayer'});
+    const source = video.props.source;
+    let finish!: () => void;
+    const response = new Promise<void>(done => { finish = done; });
+    api = episodeTmdb(show, kind === 'movie' ? 85401 : 85402, () => response);
+    await pressControl(card('browse'));
+    const page = renderer.root.findByProps({testID: 'series-detail'});
+    const requests = () => api!.mock.calls.filter(([url]) => String(url).includes('/season/1'));
+    expect(page.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
+    expect(requests()).toHaveLength(1);
+    const list = page.findByType(FlatList);
+    const pending = list.props.extraData;
+    for (const currentTime of [2, 3, 4, 5, 6]) {
+      await Renderer.act(async () => video.props.onProgress({currentTime, seekableDuration: 900}));
+    }
+    expect(list.props.extraData).toBe(pending);
+    if (kind === 'episode') {
+      await Renderer.act(async () => { jest.advanceTimersByTime(5100); });
+      expect(page.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+      expect(renderedText(page.findByProps({focusId: 'fcard_0'}))).toContain('Pilot');
+    }
+    await Renderer.act(async () => finish());
+    expect(list.props.extraData).not.toBe(pending);
+    expect(page.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    const row = page.findByProps({testID: 'series-episode-card'});
+    expect(renderedText(row)).toContain('Chapter 1');
+    const still = row.find(n => n.props.testID === 'episode-still' && !!n.props.source?.uri);
+    expect(still.props.source.uri).toContain('/season-1.jpg');
+    await Renderer.act(async () => still.props.onError());
+    expect(renderedText(row)).toContain('Chapter 1');
+    expect(row.findAllByProps({testID: 'episode-still'})).toHaveLength(0);
+    expect(page.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    expect(requests()).toHaveLength(1);
+    expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingBottom).toBeGreaterThanOrEqual(
+      dockClearance + Dimensions.get('window').width * 0.48 * 9 / 16 + 8);
+    expect(renderer.root.findByProps({testID: 'miniplayer'})).toBe(mini);
+    expect(video.props.source).toBe(source);
+  } finally {
+    api?.mockRestore();
+    vault.securePostDirectory.mockImplementation(original);
+  }
+}, 30000);
+
 test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();
@@ -3878,11 +3942,7 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
     expect(sources()).toEqual([]);
     await Renderer.act(async () => release());
-    expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
-    const image = renderer.root.findByProps({testID: 'series-episode-card'}).findAll(n =>
-      typeof n.props.onLoadEnd === 'function' && n.props.source?.uri?.includes('/season-1.jpg'))[0];
-    await Renderer.act(async () => image.props.onLoadEnd());
-    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    // No image callback or focus change is needed to reveal a resolved row.
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
     expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
     const row = renderer.root.findByProps({focusId: 'fcard_0'});

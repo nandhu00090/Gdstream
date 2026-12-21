@@ -33,7 +33,8 @@ import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
 import {InlineTrailer} from './src/trailers/InlineTrailer';
 import {StreamLoadingCover} from './src/player/StreamLoadingCover';
-import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
+import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata} from './src/components/episodeMetadata';
+import {episodePlan, useEpisodePlan} from './src/components/useEpisodePlan';
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
 import {playerTrackLabel} from './src/components/playerTrackLabel';
 import {currentTitle, followingEpisode, indexCatalogFolder, isCollectionMovie, ownedCollectionFiles, studioLibrary, watchNext, type StudioEntry} from './src/components/studioCatalog';
@@ -5503,47 +5504,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [playbackIdentity, playerFile, selectedShowTitle, currentEntry, playerEpisodes, nextEpisodeFile, playerPath,
     isInsideFolder, folderFiles, homeFiles, resumeEpisodes, playerSeason]);
 
-  // Depend on the season identities, so progress ticks and individual season completions do not restart hydration.
-  const planKey = useMemo(() => {
-    const plans = new Map<string, {show: SeriesIdentity; seasons: number[]}>();
-    const addSeason = (show: SeriesIdentity, number: number) => {
-      const key = JSON.stringify([show.tmdbId, show.title, show.year]);
-      if (!plans.has(key)) plans.set(key, {show, seasons: []});
-      const seasons = plans.get(key)!.seasons;
-      if (!seasons.includes(number)) seasons.push(number);
-    };
-    if (selectedEpisode) addSeason(selectedEpisode.show, selectedEpisode.season);
+  const playerPlan = useMemo(() => {
+    const episodes = [selectedEpisode, playingEpisode];
     if (playingEpisode) {
-      addSeason(playingEpisode.show, playingEpisode.season);
       for (const file of episodeFiles.values()) {
-        const ep = episodeIdentity(file, selectedShowTitle, activeSeason?.seasonNum, currentPath);
-        if (ep) addSeason(playingEpisode.show, ep.season);
-      }
-    } else if (isInsideFolder && !playMode && !selectedFile) {
-      for (const file of folderFiles) {
-        const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
-        if (ep) addSeason(ep.show, ep.season);
+        const ep = episodeIdentity(file, selectedShowTitle, playerSeason?.seasonNum, playerPath);
+        if (ep) episodes.push({...ep, show: playingEpisode.show});
       }
     }
-    return JSON.stringify(Array.from(plans.values(), ({show, seasons: [first, ...others]}) =>
-      ({show, seasons: [first, ...others.sort((a, b) => a - b)]})));
-  }, [playingEpisode, selectedEpisode, episodeFiles, selectedShowTitle, activeSeason, currentPath, isInsideFolder, playMode,
-    selectedFile, folderFiles, describeEpisode, seriesParentTitle]);
-  const [finishedPlan, setFinishedPlan] = useState('');
-  useEffect(() => {
-    if (!vaultReady || planKey === '[]') { setFinishedPlan(''); return; }
-    let cancelled = false;
-    const load = async () => {
-      const requests: {show: SeriesIdentity; seasons: number[]}[] = JSON.parse(planKey);
-      for (const {show, seasons} of requests) {
-        if (cancelled) return;
-        await episodeMetadata.load(show, seasons, vaultReady, () => cancelled);
-      }
-      if (!cancelled) setFinishedPlan(planKey);
-    };
-    void load();
-    return () => { cancelled = true; };
-  }, [planKey, vaultReady]);
+    return episodePlan(episodes);
+  }, [playingEpisode, selectedEpisode, episodeFiles, selectedShowTitle, playerSeason?.seasonNum, playerPath]);
+  useEpisodePlan(playerPlan, vaultReady);
+
+  // A floating player still owns playMode and may belong to a different show.
+  // Use the same identities for the browsed season's fetch and its rendered rows.
+  const folderHint = useMemo(() => seriesParentTitle || seriesIndex?.title ||
+    (seriesFolderName ? parseMediaFilename(seriesFolderName, true).cleanTitle : ''),
+    [seriesParentTitle, seriesIndex?.title, seriesFolderName]);
+  const folderEpisodes = useMemo(() => isInsideFolder ? folderFiles.map(file =>
+    describeEpisode(file, folderHint, activeSeason?.seasonNum, currentPath)) : [],
+    [isInsideFolder, folderFiles, folderHint, activeSeason?.seasonNum, currentPath, describeEpisode]);
+  const folderPlan = useMemo(() => episodePlan(folderEpisodes), [folderEpisodes]);
+  const folderPending = useEpisodePlan(folderPlan, vaultReady && !browseMode && !selectedFile, 5000);
 
   const episodeCards = useMemo(() => {
     const currentKey = historyKey(playerFile, playerPath) || playerFile?.link || playerFile?.name;
@@ -6588,8 +6570,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!inSeries) return null;
     const rootFile = homeFiles.find(f => f.name === seriesFolderName);
     const parentMeta = titleMeta(rootFile || {name: seriesFolderName}, metadataMap);
-    const hint = seriesParentTitle || seriesIndex?.title || parseMediaFilename(seriesFolderName, true).cleanTitle;
-    const ids = folderFiles.map(file => describeEpisode(file, hint, activeSeason?.seasonNum, currentPath));
+    const hint = folderHint;
+    const ids = folderEpisodes;
     const episodeShow = ids.find(ep => ep)?.show;
     const identity = {...episodeShow, title: episodeShow?.title || hint,
       tmdbId: episodeShow?.tmdbId || (parentMeta.mediaType === 'tv' ? parentMeta.tmdbId : undefined)};
@@ -6612,7 +6594,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const saved = progressFor(file);
       const historyRow = byMediaKey.get(key);
       const probe = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
-      const pending = !season && !selectedFile && !browseMode && (!vaultReady || (finishedPlan !== planKey));
+      const pending = !season && folderPending;
       const audio = probe?.audioTracks?.[0];
       const hdr = probe?.hasHDR10Plus ? 'HDR10+' : probe?.hasHDR10 ? 'HDR10' : probe?.hasHDR ? 'HDR' : '';
       const fileSpecs = parseSeasonFolderSpecs([file.name, activeSeason?.folderName, file.outerName,
@@ -6679,9 +6661,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     return {title, seriesId, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
       year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
-  }, [inSeries, seriesPath, seriesFolderName, seriesParentTitle, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
+  }, [inSeries, seriesPath, seriesFolderName, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
-    browseMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
+    folderEpisodes, folderHint, folderPending, seriesViews, browsedSeasons]);
 
   // Mount the inline header in its final list even while the URL is being
   // prepared. Moving it between two scroll containers would replay its entrance.
@@ -6772,11 +6754,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
       canPlay={canPlayFromCatalog(item)} imageUri={collection ? undefined : imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
       seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
-      episodePending={!!ep && isFolderCard && !selectedFile && !playMode && !seasonData && (!vaultReady || (finishedPlan !== planKey))}
+      episodePending={!!ep && isFolderCard && !seasonData && folderPending}
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
   }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
-    progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, selectedFile, playMode,
-    vaultReady, finishedPlan, planKey, selectCard, onRecordCatalogFocus]);
+    progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, folderPending,
+    selectCard, onRecordCatalogFocus]);
   const homeItemType = useCallback((item: any) => {
     if (!item.mimeType?.includes('folder')) return 'title';
     return collectionCards.has((item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/') ? 'collection' : 'folder';
@@ -7330,7 +7312,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, seriesOpacity]}>
         <SeriesDetail key={seriesPath} {...seriesPage} inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
-          bottomClearance={miniClearance}
+          episodeRevision={episodeRevision}
+          bottomClearance={docked ? bounds.miniHeight + Math.max(0, bounds.dock - dockInsets.bottom) : 0}
           reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
             saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}
