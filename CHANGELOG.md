@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.6]
+
+- Keep Details in place when playback starts and show cached credits, suggestions and specs during resume.
+- Keep Hero artwork mounted and align both copies of each slide when swiping across the loop boundary.
+
 ## [2.0.18-trailer.5]
 
 - Keep the portrait status bar and the area behind a lifting video black for both trailers and full playback.

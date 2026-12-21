@@ -76,7 +76,7 @@ import {useEpisodeSwitch} from './src/player/useEpisodeSwitch';
 import {editionIndex, playbackEditions} from './src/components/playbackEditions';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
-import {detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
+import {cachedTitleDetails, detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -1411,6 +1411,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const {preview, pending: episodePending, queue: queueEpisode, cancel: cancelEpisode} = useEpisodeSwitch<Session>();
   const previewing = portrait && preview?.from === session ? preview : null;
   const selectedFile = previewing?.file ?? committedFile;
+  const [launchFromSeries, setLaunchFromSeries] = useState(false);
   const launchingInline = !IS_TV && !!committedFile && playMode === 'resuming';
   const inlineSession = portrait && session.file === committedFile ? session : null;
   const [trailer, setTrailer] = useState<{
@@ -1632,8 +1633,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     title: string;
   }>({ loading: false, available: false, cacheKey: '', bestQuality: '', title: '' });
 
+  // Preparing the same file keeps its in-flight Details lookup and trailer state.
+  const detailMode = launchingInline ? null : browseMode;
   React.useEffect(() => {
-    if (browseMode && browseMode !== 'external') return;
+    if (detailMode && detailMode !== 'external') return;
     let cancelled = false;
     const rawName = (typeof selectedFile !== 'undefined' && selectedFile?.name) ? String(selectedFile.name) : '';
     if (!rawName || selectedFile?.isoPending) {
@@ -1745,7 +1748,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
     void fetchEpisodeAndVerifiedTrailer();
     return () => { cancelled = true; trailerAbort.abort(); };
-  }, [selectedFile, vaultReady, browseMode]);
+  }, [selectedFile, vaultReady, detailMode]);
 
   const selectedFileRef = useRef<any>(null);
   useEffect(() => { selectedFileRef.current = committedFile; }, [committedFile]);
@@ -1969,11 +1972,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const parsedExternalCues = useMemo(() => externalSubtitle?.content ? parseSubtitleFile(externalSubtitle.content) : [], [externalSubtitle]);
   const {feedback: seekOverlay, show: showSeek, clear: clearSeek} = useSeekFeedback(playbackIdentity);
-  // A new scroll node and value prevent delayed native events from a previous
-  // title or its tall static header from moving the incoming page.
-  const detailPageKey = JSON.stringify([selectedFile?._detailEntryKey, selectedFile?.id,
-    selectedFile?._parentPath, selectedFile?.name, inlineLayout]);
-  const detailScrollY = useMemo(() => new Animated.Value(0), [detailPageKey]);
+  // Keep the route and its rails mounted during Play. Only the header's
+  // scroll binding resets when the same title changes presentation.
+  const detailPageKey = selectedFile?._historyKey || JSON.stringify([selectedFile?._detailEntryKey,
+    selectedFile?.id, selectedFile?._parentPath, selectedFile?.name]);
+  const detailScrollY = useMemo(() => new Animated.Value(0), [detailPageKey, inlineLayout]);
   const detailScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const detailFocused = !!selectedFile && appInForeground && homeVisible !== false && !downloadsOverDetail && !immersive;
   React.useLayoutEffect(() => {
@@ -3724,7 +3727,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     paused: isPaused, buffering: isVideoBuffering, duration, rate: playbackRate,
     clock: currentTimeRef, setPaused: setIsPaused, seek: seekBothPlayers,
   });
-  const selectedProbe: RealMediaInfo | undefined = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
+  const selectedProbe: RealMediaInfo | undefined = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)] ?? selectedFile?._resumeSpecs;
   const metrics = useMemo(() => videoMetrics(selectedProbe || {}), [selectedProbe]);
   const topChips = useMemo(() => {
     const info = selectedFileInfo;
@@ -4501,7 +4504,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const current = () => generation === loadRequestId.current && !transition?.signal?.aborted &&
       preparingFile.current === request && selectedFileRef.current === (live?.file ?? file) &&
       (!live || (owner.current === live && modeRef.current === 'portrait'));
-    if (!owner.current) setPlayMode('resuming');
+    if (!owner.current) {
+      setLaunchFromSeries(inSeries && !selectedFile);
+      setPlayMode('resuming');
+    }
     closeFormatModal();
     if (removedHistoryRef.current.delete(file.name)) {
       void queueHistoryWrite(async () => {
@@ -4621,16 +4627,39 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return file;
   };
 
+  // Reuse only display data. The playable URL and archive grant must still
+  // come from resolveHistoryFile, even if a matching catalog entry is warm.
+  const resumePreview = (row: WatchEntry) => {
+    const parent = row.filePath.slice(0, row.filePath.lastIndexOf('/') + 1);
+    const subject = {name: row.fileName, id: row.trackFileId, _parentPath: parent};
+    const entry = library.find(candidate => currentTitle(candidate, subject));
+    const versions = entry?.series ? entry.episodes : entry?.item._versions || [entry?.item];
+    const exact = row.mediaType === 'direct' && versions.find((file: any) =>
+      file && (historyKey(file, entry?.item._parentPath || '/0:/') === row.mediaKey ||
+        (row.trackFileId && file.id === row.trackFileId)));
+    const saved = {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl};
+    const cached = titleCache.forFiles([subject, entry?.item]);
+    const catalog = entry ? mergeTitleMetadata(titleMeta(entry.item, cached), titleMeta(entry.item, metadataMap)) :
+      row.isSeries ? metadataMap[row.title] : undefined;
+    const meta = mergeTitleMetadata(mergeTitleMetadata(saved, catalog),
+      mergeTitleMetadata(cached[row.fileName], metadataMap[row.fileName]));
+    return {name: row.fileName, _historyKey: row.mediaKey, _parentPath: parent,
+      isoPending: true, metadata: meta, _resumeArt: meta, _resumeSpecs: exact?.mediaInfo};
+  };
+
   const resumeFromHistory = async (row: WatchEntry) => {
     if (expandPlaying(undefined, row.mediaKey)) return;
     stopIntroSound();
     const request = ++archiveOpenRequestRef.current;
     fromContinueWatching.current = true;
-    if (!owner.current) setPlayMode('resuming');
+    if (!owner.current) {
+      setLaunchFromSeries(inSeries && !selectedFile);
+      setPlayMode('resuming');
+    }
     // A bare E01 filename has no season until the archive entry resolves.
     // Keep the interim image out of episode discovery and its hydration queue.
-    openFile({name: row.fileName, isoPending: true,
-      _resumeArt: {title: row.title, poster: row.posterUrl, backdrop: row.backdropUrl}});
+    const previewFile = resumePreview(row);
+    openFile(previewFile);
     try {
       if (owner.current) {
         await beginHandoff();
@@ -4638,6 +4667,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }
       const file = await resolveHistoryFile(row);
       if (request !== archiveOpenRequestRef.current) return;
+      file.metadata = previewFile.metadata;
+      file._resumeSpecs = previewFile._resumeSpecs;
       setVersionGroup([file]);
       openFile(file);
       requestedResume.current = row.positionMs / 1000;
@@ -5401,7 +5432,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (ep && selectedFile === playerFile && currentEntry?.item.mimeType?.includes('folder') && seriesArt.mediaType === 'tv' && seriesArt.tmdbId) ep.show.tmdbId = seriesArt.tmdbId;
     return ep;
   }, [playerFile, selectedFile, describeEpisode, isInsideFolder, seriesParentTitle, activeSeason, currentPath, currentEntry, seriesArt.mediaType, seriesArt.tmdbId]);
-  const playingEpisode = useMemo(() => describeEpisode(playerFile, playerShow, playerSeason?.seasonNum, playerPath),
+  // A display-only resume preview has a title but no verified archive path.
+  // Do not infer season 1 from a bare E01 before its real entry resolves.
+  const playingEpisode = useMemo(() => playerFile?.isoPending ? undefined :
+    describeEpisode(playerFile, playerShow, playerSeason?.seasonNum, playerPath),
     [describeEpisode, playerFile, playerShow, playerSeason, playerPath]);
   const inspectedArt = titleMeta(selectedFile, metadataMap);
   const cachedShow = selectedEpisode && episodeMetadata.series(selectedEpisode.show);
@@ -6050,9 +6084,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!selectedFile || (!launchingInline && browseMode !== null && browseMode !== 'external')) return null;
     const info = selectedFileInfo!;
     const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
-    const meta = mergeTitleMetadata(inspectedArt, resolved?.meta);
+    const known = mergeTitleMetadata(inspectedArt, resolved?.meta);
+    const data = resolved?.data ?? cachedTitleDetails(known);
+    const meta = mergeTitleMetadata(data?.summary, known);
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
-    const realMi: RealMediaInfo | undefined = selectedFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)];
+    const realMi: RealMediaInfo | undefined = selectedProbe;
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
@@ -6062,7 +6098,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       || landscape(metadataBackdrop(meta)) || poster;
     const artworkStills = detailArt?.detailBackdrops.filter(landscape);
     const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
-    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(resolved?.data?.summary?.overview) || (watchingSeries ? seriesPage?.overview : undefined);
+    const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(data?.summary?.overview) || (watchingSeries ? seriesPage?.overview : undefined);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = detailHeroHeight(width, height);
     const recorded = downloads.find(d => d.fileName === (selectedFile.innerName || selectedFile.name));
@@ -6145,7 +6181,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               Couldn't load disc details right now. Check your connection and try again.
             </Text>
           </View>}
-          <StaggeredSection delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
+          <StaggeredSection immediate={launchingInline || !!inlineSession} delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
             {(!inline || !!activeTrailer) && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
@@ -6223,9 +6259,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DeferredDetailDiscovery loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
-            data={resolved?.data} Button={FocusableButton} open={selectRelated} />
-          {!watchingSeries && <DetailAbout meta={meta} data={resolved?.data} />}
+          <DeferredDetailDiscovery inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+            data={data} Button={FocusableButton} open={selectRelated} />
+          {!watchingSeries && <DetailAbout meta={meta} data={data} />}
         </View>;
 
     // Series uses this same content as its FlatList header, keeping one vertical scroller.
@@ -6233,7 +6269,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="detail">
       <AnimationActiveProvider active={true}>
       {!watchingSeries && <CatalogArtMotion active={detailActive}>
-      <Motion.View testID="watch-details" style={[styles.detailScreen, inline && {top: bounds.below}, detailsOpacity]}
+      {/* The route stays full-bleed and opaque while the player takes the top
+          slot. Only the content fades, so a late surface cannot expose Home. */}
+      <Motion.View testID="watch-details" collapsable={false}
+        style={[styles.detailScreen, activeTrailer ? {top: bounds.below} :
+          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, detailsOpacity]}
         pointerEvents={downloadsOverDetail || launchingInline ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Animated.ScrollView
@@ -6643,8 +6683,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
     browseMode, selectedFile, vaultReady, planKey, finishedPlan, seriesViews, browsedSeasons]);
 
-  const watchingSeries = portrait && session.series?.path === seriesPath &&
-    session.series?.displayPath === currentPath && committedFile === session.file && !!seriesPage;
+  // Mount the inline header in its final list even while the URL is being
+  // prepared. Moving it between two scroll containers would replay its entrance.
+  const watchingSeries = !!seriesPage && (launchingInline ? launchFromSeries :
+    portrait && session.series?.path === seriesPath &&
+      session.series?.displayPath === currentPath && committedFile === session.file);
   const backingOpacity = useWatchDetailOpacity(floating.phase, portrait);
   const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
   const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
@@ -7283,9 +7326,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {seriesPage && <FocusLayerContext.Provider value="series">
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
-        <Motion.View testID="series-viewport" pointerEvents={watchingSeries || !isCatalogCovered ? 'box-none' : 'none'}
+        <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
           style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, seriesOpacity]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} inlineEpisode={watchingSeries ? selectedFile?.name : undefined} inlineHeader={watchingSeries ? details?.content : null} bottomClearance={miniClearance}
+        <SeriesDetail key={seriesPath} {...seriesPage} inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
+          inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
+          bottomClearance={miniClearance}
           reduced={reduceChromeMotion} Button={FocusableButton}
           listAction={<OnyxHeartButton Button={FocusableButton} buttonId="series_fav_btn"
             saved={!!watchlist[seriesListKey]} onToggle={() => toggleWatchlist(seriesListKey)}/>}

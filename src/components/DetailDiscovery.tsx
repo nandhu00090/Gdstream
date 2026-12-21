@@ -12,7 +12,7 @@ import type {StudioEntry} from './studioCatalog';
 import {playerTrackLanguage} from './playerTrackLabel';
 
 type DiscoveryProps = {
-  loading?: boolean; file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
+  inline?: boolean; loading?: boolean; file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
   open: (entry: StudioEntry) => void; Button: React.ComponentType<any>;
 };
 const railWindow = {initialNumToRender: 5, maxToRenderPerBatch: 4, windowSize: 5, removeClippedSubviews: false} as const;
@@ -22,10 +22,10 @@ const relatedKey = (entry: StudioEntry) => entry.key;
 const castLayout = (_: unknown, index: number) => ({length: 88, offset: 3 + index * 98, index});
 const posterLayout = (_: unknown, index: number) => ({length: 104, offset: 3 + index * 114, index});
 
-const CastCard = React.memo(function CastCard({person, index, Button}: {person: Person; index: number; Button: DiscoveryProps['Button']}) {
+const CastCard = React.memo(function CastCard({person, index, Button, inline}: {inline?: boolean; person: Person; index: number; Button: DiscoveryProps['Button']}) {
   const photo = displayArtwork(person.profileUrl, 'avatar');
   const [failed, setFailed] = useState<string>();
-  return <StaggeredSection delayMs={Math.min(index, 6) * 35}>
+  return <StaggeredSection immediate={inline} delayMs={Math.min(index, 6) * 35}>
     <Button catalog touchScaleOnly focusId={'detail_cast_' + index} accessibilityRole="text"
       accessibilityLabel={[person.name, person.character].filter(Boolean).join(', ')} style={s.person}>
       <View style={s.portrait}>
@@ -68,14 +68,16 @@ export function DetailAbout({meta, data}: Pick<DiscoveryProps, 'meta' | 'data'>)
   </View>;
 }
 
-// Leave the opening frame to the backdrop, version selector and Play button.
+// Static Details can defer off-screen rails. An inline launch has a shorter
+// header, so the rails must occupy their final slots in the opening frame.
 export function DeferredDetailDiscovery(props: DiscoveryProps) {
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!!props.inline);
   useEffect(() => {
+    if (ready) return;
     const frame = requestAnimationFrame(() => setReady(true));
     return () => cancelAnimationFrame(frame);
-  }, []);
-  return ready ? <DetailDiscovery {...props} /> : props.loading ? <CastSkeleton/> : null;
+  }, [ready]);
+  return ready || props.inline ? <DetailDiscovery {...props} /> : props.loading ? <CastSkeleton/> : null;
 }
 
 function CastSkeleton() {
@@ -91,13 +93,13 @@ function CastSkeleton() {
   </View>;
 }
 
-export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button, loading}: DiscoveryProps) {
+export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button, loading, inline}: DiscoveryProps) {
   const related = useMemo(() => similarLibrary(library, file, meta, data, metadata), [library, file, meta, data, metadata]);
   const people = useMemo(() => castMembers(mergeCast(meta.cast, data?.cast)), [meta.cast, data?.cast]);
   const creator = data?.creators?.join(', ');
   const director = meta.director || data?.directors?.join(', ');
   const renderPerson = useCallback(({item, index}: {item: Person; index: number}) =>
-    <CastCard person={item} index={index} Button={Button} />, [Button]);
+    <CastCard person={item} index={index} Button={Button} inline={inline} />, [Button, inline]);
   const renderRelated = useCallback(({item, index}: {item: StudioEntry; index: number}) => {
     const m = titleMeta(item.item, metadata);
     const name = catalogTitle(m.title, parseMediaFilename(item.item.name, !!item.item.mimeType?.includes('folder')).cleanTitle);
@@ -111,7 +113,16 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
       {!!people.length && <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={people} keyExtractor={personKey} renderItem={renderPerson} getItemLayout={castLayout} ItemSeparatorComponent={gap} />}
     </View>}
-    {!!related.length && <View testID="detail-related" style={[s.section, (loading || people.length > 0) && s.afterCast]}>
+    {inline && loading && !related.length ? <View testID="related-loading" pointerEvents="none"
+      style={[s.section, s.afterCast, s.relatedSection]}>
+      <Text accessibilityRole="header" style={s.heading}>MORE LIKE THIS</Text>
+      <View style={[s.rail, s.placeholderRail]}>
+        {[0, 1, 2, 3].map(index => <View key={index} style={s.recommendation}>
+          <ShimmerBlock style={s.art}/>
+          <ShimmerBlock style={s.namePlaceholder}/>
+        </View>)}
+      </View>
+    </View> : !!related.length && <View testID="detail-related" style={[s.section, inline && s.relatedSection, (loading || people.length > 0) && s.afterCast]}>
       <Text accessibilityRole="header" style={s.heading}>MORE LIKE THIS</Text>
       <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={related} keyExtractor={relatedKey} renderItem={renderRelated} getItemLayout={posterLayout} ItemSeparatorComponent={gap} />
@@ -123,6 +134,7 @@ const s = StyleSheet.create({
   afterCast: {marginTop: 12},
   // Allow two lines each for name and role, plus the director and heading.
   castSection: {minHeight: 214},
+  relatedSection: {minHeight: 228},
   placeholderRail: {flexDirection: 'row', gap: 10, overflow: 'hidden'},
   creditPlaceholder: {width: 164, height: 26, borderRadius: 13},
   namePlaceholder: {width: 60, height: 12},

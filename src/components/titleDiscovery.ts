@@ -87,6 +87,13 @@ function staleDetails(cached?: TitleDetails): TitleDetails {
 
 type Saved = {at: number; data: TitleDetails};
 const memory = new Map<string, Saved>();
+// Only read already-hydrated records during render. Disk/network repair stays
+// in loadTitleDetails and may update the screen after launch.
+export function cachedTitleDetails(meta: DiscoveryMeta) {
+  if (!meta.mediaType || !meta.tmdbId) return;
+  return memory.get('onyx_title_detail_v1_' + meta.mediaType + '_' + meta.tmdbId)?.data;
+}
+
 type DetailMode = 'background' | 'explicit' | 'reload';
 const pending = new Map<string, Promise<TitleDetails | undefined>>();
 const downloads = new Map<string, Promise<TitleDetails | undefined>>();
@@ -116,6 +123,7 @@ export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolea
       try { saved = JSON.parse(await AsyncStorage.getItem(key) || 'null') || undefined; } catch {}
     }
     saved = memory.get(key) || saved;
+    if (saved?.data) memory.set(key, saved);
     if (!metadataEnabled) return saved?.data;
     const cached = saved?.data;
     if (cached && mode !== 'reload' && !needsTitleDetails(cached.summary, mode === 'explicit')) {

@@ -2,7 +2,7 @@ import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {AccessibilityInfo, Animated, FlatList, Image, Text, View, Platform, DeviceEventEmitter, Pressable, ScrollView, StyleSheet, NativeModules} from 'react-native';
-import {HeroAmbientFrame} from '../src/components/HeroAmbientFrame';
+import {HeroAmbientFrame, HeroAmbientSource} from '../src/components/HeroAmbientFrame';
 import {cinemaTint, defaultAmbient, heroAmbientColor} from '../src/components/heroAmbient';
 import {HeroCarousel, HeroPlaceholder, heroPosition} from '../src/components/StudioRails';
 
@@ -61,8 +61,11 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
   expect(heroPosition(8, 7)).toEqual({real: 1, canonical: 8});
   expect(heroPosition(0, 1)).toEqual({real: 0, canonical: 0});
   jest.useFakeTimers();
-  const cards = Array.from({length: 7}, (_, i) => ({key: String(i), title: String(i + 1), details: jest.fn()}));
-  const render = (items = cards) => <HeroCarousel active cards={items} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />;
+  const cards = Array.from({length: 7}, (_, i) => ({key: String(i), title: String(i + 1), image: 'https://art.example/' + i + '.jpg', details: jest.fn()}));
+  const glow = jest.fn();
+  const render = (items = cards) => <HeroAmbientSource.Provider value={glow}>
+    <HeroCarousel active cards={items} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()} />
+  </HeroAmbientSource.Provider>;
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(render()); });
@@ -72,13 +75,30 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
     expect(list.props).toMatchObject({pagingEnabled: true, disableIntervalMomentum: true, bounces: false,
       snapToAlignment: 'start', decelerationRate: 'fast', removeClippedSubviews: false});
     expect(list.props.data).toEqual([...cards, ...cards, ...cards]);
+    expect(list.props.initialNumToRender).toBe(21);
+    expect(list.props.maxToRenderPerBatch).toBe(21);
+    expect(list.props.windowSize).toBeGreaterThanOrEqual(21);
+    const artwork = (slot: number) => tree.root.findByProps({testID: 'hero-slide-' + slot}).findByType(Image);
+    const mounted = Array.from({length: 21}, (_, slot) => artwork(slot));
+    for (const [clone, center] of [[6, 13], [14, 7]]) {
+      expect(artwork(clone).props.source).toEqual(artwork(center).props.source);
+      expect(artwork(clone).props.fadeDuration).toBe(0);
+      expect(artwork(center).props.fadeDuration).toBe(0);
+    }
     expect(list.props.contentOffset?.x).toBe(width * 7);
     expect(list.props.getItemLayout(null, 13)).toEqual({length: width, offset: 13 * width, index: 13});
     const end = async (slot: number) => act(async () => list.props.onMomentumScrollEnd({nativeEvent: {contentOffset: {x: slot * width}}}));
     const title = () => tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel;
     const drag = async () => act(async () => list.props.onScrollBeginDrag());
+    const move = (slot: number) => act(async () => list.props.onScroll!({nativeEvent: {contentOffset: {x: slot * width}}} as any));
     await drag();
+    await move(6.1);
+    expect(title()).toBe('Details • 7');
+    expect(glow).toHaveBeenLastCalledWith(cards[6].image);
+    glow.mockClear();
     await end(6);
+    await move(13);
+    expect(glow).not.toHaveBeenCalled();
     expect(go).toHaveBeenLastCalledWith({offset: 13 * width, animated: false});
     expect(title()).toBe('Details • 7');
     const first = tree.root.findByProps({testID: 'hero-slide-7'});
@@ -87,7 +107,13 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
     go.mockClear();
     await act(async () => { jest.advanceTimersByTime(6000); });
     expect(go).not.toHaveBeenCalled();
+    await move(13.9);
+    expect(title()).toBe('Details • 1');
+    expect(glow).toHaveBeenLastCalledWith(cards[0].image);
+    glow.mockClear();
     await end(14);
+    await move(7);
+    expect(glow).not.toHaveBeenCalled();
     expect(go).toHaveBeenLastCalledWith({offset: width * 7, animated: false});
     expect(title()).toBe('Details • 1');
     expect(tree.root.findByProps({testID: 'hero-slide-7'})).toBe(first);
@@ -99,6 +125,7 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
     await drag();
     await end(11);
     expect(title()).toBe('Details • 3');
+    mounted.forEach((node, slot) => expect(artwork(slot)).toBe(node));
     expect(go).toHaveBeenLastCalledWith({offset: 9 * width, animated: false});
     await act(async () => { jest.advanceTimersByTime(5500); });
     expect(go).toHaveBeenLastCalledWith({offset: 10 * width, animated: true});
@@ -372,7 +399,7 @@ test('the native scroll binding drives both layers and dots through a fractional
   const event = Animated.event;
   const binding = jest.spyOn(Animated, 'event').mockImplementation((mapping, config) =>
     event(mapping, {...config, useNativeDriver: false}));
-  const cards = ['One', 'Two', 'Three'].map(title => ({key: title, title, details: jest.fn()}));
+  const cards = ['One', 'Two', 'Three'].map(title => ({key: title, title, image: 'https://art.example/' + title + '.jpg', details: jest.fn()}));
   let tree!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = Renderer.create(<HeroCarousel cards={cards} active={false}
@@ -422,7 +449,10 @@ test('the native scroll binding drives both layers and dots through a fractional
     await act(async () => button.props.onPress());
     expect(cards[1].details).toHaveBeenCalledTimes(1);
     for (const [clone, real, canonical] of [[2, 2, 5], [6, 0, 3]]) {
+      const shift = (slot: number) => numeric(style(tree.root.findByProps({testID: 'hero-art-plane-' + slot})).transform[0].translateX);
       await swipe(clone);
+      expect(shift(clone)).toBeCloseTo(0);
+      expect(shift(canonical)).toBeCloseTo(0);
       expect(opacity(layers()[clone])).toBe(1);
       expect(scale(real)).toBe(2.5);
       await settle(clone);
@@ -587,6 +617,7 @@ test('Home warms the adjacent loop pages and blends the selected backdrop under 
     const opacity = () => numeric(StyleSheet.flatten(byId('hero-reveal-4').props.style).opacity);
     await act(async () => image('.jpg').props.onLoad!({} as any));
     expect(opacity()).toBe(0);
+    expect(image('.png').props.fadeDuration).toBe(0);
     await act(async () => image('.png').props.onLoad!({} as any));
     expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220, useNativeDriver: true}));
     const pager = tree.root.findByType(ScrollView);

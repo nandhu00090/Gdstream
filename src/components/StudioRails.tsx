@@ -17,7 +17,7 @@ type ButtonType = React.ComponentType<any>;
 
 interface SlideProps {
   id: string; title: string; target?: string; fallback?: string; details: HeroCard['details'];
-  width: number; large: boolean; warm: boolean; selected: boolean; slot: number; scrollX: Animated.Value;
+  width: number; large: boolean; warm: boolean; selected: boolean; slot: number; offset: ReturnType<typeof Animated.modulo> | undefined; canonical: boolean;
   mobileMotion: boolean; reveal: Animated.Value;
 }
 
@@ -31,13 +31,13 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
     if (!props.warm) return;
     if (image) void heroAmbientColor(image);
     if (logo) void prefetchHeroImage(logo);
-    if (props.selected) ambient(image);
-  }, [props.warm, props.selected, image, logo, ambient]);
+    if (props.canonical && props.selected) ambient(image);
+  }, [props.warm, props.canonical, props.selected, image, logo, ambient]);
   return <SlideArtwork key={JSON.stringify([image, logo, art?.heroBackdropIsTextless, art?.unverifiedTextlessBackdrop, props.title])}
     {...props} art={art} image={image} logo={logo}/>;
 });
 
-function SlideArtwork({id, title, target, details, width, warm, selected, slot, scrollX, mobileMotion, reveal, art, image, logo}:
+function SlideArtwork({id, title, target, details, width, warm, selected, slot, offset: phase, mobileMotion, reveal, art, image, logo}:
   SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
   const backdrop = art?.heroBackdropIsTextless && distinctBackdrop(art.heroBackdropUrl, art.posterUrl);
   const [decision, setDecision] = useState(() => {
@@ -95,12 +95,11 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   }, [ready, seen, mobileMotion, reveal]);
   const open = useCallback(() => details(id), [details, id]);
   const motion = useMemo(() => {
-    if (!mobileMotion) return;
-    const inputRange = [(slot - 1) * width, slot * width, (slot + 1) * width];
-    const offset = (outputRange: number[]) => scrollX.interpolate({inputRange, outputRange, extrapolate: 'clamp'});
+    if (!mobileMotion || !phase) return;
+    const offset = (outputRange: number[]) => phase.interpolate({inputRange: [0, width, width * 2], outputRange, extrapolate: 'clamp'});
     return {back: {transform: [{translateX: offset([-32, 0, 32])}]},
       front: {opacity: offset([0.35, 1, 0.35]), transform: [{translateX: offset([12, 0, -12])}]}};
-  }, [mobileMotion, scrollX, slot, width]);
+  }, [mobileMotion, phase, width]);
   const aspect = art?.logoAspectRatio;
   const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
   const logoWidth = Math.min(width * 0.70, 50 * ratio);
@@ -214,6 +213,11 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
   const getItemLayout = useCallback((_: unknown, index: number) =>
     ({length: width, offset: width * index, index}), [width]);
   const scrollX = useRef(new Animated.Value(firstSlot * width)).current;
+  // All copies of a title must already be at the same parallax position
+  // when Android jumps the scroll offset, before the next native scroll event.
+  const phases = useMemo(() => loop && mobileMotion ? Array.from({length: count}, (_, i) =>
+    Animated.modulo(Animated.add(scrollX, (count + 1 - i) * width), count * width)) : [],
+    [loop, mobileMotion, count, scrollX, width]);
   const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count, mobileMotion), [scrollX, measuredWidth, count, mobileMotion]);
   const real = useRef(0);
   const dragStart = useRef<number | null>(null);
@@ -240,6 +244,15 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
     useNativeDriver: true, listener: (e: import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>) => {
       // Some Android versions finish a programmatic scroll without momentum-end.
       // Never perform a seam jump from an intermediate scroll event.
+      if (dragStart.current !== null) {
+        const start = dragStart.current;
+        const nearest = Math.round(e.nativeEvent.contentOffset.x / width);
+        const index = heroPosition(Math.max(start - 1, Math.min(start + 1, nearest)), count).real;
+        if (index !== real.current) {
+          real.current = index;
+          setPage(index);
+        }
+      }
       const slot = movingTo.current;
       if (slot !== null && slot >= count && slot < count * 2 &&
         Math.abs(e.nativeEvent.contentOffset.x - slot * width) < 1) movingTo.current = null;
@@ -302,7 +315,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
         accessibilityElementsHidden pointerEvents={Platform.isTV ? 'none' : 'auto'} pagingEnabled snapToInterval={width}
         disableIntervalMomentum snapToAlignment="start" bounces={false} decelerationRate="fast" ref={scroll}
         data={slots} getItemLayout={getItemLayout} keyExtractor={(card, i) => Math.floor(i / count) + ':' + card.key}
-        removeClippedSubviews={false} initialNumToRender={slots.length} windowSize={7}
+        removeClippedSubviews={false} initialNumToRender={slots.length} maxToRenderPerBatch={slots.length} windowSize={slots.length * 2 + 1}
         contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
         onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
         onScrollBeginDrag={() => {
@@ -315,17 +328,13 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
         renderItem={({item: card, index: i}) => {
           const index = heroPosition(i, count).real;
           const distance = Math.abs(selected - index);
-          // Keep cheap fixed-width cells for all three cycles, but decode only
-          // the current card, its neighbours and the corresponding seam twins.
-          const acrossSeam = dragging && ((selected === count - 1 && i === firstSlot + 1) ||
-            (selected === 0 && i === firstSlot + count - 2));
-          if (!acrossSeam && (i < firstSlot - 1 || i > firstSlot + count || Math.min(distance, count - distance) > 1)) {
-            return <View style={{width, aspectRatio: 16 / 9}}/>;
-          }
+          // Keep native image views mounted across both seams. Restrict
+          // prefetch, text detection and ambient sampling to nearby titles.
+          const warm = artworkActive && Math.min(distance, count - distance) <= 1;
           return <HeroSlide id={card.key} title={card.title}
             target={card.artTarget} fallback={card.image} details={card.details} width={width} large={large}
-            warm={artworkActive} selected={i === firstSlot + selected}
-            mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} scrollX={scrollX} />;
+            warm={warm} selected={index === selected} canonical={i === firstSlot + index}
+            mobileMotion={mobileMotion} reveal={reveals[i]} slot={i} offset={phases[index]} />;
         }}/>
     </Button>
     <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: metadataHeight(fontScale)}]}>

@@ -459,14 +459,16 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
 // ---------------------------------------------------------------------------
 export const StaggeredSection: React.FC<{
   delayMs?: number;
+  immediate?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
-}> = ({ delayMs = 0, style, children }) => {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const translateY = useRef(new Animated.Value(14)).current;
+}> = ({ delayMs = 0, immediate, style, children }) => {
+  const opacity = useRef(new Animated.Value(immediate ? 1 : 0)).current;
+  const translateY = useRef(new Animated.Value(immediate ? 0 : 14)).current;
 
   useEffect(() => {
-    Animated.parallel([
+    if (immediate) return;
+    const motion = Animated.parallel([
       Animated.timing(opacity, {
         toValue: 1,
         duration: 240,
@@ -481,11 +483,13 @@ export const StaggeredSection: React.FC<{
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start();
-  }, [delayMs, opacity, translateY]);
+    ]);
+    motion.start();
+    return () => motion.stop();
+  }, [delayMs, opacity, translateY, immediate]);
 
   return (
-    <Animated.View style={[style, { opacity, transform: [{ translateY }] }]}>
+    <Animated.View style={[style, !immediate && { opacity, transform: [{ translateY }] }]}>
       {children}
     </Animated.View>
   );

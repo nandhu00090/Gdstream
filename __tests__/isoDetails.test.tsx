@@ -3183,10 +3183,16 @@ test('a cloud-only DVD card starts the recovered title at the saved position on 
     });
     await Renderer.act(async () => { renderer.root.findByProps({focusId: 'cw_play_0'}).props.onPress(); });
     expect(vault.listSavedIsoTitle).toHaveBeenCalledWith('https://library/0:/Tamil/Osthe.iso#name=Osthe.iso', 1000, '', '01', '2');
+    const pendingPage = renderer.root.findByProps({testID: 'detail-scroll'});
+    for (const id of ['cast-loading', 'related-loading']) {
+      const rail = pendingPage.findByProps({testID: id});
+      expect(StyleSheet.flatten(rail.props.style).minHeight).toBeGreaterThanOrEqual(210);
+    }
     expect(renderedText(renderer.toJSON())).toContain('Loading stream...');
     expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
     await Renderer.act(async () => finish(JSON.stringify([{name: 'Osthe [DVD Main].vob',
       isZipEntry: true, selectedTitleId: 2, vobGroup: '01', link: url}])));
+    expect(renderer.root.findByProps({testID: 'detail-scroll'})).toBe(pendingPage);
     const player = renderer.root.findByType('Video' as any);
     expect(player.props.source).toMatchObject({uri: playlist, startPosition: 41250});
     await Renderer.act(async () => player.props.onLoad({duration: 0, audioTracks: [{language: 'ta', index: 4}]}));
@@ -3952,7 +3958,15 @@ test('a long single-season series windows vertical rows and resumes its partiall
       .map(n => n.props.focusId || 'MEDIAINFO');
     expect(order()).toEqual(['detail_next_ep_btn', 'MEDIAINFO']);
     await pressControl('detail_back_btn');
+    let finish!: () => void;
+    NativeModules.SecurityVault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
     await pressControl('series_start');
+    const series = renderer.root.findByProps({testID: 'series-viewport'});
+    const header = series.findByProps({testID: 'detail-content'});
+    expect(StyleSheet.flatten(series.props.style).top).toBe(
+      StyleSheet.flatten(renderer.root.findByProps({testID: 'stream-start'}).props.style).height);
+    await Renderer.act(async () => finish());
+    expect(series.findByProps({testID: 'detail-content'})).toBe(header);
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('Crest.S01E02');
     const inline = renderer.root.findByProps({testID: 'series-detail'});
     expect(inline.props.pointerEvents).toBe('auto');
@@ -5205,6 +5219,50 @@ test('inline movie shows actions, synopsis, quality and MEDIAINFO in order witho
   expect(order()).toEqual(['detail_trailer_btn', 'synopsis', 'detail_quality_btn', 'detail_specs_btn']);
 }, 20000);
 
+test.each(['Resume', 'Continue Watching'])('%s keeps cached credits, related titles and specs on the first inline frame', async source => {
+  const vault = NativeModules.SecurityVault;
+  const movie = {name: 'Northwind.2026.mkv', id: 'wind', mimeType: 'video/x-matroska',
+    metadata: {mediaType: 'movie', tmdbId: 845033, title: 'Northwind'},
+    mediaInfo: {resolution: '1080p', audioTracks: [{codec: 'MovieAudio'}]}};
+  const related = ['Rosewood', 'Oceanside'].map((name, index) => ({
+    name: name + '.2026.mkv', id: name, mimeType: movie.mimeType,
+    metadata: {mediaType: 'movie', tmdbId: 845034 + index},
+  }));
+  const history = watchRecord(movie, '/0:/', 'https://library', movie.metadata, 80, 800, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([history]));
+  await AsyncStorage.setItem('onyx_title_detail_v1_movie_845033', JSON.stringify({at: Date.now(),
+    data: {cast: [{id: 7, name: 'River Stone'}], directors: ['Sky Lake'], genres: [], videos: [],
+      recommendations: ['movie:845034', 'movie:845035']}}));
+  const discovery = require('../src/components/titleDiscovery');
+  await discovery.loadTitleDetails('movie', 845033, false);
+  const resolve = jest.spyOn(discovery, 'resolveTitleMetadata').mockImplementation(() => new Promise(() => {}));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [movie, ...related]}}));
+  try {
+    await mount();
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    if (source === 'Resume') {
+      await Renderer.act(async () => renderer.root.findByProps({focusId: 'cw_play_0'}).props.onLongPress());
+      await Renderer.act(async () => { jest.advanceTimersByTime(100); });
+      expect(renderedText(get('detail-content'))).toContain('Resume');
+    }
+    let done!: () => void;
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+    await pressControl(source === 'Resume' ? 'detail_play_btn' : 'cw_play_0');
+    expect(get('stream-loading-cover')).toBeTruthy();
+    const cast = get('cast-loaded');
+    const rail = get('detail-related');
+    expect(renderedText(cast)).toContain('River Stone');
+    expect(renderedText(cast)).toContain('Sky Lake');
+    expect(renderedText(rail)).toContain('Rosewood');
+    expect(renderedText(get('detail-content'))).toContain('MovieAudio');
+    await Renderer.act(async () => done());
+    expect(get('cast-loaded')).toBe(cast);
+    expect(get('detail-related')).toBe(rail);
+  } finally {
+    resolve.mockRestore();
+  }
+}, 30000);
+
 test('Continue Watching expands the exact playing movie without preparing another stream', async () => {
   const vault = NativeModules.SecurityVault;
   const movie = {name: 'North.2024.mkv', id: 'tracked', mimeType: 'video/x-matroska'};
@@ -5366,11 +5424,19 @@ describe('Series episode navigation', () => {
     await Renderer.act(async () => header.props.scrollY.setValue(200));
     let finish!: () => void;
     vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
+    const route = renderer.root.findByProps({testID: 'watch-details'});
+    const scroll = route.findByProps({testID: 'detail-scroll'});
     await tapPoster('detail_play_btn');
     const get = (testID: string) => renderer.root.findByProps({testID});
-    const top = () => StyleSheet.flatten(get('watch-details').props.style).top;
+    const top = () => StyleSheet.flatten(get('watch-details').props.style).paddingTop;
     const slot = StyleSheet.flatten(get('stream-start').props.style).height;
     expect(get('stream-artwork').props.source.uri).toContain('/S01E01.jpg');
+    expect(get('watch-details')).toBe(route);
+    expect(get('detail-scroll')).toBe(scroll);
+    expect(StyleSheet.flatten(route.props.style)).toMatchObject({
+      top: 0, bottom: 0, opacity: 1, backgroundColor: '#0B0D12',
+    });
+    expect(get('inline-video-backing').props.pointerEvents).toBe('none');
     expect(slot).toBeGreaterThan(0);
     expect(top()).toBe(slot);
     expect(get('watch-details').findAllByType(DetailBackdrops)).toHaveLength(0);
