@@ -11,7 +11,7 @@ function animate(to, _options, finished) {
 function Pan() {
   const gesture = {};
   for (const key of ['enabled', 'withTestId', 'maxPointers', 'minDistance', 'activeOffsetY',
-    'failOffsetX', 'onBegin', 'onStart', 'onUpdate', 'onEnd']) {
+    'failOffsetX', 'failOffsetY', 'hitSlop', 'onTouchesDown', 'onBegin', 'onStart', 'onUpdate', 'onEnd']) {
     gesture[key] = value => {
       gesture.config[key] = value;
       return gesture;
@@ -23,6 +23,8 @@ function Pan() {
 
 module.exports = {
   View,
+  createAnimatedComponent: component => component,
+  useAnimatedProps: fn => fn(),
   Gesture: {Pan},
   GestureDetector: ({children}) => children,
   useSharedValue: value => React.useRef({value}).current,

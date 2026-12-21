@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.2]
+
+- Swipe up on a portrait video or trailer to go fullscreen. Swipe down with controls visible to return.
+- Pull up Watch Next from across the fullscreen player. Hide the controls to adjust brightness on the left or volume on the right.
+
 ## [2.0.18-trailer.1]
 
 - Watch trailers above Details on Android phones. Expand to fullscreen and return without restarting the trailer.

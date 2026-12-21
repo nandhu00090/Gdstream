@@ -3219,7 +3219,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
             val gestureBarFill = View(activity).apply {
                 background = makeCinemaPillBg("#E50914", "", 4)
-                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60), Gravity.BOTTOM)
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100), Gravity.BOTTOM)
+                pivotY = dp(100).toFloat()
             }
             gestureBarTrack.addView(gestureBarFill)
             val gestureHudPct = TextView(activity).apply {
@@ -3334,7 +3335,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
             // Touch & Gesture Layer (Single Tap = Controls Toggle, Double Tap Left/Right = ±10s, Vertical Swipe = Brightness/Volume)
             val audioManager = activity.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-            val hideHudRunnable = Runnable { gestureHudPill.visibility = View.GONE }
+            val hideHudRunnable = Runnable {
+                gestureHudPill.animate().alpha(0f).setDuration(160).withEndAction {
+                    gestureHudPill.visibility = View.GONE
+                }.start()
+            }
 
             val gestureDetector = android.view.GestureDetector(activity, object : android.view.GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: android.view.MotionEvent): Boolean = true
@@ -3359,78 +3364,79 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 }
             })
 
-            var swipeMode = 0 // 0=none, 1=brightness, 2=volume
-            var swipeStartY = 0f
-            var swipeStartVal = 0.6f
-
             val playbackWindow = dialog?.window ?: activity.window
+            val music = android.media.AudioManager.STREAM_MUSIC
+            var startX = 0f
+            var startY = 0f
+            var initial = 0f
+            var brightness = false
+            var maxVolume = 1
+            var lastVolume = 0
+            var eligible = false
+            var adjusting = false
             val touchOverlay = View(activity).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
+                layoutParams = FrameLayout.LayoutParams(-1, -1)
                 setOnTouchListener { _, event ->
                     gestureDetector.onTouchEvent(event)
                     if (hud.portrait) return@setOnTouchListener true
-                    val w = root.width.coerceAtLeast(1)
-                    val h = root.height.coerceAtLeast(1)
+                    // The outer UI-thread pan owns navigation. Keep this contact
+                    // bound to its original mode and side even if the HUD changes.
                     when (event.actionMasked) {
                         android.view.MotionEvent.ACTION_DOWN -> {
-                            swipeMode = 0
-                            swipeStartY = event.y
-                            val isLeft = event.x < (w / 2f)
-                            if (isLeft) {
-                                val curB = playbackWindow.attributes?.screenBrightness ?: -1f
-                                swipeStartVal = if (curB in 0f..1f) curB else 0.6f
+                            uiHandler.removeCallbacks(hideControlsRunnable)
+                            eligible = !hud.controlsShown && !hud.settingsOpen
+                            adjusting = false
+                            if (!eligible) return@setOnTouchListener true
+                            startY = event.rawY
+                            startX = event.rawX
+                            brightness = event.x < root.width / 2f
+                            if (brightness) {
+                                val current = playbackWindow.attributes.screenBrightness
+                                initial = if (current in 0f..1f) current else android.provider.Settings.System.getInt(
+                                    activity.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128
+                                ) / 255f
                             } else {
-                                val maxV = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curV = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                                swipeStartVal = curV.toFloat() / maxV.toFloat()
+                                maxVolume = audioManager.getStreamMaxVolume(music).coerceAtLeast(1)
+                                lastVolume = audioManager.getStreamVolume(music)
+                                initial = lastVolume.toFloat() / maxVolume
                             }
                         }
+                        android.view.MotionEvent.ACTION_POINTER_DOWN -> eligible = false
                         android.view.MotionEvent.ACTION_MOVE -> {
-                            val dy = swipeStartY - event.y
-                            if (swipeMode == 0 && kotlin.math.abs(dy) > dp(18)) {
-                                swipeMode = if (event.x < (w / 2f)) 1 else 2
-                            }
-                            if (swipeMode == 1) {
-                                val nextB = (swipeStartVal + (dy / (h * 0.65f))).coerceIn(0.05f, 1.0f)
-                                playbackWindow.attributes = playbackWindow.attributes?.apply {
-                                    screenBrightness = nextB
+                            if (!eligible || hud.controlsShown || hud.settingsOpen) return@setOnTouchListener true
+                            val dy = event.rawY - startY
+                            if (!adjusting) {
+                                if (kotlin.math.abs(event.rawX - startX) > dp(14)) eligible = false
+                                if (!eligible || kotlin.math.abs(dy) < dp(9)) return@setOnTouchListener true
+                                adjusting = true
+                                uiHandler.removeCallbacks(hideHudRunnable)
+                                gestureHudPill.animate().cancel()
+                                gestureHudPill.alpha = 1f
+                                gestureHudPill.layoutParams = (gestureHudPill.layoutParams as FrameLayout.LayoutParams).apply {
+                                    gravity = Gravity.CENTER_VERTICAL or (if (brightness) Gravity.START else Gravity.END)
                                 }
-                                val pct = (nextB * 100).toInt()
-                                gestureHudIcon.text = "☀"
-                                gestureHudPct.text = "$pct%"
-                                val lp = gestureBarFill.layoutParams as FrameLayout.LayoutParams
-                                lp.height = (dp(100) * nextB).toInt().coerceAtLeast(dp(4))
-                                gestureBarFill.layoutParams = lp
-                                val hLp = gestureHudPill.layoutParams as FrameLayout.LayoutParams
-                                hLp.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                                gestureHudPill.layoutParams = hLp
+                                gestureHudIcon.text = if (brightness) "☀" else "🔊"
                                 gestureHudPill.visibility = View.VISIBLE
-                                uiHandler.removeCallbacks(hideHudRunnable)
-                            } else if (swipeMode == 2) {
-                                val nextV = (swipeStartVal + (dy / (h * 0.65f))).coerceIn(0f, 1.0f)
-                                val maxV = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (nextV * maxV).toInt(), 0)
-                                val pct = (nextV * 100).toInt()
-                                gestureHudIcon.text = if (pct == 0) "🔇" else "🔊"
-                                gestureHudPct.text = "$pct%"
-                                val lp = gestureBarFill.layoutParams as FrameLayout.LayoutParams
-                                lp.height = (dp(100) * nextV).toInt().coerceAtLeast(dp(4))
-                                gestureBarFill.layoutParams = lp
-                                val hLp = gestureHudPill.layoutParams as FrameLayout.LayoutParams
-                                hLp.gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                                gestureHudPill.layoutParams = hLp
-                                gestureHudPill.visibility = View.VISIBLE
-                                uiHandler.removeCallbacks(hideHudRunnable)
                             }
+                            val value = (initial - dy / (root.height.coerceAtLeast(1) * 0.60f))
+                                .coerceIn(if (brightness) 0.01f else 0f, 1f)
+                            if (brightness) {
+                                playbackWindow.attributes = playbackWindow.attributes.apply { screenBrightness = value }
+                            } else {
+                                val step = (value * maxVolume).roundToInt()
+                                if (step != lastVolume) {
+                                    lastVolume = step
+                                    runCatching { audioManager.setStreamVolume(music, step, 0) }
+                                }
+                            }
+                            gestureBarFill.scaleY = value
+                            gestureHudPct.text = "${(value * 100).roundToInt()}%"
                         }
                         android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                            if (swipeMode != 0) {
-                                uiHandler.postDelayed(hideHudRunnable, 800L)
-                            }
-                            swipeMode = 0
+                            if (adjusting) uiHandler.postDelayed(hideHudRunnable, 600L)
+                            if (hud.controlsShown) resetAutoHideTimer()
+                            eligible = false
+                            adjusting = false
                         }
                     }
                     true

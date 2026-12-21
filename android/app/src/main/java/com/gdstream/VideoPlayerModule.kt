@@ -639,13 +639,14 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                         reactApplicationContext.contentResolver,
                         Settings.System.SCREEN_BRIGHTNESS
                     )
-                    brightRatio = (sysBright / 255.0).coerceIn(0.05, 1.0)
+                    brightRatio = (sysBright / 255.0).coerceIn(0.01, 1.0)
                 } catch (_: Exception) {}
             }
 
             val map = Arguments.createMap().apply {
                 putDouble("volume", effectiveVol.coerceIn(0.0, 2.0))
-                putDouble("brightness", brightRatio.coerceIn(0.05, 1.0))
+                putInt("volumeSteps", maxVol)
+                putDouble("brightness", brightRatio.coerceIn(0.01, 1.0))
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -659,7 +660,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
     @ReactMethod
     fun setSystemBrightness(level: Double) {
-        val clamped = level.toFloat().coerceIn(0.02f, 1.0f)
+        val clamped = level.toFloat().coerceIn(0.01f, 1.0f)
         UiThreadUtil.runOnUiThread {
             try {
                 val activity = reactApplicationContext.currentActivity ?: return@runOnUiThread

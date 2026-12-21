@@ -447,6 +447,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         if (!show && (!playing || scrubbing || settingsOpen || restricted)) return
         if (controlsShown == show) return
         controlsShown = show
+        host?.signal(if (show) "shown" else "hidden")
         controls.animate().cancel()
         if (show) controls.visibility = View.VISIBLE
         controls.animate().alpha(if (show) 1f else 0f)
@@ -468,6 +469,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
             settings.animate().alpha(1f).translationY(0f).setDuration(180).start()
             controls.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
+        if (!settingsOpen) host?.signal("settings")
         settingsOpen = true
         qualityTab.isSelected = forQuality
         languageTab.isSelected = !forQuality
@@ -500,6 +502,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun closeSettings() {
         if (!settingsOpen) return
         settingsOpen = false
+        host?.signal("dismissed")
         if (sheet != null) {
             dismissSheet()
             onInteraction()

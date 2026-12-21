@@ -2,7 +2,8 @@ import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React, {useState} from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, FlatList, Image, Pressable, StyleSheet, Text, View, NativeModules} from 'react-native';
-import {WatchTray, useWatchMotion, type PlayerTrayTab, type TrayCard} from '../src/components/PlayerTray';
+import {useWatchMotion} from '../src/player/verticalSwipes';
+import {WatchTray, type PlayerTrayTab, type TrayCard} from '../src/components/PlayerTray';
 import {useTitleArtwork, type TitleArtwork} from '../src/components/tmdbArtwork';
 import {episodeTrayTags, watchTrayTags} from '../src/components/playerControls';
 import {MicroPill} from '../src/components/CatalogArt';
@@ -26,7 +27,7 @@ function Tray({open, playing = false, width = 844, height = 390, series = episod
   const motion = useWatchMotion();
   const [tab, setTab] = useState<PlayerTrayTab>('watch');
   return <WatchTray motion={motion} playing={playing} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
-    episodes={series} cards={[recommendation]} open={open} preview={false} visible openPeek={noop} setPreview={noop}
+    episodes={series} cards={[recommendation]} open={open} preview={false} visible openPeek={noop}
     viewport={{width, height}} gutters={{paddingLeft: 44, paddingRight: 24, paddingBottom: 8}}
     closing={false} close={close} closed={noop} />;
 }

@@ -1586,8 +1586,25 @@ describe('inline trailer', () => {
       expect(renderedText(renderer.toJSON())).toContain('Loading trailer...');
       expect(renderer.root.findByProps({testID: 'detail-scroll'})).toBeTruthy();
       expect(renderer.root.findAllByProps({focusId: 'mini_close'})).toHaveLength(0);
-      expect(renderer.root.findByProps({testID: 'inline-trailer'}).findAll(node => !!node.props.gesture)).toHaveLength(0);
+      expect(watchGesture('trailer-pan').enabled).toBe(false);
       await signal('ready');
+      const swipe = async (dy: number) => Renderer.act(async () => {
+        const pan = watchGesture('trailer-pan');
+        pan.onBegin({absoluteY: 120});
+        pan.onUpdate({absoluteY: 120 + dy});
+        pan.onEnd({absoluteY: 120 + dy, velocityY: 0}, true);
+      });
+      expect(watchGesture('trailer-pan')).toMatchObject({enabled: true, failOffsetY: 8, hitSlop: {bottom: -52}});
+      await swipe(90);
+      expect(stage().props.fullscreen).toBe(false);
+      expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+      await swipe(-80);
+      expect(stage().props.fullscreen).toBe(true);
+      await signal('hidden');
+      expect(watchGesture('trailer-pan').enabled).toBe(false);
+      await signal('shown');
+      await swipe(80);
+      expect(stage().props.fullscreen).toBe(false);
       await signal('fullscreen');
       expect(stage()).toBe(original);
       expect(stage().props.fullscreen).toBe(true);
@@ -1981,34 +1998,53 @@ test('Home reads all seasons in a restored parent and reconciles them with the f
   }
 });
 
-test('zoomed gestures use the original touch zone even after crossing an edge', async () => {
-  const create = jest.spyOn(PanResponder, 'create');
+test('fullscreen swipe routes by visibility and drawer state without replacing the movie', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.setSystemBrightness = jest.fn();
   manager.setSystemVolume = jest.fn();
-  try {
-    await mount();
-    const gestures = create.mock.calls.map(([config]) => config).find(c => c.onStartShouldSetPanResponderCapture)!;
-    const width = Dimensions.get('window').width;
-    const event = (...xs: number[]) => ({nativeEvent: {pageX: xs[0], touches: xs.map(x => ({pageX: x, pageY: 20}))}} as any);
-    const drag = {dx: 12, dy: -40} as any;
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Scene.2026.mkv', id: 'scene', mimeType: 'video/x-matroska'},
+    {name: 'Other.2025.mkv', id: 'other', mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const movie = renderer.root.findByType('Video' as any);
+  await firstFrame();
+  await Renderer.act(async () => {
+    movie.props.onLoad({duration: 1200});
+    movie.props.onBuffer({isBuffering: false});
+  });
+  const swipe = async (name: string, x: number, dy: number, velocityY: number, success = true) => {
+    const pan = watchGesture(name);
+    expect(pan.enabled).toBe(true);
     await Renderer.act(async () => {
-      gestures.onPanResponderGrant!(event(5, 45), drag);
-      gestures.onPanResponderMove!(event(5, 85), drag);
-      gestures.onPanResponderRelease!(event(), drag);
-      for (const start of [0.1, 0.9, 0.5]) {
-        gestures.onStartShouldSetPanResponderCapture!(event(width * start), drag);
-        const moved = event(width * (start < 0.5 ? 0.7 : 0.3));
-        expect(gestures.onMoveShouldSetPanResponder!(moved, drag)).toBe(true);
-        gestures.onPanResponderGrant!(moved, drag);
-        gestures.onPanResponderMove!(moved, drag);
-        gestures.onPanResponderRelease!(moved, drag);
-      }
+      pan.onBegin({absoluteY: 140, y: 100, x});
+      pan.onStart({absoluteY: 140 + Math.sign(dy) * 10});
+      pan.onUpdate({absoluteY: 140 + dy});
+      pan.onEnd({absoluteY: 140 + dy, velocityY}, success);
     });
-    expect(manager.setSystemBrightness).toHaveBeenCalledTimes(1);
-    expect(manager.setSystemVolume).toHaveBeenCalledTimes(1);
-  } finally { create.mockRestore(); }
-});
+  };
+  await swipe('portrait-pan', 120, -90, -700, false);
+  expect(watchGesture('portrait-pan').enabled).toBe(true);
+  await swipe('portrait-pan', 120, -19, -780);
+  expect(renderer.root.findByType('Video' as any)).toBe(movie);
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  for (const x of [8, 220, 800]) {
+    await swipe('landscape-pan', x, -80, -750);
+    expect(get('watch-tray')).toBeTruthy();
+    await Renderer.act(async () => { jest.advanceTimersByTime(4000); });
+    expect(get('watch-tray')).toBeTruthy();
+    await swipe('landscape-pan', x, 110, 800);
+    expect(get('watch-collapsed')).toBeTruthy();
+  }
+  expect(manager.setSystemBrightness).not.toHaveBeenCalled();
+  expect(manager.setSystemVolume).not.toHaveBeenCalled();
+  await swipe('landscape-pan', 10, 75, 0);
+  expect(get('player-gesture-surface')).toBeTruthy();
+  expect(watchGesture('portrait-pan').enabled).toBe(true);
+  expect(renderer.root.findByType('Video' as any)).toBe(movie);
+}, 30000);
 
 test('Fit, Fill and pinch zoom only move the picture while both edge meters and player controls use the full viewport', async () => {
   const create = jest.spyOn(PanResponder, 'create');
@@ -2060,14 +2096,27 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
       }
       unscaled(foreground);
     };
+    const toggleHud = async () => {
+      await Renderer.act(async () => {
+        const surface = get('player-gesture-surface');
+        surface.props.onResponderGrant(displayTouch(430, 80));
+        surface.props.onResponderRelease(displayTouch(430, 80, 0));
+        jest.advanceTimersByTime(320);
+      });
+      await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    };
     const swipeBothEdges = async () => {
+      await toggleHud();
       for (const [x, label, align] of [[880, 'Volume', 'flex-end'], [8, 'Brightness', 'flex-start']] as const) {
+        const pan = watchGesture('landscape-pan');
+        expect(pan.enabled).toBe(true);
         await Renderer.act(async () => {
-          gesture.onStartShouldSetPanResponderCapture!(event(x), drag);
-          gesture.onPanResponderGrant!(event(x), drag);
-          gesture.onPanResponderMove!(event(x), drag);
-          gesture.onPanResponderRelease!(event(), drag);
+          pan.onBegin({x, absoluteY: 120});
+          pan.onStart({absoluteY: 108});
+          pan.onUpdate({absoluteY: 82});
+          pan.onEnd({absoluteY: 82, velocityY: -400}, true);
         });
+        expect(foreground.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
         const meter = foreground.findByProps({testID: 'player-level-osd'});
         expect(media.findAllByProps({testID: 'player-level-osd'})).toHaveLength(0);
         for (let node = meter; node !== foreground; node = node.parent!) unscaled(node);
@@ -2078,6 +2127,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
         expect(fill.transform[0]).toHaveProperty('scaleY');
         expect(fill.height).toBeUndefined();
       }
+      await toggleHud();
     };
     for (const mode of ['contain', 'cover']) {
       if (mode === 'cover') await pressControl('player_menu_fit');
@@ -4901,7 +4951,7 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   await pressControl('detail_play_btn');
   const frame = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-frame'}).props.style);
   const pan = watchGesture('portrait-pan');
-  expect(pan).toMatchObject({maxPointers: 1, activeOffsetY: 4, failOffsetX: [-14, 14], enabled: true});
+  expect(pan).toMatchObject({maxPointers: 1, activeOffsetY: [-9, 4], failOffsetX: [-14, 14], enabled: true});
   const begin = () => { pan.onBegin({y: 55, absoluteY: 85}); pan.onStart(); };
   begin();
   pan.onUpdate({absoluteY: 112});

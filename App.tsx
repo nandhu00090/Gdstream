@@ -60,7 +60,7 @@ import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
 import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
-import {WatchPeek, WatchTray, useWatchMotion, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
+import {WatchTray, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
 import {FitHud} from './src/components/PlayerGlass';
 import {LockGestureSurface} from './src/components/LockGestureSurface';
 import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/components/PlayerLock';
@@ -107,7 +107,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
-import Motion from 'react-native-reanimated';
+import Motion, {type SharedValue} from 'react-native-reanimated';
+import {GestureDetector} from 'react-native-gesture-handler';
+import {useLandscapePan, useWatchMotion} from './src/player/verticalSwipes';
 import {FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity} from './src/components/FloatingPlayer';
 import {initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
@@ -669,8 +671,8 @@ const parseSubtitleFile = (raw: string) => {
 
 type LevelSample = {visible: boolean; type: 'brightness' | 'volume'; value: number};
 
-const PlayerLevelHud = React.memo(function PlayerLevelHud({sample, leftInset, rightInset}: {
-  sample: PlayerValue<LevelSample>; leftInset: number; rightInset: number;
+const PlayerLevelHud = React.memo(function PlayerLevelHud({sample, meter, leftInset, rightInset}: {
+  sample: PlayerValue<LevelSample>; meter: SharedValue<number>; leftInset: number; rightInset: number;
 }) {
   const level = React.useSyncExternalStore(sample.subscribe, sample.snapshot);
   // Create the animated meter only on the first edge gesture. Keep it alive for fade-out.
@@ -679,7 +681,7 @@ const PlayerLevelHud = React.memo(function PlayerLevelHud({sample, leftInset, ri
     if (level.visible) setActivated(true);
   }, [level.visible]);
   if (!activated && !level.visible) return null;
-  return <PlayerLevelIndicator {...level} leftInset={leftInset} rightInset={rightInset} />;
+  return <PlayerLevelIndicator {...level} meter={meter} leftInset={leftInset} rightInset={rightInset} />;
 });
 
 function describeSpecTracks(selectedProbe?: RealMediaInfo) {
@@ -832,7 +834,8 @@ function VolumeVideo({level, ducked, externalTrack, ...props}: React.ComponentPr
 }
 
 const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, isScrubbing, duration,
-  progressBarRef, progressBarMetrics, panHandlers}: {
+  progressBarRef, progressBarMetrics, panHandlers, seekbar}: {
+  seekbar: SharedValue<{x: number; y: number; width: number; height: number}>;
   clock: PlayerValue<number>; scrubClock: PlayerValue<number>; isScrubbing: boolean; duration: number;
   progressBarRef: React.RefObject<React.ComponentRef<typeof View> | null>; progressBarMetrics: React.RefObject<{pageX: number; width: number}>;
   panHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
@@ -855,7 +858,8 @@ const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, is
         onLayout={e => {
           const w = e.nativeEvent.layout.width;
           setProgressWidth(w);
-          progressBarRef.current?.measureInWindow?.((x: number, _y: number, mw: number) => {
+          progressBarRef.current?.measureInWindow?.((x: number, y: number, mw: number, mh: number) => {
+            seekbar.value = {x, y, width: mw || w, height: mh};
             progressBarMetrics.current = { pageX: x, width: mw || w };
           });
         }}
@@ -3957,7 +3961,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     onGlobalTvActivity = () => {
       lastPlayerActivityRef.current = Date.now();
     };
-    const delay = portrait ? 2800 : 7000;
+    const delay = IS_TV ? 7000 : 2800;
     const eligible = !streamLoading && showControls && !isPaused && !isVideoBuffering && !activeMenu && !watchPreview && !isLocked && !isScrubbing;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const hideWhenIdle = () => {
@@ -5075,7 +5079,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     lastTapTime.current = now;
   }, [isLocked, triggerStepSeek]);
 
-  const gestureStartRef = useRef({ side: 'left' as 'left' | 'right', startVal: 0.5, isSwiping: false, isPanning: false });
+  const panningZoom = useRef(false);
+  const controlsVisible = useRef(showControls);
+  React.useLayoutEffect(() => { controlsVisible.current = showControls; }, [showControls]);
   const canDock = portrait && !zoomed && !isLocked && !isScrubbing && !activeMenu && !watchPreview && !updateModalOpen && !showHdrChoiceModal;
   const commitDock = useCallback((velocity: number) => {
     if (owner.current === session && modeRef.current === 'portrait') latestBack.current(false, velocity);
@@ -5087,7 +5093,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       closeInternalPlayer();
     } else if (modeRef.current === 'mini') closeInternalPlayer();
   }, [session, floating.settling, closeInternalPlayer]);
-  const portraitPan = usePortraitPan(floating, canDock, commitDock);
+  const expandPortrait = useCallback(() => {
+    if (session && owner.current === session && modeRef.current === 'portrait') showMode('fullscreen');
+  }, [session]);
+  const portraitPan = usePortraitPan(floating, canDock, commitDock, expandPortrait);
   const playerPanResponder = useMemo(() => {
     let touchStartX = 0;
     const centerStart = () => {
@@ -5115,13 +5124,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     function finishGesture() {
       if (pinchActiveRef.current) setZoomed(zoomPctRef.current !== 0);
       pinchActiveRef.current = false;
-      if (gestureStartRef.current.isSwiping) {
-        setVolumeLevel(volumeRef.current);
-        clearTimeout(gestureHideTimer.current);
-        gestureHideTimer.current = setTimeout(hideLevel, 600);
-      }
-      gestureStartRef.current.isSwiping = false;
-      gestureStartRef.current.isPanning = false;
+      panningZoom.current = false;
     }
 
     return PanResponder.create({
@@ -5134,14 +5137,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (isLockedRef.current) return false;
         const touchCount = evt.nativeEvent.touches?.length || 0;
         if (touchCount >= 2) return true;
-        // The UI-thread pan owns one-finger portrait drags. Keep JS for
-        // pinch, zoom panning and the existing fullscreen level gestures.
-        if (owner.current && modeRef.current === 'portrait' && zoomPctRef.current === 0) return false;
-        if (touchCount === 1 && centerStart() && zoomPctRef.current > 0 && (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8)) {
-          return true;
-        }
-        return touchCount === 1 && Math.abs(gestureState.dy) > 10 &&
-          Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2;
+        // Single-finger drags outside a zoomed picture belong to RNGH.
+        return touchCount === 1 && (modeRef.current === 'portrait' || !controlsVisible.current) &&
+          centerStart() && zoomPctRef.current > 0 &&
+          (Math.abs(gestureState.dx) > 8 || Math.abs(gestureState.dy) > 8);
       },
       onPanResponderGrant: evt => {
         const touches = evt.nativeEvent.touches || [];
@@ -5154,16 +5153,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           return;
         }
         pinchActiveRef.current = false;
-        const side = touchStartX < (playerBounds.current ?? windowBounds.current).width / 2 ? 'left' : 'right';
         clearTimeout(singleTapTimer.current);
         clearTimeout(multiTapTimer.current);
         panStartRef.current = { x: panXRef.current, y: panYRef.current };
-        gestureStartRef.current = {
-          side,
-          startVal: side === 'left' ? brightnessRef.current : volumeRef.current,
-          isSwiping: false,
-          isPanning: zoomPctRef.current > 0 && centerStart(),
-        };
+        panningZoom.current = zoomPctRef.current > 0 && centerStart();
       },
       onPanResponderMove: (evt, gestureState) => {
         if (isLockedRef.current) return;
@@ -5175,9 +5168,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             pinchActiveRef.current = true;
             pinchStartDistRef.current = getPinchDistance(touches);
             pinchStartZoomRef.current = zoomPctRef.current;
-            if (gestureStartRef.current.isSwiping) hideLevel();
-            gestureStartRef.current.isSwiping = false;
-            gestureStartRef.current.isPanning = false;
+            panningZoom.current = false;
           }
           const dist = getPinchDistance(touches);
           const ratio = dist / Math.max(12, pinchStartDistRef.current);
@@ -5204,7 +5195,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         if (pinchActiveRef.current) return;
         const { dy, dx } = gestureState;
 
-        if (touches.length === 1 && gestureStartRef.current.isPanning) {
+        if (touches.length === 1 && panningZoom.current) {
           const clamped = clampPan(
             zoomPctRef.current,
             panStartRef.current.x + dx,
@@ -5216,22 +5207,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           videoPanYAnim.setValue(clamped.y);
           return;
         }
-        if (touches.length !== 1) return;
-        gestureStartRef.current.isSwiping = true;
-        clearTimeout(gestureHideTimer.current);
-        const { side, startVal } = gestureStartRef.current;
-        const height = (playerBounds.current ?? windowBounds.current).height || 400;
-        const brightness = side === 'left';
-        const value = Math.max(0, Math.min(brightness ? 1 : 2,
-          startVal - dy / (height * (brightness ? 0.65 : 0.42))));
-        if (brightness) {
-          brightnessRef.current = value;
-          VideoPlayerManager?.setSystemBrightness?.(value);
-        } else {
-          volumeRef.set(value);
-          VideoPlayerManager?.setSystemVolume?.(value);
-        }
-        levelOsd.set({ visible: true, type: brightness ? 'brightness' : 'volume', value });
       },
       onPanResponderRelease: finishGesture,
       onPanResponderTerminate: finishGesture,
@@ -5770,7 +5745,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked || floating.settling ? 'none' : 'box-none'}
         onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
         style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
-          !immersive && floating.frameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
+          immersive ? landscapeSwipe.style : floating.frameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
         <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
           testID="player-picture" collapsable={false}
@@ -5920,6 +5895,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           />
         )}
 
+        <GestureDetector gesture={landscapeSwipe.pan}>
         <View testID="player-overlay-viewport" collapsable={false} pointerEvents="box-none"
           removeClippedSubviews={false} renderToHardwareTextureAndroid style={styles.playerOverlayViewport}>
         {dvdSelected && englishDvdTrack < 0 && (
@@ -5959,7 +5935,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               {!loading && <View pointerEvents="box-none" style={styles.netflixTopRightRow}>
                 {!portrait && !IS_TV && utility('player_pip', 'Picture in picture', 'picture-in-picture-alt', handleEnterPiP)}
                 {utility('player_settings', 'Settings', 'settings', () => openPanel(portrait ? 'audio' : 'tracks', 'player_settings'))}
-                {portrait ? utility('player_fullscreen', 'Fullscreen', 'fullscreen', () => showMode('fullscreen'))
+                {portrait ? utility('player_fullscreen', 'Fullscreen', 'fullscreen', expandPortrait)
                   : utility('player_menu_fit', resizeMode === 'contain' ? 'Fit' : 'Zoom', resizeMode === 'contain' ? 'aspect-ratio' : 'crop-free', toggleFit)}
               </View>}
             </View>
@@ -5981,10 +5957,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
             {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
               {clockReady === playbackIdentity && duration > 0 && <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={duration}
-                progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />}
+                seekbar={watchMotion.seekbar} progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />}
 
-              {!portrait && <WatchPeek motion={watchMotion} setPreview={setWatchPreview} open={openPeek}>
-              <View style={styles.netflixActionRow}>
+              {!portrait && <View style={styles.netflixActionRow}>
                 <View style={styles.actionGroup}>
                   {action('player_watch', 'Watch Next', 'expand-less', () => openTray('watch'))}
                   {episodeCards.length > 0 && action('player_menu_episodes', 'Episodes', 'video-library', () => openTray('episodes'))}
@@ -5992,11 +5967,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 <View style={styles.actionGroup}>
                   {episodeCards.length > 0 && action('player_next', 'Next Episode', 'skip-next', playNextEpisode, !nextEpisodeFile)}
                 </View>
-              </View>
-              </WatchPeek>}
+              </View>}
             </View>}
         </StudioHud>
-        <PlayerLevelHud sample={levelOsd} leftInset={horizontalGutters.paddingLeft}
+        <PlayerLevelHud sample={levelOsd} meter={landscapeSwipe.meter} leftInset={horizontalGutters.paddingLeft}
           rightInset={horizontalGutters.paddingRight} />
         {isVideoBuffering && !loading && <View testID="buffering-layer" style={[styles.playerBufferingOverlay,
           portrait && showControls && styles.portraitBuffering]} pointerEvents="none">
@@ -6006,7 +5980,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!portrait && trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
           <WatchTray key={playbackIdentity} motion={watchMotion} playing={!isPaused && !busy && appInForeground && !updateModalOpen} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkEnabled={artworkEnabled}
             tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
-            openPeek={openPeek} setPreview={setWatchPreview} closing={closingPanel} close={dismissPanel} closed={finishPanel}
+            openPeek={openPeek} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={trayGutters} viewport={viewport} choose={onChooseTrayCard} />
         </FocusLayerContext.Provider>}
         {!portrait && renderSettings(canSwitchDvHdr)}
@@ -6014,6 +5988,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
         </Motion.View>}
         </View>
+        </GestureDetector>
       </Motion.View>
       </View>
       {portrait && <Motion.View pointerEvents="none" style={[styles.portraitSettings, floating.detailStyle,
@@ -6821,6 +6796,66 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return cards;
   }, [trayReady, trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
     cachedShow, selectedShowTitle, selectedEpisode, seriesArt.genres, seriesArt.year, seriesArt.tmdbId, playingArt.genres]);
+  const volumeSteps = useRef(100);
+  const lastStep = useRef(-1);
+  const readLevels = useCallback(async () => {
+    const levels = await VideoPlayerManager?.getSystemLevels?.().catch(() => null);
+    volumeSteps.current = levels?.volumeSteps || 100;
+    lastStep.current = -1;
+    return {brightness: levels?.brightness ?? brightnessRef.current, volume: levels?.volume ?? volumeRef.current};
+  }, [volumeRef]);
+  useEffect(() => {
+    if (showControls || !immersive) hideLevel();
+  }, [showControls, immersive, hideLevel]);
+  const applyLevel = useCallback((brightness: boolean, value: number, end: boolean) => {
+    if (!session || owner.current !== session || modeRef.current !== 'fullscreen') return;
+    clearTimeout(gestureHideTimer.current);
+    if (end) {
+      if (!brightness && !controlsVisible.current) {
+        volumeRef.set(value);
+        setVolumeLevel(value);
+      }
+      if (levelOsd.current.visible) levelOsd.set({...levelOsd.current, value});
+      gestureHideTimer.current = setTimeout(hideLevel, 600);
+      return;
+    }
+    if (controlsVisible.current) return;
+    clearTimeout(singleTapTimer.current);
+    if (brightness) {
+      brightnessRef.current = value;
+      VideoPlayerManager?.setSystemBrightness?.(value);
+    } else {
+      const step = Math.round(value * volumeSteps.current);
+      if (step !== lastStep.current) {
+        lastStep.current = step;
+        VideoPlayerManager?.setSystemVolume?.(value);
+        volumeRef.set(value);
+      }
+    }
+    const type = brightness ? 'brightness' : 'volume';
+    if (!levelOsd.current.visible || levelOsd.current.type !== type) levelOsd.set({visible: true, type, value});
+  }, [session, volumeRef, levelOsd, hideLevel]);
+  const beginSwipe = useCallback((preview: boolean) => {
+    clearTimeout(singleTapTimer.current);
+    lastPlayerActivityRef.current = Date.now();
+    if (preview) setWatchPreview(true);
+  }, []);
+  const settleSwipe = useCallback((action: 'open' | 'close' | 'cancel' | 'exit' | 'stay') => {
+    if (!session || owner.current !== session || modeRef.current !== 'fullscreen') return;
+    lastPlayerActivityRef.current = Date.now();
+    if (action === 'exit') latestBack.current();
+    else if (action === 'open') openPeek();
+    else if (action === 'close') dismissPanel();
+    else if (action === 'stay') watchMotion.snap(true);
+    else watchMotion.snap(false, () => setWatchPreview(false));
+  }, [session, openPeek, dismissPanel, watchMotion]);
+  const landscapeSwipe = useLandscapePan({
+    enabled: !IS_TV && !!session && immersive && !isLocked && !isScrubbing && !streamLoading &&
+      (!activeMenu || activeMenu === 'watch') && !closingPanel && !updateModalOpen && !showHdrChoiceModal,
+    visible: showControls, open: activeMenu === 'watch', available: watchCards.length > 0,
+    zoomed, width: viewport.width, height: viewport.height, motion: watchMotion,
+    begin: beginSwipe, settle: settleSwipe, readLevels, apply: applyLevel,
+  });
   const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_details'; }, []);
   const restoreHeroFocus = useCallback(() => focusById('featured_details'), []);
   const heroRequest = useRef(0);

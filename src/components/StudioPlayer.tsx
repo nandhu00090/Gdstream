@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, Easing, Platform, StyleSheet, Text, View, requireNativeComponent, type ViewProps} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, Text, TextInput, View, requireNativeComponent, type ViewProps} from 'react-native';
+import Motion, {useAnimatedProps, useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {SpinningIcon} from './OnyxHeaderBrand';
 
@@ -14,13 +15,11 @@ export const StudioSpinner = React.memo(function StudioSpinner({caption, centere
 });
 
 export function StudioHud({visible, interactive, trayPhase, loading, children}: React.PropsWithChildren<{
-  visible: boolean; interactive: boolean; trayPhase: Animated.Value; loading: boolean;
+  visible: boolean; interactive: boolean; trayPhase: SharedValue<number>; loading: boolean;
 }>) {
   const phase = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
-  const opacity = React.useMemo(() => Animated.multiply(phase, trayPhase.interpolate({
-    inputRange: [0, 0.85, 1], outputRange: [1, 0, 0], extrapolate: 'clamp',
-  })), [phase, trayPhase]);
+  const trayFade = useAnimatedStyle(() => ({opacity: Math.max(0, 1 - trayPhase.value / 0.85)}));
   useEffect(() => {
     if (visible) setMounted(true);
     const motion = Animated.timing(phase, {toValue: visible ? 1 : 0, duration: 220,
@@ -31,43 +30,43 @@ export function StudioHud({visible, interactive, trayPhase, loading, children}: 
   if (!visible && !mounted) return null;
   const enabled = visible && interactive;
   return <Animated.View collapsable={false} testID="player-hud" pointerEvents={enabled ? 'box-none' : 'none'}
-    importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity}]}>
-    {!loading && <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />}
-    <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}>{children}</View>
+    importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity: phase}]}>
+    <Motion.View pointerEvents="box-none" style={[styles.viewport, trayFade]}>
+      {!loading && <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />}
+      <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}>{children}</View>
+    </Motion.View>
   </Animated.View>;
 }
 
-export function PlayerLevelIndicator({visible, type, value, leftInset, rightInset}: {
-  visible: boolean; type: 'brightness' | 'volume'; value: number; leftInset: number; rightInset: number;
+const MeterText = Motion.createAnimatedComponent(TextInput);
+
+export function PlayerLevelIndicator({visible, type, value, meter, leftInset, rightInset}: {
+  meter: SharedValue<number>; visible: boolean; type: 'brightness' | 'volume'; value: number; leftInset: number; rightInset: number;
 }) {
+  const percentage = useAnimatedProps(() => {
+    const text = Math.round(meter.value * 100) + '%';
+    return {text, defaultValue: text};
+  });
   const volume = type === 'volume';
-  const boosted = volume && value > 1;
-  const level = Math.max(0, Math.min(1, volume ? value / 2 : value));
+  const fill = useAnimatedStyle(() => ({transform: [{scaleY: meter.value}]}));
   const opacity = useRef(new Animated.Value(0)).current;
-  const fill = useRef(new Animated.Value(level)).current;
-  const color = boosted ? '#F5C518' : '#FFFFFF';
+  const color = '#FFFFFF';
   useEffect(() => {
     const motion = Animated.timing(opacity, {toValue: visible ? 1 : 0, duration: visible ? 110 : 160,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
     motion.start();
     return () => motion.stop();
   }, [opacity, visible]);
-  useEffect(() => {
-    const motion = Animated.timing(fill, {toValue: level, duration: 85, easing: Easing.out(Easing.quad),
-      useNativeDriver: true, isInteraction: false});
-    motion.start();
-    return () => motion.stop();
-  }, [fill, level]);
   return <View testID="player-level-osd" pointerEvents="none" importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
     style={[styles.levelLayer, {alignItems: volume ? 'flex-end' : 'flex-start', paddingLeft: leftInset, paddingRight: rightInset}]}>
     <Animated.View accessible={visible} accessibilityRole="progressbar" accessibilityLabel={volume ? 'Volume' : 'Brightness'}
-      accessibilityValue={{min: 0, max: volume ? 200 : 100, now: Math.round(value * 100)}} style={[styles.levelPill, {opacity}]}>
+      accessibilityValue={{min: 0, max: 100, now: Math.round(value * 100)}} style={[styles.levelPill, {opacity}]}>
       <Icon name={volume ? (value === 0 ? 'volume-off' : 'volume-up') : 'wb-sunny'} size={22} color={color} />
       <View style={styles.levelTrack}>
-        <Animated.View testID="player-level-fill" style={[styles.levelFill, {backgroundColor: color, transform: [{scaleY: fill}]}]} />
+        <Motion.View testID="player-level-fill" style={[styles.levelFill, {backgroundColor: color}, fill]} />
       </View>
-      <Text style={styles.levelText}>{Math.round(value * 100)}%</Text>
-      {boosted && <Text style={styles.boost}>BOOST</Text>}
+      <MeterText accessible={false} editable={false} focusable={false} underlineColorAndroid="transparent"
+        animatedProps={percentage} style={styles.levelText} />
     </Animated.View>
   </View>;
 }
@@ -143,8 +142,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(7,8,12,0.80)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)'},
   levelTrack: {width: 7, height: 104, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.2)'},
   levelFill: {...StyleSheet.absoluteFill, borderRadius: 4, transformOrigin: 'center bottom'},
-  levelText: {fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#FFFFFF', fontSize: 12},
-  boost: {position: 'absolute', bottom: 5, color: '#F5C518', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 9},
+  levelText: {textAlign: 'center', padding: 0, width: 52, fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#FFFFFF', fontSize: 12},
   arc: {width: 30, height: 30},
   arcFallback: {borderWidth: 2, borderColor: 'transparent', borderTopColor: '#E11D48', borderRightColor: '#FFFFFF', borderRadius: 15},
   caption: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: '#C8CCD5'},

@@ -2,13 +2,17 @@ import React, {useEffect, useState} from 'react';
 import {
   Animated, NativeSyntheticEvent, Pressable, requireNativeComponent, StyleSheet, View, ViewProps,
 } from 'react-native';
+import Motion from 'react-native-reanimated';
+import {GestureDetector} from 'react-native-gesture-handler';
+import {useTrailerPan} from '../player/verticalSwipes';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {StreamLoadingCover} from '../player/StreamLoadingCover';
 
+type HudAction = 'shown' | 'hidden' | 'settings' | 'dismissed';
 type Action = 'loading' | 'ready' | 'fullscreen' | 'back' | 'close' | 'failure';
 type Trailer = {cacheKey: string; title: string; fullscreen: boolean};
 const Stage = requireNativeComponent<ViewProps & Trailer & {
-  onTrailerAction: (event: NativeSyntheticEvent<{action: Action}>) => void;
+  onTrailerAction: (event: NativeSyntheticEvent<{action: Action | HudAction}>) => void;
 }>('OnyxInlineTrailer');
 
 type Props = {
@@ -32,13 +36,25 @@ export function InlineTrailer({trailer, top, height, reveal, artwork, onAction}:
     return () => clearTimeout(timeout);
   }, [loading]);
   const {fullscreen, cacheKey, title} = trailer;
+  const [controls, setControls] = useState(true);
+  const [settings, setSettings] = useState(false);
+  const change = React.useCallback(() => {
+    latest.current(fullscreen ? 'back' : 'fullscreen');
+  }, [fullscreen]);
+  const swipe = useTrailerPan(fullscreen, !loading && !settings && (!fullscreen || controls), change);
   return <Animated.View testID="inline-trailer" style={[styles.slot,
     !fullscreen && {bottom: undefined, top, height, opacity: reveal}]}>
-    <Stage testID="trailer-stage" style={StyleSheet.absoluteFill} cacheKey={cacheKey}
-      title={title} fullscreen={fullscreen} onTrailerAction={({nativeEvent: {action}}) => {
-        if (action === 'loading' || action === 'ready') setLoading(action === 'loading');
-        else onAction(action);
-      }}/>
+    <GestureDetector gesture={swipe.pan}>
+      <Motion.View collapsable={false} style={[StyleSheet.absoluteFill, swipe.style]}>
+        <Stage testID="trailer-stage" style={StyleSheet.absoluteFill} cacheKey={cacheKey}
+          title={title} fullscreen={fullscreen} onTrailerAction={({nativeEvent: {action}}) => {
+            if (action === 'loading' || action === 'ready') setLoading(action === 'loading');
+            else if (action === 'shown' || action === 'hidden') setControls(action === 'shown');
+            else if (action === 'settings' || action === 'dismissed') setSettings(action === 'settings');
+            else onAction(action);
+          }}/>
+      </Motion.View>
+    </GestureDetector>
     <StreamLoadingCover {...artwork} trailer loading={loading}/>
     {loading && <View style={StyleSheet.absoluteFill} onStartShouldSetResponder={() => true}>
       <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? 'Exit fullscreen' : 'Close trailer'}

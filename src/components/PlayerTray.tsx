@@ -1,6 +1,8 @@
 import {displayArtwork} from './imageSizing';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, FlatList, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Animated, Easing, FlatList, Image, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import Motion, {useAnimatedStyle} from 'react-native-reanimated';
+import type {WatchMotion} from '../player/verticalSwipes';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MiniEqualizerPulse} from '../../LoadingAnimations';
 import {ArtShade, MicroPill} from './CatalogArt';
@@ -19,85 +21,6 @@ const GAP = 12;
 
 export function trayPeekHeight(height: number) {
   return Math.min(44, Math.round(height * 0.10));
-}
-
-export function watchDragProgress(start: number, dy: number, height: number) {
-  return Math.max(0, Math.min(1, start - dy / Math.max(1, height)));
-}
-
-export function watchSnapOpen(progress: number, vy: number) {
-  return Math.abs(vy) >= 0.45 ? vy < 0 : progress >= 0.5;
-}
-
-export function useWatchMotion() {
-  return React.useMemo(() => {
-    const phase = new Animated.Value(0);
-    return {
-      phase, height: 180,
-      snap(open: boolean, done?: () => void) {
-        Animated.spring(phase, {toValue: open ? 1 : 0, damping: 26, stiffness: 275, mass: 0.85,
-          overshootClamping: true, useNativeDriver: true}).start(({finished}) => { if (finished) done?.(); });
-      },
-    };
-  }, []);
-}
-type WatchMotion = ReturnType<typeof useWatchMotion>;
-
-// RN resets dy on grant. Keep the capture distance and pick up a running spring
-// at its current native position, including moves received before that value arrives.
-function watchPan(motion: WatchMotion, opening: boolean, begin: () => void, settle: (open: boolean) => void, canDrag = () => true) {
-  let captured = 0, dy = 0, sequence = 0;
-  let dragging = false;
-  let start: number | undefined;
-  let releaseVelocity: number | undefined;
-  const invalidate = () => { ++sequence; dragging = false; };
-  const update = () => {
-    if (!dragging || start === undefined) return;
-    const progress = watchDragProgress(start, dy, motion.height);
-    motion.phase.setValue(progress);
-    if (releaseVelocity !== undefined) {
-      invalidate();
-      settle(watchSnapOpen(progress, releaseVelocity));
-    }
-  };
-  const responder = PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, g) => {
-      const distance = opening ? -g.dy : g.dy;
-      if (!canDrag() || g.numberActiveTouches !== 1 || distance < 8 || distance < Math.abs(g.dx) * 1.3) return false;
-      captured = g.dy;
-      return true;
-    },
-    onPanResponderGrant: () => {
-      const gesture = ++sequence;
-      dragging = true;
-      start = releaseVelocity = undefined;
-      dy = captured;
-      begin();
-      motion.phase.stopAnimation(value => {
-        if (gesture !== sequence) return;
-        start = value;
-        update();
-      });
-    },
-    onPanResponderMove: (_, g) => { dy = captured + g.dy; update(); },
-    onPanResponderRelease: (_, g) => { dy = captured + g.dy; releaseVelocity = g.vy; update(); },
-    onPanResponderTerminate: () => {
-      if (dragging) { invalidate(); settle(!opening); }
-    },
-  });
-  return {...responder, invalidate};
-}
-
-export function WatchPeek({motion, open, setPreview, children}: React.PropsWithChildren<{
-  motion: WatchMotion; open: () => void; setPreview: (value: boolean) => void;
-}>) {
-  const pan = React.useMemo(() => watchPan(motion, true, () => setPreview(true), opened => {
-    if (opened) open();
-    else motion.snap(false, () => setPreview(false));
-  }), [open, motion, setPreview]);
-  React.useLayoutEffect(() => pan.invalidate, [pan]);
-  // Leave the scrubber to its own responder and horizontal swipes to the card rail.
-  return <View {...pan.panHandlers}>{children}</View>;
 }
 
 type TabOption = {key: string; label: string};
@@ -169,10 +92,10 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
 }
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
-export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek, setPreview,
+export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek,
   closing, close, closed, Button, gutters, viewport, emptyImage, artworkEnabled = false, playing = false}: {
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
-  motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void; setPreview: (value: boolean) => void;
+  motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void;
   closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkEnabled?: boolean; playing?: boolean;
 }) {
   const {phase} = motion;
@@ -208,14 +131,15 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   const bodyHeight = viewport.height - top - gutters.paddingBottom;
   const scrollBody = railTop - top + railHeight > bodyHeight;
   const body = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const bodyOffset = useRef(0);
+  const bodyOffset = motion.scrollY;
   useLayoutEffect(() => {
-    bodyOffset.current = 0;
+    bodyOffset.value = 0;
     body.current?.scrollTo({y: 0, animated: false});
   }, [railKey, closing, scrollBody]);
   const travel = Math.max(1, viewport.height - gutters.paddingBottom - peek - railTop);
-  useLayoutEffect(() => { motion.height = travel; }, [motion, travel]);
-  const translateY = useMemo(() => phase.interpolate({inputRange: [0, 1], outputRange: [travel, 0]}), [phase, travel]);
+  useLayoutEffect(() => { motion.travel.value = travel; }, [motion, travel]);
+  const sheetStyle = useAnimatedStyle(() => ({transform: [{translateY: travel * (1 - phase.value)}]}));
+  const fadeStyle = useAnimatedStyle(() => ({opacity: phase.value}));
   const showing = visible || open || preview;
   const shown = useRef(new Animated.Value(showing ? 1 : 0)).current;
   const [fading, setFading] = useState(showing);
@@ -229,13 +153,8 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
     if (!open || preview) return;
     motion.snap(!closing, closing ? closed : undefined);
   }, [motion, closing, closed, open, preview]);
-  useEffect(() => () => { phase.stopAnimation(); phase.setValue(0); }, [phase]);
+  useLayoutEffect(() => () => { phase.value = 0; bodyOffset.value = 0; }, [phase, bodyOffset]);
 
-  const swipe = useMemo(() => watchPan(motion, false, () => {}, expand => {
-    if (expand) motion.snap(true);
-    else close();
-  }, () => bodyOffset.current <= 1), [motion, close]);
-  useLayoutEffect(() => swipe.invalidate, [swipe, closing]);
   const list = useRef<FlatList<TrayCard>>(null);
   const activeIndex = episodeTab ? Math.max(0, rail.findIndex(card => card.current)) : 0;
   useLayoutEffect(() => {
@@ -277,7 +196,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing]);
   if (!showing && !fading) return null;
   const sheetContent = <>
-      <Animated.View style={{opacity: phase, height: headerHeight + (episodeTab ? seasonsHeight : 0)}}>
+      <Motion.View style={[{height: headerHeight + (episodeTab ? seasonsHeight : 0)}, fadeStyle]}>
         {expanded && <>
           <View testID="watch-heading" style={[s.heading, s.divider, horizontal]}>
             <TrayTabs options={tabs} slot={tabWidth} selected={episodeTab ? 'episodes' : 'watch'}
@@ -290,7 +209,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
               selected={String(selectedSeason)} select={key => setSeason(Number(key))} Button={Button} disabled={!interactive} />
           </View>}
         </>}
-      </Animated.View>
+      </Motion.View>
       <Animated.View style={{height: railHeight, paddingTop: 4, opacity: content}}>
         <FlatList key={railKey} ref={list} testID="tray-card-list" horizontal focusable={false} scrollEnabled={interactive}
           removeClippedSubviews={false} showsHorizontalScrollIndicator={false} data={rail} keyExtractor={card => card.key}
@@ -306,18 +225,16 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   return <Animated.View testID="player-tray-viewport" pointerEvents={open ? 'auto' : 'box-none'}
     accessibilityViewIsModal={open} importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
     style={[s.overlay, {opacity: shown}]}>
-    <Animated.View testID="watch-scrim" pointerEvents="none" style={[StyleSheet.absoluteFill, s.scrim, {opacity: phase}]} />
+    <Motion.View testID="watch-scrim" pointerEvents="none" style={[StyleSheet.absoluteFill, s.scrim, fadeStyle]} />
     {open && <Pressable testID="watch-backdrop" accessible={false} focusable={false} style={StyleSheet.absoluteFill} disabled={closing} onPress={close} />}
-    <Animated.View pointerEvents={interactive ? 'auto' : 'none'} {...swipe.panHandlers} testID={open || preview ? 'watch-tray' : 'watch-collapsed'}
-      style={[s.sheet, {top, transform: [{translateY}]}]}>
+    <Motion.View pointerEvents={interactive ? 'auto' : 'none'} testID={open || preview ? 'watch-tray' : 'watch-collapsed'}
+      style={[s.sheet, {top}, sheetStyle]}>
       {scrollBody ? <ScrollView ref={body} testID="tray-vertical-scroll" focusable={false} scrollEnabled={interactive}
         style={{maxHeight: bodyHeight}} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
-        onScroll={event => { bodyOffset.current = event.nativeEvent.contentOffset.y; }}>{sheetContent}</ScrollView> : sheetContent}
-    </Animated.View>
+        onScroll={event => { bodyOffset.value = event.nativeEvent.contentOffset.y; }}>{sheetContent}</ScrollView> : sheetContent}
+    </Motion.View>
     {!open && visible && <View testID="tray-peek" style={[s.peek, {height: peek + gutters.paddingBottom}]}>
-      <WatchPeek motion={motion} open={openPeek} setPreview={setPreview}>
         <Pressable testID="tray-peek-button" accessible={false} focusable={false} style={{height: peek + gutters.paddingBottom}} onPress={openPeek} />
-      </WatchPeek>
     </View>}
   </Animated.View>;
 });
