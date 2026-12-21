@@ -93,7 +93,7 @@ import {
   TactileSpringPressable,
   StaggeredSection,
   SlideUpSheet,
-  SeekBurstOverlay,
+  SeekBurstOverlay, useSeekFeedback,
   DownloadPulseBadge,
   BitrateMeterBar,
   MiniEqualizerPulse,
@@ -1968,8 +1968,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }), [coverSubtitleStyle, subtitleSize]);
 
   const parsedExternalCues = useMemo(() => externalSubtitle?.content ? parseSubtitleFile(externalSubtitle.content) : [], [externalSubtitle]);
-  const [seekOverlay, setSeekOverlay] = useState({ visible: false, icon: '', time: 0, position: 'center', burstKey: 0 });
-  const seekBurstCounterRef = useRef(0);
+  const {feedback: seekOverlay, show: showSeek, clear: clearSeek} = useSeekFeedback(playbackIdentity);
   // A new scroll node and value prevent delayed native events from a previous
   // title or its tall static header from moving the incoming page.
   const detailPageKey = JSON.stringify([selectedFile?._detailEntryKey, selectedFile?.id,
@@ -3698,14 +3697,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     accumulatedSeek.current += 10;
     const totalSeek = accumulatedSeek.current;
 
-    seekBurstCounterRef.current += 1;
-    setSeekOverlay({
-      visible: true,
-      icon: 'replay-10',
-      time: totalSeek,
-      position: isForward ? 'right' : 'left',
-      burstKey: seekBurstCounterRef.current,
-    });
+    showSeek(isForward, totalSeek);
 
     multiTapTimer.current = setTimeout(() => {
       const base = seekBaseTime.current ?? currentTimeRef.current;
@@ -3718,7 +3710,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       accumulatedSeek.current = 0;
       lastTapDirection.current = null;
     }, 300);
-  }, [seekBothPlayers]);
+  }, [seekBothPlayers, showSeek]);
 
 
   const selectedFileInfo = useMemo(() => selectedFile ? parseMediaFilename(selectedFile.name) : null, [selectedFile]);
@@ -5056,11 +5048,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     seekBaseTime.current = null;
     lastTapTime.current = 0;
     lastTapDirection.current = null;
-    setSeekOverlay(prev => ({...prev, visible: false}));
+    clearSeek();
     setIsLocked(true);
     setShowControls(false);
     pulseLockHaptic();
-  }, []);
+  }, [clearSeek]);
 
   const handleZoneTap = useCallback((isForward: boolean) => {
     if (isLocked) { lockControl.current?.wake(); return; }
@@ -5717,6 +5709,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     const busy = loading || isVideoBuffering;
+    const seekSide = portrait && !loading && seekOverlay.visible ? seekOverlay.position : null;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
     const titleDetails = [playerInfo.seasonEpisode, activeEpisode?.episodeTitle,
@@ -5917,12 +5910,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />}
         {!docked && <Motion.View style={[StyleSheet.absoluteFill, portrait && floating.detailStyle]} pointerEvents="box-none">
 
-        <SeekBurstOverlay
-          visible={!loading && seekOverlay.visible}
-          position={seekOverlay.position}
-          time={seekOverlay.time}
-          burstKey={seekOverlay.burstKey}
-        />
+        <SeekBurstOverlay {...seekOverlay} portrait={portrait} visible={!loading && seekOverlay.visible}/>
 
         <StudioHud loading={loading} visible={(loading || showControls) && !isLocked && (!activeMenu || activeMenu === 'watch')}
           interactive={!activeMenu} trayPhase={watchMotion.phase}>
@@ -5945,7 +5933,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
             {!loading && <View style={styles.netflixCenterRow} pointerEvents="box-none">
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Rewind 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(false)}>
-                <Icon name="replay-10" size={31} color="white" />
+                {seekSide !== 'left' && <Icon name="replay-10" size={31} color="white" />}
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel={isPaused ? 'Play' : 'Pause'} glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
@@ -5954,7 +5942,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 {!busy && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Forward 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
-                <Icon name="forward-10" size={31} color="white" />
+                {seekSide !== 'right' && <Icon name="forward-10" size={31} color="white" />}
               </FocusableButton>
             </View>}
 
@@ -6657,6 +6645,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const watchingSeries = portrait && session.series?.path === seriesPath &&
     session.series?.displayPath === currentPath && committedFile === session.file && !!seriesPage;
+  const backingOpacity = useWatchDetailOpacity(floating.phase, portrait);
   const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
   const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
   const seriesId = seriesPage?.seriesId;
@@ -7335,6 +7324,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
           control={qualityPicker} choose={chooseQuality} />
       </FocusLayerContext.Provider>}
+      {/* Stationary underlay spans the status inset and the entire inline slot.
+          Only a downward dock gesture should reveal the feed behind it. */}
+      {(portrait || launchingInline || (activeTrailer && !activeTrailer.fullscreen)) &&
+        <Motion.View testID="inline-video-backing" pointerEvents="none"
+          style={[styles.inlineVideoBacking, {height: bounds.below}, backingOpacity]}/>}
       <ActiveLayerContext.Provider value={docked ? 'player' : currentActiveLayer}>
         {renderPlayerOverlay()}
       </ActiveLayerContext.Provider>
@@ -7557,7 +7551,8 @@ const styles = StyleSheet.create({
   discErrorText: {flex: 1, fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, lineHeight: 18, color: '#E1E3E9'},
   versionHeading: {fontFamily: 'PlusJakartaSans-SemiBold', color: 'rgba(255,255,255,0.62)', fontSize: 11, letterSpacing: 1.2},
   compactTrack: {minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 10},
-  portraitSettings: {position: 'absolute', zIndex: 155, backgroundColor: '#07080C'},
+  inlineVideoBacking: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 119, backgroundColor: '#000000'},
+  portraitSettings: {position: 'absolute', zIndex: 155, backgroundColor: '#000000'},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   // Android uses drawing siblings to compute the transparent region above a SurfaceView.
   // Keep a full-window drawable even between HUD fades; a transparent color alone is elided by RN.

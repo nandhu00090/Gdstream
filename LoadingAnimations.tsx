@@ -840,12 +840,37 @@ export const KenBurnsBackdrop: React.FC<FadeInPosterProps> = React.memo(({
 // ---------------------------------------------------------------------------
 // 10. SeekBurstOverlay — Double-Tap ±10s Expanding Ripple & Chevron Burst
 // ---------------------------------------------------------------------------
+const SEEK_FEEDBACK_MS = 760;
+const noSeek = {visible: false, position: 'center', time: 0, burstKey: 0};
+
+// Keep the matching transport target tappable for the entire burst. A new
+// tap restarts the fade and cancels the previous icon restoration timer.
+export function useSeekFeedback(owner: unknown) {
+  const [feedback, setFeedback] = useState(noSeek);
+  const clear = React.useCallback(() => setFeedback(noSeek), []);
+  React.useLayoutEffect(clear, [owner, clear]);
+  useEffect(() => {
+    if (!feedback.visible) return;
+    const timer = setTimeout(clear, SEEK_FEEDBACK_MS);
+    return () => clearTimeout(timer);
+  }, [feedback, clear]);
+  const show = React.useCallback((forward: boolean, seconds?: number) => {
+    const position = forward ? 'right' : 'left';
+    setFeedback(previous => ({
+      visible: true, position, burstKey: previous.burstKey + 1,
+      time: seconds ?? (previous.position === position ? previous.time + 10 : 10),
+    }));
+  }, []);
+  return {feedback, show, clear};
+}
+
 export const SeekBurstOverlay: React.FC<{
   visible: boolean;
   position: string;
   time: number;
   burstKey?: number;
-}> = ({ visible, position, time, burstKey = 0 }) => {
+  portrait?: boolean;
+}> = ({ visible, position, time, burstKey = 0, portrait = false }) => {
   const rippleScale = useRef(new Animated.Value(0.4)).current;
   const rippleOpacity = useRef(new Animated.Value(0)).current;
   const badgeOpacity = useRef(new Animated.Value(0)).current;
@@ -856,13 +881,27 @@ export const SeekBurstOverlay: React.FC<{
       badgeOpacity.setValue(0);
       return;
     }
+    if (portrait) {
+      rippleScale.setValue(0.90);
+      badgeOpacity.setValue(0);
+      const animation = Animated.parallel([
+        Animated.timing(rippleScale, {toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true}),
+        Animated.sequence([
+          Animated.timing(badgeOpacity, {toValue: 1, duration: 90, useNativeDriver: true}),
+          Animated.delay(380),
+          Animated.timing(badgeOpacity, {toValue: 0, duration: SEEK_FEEDBACK_MS - 470, useNativeDriver: true}),
+        ]),
+      ]);
+      animation.start();
+      return () => animation.stop();
+    }
     const isRight = position === 'right';
     rippleScale.setValue(0.4);
     rippleOpacity.setValue(0.85);
     badgeOpacity.setValue(1);
     chevronShift.setValue(0);
 
-    Animated.parallel([
+    const animation = Animated.parallel([
       Animated.timing(rippleScale, {
         toValue: 1.35,
         duration: 540,
@@ -890,10 +929,12 @@ export const SeekBurstOverlay: React.FC<{
           useNativeDriver: true,
         }),
       ]),
-    ]).start();
-  }, [visible, position, time, burstKey, rippleScale, rippleOpacity, badgeOpacity, chevronShift]);
+    ]);
+    animation.start();
+    return () => animation.stop();
+  }, [visible, position, time, burstKey, portrait, rippleScale, rippleOpacity, badgeOpacity, chevronShift]);
 
-  if (!visible && time <= 0) return null;
+  if (!visible || time <= 0) return null;
   const isRight = position === 'right';
 
   return (
@@ -901,22 +942,24 @@ export const SeekBurstOverlay: React.FC<{
       pointerEvents="none"
       style={[
         styles.seekBurstContainer,
+        portrait && styles.portraitSeekZone,
         { alignItems: isRight ? 'flex-end' : 'flex-start', opacity: badgeOpacity },
       ]}>
-      <View style={styles.seekBurstAnchor}>
-        <Animated.View
+      <View style={portrait ? styles.portraitSeekAnchor : styles.seekBurstAnchor}>
+        {!portrait && <Animated.View
           style={[
             styles.seekBurstRipple,
             { opacity: rippleOpacity, transform: [{ scale: rippleScale }] },
           ]}
-        />
-        <Animated.View
+        />}
+        <Animated.View testID="seek-feedback-pill"
           style={[
             styles.seekBurstPill,
-            { transform: [{ translateX: chevronShift }] },
+            portrait ? {paddingHorizontal: 10, maxWidth: '100%', transform: [{scale: rippleScale}]}
+              : { transform: [{ translateX: chevronShift }] },
           ]}>
-          <Text style={styles.seekBurstChevron}>
-            {isRight ? `${time}s »` : `« ${time}s`}
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.seekBurstChevron, portrait && styles.portraitSeekText]}>
+            {portrait ? (isRight ? `+ ${time}s »` : `« ${time}s -`) : (isRight ? `${time}s »` : `« ${time}s`)}
           </Text>
         </Animated.View>
       </View>
@@ -1865,6 +1908,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 52,
   },
+  portraitSeekZone: {paddingHorizontal: 12, zIndex: 1},
+  portraitSeekAnchor: {width: '34%', maxWidth: 112, alignItems: 'center'},
+  portraitSeekText: {fontFamily: 'PlusJakartaSans-Bold', fontVariant: ['tabular-nums'], fontSize: 14, fontWeight: 'normal'},
   seekBurstAnchor: {
     width: 112,
     height: 112,

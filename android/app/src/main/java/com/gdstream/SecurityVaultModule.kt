@@ -3157,13 +3157,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             }
 
             // Double-Tap Seek Bubble Overlay (Left / Right ±10s)
-            val seekBubbleContainer = FrameLayout(activity).apply {
-                visibility = View.GONE
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
+            val seekBubbleContainer = hud.landscapeSeekBubble
             val seekBubbleCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -3267,6 +3261,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 lastSeekDir = 0
             }
             fun showAnimatedSeekBubble(deltaSec: Int) {
+                // Inline portrait uses the same non-interactive pill as the main player.
+                if (hud.portrait) {
+                    host?.signal(if (deltaSec > 0) "seekForward" else "seekBack")
+                    return
+                }
                 val dir = if (deltaSec >= 0) 1 else -1
                 if (lastSeekDir != dir) {
                     accumSeekDelta = 0
@@ -3895,7 +3894,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         cancelBridgeTimeout()
                         webView.evaluateJavascript("window.gdTrailer?.toggle()", null)
                     }
-                    onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true)", null) }
+                    onSeekDelta = { delta -> webView.evaluateJavascript("window.gdTrailer?.seek($delta, true, ${!hud.portrait})", null) }
 
                     fun openQualitySheet() {
                         val id = currentVideoId

@@ -443,13 +443,13 @@
       resetWatch(current.getCurrentTime());
       if (wantsPlay) current.playVideo(); else current.pauseVideo();
     },
-    seek(seconds, relative) {
+    seek(seconds, relative, showPulse = true) {
       const current = player();
       if (!current) return;
       const target = Math.max(0, seconds + (relative ? current.getCurrentTime() : 0));
       resetWatch(target);
       current.seekTo(target, true);
-      if (relative) pulseSkip(seconds > 0);
+      if (relative && showPulse) pulseSkip(seconds > 0);
     }
   };
   return videoId;

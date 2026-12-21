@@ -113,6 +113,10 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     val back = icon('\ue5c4', "Back")
     val gear = icon('\ue8b8', "Settings")
     val fit = icon('\ue85b', "Fit")
+    val landscapeSeekBubble = FrameLayout(context).apply {
+        visibility = View.GONE
+        layoutParams = frame(-1, -1, Gravity.CENTER)
+    }
     val rewind = icon('\ue059', "Back 10 seconds", 31, 52)
     val play = icon('\ue034', "Pause", 40, 72)
     val forward = icon('\ue056', "Forward 10 seconds", 31, 52)
@@ -340,7 +344,15 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         watch.requestFocus()
     }
 
+    fun showSeekSide(side: String?) {
+        // Preserve the hit targets and row geometry during repeated seeks.
+        rewind.alpha = if (portrait && side == "left") 0f else 1f
+        forward.alpha = if (portrait && side == "right") 0f else 1f
+    }
+
     fun updateMode() {
+        if (portrait) landscapeSeekBubble.visibility = View.GONE
+        showSeekSide(null)
         back.text = if (portrait) "\ue5cd" else "\ue5c4"
         back.contentDescription = if (portrait) "Close trailer" else "Back"
         fit.text = if (portrait) "\ue5d0" else "\ue85b"

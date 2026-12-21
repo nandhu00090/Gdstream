@@ -301,6 +301,18 @@ describe('native trailer studio controls', () => {
     expect(dialog).toContain('host?.dispose = ::releaseTrailer');
   });
 
+  test('portrait seeks notify the shared pill without a second native or embed bubble', () => {
+    const animate = jest.fn();
+    const {api, player} = embed(english, ['auto'], {animate});
+    api.seek(10, true, false);
+    expect(player.seekTo).toHaveBeenCalledWith(52, true);
+    expect(animate).not.toHaveBeenCalled();
+    expect(dialog).toContain('window.gdTrailer?.seek($delta, true, ${!hud.portrait})');
+    expect(dialog).toMatch(/if \(hud\.portrait\) \{\s*host\?\.signal\(if \(deltaSec > 0\) "seekForward" else "seekBack"\)\s*return/);
+    expect(hud).toContain('rewind.alpha = if (portrait && side == "left") 0f else 1f');
+    expect(hud).toContain('forward.alpha = if (portrait && side == "right") 0f else 1f');
+  });
+
   test('glass transport floats over a transparent center with tactile, tabular scrubbing', () => {
     const scrim = hud.split('val controls = FrameLayout')[1].split('private val top')[0];
     expect(scrim).toContain('Orientation.TOP_BOTTOM');

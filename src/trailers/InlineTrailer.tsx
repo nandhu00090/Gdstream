@@ -6,12 +6,14 @@ import Motion from 'react-native-reanimated';
 import {GestureDetector} from 'react-native-gesture-handler';
 import {useTrailerPan} from '../player/verticalSwipes';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import {SeekBurstOverlay, useSeekFeedback} from '../../LoadingAnimations';
 import {StreamLoadingCover} from '../player/StreamLoadingCover';
 
-type HudAction = 'shown' | 'hidden' | 'settings' | 'dismissed';
+type HudAction = 'seekForward' | 'seekBack' | 'shown' | 'hidden' | 'settings' | 'dismissed';
 type Action = 'loading' | 'ready' | 'fullscreen' | 'back' | 'close' | 'failure';
 type Trailer = {cacheKey: string; title: string; fullscreen: boolean};
 const Stage = requireNativeComponent<ViewProps & Trailer & {
+  seekSide?: string;
   onTrailerAction: (event: NativeSyntheticEvent<{action: Action | HudAction}>) => void;
 }>('OnyxInlineTrailer');
 
@@ -36,6 +38,8 @@ export function InlineTrailer({trailer, top, height, reveal, artwork, onAction}:
     return () => clearTimeout(timeout);
   }, [loading]);
   const {fullscreen, cacheKey, title} = trailer;
+  const {feedback, show: showSeek} = useSeekFeedback(fullscreen || loading);
+  const seekVisible = !fullscreen && !loading && feedback.visible;
   const [controls, setControls] = useState(true);
   const [settings, setSettings] = useState(false);
   const change = React.useCallback(() => {
@@ -47,14 +51,17 @@ export function InlineTrailer({trailer, top, height, reveal, artwork, onAction}:
     <GestureDetector gesture={swipe.pan}>
       <Motion.View collapsable={false} style={[StyleSheet.absoluteFill, swipe.style]}>
         <Stage testID="trailer-stage" style={StyleSheet.absoluteFill} cacheKey={cacheKey}
+          seekSide={seekVisible ? feedback.position : undefined}
           title={title} fullscreen={fullscreen} onTrailerAction={({nativeEvent: {action}}) => {
             if (action === 'loading' || action === 'ready') setLoading(action === 'loading');
+            else if (action === 'seekForward' || action === 'seekBack') showSeek(action === 'seekForward');
             else if (action === 'shown' || action === 'hidden') setControls(action === 'shown');
             else if (action === 'settings' || action === 'dismissed') setSettings(action === 'settings');
             else onAction(action);
           }}/>
       </Motion.View>
     </GestureDetector>
+    <SeekBurstOverlay {...feedback} portrait visible={seekVisible}/>
     <StreamLoadingCover {...artwork} trailer loading={loading}/>
     {loading && <View style={StyleSheet.absoluteFill} onStartShouldSetResponder={() => true}>
       <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? 'Exit fullscreen' : 'Close trailer'}

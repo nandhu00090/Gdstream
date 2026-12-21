@@ -1569,6 +1569,37 @@ describe('inline trailer', () => {
     delete vault.playYoutubeTrailer;
   });
 
+  test('inline trailer masks the status inset before reveal and shares the portrait seek pill', async () => {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_trailer_btn');
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const backing = get('inline-video-backing');
+    const slot = StyleSheet.flatten(get('inline-trailer').props.style);
+    expect(backing.props.pointerEvents).toBe('none');
+    expect(StyleSheet.flatten(backing.props.style)).toMatchObject({
+      position: 'absolute', top: 0, left: 0, right: 0, height: slot.top + slot.height,
+      opacity: 1, backgroundColor: '#000000',
+    });
+    expect(get('inline-trailer').findAllByProps({testID: 'inline-video-backing'})).toHaveLength(0);
+    await signal('ready');
+    const original = stage();
+    for (const seconds of [10, 20, 30]) {
+      await signal('seekForward');
+      expect(renderedText(get('seek-feedback-pill'))).toBe(`+ ${seconds}s »`);
+      expect(stage().props.seekSide).toBe('right');
+    }
+    await signal('seekBack');
+    expect(renderedText(get('seek-feedback-pill'))).toBe('« 10s -');
+    expect(stage().props.seekSide).toBe('left');
+    await Renderer.act(async () => { jest.advanceTimersByTime(800); });
+    expect(stage()).toBe(original);
+    expect(stage().props.seekSide).toBeUndefined();
+    expect(renderer.root.findAllByProps({testID: 'seek-feedback-pill'})).toHaveLength(0);
+    await signal('fullscreen');
+    expect(renderer.root.findAllByProps({testID: 'inline-video-backing'})).toHaveLength(0);
+  });
+
   test('starts in portrait with cancel and scrollable Details, keeps the same stage through fullscreen and Back', async () => {
     const back = jest.spyOn(BackHandler, 'addEventListener');
     const hardwareBack = async () => {
@@ -1997,6 +2028,36 @@ test('Home reads all seasons in a restored parent and reconciles them with the f
     vault.securePostDirectory.mockImplementation(original);
   }
 });
+
+test('portrait seek pill replaces only the active skip glyph and preserves repeated taps', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Scene.2026.mkv', id: 'scene', mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  await firstFrame();
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const glyph = (name: string) => get('player-hud').findAllByProps({name});
+  for (const [label, icon, opposite, right] of [
+    ['Forward 10 seconds', 'forward-10', 'replay-10', true],
+    ['Rewind 10 seconds', 'replay-10', 'forward-10', false],
+  ] as const) {
+    const button = get('player-hud').findByProps({accessibilityLabel: label});
+    for (const seconds of [10, 20, 30]) {
+      await Renderer.act(async () => button.props.onPress());
+      const pill = get('seek-feedback-pill');
+      expect(renderedText(pill)).toBe(right ? `+ ${seconds}s »` : `« ${seconds}s -`);
+      expect(StyleSheet.flatten(pill.parent!.props.style)).toMatchObject({width: '34%', maxWidth: 112});
+      expect(glyph(icon)).toHaveLength(0);
+      expect(glyph(opposite).length).toBeGreaterThan(0);
+      await Renderer.act(async () => { jest.advanceTimersByTime(120); });
+    }
+    await Renderer.act(async () => { jest.advanceTimersByTime(700); });
+    expect(glyph(icon).length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByProps({testID: 'seek-feedback-pill'})).toHaveLength(0);
+  }
+}, 30000);
 
 test('portrait buffering stays centered with and without controls and boost crosses hardware steps', async () => {
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
@@ -5031,18 +5092,27 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   const pan = watchGesture('portrait-pan');
   expect(pan).toMatchObject({maxPointers: 1, activeOffsetY: [-9, 4], failOffsetX: [-14, 14], enabled: true});
   const begin = () => { pan.onBegin({y: 55, absoluteY: 85}); pan.onStart(); };
+  const backing = () => StyleSheet.flatten(get('inline-video-backing').props.style);
+  begin();
+  pan.onUpdate({absoluteY: 30});
+  expect(frame().transform[1].translateY).toBeLessThan(0);
+  expect(backing()).toMatchObject({top: 0, height: frame().top + frame().height, backgroundColor: '#000000', opacity: 1});
+  expect(backing().transform).toBeUndefined();
+  pan.onEnd({velocityY: 0}, false);
   begin();
   pan.onUpdate({absoluteY: 112});
   const opacity = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style).opacity;
   const progress = (1 - frame().transform[2].scale) / 0.52;
   expect(progress).toBeGreaterThan(0);
   expect(opacity('watch-details')).toBeCloseTo(1 - progress / 0.35);
+  expect(backing().opacity).toBeCloseTo(1 - progress / 0.35);
   expect(opacity('watch-scrim')).toBeCloseTo(0.5 * (1 - progress));
   pan.onEnd({velocityY: 0}, true);
   expect(frame().transform[2].scale).toBe(1);
   begin();
   pan.onUpdate({absoluteY: 580});
   expect(opacity('watch-details')).toBe(0);
+  expect(backing().opacity).toBe(0);
   assertStableDock();
   pan.onEnd({velocityY: 1200}, false);
   expect(frame().transform[2].scale).toBe(1);

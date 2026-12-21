@@ -99,6 +99,9 @@ internal class InlineTrailerManager : SimpleViewManager<InlineTrailerHost>() {
     override fun createViewInstance(context: ThemedReactContext) = InlineTrailerHost(context)
     @ReactProp(name = "cacheKey") fun key(view: InlineTrailerHost, key: String?) { view.cacheKey = key.orEmpty() }
     @ReactProp(name = "title") fun title(view: InlineTrailerHost, title: String?) { view.title = title.orEmpty() }
+    @ReactProp(name = "seekSide") fun seekSide(view: InlineTrailerHost, side: String?) {
+        view.hud?.showSeekSide(side)
+    }
     @ReactProp(name = "fullscreen") fun fullscreen(view: InlineTrailerHost, fullscreen: Boolean) {
         if (view.fullscreen == fullscreen) return
         view.hud?.closeSettings()

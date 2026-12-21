@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.5]
+
+- Keep the portrait status bar and the area behind a lifting video black for both trailers and full playback.
+- Show cumulative portrait seeks in a compact pill while keeping the skip buttons tappable.
+
 ## [2.0.18-trailer.4]
 
 - Restore the landscape volume swipe up to 200% with a highlighted PCM boost range.
