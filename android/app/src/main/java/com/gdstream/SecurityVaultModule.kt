@@ -3064,37 +3064,43 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     @ReactMethod
     fun playYoutubeTrailer(cacheKey: String, title: String, promise: Promise) {
+        mountTrailer(cacheKey, title, promise, null)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    internal fun mountTrailer(cacheKey: String, title: String, promise: Promise?, host: InlineTrailerHost?) {
         val info = verifiedTrailerCache[cacheKey]
         if (info == null) {
-            promise.reject("E_UNAVAIL", "No verified trailer available")
+            host?.signal("failure")
+            promise?.reject("E_UNAVAIL", "No verified trailer available")
             return
         }
 
         UiThreadUtil.runOnUiThread {
             val activity: Activity? = reactContext.currentActivity
             if (activity == null || activity.isFinishing) {
-                promise.reject("E_ACT", "Activity unavailable")
+                host?.signal("failure")
+                promise?.reject("E_ACT", "Activity unavailable")
                 return@runOnUiThread
             }
 
             val prevOrientation = activity.requestedOrientation
-            try {
+            if (host == null) try {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } catch (_: Throwable) {}
 
             var clearTrailerSession: () -> Unit = {}
-            val dialog = object : Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+            val dialog = if (host != null) null else object : Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
                 override fun dismiss() {
                     // Remove the video owner while the dialog window still exists.
                     if (Looper.myLooper() == Looper.getMainLooper() && isShowing) clearTrailerSession()
                     super.dismiss()
                 }
             }
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-            dialog.window?.apply {
+            dialog?.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            dialog?.window?.apply {
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
                 attributes = attributes.apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -3141,10 +3147,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             root.addView(playerStage)
 
             val hud = TrailerStudioHud(activity, title)
+            host?.hud = hud
+            hud.host = host
             root.addView(hud.controls)
             root.addView(hud.loading)
             hud.buffering("Loading trailer...")
-            hud.back.setOnClickListener { dialog.dismiss() }
+            hud.back.setOnClickListener {
+                if (host != null) host.signal("back") else dialog?.dismiss()
+            }
 
             // Double-Tap Seek Bubble Overlay (Left / Right ±10s)
             val seekBubbleContainer = FrameLayout(activity).apply {
@@ -3234,9 +3244,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val hideControlsRunnable = Runnable { hud.showControls(false) }
             fun resetAutoHideTimer() {
                 uiHandler.removeCallbacks(hideControlsRunnable)
-                uiHandler.postDelayed(hideControlsRunnable, 5000L)
+                uiHandler.postDelayed(hideControlsRunnable, if (host == null) 5000L else 2800L)
             }
             hud.onInteraction = ::resetAutoHideTimer
+            if (host != null) hud.updateMode()
             fun setControlsShown(show: Boolean) {
                 hud.showControls(show)
                 if (show != hud.controlsShown) return
@@ -3311,6 +3322,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 if (r - l != or - ol || b - t != ob - ot) layoutPicture()
             }
             hud.fit.setOnClickListener {
+                if (hud.portrait) {
+                    host?.signal("fullscreen")
+                    return@setOnClickListener
+                }
                 resetAutoHideTimer()
                 isZoomed = !isZoomed
                 layoutPicture()
@@ -3348,6 +3363,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             var swipeStartY = 0f
             var swipeStartVal = 0.6f
 
+            val playbackWindow = dialog?.window ?: activity.window
             val touchOverlay = View(activity).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3355,6 +3371,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 )
                 setOnTouchListener { _, event ->
                     gestureDetector.onTouchEvent(event)
+                    if (hud.portrait) return@setOnTouchListener true
                     val w = root.width.coerceAtLeast(1)
                     val h = root.height.coerceAtLeast(1)
                     when (event.actionMasked) {
@@ -3363,7 +3380,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             swipeStartY = event.y
                             val isLeft = event.x < (w / 2f)
                             if (isLeft) {
-                                val curB = dialog.window?.attributes?.screenBrightness ?: -1f
+                                val curB = playbackWindow.attributes?.screenBrightness ?: -1f
                                 swipeStartVal = if (curB in 0f..1f) curB else 0.6f
                             } else {
                                 val maxV = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -3378,7 +3395,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                             }
                             if (swipeMode == 1) {
                                 val nextB = (swipeStartVal + (dy / (h * 0.65f))).coerceIn(0.05f, 1.0f)
-                                dialog.window?.attributes = dialog.window?.attributes?.apply {
+                                playbackWindow.attributes = playbackWindow.attributes?.apply {
                                     screenBrightness = nextB
                                 }
                                 val pct = (nextB * 100).toInt()
@@ -3423,7 +3440,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             root.addView(touchOverlay, 1)
 
             // TV D-Pad Remote Key Support
-            dialog.setOnKeyListener { _, keyCode, event ->
+            dialog?.setOnKeyListener { _, keyCode, event ->
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
                         if (hud.settingsOpen) {
@@ -3473,7 +3490,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 false
             }
 
-            dialog.setContentView(root)
+            if (host == null) dialog?.setContentView(root) else host.addView(root, -1, -1)
 
             var mediaPlayer: MediaPlayer? = null
             var activeWebView: WebView? = null
@@ -3529,6 +3546,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     }
                     mp.setOnInfoListener { source, what, _ ->
                         if (source === mediaPlayer && prepared) when (what) {
+                            MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> host?.cover(false)
                             MediaPlayer.MEDIA_INFO_BUFFERING_START -> hud.buffering("Buffering...")
                             MediaPlayer.MEDIA_INFO_BUFFERING_END -> hud.buffering(null)
                         }
@@ -3544,6 +3562,10 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         hud.playing(true)
                         resetAutoHideTimer()
                     }
+                    if (host != null) mp.setOnErrorListener { source, _, _ ->
+                        if (source === mediaPlayer) host.signal("failure")
+                        true
+                    }
                     mp.setOnCompletionListener {
                         hud.playing(false)
                         setControlsShown(true)
@@ -3552,6 +3574,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         mp.setDataSource(streams[idx].videoUrl)
                         mp.prepareAsync()
                     } catch (_: Throwable) {
+                        host?.signal("failure")
                         hud.buffering(null)
                     }
                 }
@@ -3617,11 +3640,14 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
                 surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
-                        loadDirectStream(activeIdx, resumeMs)
+                        if (mediaPlayer == null) loadDirectStream(activeIdx, resumeMs)
+                        else mediaPlayer?.setDisplay(holder)
                         uiHandler.post(progressRunner)
                     }
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
                     override fun surfaceDestroyed(h: SurfaceHolder) {
+                        uiHandler.removeCallbacks(progressRunner)
+                        mediaPlayer?.setDisplay(null)
                         try { if (prepared) resumeMs = mediaPlayer?.currentPosition ?: 0 } catch (_: Throwable) {}
                     }
                 })
@@ -3837,6 +3863,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                                         }
                                         hud.playing(state.optBoolean("playing"))
                                         if (webView.visibility == View.VISIBLE) {
+                                            if (d > 0 && !state.optBoolean("buffering")) host?.cover(false)
                                             hud.buffering(if (state.optBoolean("buffering")) "Buffering..." else null)
                                         }
                                         if (d > 0 && !isSeeking) {
@@ -3930,7 +3957,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                 fun openWeb(startSeconds: Int, initialQuality: String, initialPaused: Boolean) {
                     clearEngine()
                     val ticket = generation
-                    fun current() = generation == ticket && dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
+                    fun current() = generation == ticket && (dialog?.isShowing ?: (host?.hud === hud)) && !activity.isFinishing && !activity.isDestroyed
                     ioExecutor.execute {
                         val script = runCatching { trailerControlsScript }.getOrNull()
                         uiHandler.post {
@@ -3959,6 +3986,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     if (initial == null) { openWeb(0, qualityLock, false); return }
                     val view = OnyxTrailerPlayerView(activity)
                     native = view
+                    view.firstFrame = { if (native === view) host?.cover(false) }
                     playerStage.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
                     var selected: JSONObject = initial
                     fun playTrack(track: JSONObject, position: Long) {
@@ -4084,25 +4112,28 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
 
             }
 
-            dialog.setOnDismissListener {
+            fun releaseTrailer() {
                 clearTrailerSession()
                 uiHandler.removeCallbacksAndMessages(null)
                 try { mediaPlayer?.stop() } catch (_: Throwable) {}
                 try { mediaPlayer?.release() } catch (_: Throwable) {}
                 mediaPlayer = null
-                try {
+                if (host == null) try {
                     activity.requestedOrientation = prevOrientation
                 } catch (_: Throwable) {}
             }
 
-            dialog.window?.apply {
-                decorView.setPadding(0, 0, 0, 0)
-                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            }
-            dialog.show()
+            if (dialog != null) {
+                dialog.setOnDismissListener { releaseTrailer() }
+                dialog.window?.apply {
+                    decorView.setPadding(0, 0, 0, 0)
+                    setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+                dialog.show()
+            } else host?.dispose = ::releaseTrailer
             androidx.core.view.ViewCompat.requestApplyInsets(root)
             resetAutoHideTimer()
-            promise.resolve(true)
+            if (promise != null) promise.resolve(true)
         }
     }
 

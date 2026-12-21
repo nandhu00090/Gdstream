@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.1]
+
+- Watch trailers above Details on Android phones. Expand to fullscreen and return without restarting the trailer.
+- Choose quality and language in portrait. Close the trailer or start the movie to return to regular playback.
+
 ## [2.0.17]
 
 - Watch in portrait with the video pinned above Details. Switch to fullscreen and back without restarting playback.

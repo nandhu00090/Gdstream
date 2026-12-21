@@ -283,7 +283,23 @@ describe('native trailer studio controls', () => {
   const dir = path.join(__dirname, '../android/app/src/main/java/com/gdstream');
   const hud = fs.readFileSync(path.join(dir, 'TrailerStudioHud.kt'), 'utf8');
   const dialog = fs.readFileSync(path.join(dir, 'SecurityVaultModule.kt'), 'utf8')
-    .split('fun playYoutubeTrailer(')[1].split('dialog.setOnDismissListener')[0];
+    .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
+
+  test('inline portrait uses close and fullscreen, with a solid bottom sheet sharing the live track actions', () => {
+    expect(hud).toContain('if (portrait) "Close trailer" else "Back"');
+    expect(hud).toContain('if (portrait) "Fullscreen" else "Fit"');
+    expect(hud).toMatch(/if \(!settingsOpen && portrait\)[\s\S]*?openSheet\(\)/);
+    expect(hud).toContain('panel.background = box(Color.parseColor("#12141B"), 20)');
+    expect(hud).toContain('setGravity(Gravity.BOTTOM)');
+    expect(hud).toContain('setDuration(210)');
+    expect(hud).toContain('dialog.setCanceledOnTouchOutside(true)');
+    expect(hud).toContain('button(text("Quality"');
+    expect(hud).toContain('button(text("Language"');
+    expect(dialog).toContain('if (host == null) 5000L else 2800L');
+    expect(dialog).toContain('if (hud.portrait) return@setOnTouchListener true');
+    expect(dialog).toContain('host?.signal("fullscreen")');
+    expect(dialog).toContain('host?.dispose = ::releaseTrailer');
+  });
 
   test('glass transport floats over a transparent center with tactile, tabular scrubbing', () => {
     const scrim = hud.split('val controls = FrameLayout')[1].split('private val top')[0];
@@ -483,7 +499,7 @@ test('trailer browser waits for the native dialog and cannot remount after dismi
   const mount = dialog.split('fun openWeb(')[1].split('fun openNative(')[0];
   expect(mount).toMatch(/ioExecutor.execute[\s\S]*trailerControlsScript[\s\S]*uiHandler.post/);
   expect(mount).toContain('root.postOnAnimationDelayed(mount');
-  expect(mount).toContain('generation == ticket && dialog.isShowing');
+  expect(mount).toContain('generation == ticket && (dialog?.isShowing ?: (host?.hud === hud))');
   expect(mount).toMatch(/current\(\) && root.isAttachedToWindow[\s\S]*mountWeb\(/);
   expect(dialog).toContain('pendingMount?.let { root.removeCallbacks(it) }');
   expect(dialog).toMatch(/override fun dismiss\(\)[\s\S]*clearTrailerSession\(\)[\s\S]*super.dismiss\(\)/);

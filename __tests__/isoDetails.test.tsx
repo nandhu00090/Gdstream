@@ -1550,24 +1550,78 @@ test('an early Search command waits for the saved native choice before toggling 
   expect(await AsyncStorage.getItem('debugModeEnabled')).toBe('false');
 });
 
-test('Details silences the intro before handing a verified trailer to Android', async () => {
+describe('inline trailer', () => {
   const vault = NativeModules.SecurityVault;
-  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
-    {id: 'film', name: 'Movie.2025.mkv', mimeType: 'video/x-matroska'},
-  ]}}));
-  vault.resolveVerifiedTrailer = jest.fn(async (cacheKey: string) => ({available: true, cacheKey}));
-  vault.playYoutubeTrailer = jest.fn();
-  try {
-    await mount();
-    await pressControl('card_0');
-    await pressControl('detail_trailer_btn');
-    expect(vault.playYoutubeTrailer).toHaveBeenCalledTimes(1);
-    expect(NativeModules.IntroSoundModule.stopIntroSound.mock.invocationCallOrder[0])
-      .toBeLessThan(vault.playYoutubeTrailer.mock.invocationCallOrder[0]);
-  } finally {
+  const stage = () => renderer.root.findByProps({testID: 'trailer-stage'});
+  const signal = async (action: string) => Renderer.act(async () =>
+    stage().props.onTrailerAction({nativeEvent: {action}}));
+
+  beforeEach(() => {
+    vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+      {id: 'film', name: 'Movie.2025.mkv', mimeType: 'video/x-matroska'},
+      {id: 'other', name: 'Second.2024.mkv', mimeType: 'video/x-matroska'},
+    ]}}));
+    vault.resolveVerifiedTrailer = jest.fn(async (cacheKey: string) => ({available: true, cacheKey}));
+    vault.playYoutubeTrailer = jest.fn();
+  });
+  afterEach(() => {
     delete vault.resolveVerifiedTrailer;
     delete vault.playYoutubeTrailer;
-  }
+  });
+
+  test('starts in portrait with cancel and scrollable Details, keeps the same stage through fullscreen and Back', async () => {
+    const back = jest.spyOn(BackHandler, 'addEventListener');
+    const hardwareBack = async () => {
+      const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+      await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
+    };
+    try {
+      await mount();
+      await pressControl('card_0');
+      await pressControl('detail_trailer_btn');
+      expect(NativeModules.IntroSoundModule.stopIntroSound).toHaveBeenCalled();
+      expect(vault.playYoutubeTrailer).not.toHaveBeenCalled();
+      const original = stage();
+      expect(original.props.fullscreen).toBe(false);
+      expect(renderedText(renderer.toJSON())).toContain('Loading trailer...');
+      expect(renderer.root.findByProps({testID: 'detail-scroll'})).toBeTruthy();
+      expect(renderer.root.findAllByProps({focusId: 'mini_close'})).toHaveLength(0);
+      expect(renderer.root.findByProps({testID: 'inline-trailer'}).findAll(node => !!node.props.gesture)).toHaveLength(0);
+      await signal('ready');
+      await signal('fullscreen');
+      expect(stage()).toBe(original);
+      expect(stage().props.fullscreen).toBe(true);
+      await hardwareBack();
+      expect(stage()).toBe(original);
+      expect(stage().props.fullscreen).toBe(false);
+      await hardwareBack();
+      expect(renderer.root.findAllByProps({testID: 'trailer-stage'})).toHaveLength(0);
+      expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeTruthy();
+      await pressControl('detail_trailer_btn');
+      const close = renderer.root.findByProps({testID: 'trailer-loading-back'});
+      expect(close.props.accessibilityLabel).toBe('Close trailer');
+      await Renderer.act(async () => close.props.onPress());
+      expect(renderer.root.findAllByProps({testID: 'trailer-stage'})).toHaveLength(0);
+    } finally { back.mockRestore(); }
+  }, 30000);
+
+  test('releases the floating movie before a trailer, then removes the trailer for Play', async () => {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    await firstFrame();
+    await pressControl('player_back');
+    await settleDock();
+    await pressControl('card_1');
+    expect(renderer.root.findByProps({focusId: 'mini_close'})).toBeTruthy();
+    await pressControl('detail_trailer_btn');
+    expect(stage().props.fullscreen).toBe(false);
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    expect(renderer.root.findAllByProps({focusId: 'mini_close'})).toHaveLength(0);
+    await pressControl('detail_play_btn');
+    expect(renderer.root.findAllByProps({testID: 'trailer-stage'})).toHaveLength(0);
+    expect(renderer.root.findByType('Video' as any)).toBeTruthy();
+  }, 30000);
 });
 
 test('Device specs shows HDR tiles and decoders, and signs out only on explicit confirmation', async () => {

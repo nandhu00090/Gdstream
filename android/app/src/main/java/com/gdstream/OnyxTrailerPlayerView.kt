@@ -36,6 +36,7 @@ internal class OnyxTrailerPlayerView(context: Context) : FrameLayout(context) {
         isFocusable = false
     }
     private var player: ExoPlayer? = null
+    var firstFrame: () -> Unit = {}
     var emit: (String, WritableMap) -> Unit = { _, _ -> }
     var videoUrl = ""
     var audioUrl: String? = null
@@ -77,6 +78,7 @@ internal class OnyxTrailerPlayerView(context: Context) : FrameLayout(context) {
             player = exo
             picture.player = exo
             exo.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() = firstFrame()
                 private fun loaded() {
                     emit("onLoad", Arguments.createMap().apply {
                         putDouble("duration", duration / 1000.0)

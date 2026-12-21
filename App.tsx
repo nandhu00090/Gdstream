@@ -31,6 +31,7 @@ import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/componen
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
+import {InlineTrailer} from './src/trailers/InlineTrailer';
 import {StreamLoadingCover} from './src/player/StreamLoadingCover';
 import {episodeIdentity, episodeMetadata, normalizeSeriesTitle, type EpisodeMetadata, type SeriesIdentity} from './src/components/episodeMetadata';
 import {episodeDisplayTitle, episodePresentation, episodeTrayTags, fileTrayQuality, watchTrayQuality, watchTrayTags} from './src/components/playerControls';
@@ -1408,8 +1409,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const selectedFile = previewing?.file ?? committedFile;
   const launchingInline = !IS_TV && !!committedFile && playMode === 'resuming';
   const inlineSession = portrait && session.file === committedFile ? session : null;
-  const inlineLayout = launchingInline || !!inlineSession;
-  const immersive = !!session && presentation === 'fullscreen';
+  const [trailer, setTrailer] = useState<{
+    file: typeof selectedFile; cacheKey: string; title: string; fullscreen: boolean;
+  } | null>(null);
+  const activeTrailer = trailer && trailer.file === selectedFile && !playMode && !hubOpen &&
+    homeVisible !== false && !profileNavigation.covered ? trailer : null;
+  const inlineLayout = launchingInline || !!inlineSession || !!activeTrailer;
+  const immersive = (!!session && presentation === 'fullscreen') || !!activeTrailer?.fullscreen;
+  const trailerBack = useCallback(() => {
+    setTrailer(current => current?.fullscreen ? {...current, fullscreen: false} : null);
+  }, []);
   const browseMode = docked || portrait ? null : playMode;
   const playerFile = session?.file ?? selectedFile;
   const playerPath = session?.path ?? currentPath;
@@ -1433,6 +1442,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const miniClearance = docked ? bounds.miniHeight + 24 : 0;
   const downloadsOverDetail = typeof activeTab === 'object' && activeTab.fromDetail === selectedFile;
   const downloadsOnTop = activeTab !== 'catalog' && (!selectedFile || downloadsOverDetail);
+  React.useLayoutEffect(() => {
+    if (trailer && (!activeTrailer || downloadsOnTop || !appInForeground)) setTrailer(null);
+  }, [trailer, activeTrailer, downloadsOnTop, appInForeground]);
   const downloadView: string | true | null = !appInForeground || browseMode ? null : downloadsOnTop ? true :
     selectedFile ? selectedFile.innerName || selectedFile.name : null;
   const downloadViewRef = useRef(downloadView);
@@ -2281,8 +2293,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   useEffect(() => {
     if (immersive) Orientation.lockToLandscape();
-    else if (portrait) Orientation.lockToPortrait();
-  }, [immersive, portrait]);
+    else if (portrait || activeTrailer) Orientation.lockToPortrait();
+  }, [immersive, portrait, activeTrailer]);
+  useEffect(() => {
+    if (activeTrailer?.fullscreen) return () => Orientation.lockToPortrait();
+  }, [activeTrailer?.fullscreen]);
 
   useEffect(() => {
     if (separateAudioPlayer && externalAudioRef.current) {
@@ -2588,6 +2603,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (qualityPicker.visible) { qualityPicker.close(); return true; }
       if (specsPicker.visible) { specsPicker.close(); return true; }
       if (showHdrChoiceModal) { closeFormatModal(); return true; }
+      if (activeTrailer) { trailerBack(); return true; }
       if (playMode === 'internal' && !docked) {
         latestBack.current();
         return true;
@@ -2609,7 +2625,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [docked, hubOpen, profileNavigation.covered, profileNavigation.revealingHome, playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, downloadsOnTop, closeInternalPlayer, searchOpen, closeSearch]);
+  }, [activeTrailer, trailerBack, docked, hubOpen, profileNavigation.covered, profileNavigation.revealingHome, playMode, selectedFile, pathStack, activeMenu, filterSheet.visible, filterSheet.close, qualityPicker.visible, qualityPicker.close, specsPicker.visible, specsPicker.close, showHdrChoiceModal, closeFormatModal, showAudioBrowserModal, isLocked, dismissPanel, downloadsOnTop, closeInternalPlayer, searchOpen, closeSearch]);
 
   // Native modals receive Back via onRequestClose. Register the exit handler only
   // while the authenticated root catalog is visible; nested screens own their Back.
@@ -3267,6 +3283,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
   const closeDetails = () => {
+    setTrailer(null);
     cancelEpisode();
     void restoreHandoff();
     preparingFile.current = null;
@@ -4443,6 +4460,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const openFile = (file: any) => {
+    setTrailer(null);
     cancelEpisode();
     cancelExternal();
     preparingFile.current = null;
@@ -4644,6 +4662,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode, editions = versionGroup) => {
+    setTrailer(null);
     cancelExternal();
     if (!fileToPlay || fileToPlay.isoPending) return;
     if (session && owner.current === session && (fileToPlay === session.file ||
@@ -6110,7 +6129,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
-    const trailerDisabled = trailerState.loading || !trailerState.available;
+    const trailerDisabled = !!previewing || !!activeTrailer || trailerState.loading || !trailerState.available;
 
     const qualityCard = selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion}
       Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
@@ -6162,7 +6181,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Text>
           </View>}
           <StaggeredSection delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
-            {!inline && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
+            {(!inline || !!activeTrailer) && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
               style={[styles.primaryPlayButton, openingIso && styles.inspectingButton, !isoInspectionError && hdrBlocked && styles.detailDisabled]}
@@ -6189,7 +6208,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   if (trailerState.available && trailerState.cacheKey && SecurityVault?.playYoutubeTrailer) {
                     stopIntroSound();
                     cancelExternal();
-                    SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
+                    fromContinueWatching.current = false;
+                    preparingFile.current = null;
+                    closeInternalPlayer();
+                    if (IS_TV) {
+                      SecurityVault.playYoutubeTrailer(trailerState.cacheKey, trailerState.title);
+                    } else {
+                      setTrailer({file: selectedFile, cacheKey: trailerState.cacheKey,
+                        title: trailerState.title, fullscreen: false});
+                    }
                   }
                 }}>
                 <Icon name="movie" size={18} color="#EEEAF0" />
@@ -6207,7 +6234,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_ext_btn" accessibilityRole="button" accessibilityLabel="External Player"
                 hasTVPreferredFocus={detailFocusId === 'detail_ext_btn'} disabled={!!selectedFile.isoPending}
                 glowBorderRadius={18} style={[styles.detailActionPill, selectedFile.isoPending && styles.detailDisabled]}
-                onPress={() => { navigationHaptics.selection(); openInExternalPlayer(selectedFile); }}>
+                onPress={() => { navigationHaptics.selection(); setTrailer(null); openInExternalPlayer(selectedFile); }}>
                 <Icon name="open-in-new" size={18} color="#EEEAF0" />
                 <Text style={styles.detailActionLabel}>External</Text>
               </FocusableButton>
@@ -7280,6 +7307,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <ActiveLayerContext.Provider value={docked ? 'player' : currentActiveLayer}>
         {renderPlayerOverlay()}
       </ActiveLayerContext.Provider>
+      {activeTrailer && <InlineTrailer key={activeTrailer.cacheKey} trailer={activeTrailer}
+        top={dockInsets.top} height={bounds.height} reveal={inlineReveal}
+        artwork={{file: selectedFile, episode: selectedEpisode, meta: inspectedArt,
+          parent: selectedEpisode ? seriesArt : undefined, reduced: reduceChromeMotion}}
+        onAction={action => {
+          if (action === 'back') trailerBack();
+          else if (action === 'fullscreen') setTrailer({...activeTrailer, fullscreen: true});
+          else {
+            setTrailer(null);
+            if (action === 'failure') Alert.alert('Trailer unavailable', 'Please try again later.');
+          }
+        }}/>}
       {renderHdrChoiceModal()}
       {hubOpen && <ProfileHub debugModeEnabled={debugMode.enabled} disableDebug={debugMode.disable} nav={profileNavigation} version={updates.model.current}
         close={closeHub} show={openStudio} refresh={() => { closeHub(); handleRefresh(); }}

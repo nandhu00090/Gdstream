@@ -9,6 +9,7 @@ import {distinctBackdrop} from '../components/tmdbBackdrops';
 import type {DiscoveryMeta} from '../components/titleMetadata';
 
 type Subject = {
+  trailer?: boolean;
   file: {name: string; outerName?: string; stillUrl?: string};
   episode: ReturnType<typeof episodeIdentity>;
   meta: DiscoveryMeta;
@@ -26,7 +27,7 @@ function CoverImage({urls}: {urls: string[]}) {
   </>;
 }
 
-function Artwork({file, episode, meta, parent}: Subject) {
+function Artwork({file, episode, meta, parent, trailer}: Subject) {
   const show = episode && episodeMetadata.series(episode.show);
   const seriesId = show?.id || episode?.show.tmdbId || meta.tmdbId || parent?.tmdbId;
   const info = useMemo(() => parseMediaFilename(file.outerName || file.name), [file]);
@@ -40,7 +41,7 @@ function Artwork({file, episode, meta, parent}: Subject) {
   const still = episode && episodeMetadata.season(episode.show, episode.season)?.episodes[episode.episode]?.stillUrl;
   const posters = [meta.poster, art?.posterUrl, parent?.poster, show?.poster_path];
   const choices = [
-    still, episode && file.stillUrl, scenes?.neutral, art?.neutralBackdropUrl,
+    trailer ? null : still, trailer ? null : episode && file.stillUrl, scenes?.neutral, art?.neutralBackdropUrl,
     art?.heroBackdropIsTextless ? art.heroBackdropUrl : null,
     scenes?.english, scenes?.regional, art?.heroBackdropUrl, show?.backdrop_path,
     meta.backdrop, parent?.backdrop, ...(art?.detailBackdrops || []), ...(meta.detailBackdrops || []),
@@ -70,7 +71,7 @@ export function StreamLoadingCover({loading, reduced, ...subject}: Subject & {lo
   if (!loading && (!visible || reduced)) return null;
   return <Animated.View testID="stream-loading-cover" pointerEvents="none" style={[styles.cover, {opacity}]}>
     <Artwork {...subject}/>
-    {loading && <StudioSpinner centered caption="Loading stream..." />}
+    {loading && <StudioSpinner centered caption={subject.trailer ? 'Loading trailer...' : 'Loading stream...'} />}
   </Animated.View>;
 }
 

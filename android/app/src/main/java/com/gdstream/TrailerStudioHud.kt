@@ -4,6 +4,7 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.StateListAnimator
 import android.animation.ValueAnimator
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -208,10 +209,18 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         setOnClickListener { closeSettings() }
         isFocusable = false
     }
+    var host: InlineTrailerHost? = null
+    val portrait get() = host?.fullscreen == false
+    private var sheet: Dialog? = null
+    private var availableHeight = 0
     private val panel = object : LinearLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val available = MeasureSpec.getSize(widthMeasureSpec)
-            super.onMeasure(MeasureSpec.makeMeasureSpec(minOf(available, dp(408)), MeasureSpec.EXACTLY), heightMeasureSpec)
+            val width = if (portrait) available else minOf(available, dp(408))
+            val height = if (portrait) MeasureSpec.makeMeasureSpec(
+                minOf(availableHeight, MeasureSpec.getSize(heightMeasureSpec)), MeasureSpec.AT_MOST
+            ) else heightMeasureSpec
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), height)
         }
     }.apply {
         orientation = LinearLayout.VERTICAL
@@ -307,6 +316,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         qualityBadge.visibility = visible
         if (open == null) return
         buffering(null)
+        host?.cover(false)
         showControls(true)
         val card = column().apply {
             gravity = Gravity.CENTER
@@ -330,9 +340,68 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         watch.requestFocus()
     }
 
+    fun updateMode() {
+        back.text = if (portrait) "\ue5cd" else "\ue5c4"
+        back.contentDescription = if (portrait) "Close trailer" else "Back"
+        fit.text = if (portrait) "\ue5d0" else "\ue85b"
+        fit.contentDescription = if (portrait) "Fullscreen" else "Fit"
+        top.getChildAt(1).visibility = if (portrait) View.INVISIBLE else View.VISIBLE
+        val size = dp(if (portrait) 56 else 72)
+        val gap = dp(if (portrait) 28 else 54)
+        play.layoutParams = LinearLayout.LayoutParams(size, size).apply { setMargins(gap, 0, gap, 0) }
+        applySafeInsets(0, 0, 0, 0)
+        showControls(true)
+        onInteraction()
+    }
+
+    // Move only the settings panel to a separate window above the SurfaceView.
+    // The stage stays attached and the same callbacks own both menus.
+    private fun openSheet() {
+        val stage = host ?: return
+        dismissSheet()
+        val location = IntArray(2)
+        stage.getLocationOnScreen(location)
+        val root = stage.rootView
+        val bars = androidx.core.view.ViewCompat.getRootWindowInsets(stage)
+            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        availableHeight = (root.height - location[1] - stage.height - (bars?.bottom ?: 0) - dp(8))
+            .coerceAtLeast(dp(112))
+        settings.removeView(panel)
+        panel.background = box(Color.parseColor("#12141B"), 20)
+        val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
+        sheet = dialog
+        dialog.setContentView(panel, ViewGroup.LayoutParams(-1, -2))
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(0.58f)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setWindowAnimations(0)
+            setLayout(-1, -2)
+        }
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnCancelListener { closeSettings() }
+        dialog.show()
+        panel.translationY = dp(120).toFloat()
+        panel.alpha = 0f
+        panel.animate().translationY(0f).alpha(1f).setInterpolator(DecelerateInterpolator()).setDuration(210).start()
+    }
+
+    fun dismissSheet() {
+        val dialog = sheet ?: return
+        sheet = null
+        panel.animate().cancel()
+        dialog.dismiss()
+        (panel.parent as? ViewGroup)?.removeView(panel)
+        panel.translationY = 0f
+        panel.alpha = 1f
+        panel.background = glassSurface(24, panel = true)
+        settings.addView(panel, frame(-2, -2, Gravity.CENTER))
+    }
+
     fun applySafeInsets(left: Int, topInset: Int, right: Int, bottom: Int) {
-        top.setPadding(dp(22) + left, dp(12) + topInset, dp(22) + right, 0)
-        timeline.setPadding(dp(22) + left, dp(8), dp(22) + right, dp(18) + bottom)
+        top.setPadding(if (portrait) dp(6) else dp(22) + left, if (portrait) dp(4) else dp(12) + topInset, if (portrait) dp(6) else dp(22) + right, 0)
+        timeline.setPadding(if (portrait) dp(12) else dp(22) + left, dp(8), if (portrait) dp(12) else dp(22) + right, if (portrait) 0 else dp(18) + bottom)
         settings.setPadding(dp(20) + left, dp(12) + topInset, dp(20) + right, dp(12) + bottom)
     }
 
@@ -354,6 +423,8 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
     fun buffering(message: String?) {
         if (busy == message) return
+        if (message == "Loading trailer...") host?.cover(true)
+        if (message == "Trailer unavailable") host?.signal("failure")
         busy = message
         caption.text = message
         loading.visibility = if (message != null) View.VISIBLE else View.GONE
@@ -385,7 +456,10 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun openSettings(forQuality: Boolean, source: View) {
         opener = source
         qualityActive = forQuality
-        if (!settingsOpen) {
+        if (!settingsOpen && portrait) {
+            showControls(true)
+            openSheet()
+        } else if (!settingsOpen) {
             showControls(true)
             settings.animate().cancel()
             settings.visibility = View.VISIBLE
@@ -426,6 +500,11 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     fun closeSettings() {
         if (!settingsOpen) return
         settingsOpen = false
+        if (sheet != null) {
+            dismissSheet()
+            onInteraction()
+            return
+        }
         settings.animate().alpha(0f).translationY(dp(12).toFloat()).setDuration(135).withEndAction {
             settings.visibility = View.GONE
             controls.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
