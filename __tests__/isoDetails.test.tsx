@@ -2030,6 +2030,14 @@ test('fullscreen swipe routes by visibility and drawer state without replacing t
   await swipe('portrait-pan', 120, -19, -780);
   expect(renderer.root.findByType('Video' as any)).toBe(movie);
   const get = (testID: string) => renderer.root.findByProps({testID});
+  // A transparent JS responder is not an Android RNGH hit. Exercise the
+  // actual detector child as well as invoking the gesture callbacks.
+  const detector = renderer.root.find(node => node.props.gesture?.config?.withTestId === 'landscape-pan');
+  expect(detector.props.children.props).toMatchObject({
+    testID: 'player-overlay-viewport', collapsable: false, pointerEvents: 'auto',
+  });
+  expect(renderer.root.findAll(node => node.props.gesture?.config?.withTestId === 'portrait-pan')).toHaveLength(0);
+  expect(get('tray-card-list').props.data.length).toBeGreaterThan(0);
   for (const x of [8, 220, 800]) {
     await swipe('landscape-pan', x, -80, -750);
     expect(get('watch-tray')).toBeTruthy();
@@ -2041,6 +2049,8 @@ test('fullscreen swipe routes by visibility and drawer state without replacing t
   expect(manager.setSystemBrightness).not.toHaveBeenCalled();
   expect(manager.setSystemVolume).not.toHaveBeenCalled();
   await swipe('landscape-pan', 10, 75, 0);
+  expect(get('player-overlay-viewport').props.pointerEvents).toBe('box-none');
+  expect(watchGesture('landscape-pan').enabled).toBe(false);
   expect(get('player-gesture-surface')).toBeTruthy();
   expect(watchGesture('portrait-pan').enabled).toBe(true);
   expect(renderer.root.findByType('Video' as any)).toBe(movie);
@@ -2107,6 +2117,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     };
     const swipeBothEdges = async () => {
       await toggleHud();
+      expect(foreground.props.pointerEvents).toBe('auto');
       for (const [x, label, align] of [[880, 'Volume', 'flex-end'], [8, 'Brightness', 'flex-start']] as const) {
         const pan = watchGesture('landscape-pan');
         expect(pan.enabled).toBe(true);

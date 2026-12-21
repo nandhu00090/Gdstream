@@ -1,7 +1,7 @@
-import {useEffect, useMemo} from 'react';
+import {useLayoutEffect, useMemo} from 'react';
 import {Gesture} from 'react-native-gesture-handler';
 import {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring} from 'react-native-reanimated';
-import {scheduleOnRN} from 'react-native-worklets';
+import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 import {clamp} from '../../watchPresentation';
 
 const spring = {stiffness: 625, damping: 50, overshootClamping: true};
@@ -11,9 +11,10 @@ export function watchDragProgress(start: number, dy: number, height: number) {
   return Math.max(0, Math.min(1, start - dy / Math.max(1, height)));
 }
 
-export function watchSnapOpen(progress: number, vy: number) {
+export function watchSnapOpen(progress: number, velocityY: number, wasOpen: boolean) {
   'worklet';
-  return Math.abs(vy) >= 0.45 ? vy < 0 : progress >= 0.5;
+  if (Math.abs(velocityY) > 400) return velocityY < 0;
+  return wasOpen ? progress > 0.75 : progress >= 0.25;
 }
 
 export function useWatchMotion() {
@@ -88,99 +89,130 @@ type LandscapeOptions = {
 
 export function useLandscapePan({enabled, visible, open, available, zoomed, width, height,
   motion: {phase, travel, scrollY, seekbar}, begin, settle, readLevels, apply}: LandscapeOptions) {
+  // Publish one coherent layout + mode snapshot, including after rotation. Do
+  // not replace the recognizer when cards arrive or the HUD auto-hides.
+  const screen = useSharedValue({enabled, visible, open, available, zoomed, width, height});
+  const sequence = useSharedValue(0);
+  useLayoutEffect(() => {
+    screen.value = {enabled, visible, open, available, zoomed, width, height};
+  }, [screen, enabled, visible, open, available, zoomed, width, height]);
+  useLayoutEffect(() => () => { sequence.value += 1; }, [sequence, enabled, visible, open, apply]);
+
   const origin = useSharedValue(0);
   const start = useSharedValue(0);
   const offset = useSharedValue(0);
   const meter = useSharedValue(0);
   const left = useSharedValue(false);
-  const intent = useSharedValue<'tray' | 'exit' | 'level' | 'none'>('none');
+  const intent = useSharedValue<'tray' | 'exit' | 'level' | 'released' | 'none'>('none');
   const controls = useSharedValue(false);
-  const sequence = useSharedValue(0);
-  const baseline = useSharedValue({brightness: 0.65, volume: 0.8});
+  const delta = useSharedValue(0);
   const style = useAnimatedStyle(() => {
     const lift = liftTransform(offset.value);
     return {transform: [{translateY: lift.translateY}, {scale: lift.scale}]};
   });
 
-  // Query before crossing touch slop. Late reads must never reset a drag
-  // already in progress or a second contact that replaced it.
-  const sample = useMemo(() => async (id: number) => {
-    const levels = await readLevels();
-    if (sequence.value === id) baseline.value = levels;
-  }, [baseline, readLevels, sequence]);
+  return useMemo(() => {
+    function updateLevel() {
+      'worklet';
+      const state = screen.value;
+      if (!state.enabled || state.visible || state.open || start.value < 0) return;
+      meter.value = swipeLevel(start.value, delta.value, state.height, left.value);
+      scheduleOnRN(apply, left.value, meter.value, false);
+    }
 
-  // Prime the first fast flick even when the native read takes longer than touch slop.
-  useEffect(() => {
-    if (enabled && !visible && !open) void sample(sequence.value);
-  }, [enabled, visible, open, sample, sequence]);
+    // Sample at touch-down, before crossing slop. If the native read arrives
+    // late, replay the latest displacement once, never a guessed start value.
+    const sample = async (id: number) => {
+      const levels = await readLevels();
+      scheduleOnUI(() => {
+        'worklet';
+        if (id !== sequence.value) return;
+        start.value = left.value ? levels.brightness : levels.volume;
+        if (intent.value === 'level' || intent.value === 'released') updateLevel();
+        if (intent.value === 'released') {
+          scheduleOnRN(apply, left.value, meter.value, true);
+          intent.value = 'none';
+        }
+      });
+    };
 
-  const pan = useMemo(() => Gesture.Pan().withTestId('landscape-pan').enabled(enabled)
-    .maxPointers(1).activeOffsetY(open ? 9 : [-9, 9]).failOffsetX([-14, 14])
-    .onTouchesDown((event, manager) => {
-      'worklet';
-      const {x, absoluteX, absoluteY} = event.allTouches[0];
-      const bar = seekbar.value;
-      const scrub = visible && !open && bar.width > 0 &&
-        absoluteX >= bar.x && absoluteX <= bar.x + bar.width &&
-        absoluteY >= bar.y && absoluteY <= bar.y + bar.height;
-      if (scrub || (open && scrollY.value > 1) || (!open && !visible && zoomed && x >= width * 0.22 && x <= width * 0.78)) {
-        manager.fail();
-      }
-    })
-    .onBegin(event => {
-      'worklet';
-      intent.value = 'none';
-      origin.value = event.absoluteY;
-      controls.value = visible || open;
-      left.value = event.x < width / 2;
-      sequence.value += 1;
-      if (!controls.value) scheduleOnRN(sample, sequence.value);
-    })
-    .onStart(event => {
-      'worklet';
-      sequence.value += 1;
-      const dy = event.absoluteY - origin.value;
-      if (!controls.value) {
-        if (visible || open) return;
-        intent.value = 'level';
-        start.value = left.value ? baseline.value.brightness : baseline.value.volume;
-        meter.value = swipeLevel(start.value, dy, height, left.value);
-        scheduleOnRN(apply, left.value, meter.value, false);
-      } else if (open || (dy < 0 && available)) {
-        intent.value = 'tray';
-        cancelAnimation(phase);
-        start.value = phase.value;
-        scheduleOnRN(begin, !open);
-      } else if (dy > 0) {
-        intent.value = 'exit';
-        scheduleOnRN(begin, false);
-      }
-    })
-    .onUpdate(event => {
-      'worklet';
-      const dy = event.absoluteY - origin.value;
-      if (intent.value === 'tray') phase.value = watchDragProgress(start.value, dy, travel.value);
-      if (intent.value === 'exit') offset.value = Math.max(0, dy);
-      if (intent.value === 'level' && !visible && !open) {
-        meter.value = swipeLevel(start.value, dy, height, left.value);
-        scheduleOnRN(apply, left.value, meter.value, false);
-      }
-    })
-    .onEnd((event, success) => {
-      'worklet';
-      if (intent.value === 'tray') {
-        const expand = success ? watchSnapOpen(phase.value, event.velocityY / 1000) : open;
-        scheduleOnRN(settle, open ? (expand ? 'stay' : 'close') : (expand ? 'open' : 'cancel'));
-      } else if (intent.value === 'exit') {
-        offset.value = withSpring(0, spring);
-        const exit = success && commitSwipe(event.absoluteY - origin.value, event.velocityY);
-        scheduleOnRN(settle, exit ? 'exit' : 'cancel');
-      } else if (intent.value === 'level') {
-        baseline.value = {...baseline.value, [left.value ? 'brightness' : 'volume']: meter.value};
-        scheduleOnRN(apply, left.value, meter.value, true);
-      }
-      intent.value = 'none';
-    }), [enabled, visible, open, available, zoomed, width, height, scrollY, seekbar, phase, travel, origin,
-      start, left, controls, intent, offset, meter, sequence, baseline, sample, apply, begin, settle]);
-  return {pan, style, meter};
+    const pan = Gesture.Pan().withTestId('landscape-pan').enabled(enabled)
+      .maxPointers(1).activeOffsetY(open ? 10 : [-10, 10]).failOffsetX([-20, 20])
+      .onTouchesDown((event, manager) => {
+        'worklet';
+        const state = screen.value;
+        const {x, absoluteX, absoluteY} = event.allTouches[0];
+        const bar = seekbar.value;
+        const scrub = state.visible && !state.open && bar.width > 0 &&
+          absoluteX >= bar.x && absoluteX <= bar.x + bar.width &&
+          absoluteY >= bar.y && absoluteY <= bar.y + bar.height;
+        const zoomPan = !state.open && !state.visible && state.zoomed &&
+          x >= state.width * 0.22 && x <= state.width * 0.78;
+        if (!state.enabled || scrub || zoomPan || (state.open && scrollY.value > 1)) manager.fail();
+      })
+      .onBegin(event => {
+        'worklet';
+        const state = screen.value;
+        intent.value = 'none';
+        origin.value = event.absoluteY;
+        controls.value = state.visible || state.open;
+        left.value = event.x < state.width / 2;
+        start.value = -1;
+        sequence.value += 1;
+        if (state.enabled && !controls.value) scheduleOnRN(sample, sequence.value);
+      })
+      .onStart(event => {
+        'worklet';
+        const state = screen.value;
+        if (!state.enabled || controls.value !== (state.visible || state.open)) return;
+        // Absolute coordinates include Android activation slop and don't move
+        // as the drawer or the exit feedback moves under the finger.
+        const dy = event.absoluteY - origin.value;
+        if (!controls.value) {
+          intent.value = 'level';
+          delta.value = dy;
+          updateLevel();
+        } else if (state.open || (dy < 0 && state.available)) {
+          intent.value = 'tray';
+          cancelAnimation(phase);
+          start.value = phase.value;
+          phase.value = watchDragProgress(start.value, dy, travel.value);
+          scheduleOnRN(begin, !state.open);
+        } else if (dy > 0) {
+          intent.value = 'exit';
+          scheduleOnRN(begin, false);
+        }
+      })
+      .onUpdate(event => {
+        'worklet';
+        const dy = event.absoluteY - origin.value;
+        if (intent.value === 'tray') phase.value = watchDragProgress(start.value, dy, travel.value);
+        if (intent.value === 'exit') offset.value = Math.max(0, dy);
+        if (intent.value === 'level') {
+          delta.value = dy;
+          updateLevel();
+        }
+      })
+      .onEnd((event, success) => {
+        'worklet';
+        if (intent.value === 'tray') {
+          const wasOpen = screen.value.open;
+          const expand = success ? watchSnapOpen(phase.value, event.velocityY, wasOpen) : wasOpen;
+          scheduleOnRN(settle, wasOpen ? (expand ? 'stay' : 'close') : (expand ? 'open' : 'cancel'));
+        } else if (intent.value === 'exit') {
+          offset.value = withSpring(0, spring);
+          const exit = success && commitSwipe(event.absoluteY - origin.value, event.velocityY);
+          scheduleOnRN(settle, exit ? 'exit' : 'cancel');
+        } else if (intent.value === 'level') {
+          if (start.value < 0) {
+            intent.value = success ? 'released' : 'none';
+            return;
+          }
+          scheduleOnRN(apply, left.value, meter.value, true);
+        }
+        intent.value = 'none';
+      });
+    return {pan, style, meter};
+  }, [screen, enabled, open, scrollY, seekbar, phase, travel, origin, start, left, controls, intent,
+    offset, delta, meter, sequence, readLevels, apply, begin, settle, style]);
 }

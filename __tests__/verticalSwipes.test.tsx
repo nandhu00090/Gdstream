@@ -34,7 +34,8 @@ test('vertical swipe keeps a captured side, yields zoom pans and scrolls, and ca
     const fail = jest.fn();
     pan.onTouchesDown({allTouches: [{x: 400}]}, {fail});
     expect(fail).toHaveBeenCalled();
-    expect(pan.failOffsetX).toEqual([-14, 14]);
+    expect(pan.activeOffsetY).toEqual([-10, 10]);
+    expect(pan.failOffsetX).toEqual([-20, 20]);
     await act(async () => pan.onBegin({x: 100, absoluteY: 150}));
     pan.onStart({absoluteY: 140});
     pan.onUpdate({x: 700, absoluteY: 126});
@@ -64,5 +65,53 @@ test('vertical swipe keeps a captured side, yields zoom pans and scrolls, and ca
     pan.onStart({absoluteY: 132});
     pan.onEnd({absoluteY: 142, velocityY: 740}, true);
     expect(settle).toHaveBeenLastCalledWith('exit');
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test('landscape reads current size, level, controls and card availability even through an earlier handler', async () => {
+  const apply = jest.fn(), begin = jest.fn(), settle = jest.fn();
+  type Levels = {volume: number; brightness: number};
+  const reads: Array<(value: Levels) => void> = [];
+  const readLevels = () => new Promise<Levels>(resolve => reads.push(resolve));
+  let pan: any;
+  function Surface({visible = false, cards = false, width = 400, height = 800} = {}) {
+    const motion = useWatchMotion();
+    const gesture = useLandscapePan({enabled: true, visible, open: false, available: cards,
+      width, height, zoomed: false, motion, begin, settle, readLevels, apply});
+    pan = gesture.pan.config;
+    return null;
+  }
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => { tree = Renderer.create(<Surface/>); });
+  try {
+    const handler = pan;
+    await act(async () => tree.update(<Surface width={800} height={400}/>));
+    handler.onBegin({x: 350, absoluteY: 100});
+    handler.onStart({absoluteY: 88});
+    handler.onUpdate({absoluteY: 76});
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => reads.shift()!({brightness: 0.25, volume: 0.9}));
+    expect(apply).toHaveBeenLastCalledWith(true, 0.35, false);
+    handler.onEnd({absoluteY: 76}, true);
+    handler.onBegin({x: 400, absoluteY: 100});
+    await act(async () => reads.shift()!({brightness: 0.25, volume: 0.625}));
+    handler.onStart({absoluteY: 130});
+    expect(apply).toHaveBeenLastCalledWith(false, 0.5, false);
+    handler.onUpdate({absoluteY: 340});
+    expect(apply).toHaveBeenLastCalledWith(false, 0, false);
+    handler.onUpdate({absoluteY: 4});
+    expect(apply).toHaveBeenLastCalledWith(false, 1, false);
+    handler.onEnd({absoluteY: 4}, true);
+    apply.mockClear();
+
+    await act(async () => tree.update(<Surface visible cards/>));
+    handler.onBegin({x: 50, absoluteY: 250});
+    handler.onStart({absoluteY: 230});
+    handler.onUpdate({absoluteY: 200});
+    handler.onEnd({absoluteY: 200, velocityY: 0}, true);
+    expect(begin).toHaveBeenLastCalledWith(true);
+    expect(settle).toHaveBeenLastCalledWith('open');
+    expect(reads).toHaveLength(0);
+    expect(apply).not.toHaveBeenCalled();
   } finally { await act(async () => tree.unmount()); }
 });

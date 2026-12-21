@@ -1419,7 +1419,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const activeTrailer = trailer && trailer.file === selectedFile && !playMode && !hubOpen &&
     homeVisible !== false && !profileNavigation.covered ? trailer : null;
   const inlineLayout = launchingInline || !!inlineSession || !!activeTrailer;
-  const immersive = (!!session && presentation === 'fullscreen') || !!activeTrailer?.fullscreen;
+  const mainFullscreen = !!session && presentation === 'fullscreen';
+  const immersive = mainFullscreen || !!activeTrailer?.fullscreen;
   const trailerBack = useCallback(() => {
     setTrailer(current => current?.fullscreen ? {...current, fullscreen: false} : null);
   }, []);
@@ -5895,8 +5896,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           />
         )}
 
+        {/* Android RNGH skips a box-none handler if the only child hit is a
+            transparent JS responder. Let the fullscreen viewport itself own pans. */}
         <GestureDetector gesture={landscapeSwipe.pan}>
-        <View testID="player-overlay-viewport" collapsable={false} pointerEvents="box-none"
+        <View testID="player-overlay-viewport" collapsable={false} pointerEvents={mainFullscreen ? 'auto' : 'box-none'}
           removeClippedSubviews={false} renderToHardwareTextureAndroid style={styles.playerOverlayViewport}>
         {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
@@ -6844,13 +6847,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!session || owner.current !== session || modeRef.current !== 'fullscreen') return;
     lastPlayerActivityRef.current = Date.now();
     if (action === 'exit') latestBack.current();
-    else if (action === 'open') openPeek();
+    else if (action === 'open') openTray('watch');
     else if (action === 'close') dismissPanel();
     else if (action === 'stay') watchMotion.snap(true);
     else watchMotion.snap(false, () => setWatchPreview(false));
-  }, [session, openPeek, dismissPanel, watchMotion]);
+  }, [session, openTray, dismissPanel, watchMotion]);
   const landscapeSwipe = useLandscapePan({
-    enabled: !IS_TV && !!session && immersive && !isLocked && !isScrubbing && !streamLoading &&
+    enabled: !IS_TV && mainFullscreen && !isLocked && !isScrubbing && !streamLoading &&
       (!activeMenu || activeMenu === 'watch') && !closingPanel && !updateModalOpen && !showHdrChoiceModal,
     visible: showControls, open: activeMenu === 'watch', available: watchCards.length > 0,
     zoomed, width: viewport.width, height: viewport.height, motion: watchMotion,

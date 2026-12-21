@@ -114,14 +114,16 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
   }
 });
 
-test('Watch Next snaps by release velocity or midpoint and clamps both ends of a drag', () => {
+test('Watch Next snaps by release velocity or a quarter of travel and clamps both ends of a drag', () => {
   expect(watchDragProgress(0.2, -500, 200)).toBe(1);
   expect(watchDragProgress(0.2, 500, 200)).toBe(0);
   expect(watchDragProgress(0.8, 40, 200)).toBeCloseTo(0.6);
-  expect(watchSnapOpen(0.18, -0.6)).toBe(true);
-  expect(watchSnapOpen(0.82, 0.6)).toBe(false);
-  expect(watchSnapOpen(0.49, 0)).toBe(false);
-  expect(watchSnapOpen(0.51, 0)).toBe(true);
+  expect(watchSnapOpen(0.18, -410, false)).toBe(true);
+  expect(watchSnapOpen(0.82, 410, true)).toBe(false);
+  expect(watchSnapOpen(0.24, 0, false)).toBe(false);
+  expect(watchSnapOpen(0.26, 0, false)).toBe(true);
+  expect(watchSnapOpen(0.76, 0, true)).toBe(true);
+  expect(watchSnapOpen(0.74, 0, true)).toBe(false);
 });
 
 test('the watch drawer and its dim layer track the same live fraction and block taps while closing', async () => {

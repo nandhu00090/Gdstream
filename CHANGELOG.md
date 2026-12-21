@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.3]
+
+- Restore fullscreen swipes across the video. With controls hidden, swipe on the left for brightness or the right for volume.
+- With controls visible, swipe up to open Watch Next and down to dismiss it before returning to portrait.
+
 ## [2.0.18-trailer.2]
 
 - Swipe up on a portrait video or trailer to go fullscreen. Swipe down with controls visible to return.

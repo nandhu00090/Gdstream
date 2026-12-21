@@ -202,7 +202,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
             <TrayTabs options={tabs} slot={tabWidth} selected={episodeTab ? 'episodes' : 'watch'}
               select={key => selectTab(key as PlayerTrayTab)} Button={Button} disabled={!interactive} />
             <Button catalog touchScaleOnly disabled={!interactive} style={s.close} activeScale={0.92} focusId="watch_close"
-              accessibilityLabel="Close tray" onPress={close}><Icon name="close" size={22} color="white" /></Button>
+              accessibilityLabel="Close tray" onPress={close}><Icon name="keyboard-arrow-down" size={24} color="white" /></Button>
           </View>
           {episodeTab && <View style={[s.divider, horizontal]}>
             <TrayTabs seasons slot={90} options={Array.from(groups.keys(), n => ({key: String(n), label: 'Season ' + n}))}
