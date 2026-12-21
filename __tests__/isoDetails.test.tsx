@@ -1998,6 +1998,73 @@ test('Home reads all seasons in a restored parent and reconciles them with the f
   }
 });
 
+test('portrait buffering stays centered with and without controls and boost crosses hardware steps', async () => {
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+    {name: 'Scene.2026.mkv', id: 'scene', mimeType: 'video/x-matroska'},
+  ]}}));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const toggle = () => Renderer.act(async () => {
+    const surface = get('player-gesture-surface');
+    surface.props.onResponderGrant(displayTouch(220, 80));
+    surface.props.onResponderRelease(displayTouch(220, 80, 0));
+    jest.advanceTimersByTime(350);
+  });
+  await firstFrame();
+  await Renderer.act(async () => {
+    video.props.onLoad({duration: 1200});
+    video.props.onBuffer({isBuffering: true});
+  });
+  const centered = () => {
+    const layer = get('player-overlay-viewport').findByProps({testID: 'buffering-layer'});
+    expect(layer.props.pointerEvents).toBe('none');
+    expect(StyleSheet.flatten(layer.props.style)).toEqual({...StyleSheet.absoluteFill,
+      alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent'});
+    expect(layer.findByProps({testID: 'studio-spinner'})).toBeTruthy();
+    expect(get('hud-header').findAllByProps({testID: 'studio-spinner'})).toHaveLength(0);
+  };
+  centered();
+  expect(renderer.root.findByProps({focusId: 'player_play_btn'}).findAllByProps({name: 'pause'})).toHaveLength(0);
+  await toggle();
+  await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+  expect(renderer.root.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
+  expect(StyleSheet.flatten(get('buffering-layer').props.style)).toMatchObject({
+    top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center',
+  });
+  await toggle();
+  await Renderer.act(async () => { video.props.onBuffer({isBuffering: false}); });
+  await pressControl('player_fullscreen');
+  await Renderer.act(async () => {
+    get('player-root').props.onLayout({nativeEvent: {layout: {width: 800, height: 400}}});
+  });
+  await toggle();
+  const manager = NativeModules.VideoPlayerManager;
+  const original = manager.getSystemLevels;
+  manager.getSystemLevels = jest.fn(async () => ({volume: 1.2, brightness: 0.5, volumeSteps: 15}));
+  try {
+    const pan = watchGesture('landscape-pan');
+    await Renderer.act(async () => pan.onBegin({x: 700, absoluteY: 200}));
+    await Renderer.act(async () => {
+      pan.onStart({absoluteY: 158});
+      pan.onUpdate({absoluteY: 156.32});
+    });
+    expect(manager.setSystemVolume).toHaveBeenLastCalledWith(1.46);
+    expect(StyleSheet.flatten(get('player-level-fill').props.style).transform[0].scaleY).toBeCloseTo(0.73);
+    expect(StyleSheet.flatten(get('player-level-boost').props.style).opacity).toBe(1);
+    await Renderer.act(async () => {
+      pan.onUpdate({absoluteY: 40});
+      pan.onEnd({absoluteY: 40, velocityY: 0}, true);
+    });
+    expect(manager.setSystemVolume).toHaveBeenLastCalledWith(2);
+    expect(get('player-level-osd').findByProps({accessibilityLabel: 'Volume'}).props.accessibilityValue)
+      .toMatchObject({max: 200, now: 200});
+    expect(video.props.volume).toBe(1);
+  } finally { manager.getSystemLevels = original; }
+}, 30000);
+
 test('fullscreen swipe routes by visibility and drawer state without replacing the movie', async () => {
   const manager = NativeModules.VideoPlayerManager;
   manager.setSystemBrightness = jest.fn();

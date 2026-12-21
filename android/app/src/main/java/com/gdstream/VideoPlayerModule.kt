@@ -51,7 +51,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
@@ -135,7 +134,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @Volatile private var hdrCapabilities: DeviceHdrCapabilities? = null
 
         @Volatile
-        private var currentVolumeScale: Double = 0.8
+        private var currentVolume: PlaybackVolume? = null
 
         private val playbackCalls = PlaybackCalls()
         private val directClient by lazy {
@@ -623,10 +622,9 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             val audioManager = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val hwRatio = (curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0)
-            val effectiveVol = if (currentVolumeScale > 1.0 && hwRatio >= 0.9) currentVolumeScale else hwRatio
-            currentVolumeScale = effectiveVol
-            OnyxGainAudioProcessor.setLevel(effectiveVol)
+            val volume = PlaybackVolume.capture(curVol, maxVol, currentVolume)
+            currentVolume = volume
+            OnyxGainAudioProcessor.setLevel(volume.pcmLevel)
 
             var brightRatio = 0.5
             val activity = reactApplicationContext.currentActivity
@@ -644,8 +642,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             }
 
             val map = Arguments.createMap().apply {
-                putDouble("volume", effectiveVol.coerceIn(0.0, 2.0))
-                putInt("volumeSteps", maxVol)
+                putDouble("volume", volume.level)
                 putDouble("brightness", brightRatio.coerceIn(0.01, 1.0))
             }
             promise.resolve(map)
@@ -680,14 +677,16 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     @ReactMethod
     fun setSystemVolume(level: Double) {
         try {
-            val clampedScale = level.coerceIn(0.0, 2.0)
-            OnyxGainAudioProcessor.setLevel(clampedScale)
-            currentVolumeScale = clampedScale
             val audioManager = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val hwScale = clampedScale.coerceIn(0.0, 1.0)
-            val targetVol = (hwScale * maxVol).roundToInt().coerceIn(0, maxVol)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            val stream = AudioManager.STREAM_MUSIC
+            val volume = PlaybackVolume(level.coerceIn(0.0, 2.0), audioManager.getStreamMaxVolume(stream).coerceAtLeast(1))
+            // Deduplicate only hardware writes. PCM gain can change at every
+            // percentage point even while the hardware stays at its maximum.
+            if (audioManager.getStreamVolume(stream) != volume.step) {
+                audioManager.setStreamVolume(stream, volume.step, 0)
+            }
+            OnyxGainAudioProcessor.setLevel(volume.pcmLevel)
+            currentVolume = volume
         } catch (_: Exception) {}
     }
 

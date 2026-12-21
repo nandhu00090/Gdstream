@@ -110,7 +110,7 @@ import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import Motion, {type SharedValue} from 'react-native-reanimated';
 import {GestureDetector} from 'react-native-gesture-handler';
 import {useLandscapePan, useWatchMotion} from './src/player/verticalSwipes';
-import {FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity} from './src/components/FloatingPlayer';
+import {FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity, useWatchFrameStyle} from './src/components/FloatingPlayer';
 import {initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
@@ -5746,7 +5746,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked || floating.settling ? 'none' : 'box-none'}
         onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
         style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
-          immersive ? landscapeSwipe.style : floating.frameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
+          watchFrameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
         <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
           testID="player-picture" collapsable={false}
@@ -5950,8 +5950,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel={isPaused ? 'Play' : 'Pause'} glowBorderRadius={34} focusId="player_play_btn" hasTVPreferredFocus={true} onPress={() => {
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
-              }} style={[styles.netflixMainPlayBtn, !portrait && busy && styles.bufferingPlayButton]}>
-                {(portrait || !busy) && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
+              }} style={[styles.netflixMainPlayBtn, busy && styles.bufferingPlayButton]}>
+                {!busy && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Forward 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
                 <Icon name="forward-10" size={31} color="white" />
@@ -5975,9 +5975,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </StudioHud>
         <PlayerLevelHud sample={levelOsd} meter={landscapeSwipe.meter} leftInset={horizontalGutters.paddingLeft}
           rightInset={horizontalGutters.paddingRight} />
-        {isVideoBuffering && !loading && <View testID="buffering-layer" style={[styles.playerBufferingOverlay,
-          portrait && showControls && styles.portraitBuffering]} pointerEvents="none">
-          {portrait && showControls ? <StudioSpinner/> : <StudioSpinner centered caption="Buffering..." />}
+        {isVideoBuffering && !loading && <View testID="buffering-layer" style={styles.playerBufferingOverlay} pointerEvents="none">
+          <StudioSpinner centered caption={portrait ? undefined : 'Buffering...'}/>
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {!portrait && trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
@@ -6799,12 +6798,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return cards;
   }, [trayReady, trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
     cachedShow, selectedShowTitle, selectedEpisode, seriesArt.genres, seriesArt.year, seriesArt.tmdbId, playingArt.genres]);
-  const volumeSteps = useRef(100);
-  const lastStep = useRef(-1);
   const readLevels = useCallback(async () => {
     const levels = await VideoPlayerManager?.getSystemLevels?.().catch(() => null);
-    volumeSteps.current = levels?.volumeSteps || 100;
-    lastStep.current = -1;
     return {brightness: levels?.brightness ?? brightnessRef.current, volume: levels?.volume ?? volumeRef.current};
   }, [volumeRef]);
   useEffect(() => {
@@ -6828,12 +6823,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       brightnessRef.current = value;
       VideoPlayerManager?.setSystemBrightness?.(value);
     } else {
-      const step = Math.round(value * volumeSteps.current);
-      if (step !== lastStep.current) {
-        lastStep.current = step;
-        VideoPlayerManager?.setSystemVolume?.(value);
-        volumeRef.set(value);
-      }
+      // Only the PCM processor needs the extra gain above unity.
+      VideoPlayerManager?.setSystemVolume?.(value);
+      volumeRef.set(Math.min(value, 1));
     }
     const type = brightness ? 'brightness' : 'volume';
     if (!levelOsd.current.visible || levelOsd.current.type !== type) levelOsd.set({visible: true, type, value});
@@ -6859,6 +6851,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     zoomed, width: viewport.width, height: viewport.height, motion: watchMotion,
     begin: beginSwipe, settle: settleSwipe, readLevels, apply: applyLevel,
   });
+  const watchFrameStyle = useWatchFrameStyle(floating, mainFullscreen, landscapeSwipe.offset);
   const rememberHeroFocus = useCallback(() => { lastHomeCardIdRef.current = 'featured_details'; }, []);
   const restoreHeroFocus = useCallback(() => focusById('featured_details'), []);
   const heroRequest = useRef(0);
@@ -7571,7 +7564,6 @@ const styles = StyleSheet.create({
   playerOverlayViewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%', overflow: 'visible', zIndex: 1,
     backgroundImage: Platform.OS === 'android' ? 'linear-gradient(180deg, transparent 0%, transparent 100%)' : undefined},
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
-  portraitBuffering: {justifyContent: 'flex-start', paddingTop: 10},
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
   externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },

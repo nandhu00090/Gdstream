@@ -200,7 +200,7 @@ jobs:
       - *config
       - name: Prepare Trailer test APK
         id: release
-        run: echo "apk=Onyx-v2.0.18-trailer.3.apk" >> "$GITHUB_OUTPUT"
+        run: echo "apk=Onyx-v2.0.18-trailer.4.apk" >> "$GITHUB_OUTPUT"
       - *assemble
       - *verify
       - name: Upload verified Trailer APK to private draft
@@ -208,7 +208,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.18-trailer.3
+          TAG: v2.0.18-trailer.4
           APK: ${{ steps.release.outputs.apk }}
         run: |
           set -euo pipefail

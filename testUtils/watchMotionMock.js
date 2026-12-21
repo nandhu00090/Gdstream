@@ -1,7 +1,7 @@
 // Jest has no UI runtime. Keep the real gesture callbacks and animated style
 // calculations, with synchronous completion for springs and bridge callbacks.
 const React = require('react');
-const {View} = require('react-native');
+const {View, Text} = require('react-native');
 
 function animate(to, _options, finished) {
   finished?.(true);
@@ -22,7 +22,7 @@ function Pan() {
 }
 
 module.exports = {
-  View,
+  View, Text,
   createAnimatedComponent: component => component,
   useAnimatedProps: fn => fn(),
   Gesture: {Pan},

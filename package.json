@@ -1,6 +1,6 @@
 {
   "name": "Gdstream",
-  "version": "2.0.18-trailer.3",
+  "version": "2.0.18-trailer.4",
   "private": true,
   "scripts": {
     "android": "react-native run-android",

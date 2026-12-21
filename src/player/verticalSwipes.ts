@@ -45,7 +45,9 @@ export function liftTransform(dy: number) {
 
 export function swipeLevel(initial: number, dy: number, height: number, brightness: boolean) {
   'worklet';
-  return clamp(clamp(initial, 0, 1) - dy / Math.max(1, height * 0.60), brightness ? 0.01 : 0, 1);
+  const ceiling = brightness ? 1 : 2;
+  const travel = Math.max(1, height * (brightness ? 0.60 : 0.42));
+  return clamp(clamp(initial, 0, ceiling) - dy / travel, brightness ? 0.01 : 0, ceiling);
 }
 
 export function useTrailerPan(fullscreen: boolean, enabled: boolean, change: () => void) {
@@ -106,10 +108,6 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
   const intent = useSharedValue<'tray' | 'exit' | 'level' | 'released' | 'none'>('none');
   const controls = useSharedValue(false);
   const delta = useSharedValue(0);
-  const style = useAnimatedStyle(() => {
-    const lift = liftTransform(offset.value);
-    return {transform: [{translateY: lift.translateY}, {scale: lift.scale}]};
-  });
 
   return useMemo(() => {
     function updateLevel() {
@@ -212,7 +210,7 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
         }
         intent.value = 'none';
       });
-    return {pan, style, meter};
+    return {pan, offset, meter};
   }, [screen, enabled, open, scrollY, seekbar, phase, travel, origin, start, left, controls, intent,
-    offset, delta, meter, sequence, readLevels, apply, begin, settle, style]);
+    offset, delta, meter, sequence, readLevels, apply, begin, settle]);
 }

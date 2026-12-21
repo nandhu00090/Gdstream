@@ -48,7 +48,11 @@ export function PlayerLevelIndicator({visible, type, value, meter, leftInset, ri
     return {text, defaultValue: text};
   });
   const volume = type === 'volume';
-  const fill = useAnimatedStyle(() => ({transform: [{scaleY: meter.value}]}));
+  const fill = useAnimatedStyle(() => ({
+    transform: [{scaleY: volume ? meter.value / 2 : meter.value}],
+    backgroundColor: volume && meter.value > 1 ? '#F5C518' : '#FFFFFF',
+  }));
+  const boost = useAnimatedStyle(() => ({opacity: meter.value > 1 ? 1 : 0}));
   const opacity = useRef(new Animated.Value(0)).current;
   const color = '#FFFFFF';
   useEffect(() => {
@@ -60,13 +64,14 @@ export function PlayerLevelIndicator({visible, type, value, meter, leftInset, ri
   return <View testID="player-level-osd" pointerEvents="none" importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
     style={[styles.levelLayer, {alignItems: volume ? 'flex-end' : 'flex-start', paddingLeft: leftInset, paddingRight: rightInset}]}>
     <Animated.View accessible={visible} accessibilityRole="progressbar" accessibilityLabel={volume ? 'Volume' : 'Brightness'}
-      accessibilityValue={{min: 0, max: 100, now: Math.round(value * 100)}} style={[styles.levelPill, {opacity}]}>
+      accessibilityValue={{min: 0, max: volume ? 200 : 100, now: Math.round(value * 100)}} style={[styles.levelPill, {opacity}]}>
       <Icon name={volume ? (value === 0 ? 'volume-off' : 'volume-up') : 'wb-sunny'} size={22} color={color} />
       <View style={styles.levelTrack}>
-        <Motion.View testID="player-level-fill" style={[styles.levelFill, {backgroundColor: color}, fill]} />
+        <Motion.View testID="player-level-fill" style={[styles.levelFill, fill]} />
       </View>
       <MeterText accessible={false} editable={false} focusable={false} underlineColorAndroid="transparent"
         animatedProps={percentage} style={styles.levelText} />
+      {volume && <Motion.Text testID="player-level-boost" style={[styles.boost, boost]}>BOOST</Motion.Text>}
     </Animated.View>
   </View>;
 }
@@ -142,6 +147,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(7,8,12,0.80)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)'},
   levelTrack: {width: 7, height: 104, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.2)'},
   levelFill: {...StyleSheet.absoluteFill, borderRadius: 4, transformOrigin: 'center bottom'},
+  boost: {position: 'absolute', bottom: 5, color: '#F5C518', fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 9},
   levelText: {textAlign: 'center', padding: 0, width: 52, fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#FFFFFF', fontSize: 12},
   arc: {width: 30, height: 30},
   arcFallback: {borderWidth: 2, borderColor: 'transparent', borderTopColor: '#E11D48', borderRightColor: '#FFFFFF', borderRadius: 15},

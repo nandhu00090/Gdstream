@@ -10,9 +10,10 @@ test('vertical swipe feedback, cancellation thresholds and proportional levels',
   expect(commitSwipe(20, 700)).toBe(true);
   expect(commitSwipe(56, 0)).toBe(true);
   for (const brightness of [true, false]) {
-    expect(swipeLevel(0.42, -24, 400, brightness)).toBeCloseTo(0.52);
-    expect(swipeLevel(0.42, 24, 400, brightness)).toBeCloseTo(0.32);
-    expect(swipeLevel(0.8, -200, 400, brightness)).toBe(1);
+    const tenth = brightness ? 24 : 16.8;
+    expect(swipeLevel(0.42, -tenth, 400, brightness)).toBeCloseTo(0.52);
+    expect(swipeLevel(0.42, tenth, 400, brightness)).toBeCloseTo(0.32);
+    expect(swipeLevel(0.8, -300, 400, brightness)).toBe(brightness ? 1 : 2);
     expect(swipeLevel(0.15, 400, 400, brightness)).toBe(brightness ? 0.01 : 0);
   }
 });
@@ -95,13 +96,22 @@ test('landscape reads current size, level, controls and card availability even t
     handler.onEnd({absoluteY: 76}, true);
     handler.onBegin({x: 400, absoluteY: 100});
     await act(async () => reads.shift()!({brightness: 0.25, volume: 0.625}));
-    handler.onStart({absoluteY: 130});
+    handler.onStart({absoluteY: 121});
     expect(apply).toHaveBeenLastCalledWith(false, 0.5, false);
     handler.onUpdate({absoluteY: 340});
     expect(apply).toHaveBeenLastCalledWith(false, 0, false);
-    handler.onUpdate({absoluteY: 4});
+    handler.onUpdate({absoluteY: 37});
     expect(apply).toHaveBeenLastCalledWith(false, 1, false);
-    handler.onEnd({absoluteY: 4}, true);
+    handler.onUpdate({absoluteY: 16});
+    expect(apply).toHaveBeenLastCalledWith(false, 1.125, false);
+    handler.onEnd({absoluteY: 16}, true);
+    handler.onBegin({x: 620, absoluteY: 100});
+    await act(async () => reads.shift()!({brightness: 0.25, volume: 1.625}));
+    handler.onStart({absoluteY: 79});
+    expect(apply).toHaveBeenLastCalledWith(false, 1.75, false);
+    handler.onUpdate({absoluteY: 220});
+    expect(apply.mock.calls[apply.mock.calls.length - 1][1]).toBeCloseTo(1.625 - 120 / 168);
+    handler.onEnd({absoluteY: 220}, true);
     apply.mockClear();
 
     await act(async () => tree.update(<Surface visible cards/>));

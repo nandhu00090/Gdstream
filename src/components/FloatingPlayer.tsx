@@ -1,12 +1,12 @@
 import React, {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Keyboard, Pressable, StyleSheet, View} from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
-import Motion, {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
+import Motion, {type SharedValue, cancelAnimation, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
 import Icon from 'react-native-vector-icons/Feather';
-import {clamp, collapseDistance, miniDestination, shouldDock, watchBounds, watchTransform,
+import {clamp, collapseDistance, liftDistance, portraitPhase, miniDestination, shouldDock, watchBounds, watchTransform,
   type WatchWindow, type WatchMode} from '../../watchPresentation';
-import {commitSwipe, liftTransform} from '../player/verticalSwipes';
+import {commitSwipe} from '../player/verticalSwipes';
 import type {PlayerValue} from '../player/playerValue';
 
 const spring = {stiffness: 324, damping: 36, mass: 1, overshootClamping: true};
@@ -41,7 +41,6 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   const bounds = useMemo(() => watchBounds({width, height, top, bottom, navigation, header, left, right}, keyboard),
     [width, height, top, bottom, navigation, header, left, right, keyboard]);
   const phase = useSharedValue(0);
-  const lift = useSharedValue(0);
   const [settling, setSettling] = useState(false);
   const revision = useRef(0);
   const dockingOverDestination = useRef(false);
@@ -71,11 +70,13 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   useLayoutEffect(() => {
     ++revision.current;
     setSettling(false);
-    lift.value = 0;
     // Keep the actual dock coordinates throughout reverse expansion.
-    if (mode === 'portrait' && session) phase.value = withSpring(0, dockSpring);
-    else if (mode === 'mini' && dockingOverDestination.current) {
-      y.value = bounds.maxY;
+    if (mode === 'portrait' && session) {
+      cancelAnimation(x);
+      cancelAnimation(y);
+      phase.value = withSpring(0, dockSpring);
+    } else if (mode === 'mini' && dockingOverDestination.current) {
+      if (phase.value <= 0) y.value = bounds.maxY;
       phase.value = withSpring(1, dockSpring);
     } else phase.value = mode === 'mini' ? 1 : 0;
     dockingOverDestination.current = false;
@@ -100,7 +101,7 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
       finish();
       return;
     }
-    y.value = bounds.maxY;
+    if (phase.value <= 0) y.value = bounds.maxY;
     setSettling(true);
     const commit = () => {
       if (revision.current !== id) return;
@@ -112,60 +113,72 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
     });
   };
 
-  const frameStyle = useAnimatedStyle(() => {
-    const frame = watchTransform(bounds, phase.value, x.value, y.value, limitY.value);
-    const up = liftTransform(lift.value);
-    return {
-      ...frame,
-      transform: lift.value < 0 ? [{translateX: 0}, {translateY: up.translateY}, {scale: up.scale}] : frame.transform,
-      opacity: edgeOpacity(width, bounds.maxX, x.value),
-    };
-  });
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  return {bounds, phase, lift, x, y, limitY, frameStyle, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
+  return {bounds, phase, x, y, limitY, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;
 
-export function usePortraitPan({bounds, phase, lift, y}: MotionState, enabled: boolean, dock: (velocity: number) => void, expand: () => void) {
+// Keep one transform owner and the same operation order in every mode.
+// Swapping animated styles on the mounted Android surface can leave stale offsets.
+export function useWatchFrameStyle({bounds, phase, x, y, limitY}: MotionState,
+  fullscreen: boolean, exitDrag: SharedValue<number>) {
+  return useAnimatedStyle(() => {
+    const progress = fullscreen ? 0 : phase.value;
+    const feedback = fullscreen ? clamp(exitDrag.value / liftDistance, 0, 1) : clamp(progress, -1, 0);
+    const fade = 1 - edgeOpacity(bounds.width, bounds.maxX, x.value);
+    return {
+      ...watchTransform(bounds, progress, x.value, y.value, limitY.value, feedback),
+      opacity: 1 - clamp(progress, 0, 1) * fade,
+    };
+  });
+}
+
+export function usePortraitPan({bounds, phase, y, limitY}: MotionState, enabled: boolean, dock: (velocity: number) => void, expand: () => void) {
   const distance = useSharedValue(1);
   const origin = useSharedValue(0);
+  const startPixels = useSharedValue(0);
   return useMemo(() => Gesture.Pan().withTestId('portrait-pan').enabled(enabled)
     .maxPointers(1).activeOffsetY([-9, 4]).failOffsetX([-14, 14])
     .onBegin(event => {
       'worklet';
-      distance.value = collapseDistance(bounds, event.y);
       origin.value = event.absoluteY;
+      // A high side dock can be almost level with the touch. Avoid mapping
+      // a single pixel of movement to a complete collapse on a re-grab.
+      const dockY = phase.value > 0 ? clamp(y.value, bounds.minY, limitY.value) : bounds.maxY;
+      distance.value = Math.max(bounds.height * 0.5, collapseDistance(bounds, event.y, dockY));
     })
     .onStart(() => {
       'worklet';
       cancelAnimation(phase);
-      cancelAnimation(lift);
-      y.value = bounds.maxY;
+      // Grabbing a reversing spring starts at its current pixels, not at
+      // the top of the screen or a newly assigned bottom dock.
+      if (phase.value <= 0) y.value = bounds.maxY;
+      startPixels.value = phase.value * (phase.value < 0 ? liftDistance : distance.value);
     })
     .onUpdate(event => {
       'worklet';
       // Use screen coordinates: the detector itself scales under the finger
       // and Android resets relative translation when activation slop passes.
       const translationY = event.absoluteY - origin.value;
-      lift.value = Math.min(0, translationY);
-      phase.value = clamp(translationY / distance.value, 0, 1);
+      phase.value = portraitPhase(startPixels.value, translationY, distance.value);
     })
     .onEnd((event, success) => {
       'worklet';
       const velocity = success ? event.velocityY : 0;
-      const delta = event.absoluteY == null ? lift.value : event.absoluteY - origin.value;
-      lift.value = withSpring(0, dockSpring);
-      if (success && commitSwipe(-delta, -velocity)) {
-        phase.value = 0;
+      // The release can carry the last few pixels of a fast upward flick.
+      const delta = event.absoluteY == null ? phase.value * (phase.value < 0 ? liftDistance : distance.value)
+        : startPixels.value + event.absoluteY - origin.value;
+      if (success && delta < 0 && commitSwipe(-delta, -velocity)) {
+        phase.value = withSpring(0, dockSpring);
         scheduleOnRN(expand);
         return;
       }
       const commit = success && delta >= 0 && shouldDock(phase.value, velocity);
       if (commit) scheduleOnRN(dock, velocity / distance.value);
-      else phase.value = withSpring(0, {...dockSpring, velocity: velocity / distance.value});
-    }), [bounds, enabled, distance, origin, phase, lift, y, dock, expand]);
+      else phase.value = withSpring(0, {...dockSpring, velocity: delta < 0 ? 0 : velocity / distance.value});
+    }), [bounds, enabled, distance, origin, startPixels, phase, y, limitY, dock, expand]);
 }
 
 function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; duration: number; width: number}) {

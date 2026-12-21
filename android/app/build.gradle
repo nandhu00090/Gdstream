@@ -47,8 +47,8 @@ android {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
         buildConfigField "String", "TMDB_PROXY_HOST", groovy.json.JsonOutput.toJson(proxyHost.group(1))
-        versionCode 335
-        versionName "2.0.18-trailer.3"
+        versionCode 336
+        versionName "2.0.18-trailer.4"
 
         // FirebaseInitProvider needs these resources before a background FCM cold start.
         def firebase = new groovy.json.JsonSlurper().parse(new File(localConfig, "firebase.json"))

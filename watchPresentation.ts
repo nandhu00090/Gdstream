@@ -61,19 +61,28 @@ export type MiniBounds = ReturnType<typeof watchBounds>;
 
 // A point below the top edge moves upward inside the shrinking frame.
 // Account for that shift so the touched pixel travels exactly translationY.
-export function collapseDistance(b: MiniBounds, touchY: number) {
+export function collapseDistance(b: MiniBounds, touchY: number, dockY = b.maxY) {
   'worklet';
-  return Math.max(1, b.maxY - b.top - clamp(touchY, 0, b.height) * (1 - b.picture / b.width));
+  return Math.max(1, dockY - b.top - clamp(touchY, 0, b.height) * (1 - b.picture / b.width));
+}
+
+// Negative phase is the upward portrait lift, zero is the inline slot,
+// and positive phase is the original continuous path to the dock.
+export const liftDistance = 96;
+export function portraitPhase(startPixels: number, deltaY: number, distance: number) {
+  'worklet';
+  const pixels = startPixels + deltaY;
+  return clamp(pixels / (pixels < 0 ? liftDistance : distance), -1, 1);
 }
 
 // The surface always measures the full portrait slot. Only its compositor
 // transform, corner mask and opacity change, in either direction.
-export function watchTransform(b: MiniBounds, progress: number, x: number, y: number, maxY = b.maxY) {
+export function watchTransform(b: MiniBounds, progress: number, x: number, y: number, maxY = b.maxY, feedback = 0) {
   'worklet';
   const p = clamp(progress, 0, 1);
-  const scale = 1 - p * (1 - b.picture / b.width);
+  const scale = 1 - p * (1 - b.picture / b.width) - feedback * 0.025;
   const translateX = p * (x + (b.picture - b.width) / 2);
-  const translateY = p * (clamp(y, b.minY, maxY) - b.top + (b.miniHeight - b.height) / 2);
+  const translateY = p * (clamp(y, b.minY, maxY) - b.top + (b.miniHeight - b.height) / 2) + feedback * 16;
   return {transform: [{translateX}, {translateY}, {scale}], borderRadius: 12 * p / scale};
 }
 

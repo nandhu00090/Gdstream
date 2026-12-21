@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.4]
+
+- Restore the landscape volume swipe up to 200% with a highlighted PCM boost range.
+- Center the portrait buffering spinner and keep the video on its current path when reversing a miniplayer transition.
+
 ## [2.0.18-trailer.3]
 
 - Restore fullscreen swipes across the video. With controls hidden, swipe on the left for brightness or the right for volume.
