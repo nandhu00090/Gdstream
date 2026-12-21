@@ -166,6 +166,30 @@ test('offline journal survives process death and retries incomplete first migrat
   expect(commits).toHaveLength(before);
 });
 
+test('docked checkpoints persist and sync silently until expansion or a real profile change', async () => {
+  jest.useFakeTimers();
+  const s = store();
+  const id = await s.createProfile('One');
+  await s.flush();
+  const notify = jest.fn();
+  const unsubscribe = s.subscribe(notify);
+  const initial = s.getSnapshot();
+  s.updateRows(id, {continueWatching: [history('film', 17000, 1)]}, false, true);
+  expect(s.watchRows(id)?.[0].positionMs).toBe(17000);
+  expect(s.getSnapshot()).toBe(initial);
+  await jest.advanceTimersByTimeAsync(30000);
+  expect(json('profiles/' + id).continueWatching[0].positionMs).toBe(17000);
+  expect(notify).not.toHaveBeenCalled();
+  s.publishCheckpoint();
+  expect(s.getSnapshot().activeProfile?.continueWatching[0].positionMs).toBe(17000);
+  expect(notify).toHaveBeenCalledTimes(1);
+  s.updateRows(id, {continueWatching: [history('film', 29000, 2)]}, false, true);
+  s.updateRows(id, {myList: [list('show', 8)]});
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(s.getSnapshot().activeProfile?.continueWatching[0].positionMs).toBe(29000);
+  unsubscribe();
+});
+
 test('playback updates are local immediately, coalesce for 30s and flush on exit/switch', async () => {
   jest.useFakeTimers();
   const s = store();

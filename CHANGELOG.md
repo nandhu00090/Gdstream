@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.8]
+
+- Keep floating playback progress and history checkpoints from redrawing the browser while scrolling or opening Details.
+- Reuse the video surface and floating controls across browsing changes while continuing to save playback position.
+
 ## [2.0.18-trailer.7]
 
 - Load the browsed series independently of floating playback and reveal episode titles without waiting for still images.

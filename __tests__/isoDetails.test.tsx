@@ -3876,7 +3876,8 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
   const card = (id: string) => 'card_' + renderer.root.findAllByType(FlatList)[0].props.data.findIndex((f: any) => f.id === id);
   let api: ReturnType<typeof episodeTmdb> | undefined;
   try {
-    await mount();
+    const commits = jest.fn();
+    await mount(commits);
     await pressControl(card('playing'));
     await pressControl('detail_play_btn');
     const video = renderer.root.findByType('Video' as any);
@@ -3885,6 +3886,7 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
     await pressControl('player_back');
     await settleDock();
     const mini = renderer.root.findByProps({testID: 'miniplayer'});
+    const surface = video.props;
     const source = video.props.source;
     let finish!: () => void;
     const response = new Promise<void>(done => { finish = done; });
@@ -3896,9 +3898,11 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
     expect(requests()).toHaveLength(1);
     const list = page.findByType(FlatList);
     const pending = list.props.extraData;
+    commits.mockClear();
     for (const currentTime of [2, 3, 4, 5, 6]) {
       await Renderer.act(async () => video.props.onProgress({currentTime, seekableDuration: 900}));
     }
+    expect(commits).not.toHaveBeenCalled();
     expect(list.props.extraData).toBe(pending);
     if (kind === 'episode') {
       await Renderer.act(async () => { jest.advanceTimersByTime(5100); });
@@ -3921,6 +3925,14 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
       dockClearance + Dimensions.get('window').width * 0.48 * 9 / 16 + 8);
     expect(renderer.root.findByProps({testID: 'miniplayer'})).toBe(mini);
     expect(video.props.source).toBe(source);
+    expect(video.props === surface).toBe(true);
+    await tapPoster('fcard_0');
+    expect(renderer.root.findByProps({testID: 'detail-content'})).toBeTruthy();
+    commits.mockClear();
+    jest.setSystemTime(Date.now() + 13000);
+    await Renderer.act(async () => video.props.onProgress({currentTime: 19, seekableDuration: 900}));
+    expect(commits).not.toHaveBeenCalled();
+    expect(video.props === surface).toBe(true);
   } finally {
     api?.mockRestore();
     vault.securePostDirectory.mockImplementation(original);
@@ -4897,6 +4909,58 @@ test('portrait settings use a compact four-tab sheet with separate audio and sub
   expect(renderer.root.findAllByProps({testID: 'portrait-settings'})).toHaveLength(0);
   expect(renderer.root.findByType('Video' as any)).toBe(video);
 }, 20000);
+
+test('docked clock and durable checkpoints do not commit Home, tabs, Search or movie Details', async () => {
+  const files = ['Winter', 'Orbit'].map((title, i) => ({
+    name: title + '.2024.mkv', id: String(i), mimeType: 'video/x-matroska',
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const commits = jest.fn();
+  await mount(commits);
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  await tapPoster('card_0');
+  await tapPoster('detail_play_btn');
+  const video = renderer.root.findByType('Video' as any);
+  const source = video.props.source;
+  await Renderer.act(async () => video.props.onLoad({duration: 0}));
+  await firstFrame();
+  expect(get('detail-scroll')).toBeTruthy();
+  await pressControl('player_back');
+  await settleDock();
+  for (const testID of ['detail-scroll', 'detail-content', 'watch-details']) {
+    expect(renderer.root.findAllByProps({testID})).toHaveLength(0);
+  }
+  const surface = video.props;
+  const mini = get('mini-body').props;
+  const tick = async (start: number) => {
+    commits.mockClear();
+    jest.setSystemTime(Date.now() + 13000);
+    for (const currentTime of [start, start + .5, start + 1]) {
+      await Renderer.act(async () => video.props.onProgress({currentTime, seekableDuration: 900}));
+    }
+    expect(commits).not.toHaveBeenCalled();
+    expect(video.props === surface).toBe(true);
+    expect(get('mini-body').props === mini).toBe(true);
+    const writes = jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key.startsWith('time_'));
+    expect(writes.at(-1)?.[1]).toBe(String(start));
+  };
+  expect(get('home-navigation')).toBeTruthy();
+  await tick(4);
+  await tapPoster('hdr_search');
+  expect(get('search-glass')).toBeTruthy();
+  await tick(17);
+  await tapPoster('search_close');
+  await tapPoster('card_1');
+  expect(get('detail-scroll')).toBeTruthy();
+  await tick(30);
+  await Renderer.act(async () => get('mini-body').props.onPress());
+  await settleDock();
+  expect(get('detail-content')).toBeTruthy();
+  expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+  expect(renderer.root.findByType('Video' as any)).toBe(video);
+  expect(video.props.source).toBe(source);
+  expect(get('player-seekbar')).toBeTruthy();
+}, 30000);
 
 test('Android passes touches to portrait Details and to the feed outside the docked picture', async () => {
   const files = ['Winter', 'Orbit', 'Summer'].map((title, i) => ({

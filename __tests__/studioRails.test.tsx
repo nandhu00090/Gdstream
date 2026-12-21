@@ -80,6 +80,7 @@ test('three cycles wrap 1 → 7 → 1 → 2 with fixed offsets, one-step flings 
     expect(list.props.windowSize).toBeGreaterThanOrEqual(21);
     const artwork = (slot: number) => tree.root.findByProps({testID: 'hero-slide-' + slot}).findByType(Image);
     const mounted = Array.from({length: 21}, (_, slot) => artwork(slot));
+    expect(mounted.every(image => image.props.fadeDuration === 0)).toBe(true);
     for (const [clone, center] of [[6, 13], [14, 7]]) {
       expect(artwork(clone).props.source).toEqual(artwork(center).props.source);
       expect(artwork(clone).props.fadeDuration).toBe(0);

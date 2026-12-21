@@ -115,7 +115,9 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
 
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  return {bounds, phase, x, y, limitY, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
+  const controls = useMemo(() => ({bounds, phase, x, y, limitY, settling}),
+    [bounds, phase, x, y, limitY, settling]);
+  return {controls, bounds, phase, x, y, limitY, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;
@@ -181,12 +183,14 @@ export function usePortraitPan({bounds, phase, y, limitY}: MotionState, enabled:
     }), [bounds, enabled, distance, origin, startPixels, phase, y, limitY, dock, expand]);
 }
 
-function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; duration: number; width: number}) {
+function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; duration: PlayerValue<number>; width: number}) {
   const fraction = useSharedValue(0);
   useLayoutEffect(() => {
-    const update = () => { fraction.value = duration > 0 ? clamp(clock.snapshot() / duration, 0, 1) : 0; };
+    const update = () => { fraction.value = duration.current > 0 ? clamp(clock.current / duration.current, 0, 1) : 0; };
     update();
-    return clock.subscribe(update);
+    const stopClock = clock.subscribe(update);
+    const stopLength = duration.subscribe(update);
+    return () => { stopClock(); stopLength(); };
   }, [clock, duration, fraction]);
   const fill = useAnimatedStyle(() => ({transform: [{translateX: (fraction.value - 1) * width}]}));
   return <View pointerEvents="none" style={styles.track}>
@@ -194,8 +198,8 @@ function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; dur
   </View>;
 }
 
-export function FloatingControls({motion, clock, duration, paused, toggle, close, expand, Button}: {
-  motion: MotionState; clock: PlayerValue<number>; duration: number; paused: boolean;
+export const FloatingControls = React.memo(function FloatingControls({motion, clock, duration, paused, toggle, close, expand, Button}: {
+  motion: MotionState['controls']; clock: PlayerValue<number>; duration: PlayerValue<number>; paused: boolean;
   toggle: () => void; close: () => void; expand: () => void; Button: React.ComponentType<any>;
 }) {
   const {x, y, bounds, phase, settling, limitY} = motion;
@@ -260,7 +264,7 @@ export function FloatingControls({motion, clock, duration, paused, toggle, close
       <MiniProgress clock={clock} duration={duration} width={bounds.picture}/>
     </Motion.View>
   </GestureDetector>;
-}
+});
 
 const styles = StyleSheet.create({
   card: {position: 'absolute', top: 0, left: 0, aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden', zIndex: 121, elevation: 9},

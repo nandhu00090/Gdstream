@@ -57,10 +57,10 @@ it('routes media controls through the player clock and drops stale commands on c
   const tv = jest.spyOn(Platform, 'isTV', 'get').mockReturnValue(false);
   const native = {update: jest.fn(), close: jest.fn()};
   NativeModules.PlaybackNotification = native;
-  const clock = new PlayerValue(45);
+  const clock = new PlayerValue(45), duration = new PlayerValue(50);
   const seek = jest.fn(), setPaused = jest.fn();
   function Player({id}: {id: string | null}) {
-    usePlaybackNotice({id, clock, seek, setPaused, title: 'Movie', image: '', paused: false, buffering: false, duration: 50, rate: 1});
+    usePlaybackNotice({id, clock, seek, setPaused, title: 'Movie', image: '', paused: false, buffering: false, duration, rate: 1});
     return null;
   }
   const send = (command: string) => DeviceEventEmitter.emit('OnyxMediaControl', {id: '1', command});

@@ -8,7 +8,7 @@ interface Controls {
   image: string;
   paused: boolean;
   buffering: boolean;
-  duration: number;
+  duration: PlayerValue<number>;
   rate: number;
   clock: PlayerValue<number>;
   setPaused: (paused: boolean) => void;
@@ -33,7 +33,7 @@ export function usePlaybackNotice(controls: Controls) {
       }
       const target = event.command === 'seek' ? event.seconds : event.command === 'forward' ? clock.current + 10 :
         event.command === 'back' ? clock.current - 10 : NaN;
-      if (Number.isFinite(target) && player.duration > 0) player.seek(Math.max(0, Math.min(target, player.duration)));
+      if (Number.isFinite(target) && player.duration.current > 0) player.seek(Math.max(0, Math.min(target, player.duration.current)));
     });
     return () => { sub.remove(); native.close(id); };
   }, [id, native, clock]);
@@ -42,9 +42,10 @@ export function usePlaybackNotice(controls: Controls) {
     if (!native || !id) return;
     let position = clock.current;
     let last = Date.now();
-    const update = () => native.update(id, title, image, paused, buffering, position, duration, rate);
+    const update = () => native.update(id, title, image, paused, buffering, position, duration.current, rate);
     update();
-    return clock.subscribe(() => {
+    const stopLength = duration.subscribe(update);
+    const stopClock = clock.subscribe(() => {
       // Android extrapolates between samples. Correct seeks and clock drift
       // without sending every video progress callback across the bridge.
       const now = Date.now();
@@ -54,5 +55,6 @@ export function usePlaybackNotice(controls: Controls) {
       position = clock.current;
       update();
     });
+    return () => { stopClock(); stopLength(); };
   }, [native, id, title, image, paused, buffering, duration, rate, clock]);
 }

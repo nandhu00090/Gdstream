@@ -111,12 +111,21 @@ export class CloudDocument<T extends Change> {
     });
   }
 
-  private merge(incoming: T[]) {
+  private pendingCheckpoint = false;
+  publishCheckpoint() {
+    if (this.live && this.pendingCheckpoint) {
+      this.pendingCheckpoint = false;
+      this.changed(this.rows);
+    }
+  }
+
+  private merge(incoming: T[], deferCheckpoint = false) {
     const items = this.enrich ? incoming.map(this.enrich) : incoming;
     const merged = mergeChanges(this.rows, items, this.limit, this.limit === Infinity ? undefined : mergeWatchFields);
     if (merged.length === this.rows.length && merged.every((v, i) => v === this.rows[i])) return false;
     this.rows = merged;
-    if (this.live) this.changed(merged);
+    this.pendingCheckpoint = true;
+    if (!deferCheckpoint) this.publishCheckpoint();
     return true;
   }
 
@@ -137,9 +146,9 @@ export class CloudDocument<T extends Change> {
     void write.then(() => { if (localWrites.get(this.key) === write) localWrites.delete(this.key); });
   }
 
-  update(items: T[], immediate = false) {
+  update(items: T[], immediate = false, deferCheckpoint = false) {
     if (!this.live) return;
-    if (this.merge(items)) this.persist();
+    if (this.merge(items, deferCheckpoint && !immediate)) this.persist();
     else if (!immediate) return;
     if (immediate) void this.flush();
     else this.schedule(20000);

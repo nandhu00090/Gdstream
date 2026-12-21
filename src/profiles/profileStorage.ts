@@ -77,11 +77,23 @@ export class ProfileStore {
       this.listeners.delete(listener);
     };
   };
+  // A floating player's journal stays current without invalidating every
+  // profile subscriber. Real edits, profile changes and sync errors still publish.
+  private pendingCheckpoint = false;
+  watchRows(id?: string) {
+    if (!id || this.snapshot.activeProfile?.id !== id) return;
+    return this.account.profiles.find(profile => profile.id === id)?.continueWatching;
+  }
+  publishCheckpoint() {
+    if (this.pendingCheckpoint) this.publish();
+  }
   private publish() {
+    this.pendingCheckpoint = false;
     this.snapshot = this.view();
     for (const listener of this.listeners) listener();
   }
   private rebuild() {
+    const previous = this.account;
     this.account = this.cache.base;
     for (const op of this.cache.pending) {
       try {
@@ -90,6 +102,13 @@ export class ProfileStore {
         /* The authoritative replay resolves concurrent deletion/capacity conflicts. */
       }
     }
+    // Acknowledging our own journal entry is not a new remote edit.
+    if (this.pendingCheckpoint && this.lastError === this.snapshot.syncError &&
+        previous.firstProfileId === this.account.firstProfileId &&
+        previous.legacyMigrationDone === this.account.legacyMigrationDone &&
+        previous.profiles.length === this.account.profiles.length &&
+        previous.profiles.every((profile, i) => profile === this.account.profiles[i] ||
+          JSON.stringify(profile) === JSON.stringify(this.account.profiles[i]))) return;
     this.publish();
   }
   private persist() {
@@ -218,7 +237,7 @@ export class ProfileStore {
 
   // Apply synchronously to the mirror. Coalesce offline progress by profile/media,
   // keeping the batch currently being committed immutable until it is acknowledged.
-  private mutate(op: Mutation, immediate = true) {
+  private mutate(op: Mutation, immediate = true, deferCheckpoint = false) {
     this.account = applyMutation(this.account, op);
     if (op.kind === 'rows') {
       const previous = this.cache.pending.find(p => p.kind === 'rows' && p.id === op.id && !this.inflight.has(p));
@@ -237,7 +256,8 @@ export class ProfileStore {
       }
     }
     this.cache.pending.push(op);
-    this.publish();
+    if (deferCheckpoint) this.pendingCheckpoint = true;
+    else this.publish();
     const saved = this.persist();
     if (immediate) void saved.then(this.flush).catch(() => {});
     else this.schedule(30000);
@@ -359,9 +379,9 @@ export class ProfileStore {
   changeProfilePin = (id: string, oldPin: string, newPin: string) => this.changePin(id, oldPin, newPin);
   removeProfilePin = (id: string, oldPin: string) => this.changePin(id, oldPin, null);
 
-  updateRows(id: string, rows: { myList?: MyListEntry[]; continueWatching?: WatchEntry[] }, immediate = false) {
+  updateRows(id: string, rows: { myList?: MyListEntry[]; continueWatching?: WatchEntry[] }, immediate = false, deferCheckpoint = false) {
     if (id !== this.snapshot.activeProfile?.id || !(rows.myList?.length || rows.continueWatching?.length)) return;
-    void this.mutate({ kind: 'rows', id, ...rows }, immediate).catch(error => {
+    void this.mutate({ kind: 'rows', id, ...rows }, immediate, deferCheckpoint && !immediate && !rows.myList).catch(error => {
       logProfileSyncError(error);
       this.lastError = String(error);
       this.publish();

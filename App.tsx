@@ -824,27 +824,61 @@ const SubtitleSpecRows = React.memo(function SubtitleSpecRows({vMi, specTracks, 
   );
 });
 
-function VolumeVideo({level, ducked, externalTrack, ...props}: React.ComponentPropsWithRef<typeof Video> & {
+const hiddenAudioStyle = {width: 0, height: 0};
+type VideoProps = React.ComponentPropsWithRef<typeof Video> & {
   level: PlayerValue<number>; ducked?: boolean; externalTrack?: {uri: string; syncMs: number};
-}) {
+};
+
+// Browser navigation creates fresh closures. Forward them without reconciling
+// the native player. A retired source keeps its own callbacks and session guards.
+function SessionVideo({dockSession, ...props}: VideoProps & {dockSession?: object}) {
+  const live = useMemo(() => ({current: props}), [dockSession]);
+  React.useLayoutEffect(() => { live.current = props; });
+  const events = useMemo<Partial<VideoProps> | undefined>(() => {
+    if (!dockSession) return;
+    const shared: Partial<VideoProps> = {
+      onLoad: event => live.current.onLoad?.(event),
+      onProgress: event => live.current.onProgress?.(event),
+    };
+    // The auxiliary audio player only registers load and progress.
+    if (!live.current.onReadyForDisplay) return shared;
+    return {
+      ...shared,
+      onAudioBecomingNoisy: () => live.current.onAudioBecomingNoisy?.(),
+      onAudioFocusChanged: event => live.current.onAudioFocusChanged?.(event),
+      onReadyForDisplay: () => live.current.onReadyForDisplay?.(),
+      onLoadStart: event => live.current.onLoadStart?.(event),
+      onBuffer: event => live.current.onBuffer?.(event),
+      onAudioTracks: event => live.current.onAudioTracks?.(event),
+      onTextTracks: event => live.current.onTextTracks?.(event),
+      onEnd: () => live.current.onEnd?.(),
+      onError: event => live.current.onError?.(event),
+    };
+  }, [dockSession, live]);
+  return <VolumeVideo {...props} {...events}/>;
+}
+
+const VolumeVideo = React.memo(function VolumeVideo({level, ducked, externalTrack, ...props}: VideoProps) {
   const volume = Math.min(1, React.useSyncExternalStore(level.subscribe, level.snapshot)) * (ducked ? 0.2 : 1);
   const track = useMemo(() => externalTrack
     ? {type: 'external', value: JSON.stringify({...externalTrack, volume})} : props.selectedAudioTrack,
     [externalTrack, volume, props.selectedAudioTrack]);
   return <Video {...props} selectedAudioTrack={track as typeof props.selectedAudioTrack} volume={props.muted ? 0 : volume} />;
-}
+});
 
-const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, isScrubbing, duration,
+const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, isScrubbing, duration: length,
   progressBarRef, progressBarMetrics, panHandlers, seekbar}: {
   seekbar: SharedValue<{x: number; y: number; width: number; height: number}>;
-  clock: PlayerValue<number>; scrubClock: PlayerValue<number>; isScrubbing: boolean; duration: number;
+  clock: PlayerValue<number>; scrubClock: PlayerValue<number>; isScrubbing: boolean; duration: PlayerValue<number>;
   progressBarRef: React.RefObject<React.ComponentRef<typeof View> | null>; progressBarMetrics: React.RefObject<{pageX: number; width: number}>;
   panHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
 }) {
   const display = isScrubbing ? scrubClock : clock;
   const effectiveDisplayTime = React.useSyncExternalStore(display.subscribe, display.snapshot);
   const [progressWidth, setProgressWidth] = useState(0);
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100)) : 0;
+  const duration = React.useSyncExternalStore(length.subscribe, length.snapshot);
+  if (duration <= 0) return null;
+  const progressPercent = Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100));
   const remainingTime = Math.max(0, duration - effectiveDisplayTime);
   const timeLabelWidth = 160;
   const safeBarWidth = progressWidth > 0 ? progressWidth : 300;
@@ -1218,8 +1252,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     myList:new CloudDocument<MyListEntry>(uid, 'myList', () => token.current, setLegacyList),
   }), [uid, accountTracks]);
   const history = useMemo(() => profiled ? {
-    get rows() { return store.getSnapshot().profiles.find(p=>p.id===profileId)?.continueWatching || NO_HISTORY; },
-    update(rows: WatchEntry[], immediate=false) { if (profileId) store.updateRows(profileId,{continueWatching:rows},immediate); },
+    get rows() { return store.watchRows(profileId) || NO_HISTORY; },
+    update(rows: WatchEntry[], immediate=false, deferCheckpoint=false) {
+      if (profileId) store.updateRows(profileId, {continueWatching: rows}, immediate, deferCheckpoint);
+    },
+    publishCheckpoint() { store.publishCheckpoint(); },
     flush:store.flush,
   } : legacyDocs.history, [profiled,profileId,store,legacyDocs]);
   const myList = useMemo(() => profiled ? {
@@ -1409,6 +1446,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const modeRef = useRef(presentation);
   const docked = !!session && presentation === 'mini';
   const portrait = !!session && presentation === 'portrait';
+  // Publish the last saved sample when the dock ends, including reverse expansion.
+  React.useLayoutEffect(() => {
+    if (!docked) history.publishCheckpoint();
+  }, [history, docked]);
   const {preview, pending: episodePending, queue: queueEpisode, cancel: cancelEpisode} = useEpisodeSwitch<Session>();
   const previewing = portrait && preview?.from === session ? preview : null;
   const selectedFile = previewing?.file ?? committedFile;
@@ -1824,8 +1865,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [playMode, hideLevel]);
 
   const [currentTimeRef] = useState(() => new PlayerValue(0));
-  const [duration, setDuration] = useState(0);
-  const durationRef = useRef(0);
+  const [durationRef] = useState(() => new PlayerValue(0));
   const zipPrewarmQueuedRef = useRef<Set<string>>(new Set());
 
   const fetchZipRawJsonFast = useCallback((url: string, sizeHint: number) => {
@@ -2090,14 +2130,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (immediate) void history.flush();
       return;
     }
+    // Keep disk and cloud checkpoints on schedule. Only defer fan-out to
+    // the catalog for the live mini session, never explicit saves or removals.
+    const deferCheckpoint = !immediate && modeRef.current === 'mini' && active === owner.current?.file;
     if (active?.name === fileName && !active.isoPending && hasRestoredResumeRef.current) {
       const row = recordFor(active, sec, dur);
-      if (row) history.update([row], immediate);
+      if (row) history.update([row], immediate, deferCheckpoint);
     }
     if (profiled || sec <= 3) return; // Legacy name-only records start at three seconds.
     if (progressPercent(sec, dur) >= 95) {
       delete savedTimesRef.current[fileName];
-      invalidateProgress();
+      if (!deferCheckpoint) invalidateProgress();
       void queueHistoryWrite(async () => {
         if (legacy) await VideoPlayerManager?.removeWatchProgress?.(fileName);
         await AsyncStorage.removeItem(`${scope}time_${fileName}`);
@@ -2106,10 +2149,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return;
     }
     savedTimesRef.current = { ...savedTimesRef.current, [fileName]: sec };
-    invalidateProgress();
+    if (!deferCheckpoint) invalidateProgress();
     if (dur > 0 && savedDurationsRef.current[fileName] !== dur) {
       savedDurationsRef.current = { ...savedDurationsRef.current, [fileName]: dur };
-      invalidateProgress();
+      if (!deferCheckpoint) invalidateProgress();
     }
     void queueHistoryWrite(async () => {
       if (removedHistoryRef.current.has(fileName)) return;
@@ -2118,7 +2161,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (dur > 0) await AsyncStorage.setItem(`${scope}dur_${fileName}`, dur.toString());
       await writeHistorySnapshot();
     }).catch(() => {});
-  }, [queueHistoryWrite, writeHistorySnapshot, history, recordFor, legacy, scope]);
+  }, [queueHistoryWrite, writeHistorySnapshot, history, recordFor, legacy, profiled, scope]);
 
   const removeContinueWatchingItem = useCallback((fileToRemove: any, reason: 'finished' | 'removed' = 'finished') => {
     const item = { ...fileToRemove, metadata: metadataMap[fileToRemove.name] };
@@ -2543,6 +2586,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     // the playing item over that stack even if another series is now visible.
     showMode('portrait');
   };
+  const expandFromDock = useRef(expandMini);
+  React.useLayoutEffect(() => { expandFromDock.current = expandMini; });
+  const expandDock = useCallback(() => {
+    if (owner.current === session && modeRef.current === 'mini') expandFromDock.current();
+  }, [session]);
+  const toggleDock = useCallback(() => setIsPaused(paused => !paused), []);
   const expandPlaying = (item?: any, mediaKey?: string) => {
     if (!docked || !session || owner.current !== session) return false;
     const key = historyKey(session.file, session.path);
@@ -3725,7 +3774,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       ? playbackIdentity : null,
     title: playingInfo ? catalogTitle(noticeMeta?.title, playingInfo.cleanTitle) : '',
     image: tmdbImagePath(noticeMeta?.poster || noticeMeta?.backdrop || '')?.split(/[?#]/)[0] || '',
-    paused: isPaused, buffering: isVideoBuffering, duration, rate: playbackRate,
+    paused: isPaused, buffering: isVideoBuffering, duration: durationRef, rate: playbackRate,
     clock: currentTimeRef, setPaused: setIsPaused, seek: seekBothPlayers,
   });
   const selectedProbe: RealMediaInfo | undefined = selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)] ?? selectedFile?._resumeSpecs;
@@ -4445,8 +4494,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setTextTracks([]);
     currentTimeRef.set(position);
     const knownDuration = playbackDuration(file, 0);
-    setDuration(knownDuration);
-    durationRef.current = knownDuration;
+    durationRef.set(knownDuration);
     setResizeMode('contain');
     resetPlayerZoom(true);
     setShowAudioBrowserModal(false);
@@ -5245,8 +5293,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const knownDuration = (record?.durationMs || 0) / 1000 || savedDurationsRef.current[playerFile?.name] || 0;
     const loadedDur = playbackDuration(playerFile, Number(meta?.duration), knownDuration);
     if (loadedDur > 0) {
-      setDuration(loadedDur);
-      durationRef.current = loadedDur;
+      durationRef.set(loadedDur);
       if (playerFile?.name) {
         savedDurationsRef.current[playerFile.name] = loadedDur;
         invalidateProgress();
@@ -5302,7 +5349,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [recommendations, setRecommendations] = useState<{session: string; entries: StudioEntry[]} | null>(null);
   // Avoid shuffling the library and mounting poster views during surface creation.
   // An explicit tray gesture still works before the first frame.
-  const trayReady = !!playbackIdentity && (loadedPlayer === playbackIdentity || activeMenu === 'watch' || watchPreview);
+  const trayReady = !docked && !!playbackIdentity && (loadedPlayer === playbackIdentity || activeMenu === 'watch' || watchPreview);
   useEffect(() => {
     if (!trayReady || !playbackIdentity || !library.length) return;
     if (recommendations?.session === playbackIdentity &&
@@ -5528,6 +5575,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const folderPending = useEpisodePlan(folderPlan, vaultReady && !browseMode && !selectedFile, 5000);
 
   const episodeCards = useMemo(() => {
+    // The hidden landscape tray needs no card formatting while browsing in PiP.
+    if (docked) return [];
     const currentKey = historyKey(playerFile, playerPath) || playerFile?.link || playerFile?.name;
     return Array.from(episodeFiles, ([key, file]) => {
       const {season, episode, title: filenameTitle} = episodeIdentity(file, selectedShowTitle, playerSeason?.seasonNum, playerPath)!;
@@ -5544,7 +5593,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         fallbackImage: (seasonData || !vaultReady) ? art.backdrop || trayArt || art.poster : undefined, synopsis: meta?.overview || file.overview || file.description,
         current, badge: current ? 'Now Playing' : undefined, progress: progressPercent(saved.seconds, saved.duration)};
     }).sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
-  }, [episodeFiles, playerFile, playerPath, episodeRevision, selectedShowTitle, playingEpisode, playerSeason, metadataMap, mediaInfoMap, progressFor, trayArt]);
+  }, [docked, episodeFiles, playerFile, playerPath, episodeRevision, selectedShowTitle, playingEpisode, playerSeason, metadataMap, mediaInfoMap, progressFor, trayArt]);
 
   const chooseTrayCard = (card: TrayCard) => {
     if (card.current) return dismissPanel();
@@ -5770,7 +5819,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               ],
             },
           ]}>
-        <VolumeVideo level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
+        <SessionVideo dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
           key={playerInstanceKey}
           ref={videoRef}
           source={playbackSource}
@@ -5834,8 +5883,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             currentTimeRef.set(p.currentTime);
             if (p.seekableDuration > 0 && durationRef.current <= 0) {
               const effectiveDuration = playbackDuration(playerFile, p.seekableDuration);
-              durationRef.current = effectiveDuration;
-              setDuration(effectiveDuration);
+              durationRef.set(effectiveDuration);
             }
             const now = Date.now();
             if (hasRestoredResumeRef.current && p.currentTime >= 2 && now - lastCheckpointMs.current >= 12000) {
@@ -5885,7 +5933,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </PlayerViewport>
 
         {separateAudioPlayer && !!externalAudio && (
-          <VolumeVideo level={volumeRef} ducked={interruption === 'duck'}
+          <SessionVideo dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'}
             key={externalAudio.uri}
             ref={externalAudioRef}
             source={auxiliarySource}
@@ -5901,7 +5949,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               lastAudioSyncMs.current = Date.now();
             }}
             onProgress={(ap: any) => { if (activeTrackSession.current === trackSession) externalAudioTimeRef.current = ap.currentTime; }}
-            style={{ width: 0, height: 0 }}
+            style={hiddenAudioStyle}
           />
         )}
 
@@ -5963,7 +6011,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </View>}
 
             {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
-              {clockReady === playbackIdentity && duration > 0 && <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={duration}
+              {clockReady === playbackIdentity && <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={durationRef}
                 seekbar={watchMotion.seekbar} progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />}
 
               {!portrait && <View style={styles.netflixActionRow}>
@@ -6007,9 +6055,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {scroll => renderSettings(canSwitchDvHdr, scroll)}
         </PortraitSettingsSheet>
       </>}
-      {(docked || floating.settling) && <FloatingControls motion={floating} clock={currentTimeRef} duration={duration}
-        paused={isPaused} toggle={() => setIsPaused(paused => !paused)} close={closeDock}
-        expand={floating.settling ? floating.reverseDock : expandMini} Button={FocusableButton}/>}
+      {(docked || floating.settling) && <FloatingControls motion={floating.controls} clock={currentTimeRef} duration={durationRef}
+        paused={isPaused} toggle={toggleDock} close={closeDock}
+        expand={floating.settling ? floating.reverseDock : expandDock} Button={FocusableButton}/>}
       </AnimationActiveProvider>
       </FocusLayerContext.Provider>
     );
