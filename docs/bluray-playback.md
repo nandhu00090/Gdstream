@@ -170,7 +170,7 @@ Atmos passthrough, hardware Dolby Vision, or Just Player itself.
 
 ## Portrait watch and miniplayer acceptance
 
-Use a signed feature build on a phone. Repeat with gesture navigation and
+Use a signed Android build on a phone. Repeat with gesture navigation and
 three-button navigation. Test a direct MKV, an offline download, ZIP/RAR,
 4K HDR10 and Dolby Vision Blu-ray ISO, and DVD ISO. Repeat Plex Direct Play
 on a Plex-enabled build separately. Record only source type, anonymous session
@@ -215,12 +215,11 @@ number, counters, screen coordinates and observed results. Omit URLs and headers
    On Fire TV, check fullscreen-first entry, D-pad focus, tracks, Back and exit
    without a touch-only intermediate screen. Confirm no leftover service.
 
-Device results are pending the signed branch build. Automated tests cover
-component identity and resource ownership but cannot measure hardware HDR
-composition or physical screen coordinates.
+The owner reported that physical-device tests passed through build 331
+without regressions. The release handoff did not include per-source device
+counters, screen coordinates or a separate Fire TV results log.
 
-Local checks for 2.0.17-miniplayer.1 (317) passed TypeScript, 803 Jest tests
-in 61 suites, the separate 53-test release-security run and 198 standalone
-Kotlin/JUnit tests. The mounted player test cycled three times with one source
-and one archive prepare, no intermediate stop and one stop on final close.
-Plex coverage used a source fixture. Live Plex requires a Plex-enabled build.
+The mounted player test exercised three cycles with one source, one archive
+prepare, no intermediate stop and one stop on final close. These are automated
+test observations. Live Plex verification remains separate and requires a
+Plex-enabled build.

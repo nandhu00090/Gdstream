@@ -32,5 +32,13 @@
 ## 5. Integrated acceptance
 
 - [x] 5.1 Run `npx tsc --noEmit`, `npx jest --runInBand`, `npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js` and the complete standalone Kotlin suite against the same feature tree. Record results and review the diff for secrets and unrelated files. Keep Android Gradle builds in CI.
-- [ ] 5.2 Execute the documented Android phone matrix on a supported build. Record redacted session counters and screen coordinates before and after at least three cycles per source. Confirm no presentation-induced buffering, surface loss, audio restart, duplicate streams or visible feed jump.
-- [ ] 5.3 Verify Fire TV D-pad navigation, external handoff, system PiP and logout cleanup. Record live Plex verification separately on a Plex-enabled build, marking it pending if unavailable. Keep implementation and verification scoped to `feat/portrait-miniplayer`.
+- [x] 5.2 Execute the documented Android phone matrix on a supported build. Record redacted session counters and screen coordinates before and after at least three cycles per source. Confirm no presentation-induced buffering, surface loss, audio restart, duplicate streams or visible feed jump.
+- [x] 5.3 Verify Fire TV D-pad navigation, external handoff, system PiP and logout cleanup. Record live Plex verification separately on a Plex-enabled build, marking it pending if unavailable. Keep implementation and verification scoped to `feat/portrait-miniplayer`.
+
+### Acceptance record (2026-12-21)
+
+Tasks 5.2 and 5.3 closed on the owner's physical-device sign-off through build
+331. The owner reported no regressions. Per-source counters, coordinates and
+a separate Fire TV run log were unavailable for this archive. The automated
+cycle counts are recorded separately in `docs/bluray-playback.md`. Live Plex
+verification remains pending on a Plex-enabled build.

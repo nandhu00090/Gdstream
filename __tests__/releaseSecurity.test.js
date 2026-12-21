@@ -11,17 +11,13 @@ const root = path.resolve(__dirname, '..');
 const workflows = path.join(root, '.github/workflows');
 const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
-const miniplayerGate = "github.ref == 'refs/heads/feat/portrait-miniplayer' && github.event.repository.private == true";
-function lintWorkflow(source, file) {
+function lintWorkflow(source) {
   const doc = parseDocument(source);
   expect(doc.errors).toEqual([]);
   const workflow = doc.toJS();
   expect(workflow.permissions).toEqual({contents: 'read'});
-  for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (file === 'build.yml' && name === 'miniplayer') {
-      expect(job.if).toBe(miniplayerGate);
-      expect(job.permissions).toEqual({contents: 'write'});
-    } else if (job.permissions) expect(job.permissions).toEqual({contents: 'read'});
+  for (const job of Object.values(workflow.jobs)) {
+    if (job.permissions) expect(job.permissions).toEqual({contents: 'read'});
     for (const step of job.steps || []) {
       if (/^actions\/checkout@/i.test(step.uses)) {
         expect(step.with?.['persist-credentials']).toBe(false);
@@ -37,70 +33,33 @@ function lintWorkflow(source, file) {
 }
 
 test.each(fs.readdirSync(workflows).filter(file => /\.ya?ml$/.test(file)))(
-  '%s pins every remote action and limits repository credentials', file => lintWorkflow(read(file), file),
+  '%s pins every remote action and limits repository credentials', file => lintWorkflow(read(file)),
 );
 
 test('floating action refs and reusable workflows fail the policy', () => {
-  expect(() => lintWorkflow(read('build.yml').replace(/checkout@[a-f0-9]{40}/, 'checkout@v4'), 'build.yml')).toThrow();
+  expect(() => lintWorkflow(read('build.yml').replace(/checkout@[a-f0-9]{40}/, 'checkout@v4'))).toThrow();
   expect(() => lintWorkflow('permissions: {contents: read}\njobs:\n  call:\n    uses: org/repo/.github/workflows/x.yml@main')).toThrow();
 });
 
-test('only the private Miniplayer job gets write access and only after verification can it deliver a draft', () => {
+test('only main publishes production APKs to the public OTA channel', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toContain('feat/portrait-miniplayer');
-  const {build, miniplayer} = workflow.jobs;
-  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-miniplayer'");
-  const publisher = build.steps.find(step => step.run?.includes('gh release create'));
-  expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
-  expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
-  expect(miniplayer.if).toBe(miniplayerGate);
-  expect(JSON.stringify(miniplayer)).not.toMatch(/upload-artifact|onyx-releases|RELEASES_REPO_TOKEN|--draft=false|--prerelease=false|gh release (edit|delete)/);
-  const steps = miniplayer.steps;
-  const upload = steps.at(-1);
-  const gate = steps.at(-2);
-  expect(steps.at(-3).run).toContain('assembleRelease');
-  expect(gate).toEqual(build.steps.find(step => step.id === 'verify'));
-  expect(gate.run).toContain('python3 scripts/verify_release_apk.py "$APK"');
-  expect(gate.env.APK).toBe(upload.env.APK);
-  expect(steps.slice(0, -1).some(step => step.env?.GH_TOKEN || /gh (api|release)/.test(step.run))).toBe(false);
-  expect(upload.if).toBe("success() && steps.verify.outcome == 'success'");
-  expect(upload.env).toEqual({
-    GH_REPO: '${{ github.repository }}', GH_TOKEN: '${{ github.token }}',
-    TAG: 'v2.0.17-miniplayer.15', APK: '${{ steps.release.outputs.apk }}',
+  expect(workflow.on.push.branches).toEqual(['main']);
+  expect(workflow.on.push['paths-ignore']).toContain('workers/**');
+  expect(workflow.on).toHaveProperty('workflow_dispatch');
+  expect(Object.keys(workflow.jobs)).toEqual(['build']);
+  const {steps} = workflow.jobs.build;
+  const publish = steps.find(step => step.run?.includes('gh release create'));
+  expect(publish.if).toBe("github.ref == 'refs/heads/main'");
+  expect(publish.env).toEqual({
+    GH_REPO: 'nandhu00090/onyx-releases',
+    GH_TOKEN: '${{ secrets.RELEASES_REPO_TOKEN }}',
+    TAG: '${{ steps.release.outputs.tag }}',
+    APK: '${{ steps.release.outputs.apk }}',
   });
-  expect(steps.find(step => step.id === 'release').run).toContain('apk=Onyx-' + upload.env.TAG + '.apk');
-  expect(upload.run).toContain('(.draft and .prerelease)');
-  expect(upload.run).not.toMatch(/--repo\b|\s-R\s|--latest/);
-});
-
-test.each([
-  ['missing', '', 0, ['create', 'upload']],
-  ['existing draft prerelease', 'true', 0, ['upload']],
-  ['published or not a prerelease', 'false', 1, []],
-  ['ambiguous', 'true\ntrue', 1, []],
-  ['API failure', 'error', 1, []],
-])('Miniplayer delivery handles %s without publishing or touching other releases', (_, state, status, commands) => {
-  const step = parseDocument(read('build.yml')).toJS().jobs.miniplayer.steps.at(-1);
-  const tag = step.env.TAG;
-  const apk = 'Onyx-' + tag + '.apk';
-  // No network, credentials or external binaries. Exercise the actual workflow shell.
-  const mock = [
-    'gh() {',
-    '  if [[ "$1" == api ]]; then',
-    '    [[ "$STATE" != error ]] || return 1',
-    '    printf "%s" "$STATE"',
-    '  else printf "%s\\n" "$*"; fi',
-    '}',
-  ].join('\n');
-  const result = spawnSync('/bin/bash', ['-c', mock + '\n' + step.run], {encoding: 'utf8', env: {
-    PATH: '', STATE: state, APK: apk, TAG: tag, GH_REPO: 'example/private', GITHUB_SHA: 'abc',
-    GITHUB_STEP_SUMMARY: '/dev/null', GITHUB_SERVER_URL: 'https://github.com',
-  }});
-  expect(result.status).toBe(status);
-  const calls = result.stdout.split('\n').filter(line => line.startsWith('release '));
-  expect(calls.map(line => line.split(' ')[1])).toEqual(commands);
-  if (commands.includes('create')) expect(calls[0]).toContain('release create ' + tag + ' --draft --prerelease --target abc');
-  if (commands.includes('upload')) expect(calls.at(-1)).toBe('release upload ' + tag + ' ' + apk + ' --clobber');
+  expect(steps.find(step => step.id === 'release').run).toContain('python3 scripts/android-release.py');
+  expect(publish.run).toContain('--draft=false --prerelease=false');
+  expect(steps.filter(step => step.env?.GH_TOKEN)).toEqual([publish]);
+  expect(steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
 });
 
 test('signed APK verification blocks both release publication and artifact upload', () => {
@@ -115,7 +74,7 @@ test('signed APK verification blocks both release publication and artifact uploa
   expect(steps[gate].if).toBeUndefined();
   expect(steps.findIndex(step => step.run?.includes('gh release upload'))).toBeGreaterThan(gate);
   expect(steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'))).toBeGreaterThan(gate);
-  expect(JSON.stringify(steps)).not.toMatch(/--clobber|release delete-asset/);
+  expect(read('build.yml')).not.toMatch(/--clobber|release delete-asset/);
   expect(read('release-policy.yml')).toContain('__tests__/onyxUser.test.js');
   expect(read('release-policy.yml')).not.toContain('secrets.');
 });

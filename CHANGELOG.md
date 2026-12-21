@@ -1,79 +1,13 @@
 # Onyx release notes
 
-## [2.0.17-miniplayer.15]
+## [2.0.17]
 
-- Choose Dolby Vision or HDR10 from two compact, evenly sized tiles.
-- Keep the floating player above the keyboard and return it to the dock when typing ends.
-- Reduce the gap between Cast & Crew and More Like This.
-
-## [2.0.17-miniplayer.14]
-
-- Tighten Full Specs and Profile spacing and keep Log Out in Profile & Settings.
-- Open related titles directly while the current video docks.
-- Keep loading artwork clear of playback controls and fade portrait controls together.
-
-## [2.0.17-miniplayer.13]
-
-- Stop the previous stream before opening another title, episode or quality and cancel superseded ZIP range reads on seek.
-- Show cached technical specs immediately and give new playback a head start before scanning uncached streams.
-
-## [2.0.17-miniplayer.12]
-
-- Give Full Specs a solid dark background so Details stays out of view.
-- Show episode stills or clean landscape artwork until the player is ready, including episode and quality changes.
-
-## [2.0.17-miniplayer.11]
-
-- Speed up Full Specs, reset sticky headers and ease into portrait playback.
-- Reopen the floating player while it docks and hide the previous episode until the next picture is ready.
-
-## [2.0.17-miniplayer.10]
-
-- Keep the bottom tabs in place as the portrait player docks and expands.
-- Refresh MediaInfo and Full Specs for the selected episode during playback, including ZIP and RAR episodes.
-
-## [2.0.17-miniplayer.9]
-
-- Open recommended shows in their episode list. Rapid Next Episode taps update Details immediately and load only the final choice.
-
-## [2.0.17-miniplayer.8]
-
-- Keep Next Episode in the portrait player and return to the episode list on collapse. Static Details opens the next episode without starting playback.
-
-## [2.0.17-miniplayer.7]
-
-- Switch quality during portrait playback at the current timestamp and see which version is playing above MEDIAINFO.
-
-## [2.0.17-miniplayer.6]
-
-- Restore tapping and scrolling below the portrait player and around the floating miniplayer on Android.
-
-## [2.0.17-miniplayer.5]
-
-- Pull the live video down to shrink it under your finger and glide it to either side above navigation.
-- Pause or close from the two corners, tap the picture to expand, or swipe past the right edge to dismiss.
-
-## [2.0.17-miniplayer.4]
-
-- Drag the live picture into a resizable floating player, dock it along either side or swipe right to close.
-- Collapse back to the episode list and tap the playing title to expand it without restarting.
-- Find Next Episode before MEDIAINFO and swipe down to dismiss portrait Settings.
-
-## [2.0.17-miniplayer.3]
-
-- Collapse playback into a floating video card, drag it between corners, or swipe it down to close.
-- Start inline Details with the action row and show quality below the synopsis.
-- Choose audio and subtitles separately in a compact portrait settings sheet.
-
-## [2.0.17-miniplayer.2]
-
-- Inline portrait playback replaces the Details backdrop and duplicate Back button for movies and series.
-- Portrait settings keep the tabs in one row and scroll audio and subtitles together.
-
-## [2.0.17-miniplayer.1]
-
-- Watch in portrait, enter fullscreen or dock the same video above navigation while browsing.
-- Private Android preview for testing playback continuity and catalog position.
+- Watch in portrait with the video pinned above Details. Switch to fullscreen and back without restarting playback.
+- Swipe down to keep watching as you browse. The floating player remembers your place in the catalog or episode list and moves above the keyboard when you type.
+- Tap the floating picture to expand it, use the corner controls to pause or close, or swipe past the right edge to dismiss.
+- Switch quality at the current position, jump to the next episode and adjust audio, subtitles, sync and speed in portrait.
+- Choose Dolby Vision or HDR10 in a compact picker. See episode stills or movie artwork while the next stream loads.
+- Release old stream requests promptly when changing titles and give playback priority over background media scans.
 
 ## [2.0.16]
 
