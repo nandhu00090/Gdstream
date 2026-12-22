@@ -4910,6 +4910,56 @@ test('portrait settings use a compact four-tab sheet with separate audio and sub
   expect(renderer.root.findByType('Video' as any)).toBe(video);
 }, 20000);
 
+test('fullscreen rotation isolates the catalog and only new native viewport measurements update the HUD', async () => {
+  const original = {window: Dimensions.get('window'), screen: Dimensions.get('screen')};
+  const resize = (width: number, height: number) => {
+    const size = {...original.window, width, height};
+    Dimensions.set({window: size, screen: size});
+  };
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const layout = (width: number, height: number) => get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}});
+  try {
+    resize(390, 844);
+    NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [
+      {name: 'Orbit.2025.mkv', id: 'orbit', mimeType: 'video/x-matroska'},
+    ]}}));
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    await firstFrame();
+    await pressControl('player_fullscreen');
+    const video = renderer.root.findByType('Video' as any);
+    const source = video.props.source;
+    const catalog = get('catalog-frame').props;
+    const root = get('player-root').props;
+    await Renderer.act(async () => resize(824, 390));
+    await Renderer.act(async () => {
+      resize(844, 390);
+      get('catalog-frame').findByType(SafeAreaListener).props.onChange({
+        frame: {width: 844, height: 390}, insets: {left: 36, right: 0, top: 0, bottom: 0},
+      });
+    });
+    expect(get('player-root').props === root).toBe(true);
+    await Renderer.act(async () => layout(844, 390));
+    const measured = get('player-root').props;
+    expect(measured === root).toBe(false);
+    await Renderer.act(async () => { layout(0, 0); layout(844, 390); });
+    expect(get('player-root').props === measured).toBe(true);
+    expect(get('catalog-frame').props === catalog).toBe(true);
+    expect(StyleSheet.flatten(catalog.style)).toMatchObject({width: 390, height: 844});
+    expect(video.props.source).toBe(source);
+    await pressControl('player_back');
+    await Renderer.act(async () => resize(400, 880));
+    await pressControl('player_back');
+    await settleDock();
+    expect(StyleSheet.flatten(get('catalog-frame').props.style)).toMatchObject({width: 400, height: 880});
+    expect(get('player-overlay-viewport').props.renderToHardwareTextureAndroid).toBe(false);
+    expect(renderer.root.findByType('Video' as any)).toBe(video);
+  } finally {
+    await Renderer.act(async () => Dimensions.set(original));
+  }
+}, 30000);
+
 test('docked clock and durable checkpoints do not commit Home, tabs, Search or movie Details', async () => {
   const files = ['Winter', 'Orbit'].map((title, i) => ({
     name: title + '.2024.mkv', id: String(i), mimeType: 'video/x-matroska',

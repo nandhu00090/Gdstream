@@ -166,6 +166,20 @@ test('the first child clears Media3 before Android detaches the video holder', (
   expect(picture).not.toContain('surface.release()');
 });
 
+test('the bound player disconnects once on its application looper before holder removal or source shutdown', () => {
+  const bind = picture.split('private fun bindSurface(')[1].split('fun getPlayerView')[0];
+  expect(bind).toMatch(/if \(currentPlayer === player\) return[\s\S]*currentPlayer\.removeListener[\s\S]*currentPlayer\.clearVideoSurface\(\)[\s\S]*playerView\.player = player/);
+  expect(picture.match(/\.clearVideoSurface\(\)/g)).toHaveLength(1);
+  const replacement = installedPlayer.split('public void setSrc(')[1].split('public void clearSrc')[0];
+  expect(replacement).toMatch(/if \(!isSourceEqual && player != null && this\.source\.getUri\(\) != null\) \{\s*exoPlayerView\.setPlayer\(null\);[\s\S]*player\.stop\(\)/);
+  const native = name => require('fs').readFileSync(require('path').join(__dirname,
+    '../android/app/src/main/java/com/gdstream', name + '.kt'), 'utf8');
+  expect(native('OnyxTrailerPlayerView')).toMatch(/picture\.player\?\.clearVideoSurface\(\)\s*picture\.player = null\s*player\?\.release\(\)/);
+  const direct = native('SecurityVaultModule');
+  expect(direct).toMatch(/fun releaseDirectPlayer\(\)[\s\S]*?mediaPlayer = null[\s\S]*?previous\.setDisplay\(null\)[\s\S]*?previous\.stop\(\)[\s\S]*?previous\.release\(\)/);
+  expect(direct).toMatch(/fun releaseTrailer\(\)[\s\S]*?releaseDirectPlayer\(\)/);
+});
+
 test('only the source owns the picture, including clear then drop and temporary reparent', () => {
   expect(patchPicture(picture)).toBe(picture);
   expect(installedPlayer.match(/exoPlayerView\.setPlayer\(player\)/g)).toHaveLength(1);

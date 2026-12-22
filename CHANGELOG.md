@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.9]
+
+- Keep the catalog at its browsing size during fullscreen rotation and downsample artwork for its display slot.
+- Detach video output before releasing the decoder or replacing a playback source.
+
 ## [2.0.18-trailer.8]
 
 - Keep floating playback progress and history checkpoints from redrawing the browser while scrolling or opening Details.

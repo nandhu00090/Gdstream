@@ -125,6 +125,7 @@ internal class OnyxTrailerPlayerView(context: Context) : FrameLayout(context) {
 
     fun release() {
         removeCallbacks(progress)
+        picture.player?.clearVideoSurface()
         picture.player = null
         player?.release()
         player = null

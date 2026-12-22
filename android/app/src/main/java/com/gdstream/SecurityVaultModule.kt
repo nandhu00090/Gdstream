@@ -3498,6 +3498,15 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             if (host == null) dialog?.setContentView(root) else host.addView(root, -1, -1)
 
             var mediaPlayer: MediaPlayer? = null
+            fun releaseDirectPlayer() {
+                val previous = mediaPlayer ?: return
+                mediaPlayer = null
+                // Ignore late callbacks and detach the holder before codec shutdown.
+                runCatching { previous.setDisplay(null) }
+                runCatching { previous.stop() }
+                runCatching { previous.release() }
+            }
+
             var activeWebView: WebView? = null
 
             fun updateBadgesUI() = hud.metadata(activeQualityLabel, activeLangLabel)
@@ -3531,8 +3540,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     updateBadgesUI()
                     hud.buffering("Loading trailer...")
                     prepared = false
-                    try { mediaPlayer?.stop() } catch (_: Throwable) {}
-                    try { mediaPlayer?.release() } catch (_: Throwable) {}
+                    releaseDirectPlayer()
 
                     val mp = MediaPlayer()
                     mediaPlayer = mp
@@ -4120,9 +4128,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             fun releaseTrailer() {
                 clearTrailerSession()
                 uiHandler.removeCallbacksAndMessages(null)
-                try { mediaPlayer?.stop() } catch (_: Throwable) {}
-                try { mediaPlayer?.release() } catch (_: Throwable) {}
-                mediaPlayer = null
+                releaseDirectPlayer()
                 if (host == null) try {
                     activity.requestedOrientation = prevOrientation
                 } catch (_: Throwable) {}

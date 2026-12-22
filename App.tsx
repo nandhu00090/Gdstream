@@ -18,6 +18,7 @@ import {GlassSurface} from './src/components/GlassSurface';
 import {useReducedMotion} from './src/components/OnyxGlass';
 import {navigationHaptics} from './src/utils/navigationHaptics';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
+import {CatalogWindow, CatalogWindowObserver} from './src/components/CatalogWindow';
 import {ProfileSkeleton} from './src/profiles/ui/ProfileSkeleton';
 import {ProfileExperience, type ProfileNavigation} from './src/profiles/ui/ProfileExperience';
 import {ProfileHub} from './src/profiles/ui/ProfileHub';
@@ -1014,7 +1015,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
-      {!!tint && <View pointerEvents="none" style={styles.listTint}><Image fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
+      {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod="resize" fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
         <View pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
@@ -1314,25 +1315,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const sortBy = homeFilters.sort;
   const filterSheet = useChoiceModal();
   const [viewMode, setViewMode] = useState(initialViewMode);
-  const windowSize = useWindowDimensions();
-  const {fontScale} = windowSize;
+  const [feedSize, setFeedSize] = useState(() => Dimensions.get('window'));
+  const {width, height, fontScale} = feedSize;
   const [presentation, setPresentation] = useState(() => initialWatchMode(IS_TV));
-  // Keep the covered FlashList and horizontal rails at their portrait layout.
-  // Only the media viewport should respond to fullscreen and PiP resizes.
-  const feedSize = useRef(windowSize);
-  if (IS_TV || (presentation !== 'fullscreen' && windowSize.width <= windowSize.height))
-    feedSize.current = windowSize;
-  const {width, height} = feedSize.current;
   // Native layout is authoritative in multi-window, during rotation and on return from PiP.
   const playerBounds = useRef<{width: number; height: number} | null>(null);
   const [hudFrame, setHudFrame] = useState<{width: number; height: number} | null>(null);
   const syncPlayerFrame = useCallback(({width: w, height: h}: {width: number; height: number}) => {
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0 || (playerBounds.current?.width === w && playerBounds.current.height === h)) return;
     playerBounds.current = {width: w, height: h};
-    setHudFrame(old => old?.width === w && old.height === h ? old : {width: w, height: h});
+    setHudFrame(playerBounds.current);
   }, []);
   const [playerInsets, setPlayerInsets] = useState(initialWindowMetrics?.insets ?? {top: 0, bottom: 0, left: 0, right: 0});
-  const viewport = hudFrame ?? windowSize;
+  const viewport = hudFrame ?? Dimensions.get('window');
   const landscape = viewport.width > viewport.height;
   const horizontalGutters = {
     paddingLeft: Math.max(playerInsets.left, 16) + (landscape ? 8 : 0),
@@ -1342,8 +1337,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const trayGutters = useMemo(() => ({paddingLeft: horizontalGutters.paddingLeft, paddingRight: horizontalGutters.paddingRight,
     paddingBottom: bottomGutters.paddingBottom, paddingTop: playerInsets.top}),
     [horizontalGutters.paddingLeft, horizontalGutters.paddingRight, bottomGutters.paddingBottom, playerInsets.top]);
-  const windowBounds = useRef({width, height});
-  windowBounds.current = windowSize;
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
   const [activeTab, setActiveTab] = useState<'catalog' | 'downloads' | {fromDetail: object}>('catalog');
 
@@ -2342,13 +2335,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1)}], true);
   }, [myList]);
 
+  const inlinePlayback = portrait || !!activeTrailer;
+  const lockedLandscape = useRef(false);
   useEffect(() => {
-    if (immersive) Orientation.lockToLandscape();
-    else if (portrait || activeTrailer) Orientation.lockToPortrait();
-  }, [immersive, portrait, activeTrailer]);
-  useEffect(() => {
-    if (activeTrailer?.fullscreen) return () => Orientation.lockToPortrait();
-  }, [activeTrailer?.fullscreen]);
+    if (IS_TV) return;
+    if (immersive && !lockedLandscape.current) Orientation.lockToLandscape();
+    else if (!immersive && (inlinePlayback || lockedLandscape.current)) Orientation.lockToPortrait();
+    lockedLandscape.current = immersive;
+  }, [immersive, inlinePlayback]);
+  useEffect(() => () => {
+    if (lockedLandscape.current) Orientation.lockToPortrait();
+  }, []);
 
   useEffect(() => {
     if (separateAudioPlayer && externalAudioRef.current) {
@@ -2432,16 +2429,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   useEffect(() => {
     if (!immersive) return;
     VideoPlayerManager?.setPlayerWindowActive?.(true);
-    const subscription = Dimensions.addEventListener('change', ({window}: {window: {width: number; height: number}}) => {
-      windowBounds.current = window;
-      syncPlayerFrame(window);
-    });
     return () => {
-      subscription.remove();
       VideoPlayerManager?.setPlayerWindowActive?.(false);
       VideoPlayerManager?.resetWindowBrightness?.();
     };
-  }, [immersive, syncPlayerFrame]);
+  }, [immersive]);
 
   useEffect(() => {
     if (isPaused && playerVisible && playerFile?.name)
@@ -2508,9 +2500,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setHudFrame(null);
     setFitHint(false);
     setIsPaused(true);
-    if (!IS_TV && immersive) {
-      requestAnimationFrame(() => { if (!owner.current) Orientation.lockToPortrait(); });
-    }
     setShowAudioBrowserModal(false);
     resetPlayerZoom(true);
     setIsLocked(false);
@@ -2526,7 +2515,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       selectedFileRef.current = null;
       setSelectedFile(null);
     }
-  }, [releaseSession, docked, immersive, playerFile, resetPlayerZoom, cancelEpisode]);
+  }, [releaseSession, docked, playerFile, resetPlayerZoom, cancelEpisode]);
 
   const teardown = useRef(closeInternalPlayer);
   React.useLayoutEffect(() => { teardown.current = closeInternalPlayer; });
@@ -5173,7 +5162,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playerPanResponder = useMemo(() => {
     let touchStartX = 0;
     const centerStart = () => {
-      const width = (playerBounds.current ?? windowBounds.current).width;
+      const width = (playerBounds.current ?? Dimensions.get('window')).width;
       return touchStartX >= width * 0.22 && touchStartX <= width * 0.78;
     };
     const getPinchDistance = (touches: readonly any[]) => {
@@ -5184,7 +5173,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
     const clampPan = (pct: number, rawX: number, rawY: number) => {
       if (pct <= 0) return { x: 0, y: 0 };
-      const { width: sw, height: sh } = (playerBounds.current ?? windowBounds.current);
+      const { width: sw, height: sh } = (playerBounds.current ?? Dimensions.get('window'));
       const s = zoomPctToScale(pct);
       const maxX = Math.max(0, ((s - 1) * (sw || 800)) / 2);
       const maxY = Math.max(0, ((s - 1) * (sh || 400)) / 2);
@@ -5957,7 +5946,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             transparent JS responder. Let the fullscreen viewport itself own pans. */}
         <GestureDetector gesture={landscapeSwipe.pan}>
         <View testID="player-overlay-viewport" collapsable={false} pointerEvents={mainFullscreen ? 'auto' : 'box-none'}
-          removeClippedSubviews={false} renderToHardwareTextureAndroid style={styles.playerOverlayViewport}>
+          removeClippedSubviews={false} renderToHardwareTextureAndroid={!docked} style={styles.playerOverlayViewport}>
         {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
@@ -6181,7 +6170,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
           {!inline && <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
-              {poster ? <Image source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
+              {poster ? <Image resizeMethod="resize" source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
                 : <ObsidianShimmer/>}
             </View>}
             <View style={{flex: 1}}>
@@ -6446,7 +6435,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               return (
                 <View style={styles.dlItemCard}>
                   {!!tint && <View pointerEvents="none" style={styles.dlArtTint}>
-                    <Image source={{uri: tint}} resizeMode="cover" style={styles.fillArt} />
+                    <Image resizeMethod="resize" source={{uri: tint}} resizeMode="cover" style={styles.fillArt} />
                   </View>}
                   <View style={{ flexDirection: 'row', gap: 12 }}>
                     {poster ? (
@@ -7259,12 +7248,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const details = renderDetails();
   return (
     <SafeAreaInsetsContext.Provider value={dockInsets}>
+    <CatalogWindow.Provider value={feedSize}>
     <ArtworkEnabled.Provider value={catalogActive && !isInsideFolder && artworkEnabled}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
     <HeaderFocusableContext.Provider value={headerFocusUnlocked}>
     <FocusLayerContext.Provider value="home">
     <View style={styles.container}>
       <StatusBar hidden={immersive} barStyle="light-content" />
+      <CatalogWindowObserver frozen={immersive} current={feedSize} update={setFeedSize}/>
 
       <CatalogSurface covered={!catalogActive && !watchingSeries}>
       <View testID="catalog-frame" style={IS_TV ? {flex: 1} : {width, height}}>
@@ -7376,7 +7367,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {inCollection && <FocusLayerContext.Provider value="collection">
         <View testID="collection-viewport" style={StyleSheet.absoluteFill}
           pointerEvents={isCatalogCovered ? 'none' : 'auto'} importantForAccessibility={isCatalogCovered ? 'no-hide-descendants' : 'auto'}>
-          <MovieCollection key={currentPath} name={directoryName} art={collectionArt[directoryName]} movies={moviesInFolder}
+          <MovieCollection key={currentPath} active={!isCatalogCovered} name={directoryName} art={collectionArt[directoryName]} movies={moviesInFolder}
             loading={folderLoading} Button={FocusableButton} open={onCatalogCardPress} start={startCollection} back={closeCollection} recordFocus={onRecordCatalogFocus}/>
         </View>
       </FocusLayerContext.Provider>}
@@ -7449,6 +7440,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </HeaderFocusableContext.Provider>
     </ActiveLayerContext.Provider>
     </ArtworkEnabled.Provider>
+    </CatalogWindow.Provider>
     </SafeAreaInsetsContext.Provider>
   );
 };

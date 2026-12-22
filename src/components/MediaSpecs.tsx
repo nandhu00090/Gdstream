@@ -1,5 +1,6 @@
+import {useCatalogWindow} from './CatalogWindow';
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, LayoutAnimation, Platform, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle} from 'react-native';
+import {Animated, Easing, LayoutAnimation, Platform, StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MetallicSweep, useIsAppActive} from '../../LoadingAnimations';
@@ -65,7 +66,7 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
   title: string; status: Status; filename: string;
   children: (cadence: Cadence) => React.ReactNode;
 }) {
-  const {height} = useWindowDimensions();
+  const {height} = useCatalogWindow();
   // Keep dense track groups off the native slide's critical path.
   const [presented, setPresented] = useState(!!instant);
   const entered = React.useCallback(() => setPresented(true), []);

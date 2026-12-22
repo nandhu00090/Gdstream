@@ -1,5 +1,6 @@
+import {useCatalogWindow} from './CatalogWindow';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, Easing, Platform, StyleSheet, useWindowDimensions, View} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, View} from 'react-native';
 import {CachedPosterImage} from './CachedPosterImage';
 import {displayArtwork, largeArtworkScreen} from './imageSizing';
 
@@ -63,7 +64,7 @@ export function DetailBackdrops({stills, fallback, reduced = false, active, scro
   const [advance, setAdvance] = useState(false);
   const [visible, setVisible] = useState(true);
   const onScreen = useRef(true);
-  const window = useWindowDimensions();
+  const window = useCatalogWindow();
   const large = largeArtworkScreen(window.width, window.height, Platform.isTV);
   const options = [...new Set(stills?.map(uri => displayArtwork(uri, 'hero', large)))].filter(
     (uri): uri is string => !!uri && !failed.includes(uri));

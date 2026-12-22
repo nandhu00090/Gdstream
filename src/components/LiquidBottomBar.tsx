@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, PanResponder, Platform, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
-import {initialWindowMetrics, type SafeAreaListenerProps} from 'react-native-safe-area-context';
+import {initialWindowMetrics} from 'react-native-safe-area-context';
+import {useCatalogInsets} from './CatalogWindow';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {glass, GlassPressable, nativeMotion, useReducedMotion, type CatalogButton} from './OnyxGlass';
 import {navigationHaptics} from '../utils/navigationHaptics';
@@ -22,12 +23,8 @@ export const dockClearance = dockHeight + (Platform.isTV ? orbGap + orbSize : 0)
 type Insets = {left: number; right: number; bottom: number};
 
 export function useHomeDockInsets(active: boolean) {
-  const [measured, setMeasured] = useState(() => initialWindowMetrics?.insets ?? {top: 0, left: 0, right: 0, bottom: 0});
+  const [measured, onChange] = useCatalogInsets(active, initialWindowMetrics?.insets ?? {top: 0, left: 0, right: 0, bottom: 0});
   const [insets, setInsets] = useState(measured);
-  const onChange = useCallback<SafeAreaListenerProps['onChange']>(({frame, insets: next}) => {
-    if (frame.width <= 0 || frame.height <= 0) return;
-    setMeasured(prev => prev.top === next.top && prev.left === next.left && prev.right === next.right && prev.bottom === next.bottom ? prev : next);
-  }, []);
   useLayoutEffect(() => {
     if (!active || insets === measured) return;
     // Android can briefly withdraw a cutout or navigation inset as the window reattaches.

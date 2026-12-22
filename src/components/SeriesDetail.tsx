@@ -1,5 +1,6 @@
+import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
@@ -77,7 +78,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
         })}]}]}>
           <View style={s.thumb}>
             <Icon name="movie" size={24} color="#686877"/>
-            {!!uri && uri !== failed && <Image key={uri} testID="episode-still" source={{uri}} style={s.cover}
+            {!!uri && uri !== failed && <Image resizeMethod="resize" key={uri} testID="episode-still" source={{uri}} style={s.cover}
               resizeMode="cover" fadeDuration={120} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
@@ -121,8 +122,8 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     if (inlineEpisode) list.current?.scrollToOffset({offset: 0, animated: false});
   }, [inlineEpisode]);
   const reveal = useRef(new Animated.Value(0)).current;
-  const {width, height} = useWindowDimensions();
-  const [insets, setInsets] = useState(initialWindowMetrics?.insets ?? {
+  const {width, height} = useCatalogWindow();
+  const [insets, measureInsets] = useCatalogInsets(visible, initialWindowMetrics?.insets ?? {
     top: Platform.isTV ? 0 : StatusBar.currentHeight || 0, bottom: 0, left: 0, right: 0,
   });
   const collapse = Math.max(60, width * 9 / 16 - 50);
@@ -177,7 +178,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
 
-  return <SafeAreaListener testID="series-detail" style={s.page} onChange={event => setInsets(event.insets)}
+  return <SafeAreaListener testID="series-detail" style={s.page} onChange={measureInsets}
     pointerEvents={visible ? 'auto' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
     <Animated.FlatList ref={list} data={rows} extraData={hydration} numColumns={1} renderItem={renderRow} keyExtractor={episodeKey} {...catalogWindow}
       focusable={false} onScroll={onScroll} scrollEventThrottle={16}
@@ -187,14 +188,14 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
         {inlineHeader || <>
           <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
-            {!!image && insets.top > 0 && <Image source={{uri: image}} resizeMode="contain" style={s.reflection} />}
+            {!!image && insets.top > 0 && <Image resizeMethod="resize" source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
             <CatalogArtMotion active={visible}>
               {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
               {titled ? <>
                 {loadedImage !== image && <ObsidianShimmer/>}
-                <Image pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
+                <Image resizeMethod="resize" pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
                   source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
                   fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
               </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}

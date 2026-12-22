@@ -44,7 +44,7 @@ const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, 
   const select = useCallback(() => open(entry), [open, entry]);
   return <Button catalog mediaCard focusId={'detail_related_' + index} accessibilityRole="button"
     accessibilityLabel={'Details • ' + name} activeScale={0.98} onPress={select} style={s.recommendation}>
-    <View style={s.art}>{image ? <Image source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
+    <View style={s.art}>{image ? <Image resizeMethod="resize" source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
       <Text style={s.initials}>{name[0]}</Text>}</View>
     <Text numberOfLines={2} style={s.name}>{name}</Text>
   </Button>;

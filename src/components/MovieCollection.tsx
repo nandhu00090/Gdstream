@@ -1,5 +1,6 @@
+import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, Easing, Image, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {ActivityIndicator, Animated, Easing, Image, Platform, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {CachedPosterImage} from './CachedPosterImage';
@@ -16,10 +17,12 @@ export const CollectionPoster = React.memo(function CollectionPoster({poster, ti
 }) {
   const [failed, setFailed] = useState<string>();
   const uri = displayArtwork(poster, 'poster');
-  if (uri && failed !== uri) return cached ? <CachedPosterImage uri={uri} onError={() => setFailed(uri)}/> : <Image source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
+  if (uri && failed !== uri) return cached ? <CachedPosterImage uri={uri} onError={() => setFailed(uri)}/> : <Image resizeMethod="resize" source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
   if (!tiles.length) return <View style={s.monogram}><Text style={s.initial}>{name[0]}</Text></View>;
-  const row = (images: string[]) => <View style={s.collageRow}>{images.map(image =>
-    cached ? <View key={image} style={s.tile}><CachedPosterImage uri={image}/></View> : <Image key={image} resizeMode="cover" source={{uri: image}} style={s.tile} fadeDuration={150} />)}</View>;
+  const row = (images: string[]) => <View style={s.collageRow}>{images.map(image => {
+    const tile = displayArtwork(image, 'avatar');
+    return cached ? <View key={image} style={s.tile}><CachedPosterImage uri={tile}/></View> : <Image resizeMethod="resize" key={image} resizeMode="cover" source={{uri: tile}} style={s.tile} fadeDuration={150} />;
+  })}</View>;
   return <View testID="collection-collage" style={s.collage}>{row(tiles.slice(0, 2))}{tiles.length > 2 && row(tiles.slice(2, 4))}</View>;
 });
 
@@ -40,7 +43,7 @@ const MoviePart = React.memo(function MoviePart({movie, part, Button, open, inde
   return <Animated.View style={[s.slot, rise(entrance)]}><Button catalog mediaCard activeScale={0.97} focusId={id} focusedStyle={s.focus}
     onFocus={onFocus} onPress={onPress} accessibilityRole="button" accessibilityLabel={'Part ' + part + ', ' + movie.title} style={s.part}>
     <View style={s.poster}>
-      {movie.poster ? <Image style={s.fill} source={{uri: movie.poster}} fadeDuration={150} /> :
+      {movie.poster ? <Image resizeMethod="resize" style={s.fill} source={{uri: displayArtwork(movie.poster, 'poster')}} fadeDuration={150} /> :
         <View style={s.monogram}><Text style={s.initial}>{movie.title[0]}</Text></View>}
       <View style={s.partNumber}><Text style={s.small}>Part {part}</Text></View>
       {movie.progress >= 95 ? <View style={s.watched}><Icon name="check" size={13} color="white"/><Text style={s.small}>Watched</Text></View> :
@@ -55,8 +58,8 @@ const MoviePart = React.memo(function MoviePart({movie, part, Button, open, inde
 
 const key = (movie: CollectionMovie) => movie.id;
 const headerRowHeight = 56;
-export const MovieCollection = React.memo(function MovieCollection({name, art, movies, loading, Button, open, start, back, recordFocus}: {
-  name: string; art?: CollectionArt | null; movies: CollectionMovie[]; loading: boolean; Button: ButtonType;
+export const MovieCollection = React.memo(function MovieCollection({active = true, name, art, movies, loading, Button, open, start, back, recordFocus}: {
+  active?: boolean; name: string; art?: CollectionArt | null; movies: CollectionMovie[]; loading: boolean; Button: ButtonType;
   open: (file: any) => void; start: (movie: CollectionMovie) => void; back: () => void; recordFocus: (inFolder: boolean, id: string) => void;
 }) {
   const [newest, setNewest] = useState(false);
@@ -64,8 +67,8 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
   const scroll = useRef(new Animated.Value(0)).current;
   const intro = useRef(new Animated.Value(0)).current;
   const grid = useRef(new Animated.Value(0)).current;
-  const {width, height} = useWindowDimensions();
-  const [insets, setInsets] = useState(initialWindowMetrics?.insets ?? {
+  const {width, height} = useCatalogWindow();
+  const [insets, measureInsets] = useCatalogInsets(active, initialWindowMetrics?.insets ?? {
     top: Platform.isTV ? 0 : (StatusBar.currentHeight ?? 0), left: 0, right: 0, bottom: 0,
   });
   const heroHeight = Math.max(184, Math.min(320, width * 9 / 16, height * 0.54));
@@ -93,13 +96,13 @@ export const MovieCollection = React.memo(function MovieCollection({name, art, m
     <MoviePart entrance={grid} movie={item} index={index} part={newest ? movies.length - index : index + 1} Button={Button}
       recordFocus={recordFocus} open={open}/>, [grid, movies.length, newest, Button, open, recordFocus]);
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
-  return <SafeAreaListener testID="movie-collection" style={s.page} onChange={({insets}) => setInsets(insets)}>
+  return <SafeAreaListener testID="movie-collection" style={s.page} onChange={measureInsets}>
     <Animated.FlatList data={data} numColumns={2} keyExtractor={key} renderItem={renderPart} focusable={false}
       {...catalogWindow} scrollEventThrottle={16} onScroll={onScroll} contentContainerStyle={[s.list, !Platform.isTV && {paddingBottom: Math.max(28, insets.bottom + 12)}]}
       ListHeaderComponent={<Animated.View style={rise(intro)}>
         <View style={{height: heroHeight + insets.top, overflow: 'hidden'}}>
           {!image && <CollectionPoster poster={art?.poster} name={title} tiles={tiles} />}
-          {!!image && <Animated.Image source={{uri: image}} resizeMode="cover" fadeDuration={150} style={[s.fill, {transform: [
+          {!!image && <Animated.Image resizeMethod="resize" source={{uri: image}} resizeMode="cover" fadeDuration={150} style={[s.fill, {transform: [
             {translateY: scroll.interpolate({inputRange: [0, heroHeight], outputRange: [0, heroHeight * 0.28], extrapolate: 'clamp'})}]}]}/>}
           <View style={s.gradient}/><Text style={s.heading} accessibilityRole="header" numberOfLines={2}>{title}</Text>
         </View>

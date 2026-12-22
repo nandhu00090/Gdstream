@@ -52,7 +52,7 @@ function WatchLogo({backdrop, logo}: {backdrop: string; logo: string}) {
   const allowed = React.useSyncExternalStore(heroTextCache.subscribe, () => heroTextCache.allowsOverlay(backdrop));
   useEffect(() => { void heroTextCache.hydrate(); }, []);
   return allowed ? <View pointerEvents="none" style={s.logoSlot}>
-    <Image accessible={false} source={{uri: displayArtwork(logo, 'thumbnail')}} resizeMode="contain" style={s.logo} />
+    <Image resizeMethod="resize" accessible={false} source={{uri: displayArtwork(logo, 'thumbnail')}} resizeMode="contain" style={s.logo} />
   </View> : null;
 }
 
@@ -69,7 +69,7 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
     displayArtwork(card.image, 'thumbnail'), displayArtwork(card.fallbackImage, 'thumbnail'), displayArtwork(artwork?.posterUrl, 'thumbnail')]
     .find(src => src && !failed.includes(src));
   return <View testID="tray-thumbnail" style={[s.thumbnail, card.current && s.activeThumbnail]}>
-    {uri ? <Image source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
+    {uri ? <Image resizeMethod="resize" source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
       onError={() => {
         setFailed(old => old.includes(uri) ? old : [...old, uri]);
       }} /> :

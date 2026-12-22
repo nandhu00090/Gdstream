@@ -57,13 +57,13 @@ function patchMount(java) {
     ['        ++gdInitGeneration;\n        if (source.getUri() != null)', `        ++gdInitGeneration;
         exoPlayerView.setPlayer(null);
         if (source.getUri() != null)`],
-    // PlayerView.setPlayer(null) clears exactly its own SurfaceView/TextureView.
+    // bindSurface handles output detachment once, including clearSrc before drop.
     // release() already shuts down the renderer even if clearSrc was never called.
     [`                player.clearVideoSurface();
                 player.stop();
 `, ''],
   ]);
-  return rewrite(mounted, 'GD_REPLACE_MEDIA', [
+  const replacement = rewrite(mounted, 'GD_REPLACE_MEDIA', [
     ['boolean isSourceEqual = source.isEquals(this.source);', `boolean isSourceEqual = source.isEquals(this.source);
             // GD_REPLACE_MEDIA: cancel reads on the player looper before the
             // deferred prepare. Keep the same player and SurfaceView attached.
@@ -71,6 +71,11 @@ function patchMount(java) {
                 player.stop();
                 player.clearMediaItems();
             }`],
+  ]);
+  return rewrite(replacement, 'GD_UNBIND_SOURCE', [
+    ['// deferred prepare. Keep the same player and SurfaceView attached.', '// deferred prepare. Reuse the player and view, not the old codec output.'],
+    ['if (!isSourceEqual && player != null && this.source.getUri() != null) {', `if (!isSourceEqual && player != null && this.source.getUri() != null) {
+                exoPlayerView.setPlayer(null); // GD_UNBIND_SOURCE`],
   ]);
 }
 
@@ -125,7 +130,7 @@ function patchPicture(kotlin) {
             postOnAnimation(layoutRunnable)
         }`],
   ]);
-  return rewrite(picture, 'this@ExoPlayerView.bindSurface(null)', [
+  const owner = rewrite(picture, 'this@ExoPlayerView.bindSurface(null)', [
     ['        addView(playerView, playerViewLayoutParams)', `        // Android dispatches detach to children in order before the parent.
         // Unbind Media3 while its SurfaceView holder is still alive, including
         // during fullscreen reparenting. Only setPlayer changes requestedPlayer.
@@ -136,6 +141,13 @@ function patchPicture(kotlin) {
             }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, 0, LayoutParams(0, 0))
         addView(playerView, playerViewLayoutParams)`],
+  ]);
+  // Also upgrade installs which already have the first-child detach guard.
+  return rewrite(owner, 'currentPlayer.clearVideoSurface()', [
+    ['currentPlayer.removeListener(playerListener)', `currentPlayer.removeListener(playerListener)
+            // PlayerView and the player's application looper both run on main.
+            // Disconnect synchronously while the holder is still valid.
+            currentPlayer.clearVideoSurface()`],
   ]);
 }
 

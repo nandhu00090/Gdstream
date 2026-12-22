@@ -26,6 +26,16 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
     }
 
     private var lastInsets: androidx.core.graphics.Insets? = null
+    // System bars and the cutout can change separately within one rotation frame.
+    private val refreshLayout = Runnable {
+        if (isAttachedToWindow && !rootView.isLayoutRequested) rootView.requestLayout()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(refreshLayout)
+        lastInsets = null
+        super.onDetachedFromWindow()
+    }
 
     override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
         val compat = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
@@ -33,7 +43,8 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
             androidx.core.view.WindowInsetsCompat.Type.displayCutout())
         if (edges != lastInsets) {
             lastInsets = edges
-            rootView.post { rootView.requestLayout() }
+            removeCallbacks(refreshLayout)
+            postOnAnimation(refreshLayout)
         }
         return super.onApplyWindowInsets(insets)
     }

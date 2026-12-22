@@ -21,7 +21,7 @@ function CoverImage({urls}: {urls: string[]}) {
   const uri = urls[index];
   if (!uri) return null;
   return <>
-    <Image key={uri} testID="stream-artwork" source={{uri}} style={StyleSheet.absoluteFill} resizeMode="cover"
+    <Image resizeMethod="resize" key={uri} testID="stream-artwork" source={{uri}} style={StyleSheet.absoluteFill} resizeMode="cover"
       fadeDuration={0} onError={() => setIndex(index + 1)} />
     <View testID="stream-artwork-scrim" style={styles.scrim}/>
   </>;

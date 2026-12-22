@@ -10,7 +10,7 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
+  Dimensions,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { nativeMotion, useReducedMotion } from '../../components/OnyxGlass';
@@ -49,7 +49,6 @@ export function ProfileExperience(props: LaunchProps) {
 function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const { store, profiles, activeProfile, syncError } = useProfiles();
   const reduced = useReducedMotion();
-  const { width, height } = useWindowDimensions();
   const [page, setPage] = useState<Page>(() => {
     const target = store.getLaunchProfileRoute();
     return target === 'create-first' ? 'first' : target;
@@ -311,7 +310,7 @@ function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
             style={{ flex: 1 }}
             initialMetrics={
               initialWindowMetrics ?? {
-                frame: { x: 0, y: 0, width, height },
+                frame: { x: 0, y: 0, ...Dimensions.get('window') },
                 insets: { top: 0, bottom: 0, left: 0, right: 0 },
               }
             }
