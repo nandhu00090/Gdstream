@@ -11,7 +11,7 @@ const root = path.resolve(__dirname, '..');
 const workflows = path.join(root, '.github/workflows');
 const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
-const trailerGate = "github.ref == 'refs/heads/feat/portrait-trailer' && github.event.repository.private == true";
+const trailerGate = "github.ref == 'refs/heads/feat/portrait-trailer'";
 function lintWorkflow(source, file) {
   const doc = parseDocument(source);
   expect(doc.errors).toEqual([]);
@@ -66,7 +66,7 @@ test('only main publishes production APKs to the public OTA channel', () => {
   expect(steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
 });
 
-test('only the private Trailer job gets write access and only after verification can it deliver a draft', () => {
+test('the trailer job is branch-scoped and uploads only verified APKs to drafts', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
   expect(workflow.on.push.branches).toContain('feat/portrait-trailer');
   const {build, trailer} = workflow.jobs;

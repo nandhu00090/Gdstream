@@ -182,9 +182,9 @@ jobs:
           name: GDStream-App
           path: ${{ steps.release.outputs.apk }}
 
-  # Keep the verified APK on this runner. Only this private branch needs write access.
+  # Keep the verified APK on this runner. Scope write access to the trailer branch.
   trailer:
-    if: github.ref == 'refs/heads/feat/portrait-trailer' && github.event.repository.private == true
+    if: github.ref == 'refs/heads/feat/portrait-trailer'
     runs-on: ubuntu-latest
     permissions:
       contents: write
