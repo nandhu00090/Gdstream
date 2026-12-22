@@ -1562,7 +1562,7 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                     null
                 }
                 fun fetch(start: Long, end: Long) = cachedFetch(start, end, session)
-                fun rawTs(start: Long, length: Int) = file.read(start, length, ::fetch) { _, _ -> }
+                fun rawTs(start: Long, length: Int) = file.read(start, length, ::fetch)
                 val program by lazy {
                     entry.program { rawTs(0, minOf(file.size / 188, 16384).toInt() * 188) }
                 }
@@ -1664,17 +1664,22 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
                         isoChunkCache.prefetchSeek(file, playbackRange.start, entry.sourceSize, session, ::upstream)
                     }
                     var first = true
-                    file.serve(method, rangeHeader, "video/MP2T".takeIf { entry.isBdavM2ts } ?: mimeType,
-                        out, ioExecutor, session, entry.bluRay?.durationUs ?: 0L,
-                        maxReadBytes = if (discWindow) 188 * 4096 else if (direct) 188 * 320 else IsoChunkCache.BLOCK_BYTES,
-                        firstReadBytes = if (entry.isBdavM2ts) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
-                        pipelineDepth = if (direct || discWindow) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
-                        if (discWindow) {
-                            isoChunkCache.prefetchPlayback(file, start, entry.sourceSize, session, seek = first,
-                                videoHeight = entry.discVideoHeight, fetch = ::playbackFetch)
-                            first = false
+                    val internalDisc = discWindow && kind == ProxyAccess.Kind.PLAYBACK && userAgent.equals("GDStream", true)
+                    DiscScheduling.playback(internalDisc) {
+                        file.serve(method, rangeHeader, "video/MP2T".takeIf { entry.isBdavM2ts } ?: mimeType,
+                            out, ioExecutor, session, entry.bluRay?.durationUs ?: 0L,
+                            maxReadBytes = if (discWindow) 188 * 4096 else if (direct) 188 * 320 else IsoChunkCache.BLOCK_BYTES,
+                            firstReadBytes = if (entry.isBdavM2ts) 188 * 8 else IsoChunkCache.BLOCK_BYTES,
+                            pipelineDepth = if (direct || discWindow) 1 else IsoRangeReader.MAX_CONCURRENT_READS) { start, length ->
+                            DiscScheduling.playback(internalDisc) {
+                                if (discWindow) {
+                                    isoChunkCache.prefetchPlayback(file, start, entry.sourceSize, session, seek = first,
+                                        videoHeight = entry.discVideoHeight, fetch = ::playbackFetch)
+                                    first = false
+                                }
+                                readTs(start, length)
+                            }
                         }
-                        readTs(start, length)
                     }
                 } else if (hlsSegment == null) {
                     val vtt = subIndex != null && resource.endsWith(".vtt")

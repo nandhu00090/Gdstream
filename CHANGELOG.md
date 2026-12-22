@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.11]
+
+- Hold the inline video size through rotation and avoid duplicate surface clipping in Floating PiP.
+- Isolate poster prefetch updates from playback and reduce PCM and Blu-ray range processing overhead.
+
 ## [2.0.18-trailer.10]
 
 - Reuse decoded artwork, simplify floating player layers and stage Details recommendations while browsing during playback.

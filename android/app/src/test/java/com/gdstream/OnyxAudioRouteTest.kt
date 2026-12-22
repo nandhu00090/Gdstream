@@ -6,6 +6,53 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OnyxAudioRouteTest {
+    @Test fun unityHandsOffTheDecoderSliceWithoutReadingOrCopying() {
+        val handoff = PcmHandoff()
+        for (level in listOf(50, 100)) {
+            val gain = PcmBoost.multiplier(level)
+            val input = java.nio.ByteBuffer.allocateDirect(16).apply { position(4); limit(12) }
+            assertTrue(handoff.borrow(input, gain))
+            assertEquals(4, input.position())
+            assertSame(input, handoff.drain())
+            assertNull(handoff.drain())
+            input.getInt()
+            assertEquals(4, input.remaining())
+            assertTrue(handoff.borrow(input, gain))
+            assertSame(input, handoff.drain())
+            assertNull(handoff.drain())
+            input.getInt()
+            assertFalse(input.hasRemaining())
+            assertFalse(handoff.borrow(input, PcmBoost.multiplier(101)))
+        }
+    }
+
+    @Test fun interpolatedLimiterPreservesTheSoftKneeThroughTwoHundredPercent() {
+        val peak = PcmBoost.multiplier(200)
+        for (i in 0..32768) {
+            val sample = i * peak / 32768f
+            val expected = if (sample <= 0.85f) sample else 0.85f + 0.15f * kotlin.math.tanh((sample - 0.85f) / 0.15f)
+            assertEquals(expected, PcmBoost.limit(sample), 0.000001f)
+            assertEquals(-expected, PcmBoost.limit(-sample), 0.000001f)
+        }
+    }
+
+    @Test fun viewportChangesPostOneInsetRefreshAfterAQuietFrameAndCancelOnDestroy() {
+        val queue = mutableListOf<Runnable>()
+        var applied = 0
+        val viewport = ViewportRefresh({ queue.add(it) }, { queue.remove(it) }) { applied++ }
+        repeat(4) { viewport.schedule() }
+        assertEquals(1, queue.size)
+        queue.removeAt(0).run()
+        viewport.schedule()
+        queue.removeAt(0).run()
+        assertEquals(0, applied)
+        queue.removeAt(0).run()
+        assertEquals(1, applied)
+        viewport.schedule()
+        viewport.cancel()
+        assertTrue(queue.isEmpty())
+    }
+
     @Test fun stereoPcmHasHeadroomUnderDecoderAndScrollingLoad() {
         val framesAt48k = OnyxGainAudioProcessor.PCM_MIN_US * 48000L / 1_000_000
         assertEquals(31200L, framesAt48k)

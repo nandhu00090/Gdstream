@@ -72,6 +72,13 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 player.removeAnalyticsListener(this)
                 lease.close()
             }
+            // Media3 owns the audio-priority playback looper. Keep its diagnostics
+            // off disk and capture buffered time to distinguish decoder and source starvation.
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                                         bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                DebugLogger.logDeferred("ISO_AUDIO_UNDERRUN",
+                    "bufferMs=$bufferSizeMs feedGapMs=$elapsedSinceLastFeedMs bufferedMs=${eventTime.totalBufferedDurationMs}")
+            }
             override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) = close()
             override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
                 if (state == androidx.media3.common.Player.STATE_IDLE && player.playbackState == state && player.playerError == null) close()

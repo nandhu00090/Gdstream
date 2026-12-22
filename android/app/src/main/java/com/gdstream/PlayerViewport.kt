@@ -14,6 +14,41 @@ import androidx.media3.ui.SubtitleView
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.ViewGroupManager
 
+/** One callback after a quiet frame, even if focus, bars and rotation change together. */
+internal class ViewportRefresh(
+    private val post: (Runnable) -> Unit,
+    private val remove: (Runnable) -> Unit,
+    private val refresh: () -> Unit
+) : Runnable {
+    private var pending = false
+    private var changed = false
+
+    fun schedule() {
+        if (!pending) {
+            pending = true
+            post(this)
+        }
+        changed = true
+    }
+
+    override fun run() {
+        if (!pending) return
+        if (changed) {
+            changed = false
+            post(this)
+        } else {
+            pending = false
+            refresh()
+        }
+    }
+
+    fun cancel() {
+        if (pending) remove(this)
+        pending = false
+        changed = false
+    }
+}
+
 /** React's animated picture is the first child. The last child always has the same
  * centered FIT bounds as PlayerView's content frame at normal zoom, including DVD pixel aspect. */
 internal class PlayerViewport(context: Context) : FrameLayout(context) {
@@ -25,46 +60,8 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
         addView(subtitlePlane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
     }
 
-    private var cornerPx = 0f
-    private val dockOutline = object : android.view.ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: android.graphics.Outline) {
-            outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
-        }
-    }
-
-    fun setDockRadius(dp: Float) {
-        val pixels = dp * resources.displayMetrics.density
-        if (pixels == cornerPx) return
-        cornerPx = pixels
-        outlineProvider = if (pixels > 0f) dockOutline else android.view.ViewOutlineProvider.BACKGROUND
-        clipToOutline = pixels > 0f
-        invalidateOutline()
-    }
-
-    private var lastInsets: androidx.core.graphics.Insets? = null
-    // System bars and the cutout can change separately within one rotation frame.
-    private val refreshLayout = Runnable {
-        if (isAttachedToWindow && !rootView.isLayoutRequested) rootView.requestLayout()
-    }
-
-    override fun onDetachedFromWindow() {
-        removeCallbacks(refreshLayout)
-        lastInsets = null
-        super.onDetachedFromWindow()
-    }
-
-    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
-        val compat = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
-        val edges = compat.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
-            androidx.core.view.WindowInsetsCompat.Type.displayCutout())
-        if (edges != lastInsets) {
-            lastInsets = edges
-            removeCallbacks(refreshLayout)
-            postOnAnimation(refreshLayout)
-        }
-        return super.onApplyWindowInsets(insets)
-    }
-
+    // The animation owner supplies the single picture mask. No outline on the
+    // video ancestor or inset-driven root traversal during SurfaceView resize.
     fun fitSubtitles(size: VideoSize) {
         val aspect = if (size.width > 0 && size.height > 0) {
             size.width * size.pixelWidthHeightRatio / size.height
@@ -83,9 +80,6 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
 internal class PlayerViewportManager : ViewGroupManager<PlayerViewport>() {
     override fun getName() = "GDStreamPlayerViewport"
     override fun createViewInstance(reactContext: ThemedReactContext) = PlayerViewport(reactContext)
-    @com.facebook.react.uimanager.annotations.ReactProp(name = "dockRadius")
-    fun setDockRadius(view: PlayerViewport, radius: Float) = view.setDockRadius(radius)
-
     // React inserts/removes only its own children, before the fixed native subtitle plane.
     override fun getChildCount(parent: PlayerViewport) = parent.childCount - 1
 }

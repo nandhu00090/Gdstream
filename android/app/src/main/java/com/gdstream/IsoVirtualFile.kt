@@ -51,8 +51,12 @@ internal class IsoVirtualFile(
     val size: Long = if (bdav) (rawSize / 192L) * 188L else rawSize
 
     fun readRaw(start: Long, length: Int, fetch: (Long, Long) -> ByteArray): ByteArray {
+        return collect(start, length, false, fetch)
+    }
+
+    private fun collect(start: Long, length: Int, borrow: Boolean, fetch: (Long, Long) -> ByteArray): ByteArray {
         require(start >= 0 && length >= 0 && start <= rawSize - length)
-        val output = ByteArray(length)
+        var output: ByteArray? = null
         var skip = start
         var pos = 0
         for ((offset, size) in extents) {
@@ -61,27 +65,31 @@ internal class IsoVirtualFile(
             if (offset >= 0 && take > 0) {
                 val data = fetch(offset + skip, offset + skip + take - 1)
                 if (data.size != take) throw EOFException("Truncated ISO extent: ${data.size}/$take bytes")
+                // A complete contiguous fetch can feed read-only M2TS unpacking
+                // directly. Patching callers still require a private mutable copy.
+                if (borrow && take == length) return data
+                if (output == null) output = ByteArray(length)
                 data.copyInto(output, pos)
             }
             pos += take
-            if (pos == length) return output
+            if (pos == length) break
             skip = 0
         }
         if (pos != length) throw EOFException("Incomplete ISO extent map")
-        return output
+        return output ?: ByteArray(length)
     }
 
-    fun read(start: Long, length: Int, fetch: (Long, Long) -> ByteArray, patchPacket: (ByteArray, Int) -> Unit): ByteArray {
+    fun read(start: Long, length: Int, fetch: (Long, Long) -> ByteArray, patchPacket: ((ByteArray, Int) -> Unit)? = null): ByteArray {
         require(start >= 0 && length >= 0 && start <= size - length)
         if (!bdav || length == 0) return readRaw(start, length, fetch)
         val firstPacket = start / 188L
         val lastPacket = (start + length - 1) / 188L
-        val raw = readRaw(firstPacket * 192L, ((lastPacket - firstPacket + 1) * 192L).toInt(), fetch)
+        val raw = collect(firstPacket * 192L, ((lastPacket - firstPacket + 1) * 192L).toInt(), patchPacket == null, fetch)
         val result = ByteArray(length)
         var output = 0
         var skip = (start % 188L).toInt()
         for (p in raw.indices step 192) {
-            patchPacket(raw, p + 4)
+            patchPacket?.invoke(raw, p + 4)
             val take = minOf(188 - skip, length - output)
             raw.copyInto(result, output, p + 4 + skip, p + 4 + skip + take)
             output += take

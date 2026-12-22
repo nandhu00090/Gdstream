@@ -14,18 +14,40 @@ import kotlin.math.*
 
 internal object PcmBoost {
     fun multiplier(percent: Int) = 10.0.pow((percent.coerceIn(100, 200) - 100) * 0.14 / 20).toFloat()
+    // Precompute the same soft knee once. Linear interpolation avoids a tanh
+    // per clipped sample and keeps the error below one PCM16 quantization step.
+    private const val STEPS = 4096
+    private val knee = FloatArray(STEPS + 1) { i ->
+        0.85f + 0.15f * tanh(i.toFloat() / (STEPS * 0.15f))
+    }
+
     fun limit(sample: Float): Float {
         if (sample.isNaN()) return 0f
         val magnitude = abs(sample)
         if (magnitude <= 0.85f) return sample
-        val peak = 0.85f + 0.15f * tanh((magnitude - 0.85f) / 0.15f)
+        val scaled = (magnitude - 0.85f) * STEPS
+        if (scaled >= STEPS) return if (sample < 0f) -1f else 1f
+        val index = scaled.toInt()
+        val peak = knee[index] + (knee[index + 1] - knee[index]) * (scaled - index)
         return if (sample < 0f) -peak else peak
     }
 }
 
+// Keep the processor in the chain for live boost changes. At unity the decoder
+// owns the original buffer until the sink drains it, including partial writes.
+internal class PcmHandoff {
+    private var pending: ByteBuffer? = null
+    fun borrow(input: ByteBuffer, gain: Float): Boolean {
+        if (gain != 1f) return false
+        pending = input
+        return true
+    }
+    fun drain(): ByteBuffer? = pending.also { pending = null }
+    fun hasRemaining() = pending?.hasRemaining() == true
+}
+
 internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudioProcessor() {
-    private var borrowed = AudioProcessor.EMPTY_BUFFER
-    private var reportFormat = true
+    private val handoff = PcmHandoff()
     @Volatile private var configured = AudioFormat.NOT_SET
 
     override fun onConfigure(input: AudioFormat): AudioFormat {
@@ -35,42 +57,33 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
     }
 
     override fun onFlush() {
-        borrowed = AudioProcessor.EMPTY_BUFFER
+        handoff.drain()
         configured = inputAudioFormat
-        reportFormat = true
+        log()
     }
     override fun onReset() { configured = AudioFormat.NOT_SET }
 
     override fun queueInput(input: ByteBuffer) {
         if (!input.hasRemaining()) return
-        if (reportFormat) {
-            reportFormat = false
-            log()
-        }
         val gain = multiplier
-        if (gain == 1f) {
-            // Keep the processor in the chain for live changes, without copying or touching samples.
-            // Share its position too: the decoder retains ownership until the sink drains it.
-            borrowed = input
-            return
-        }
+        if (handoff.borrow(input, gain)) return
+        // BaseAudioProcessor retains the direct output across buffers.
         val output = replaceOutputBuffer(input.remaining())
         if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) {
             while (input.hasRemaining()) output.putFloat(PcmBoost.limit(input.float * gain))
         } else {
+            val normalizedGain = gain / 32768f
             while (input.hasRemaining()) {
-                val sample = PcmBoost.limit(input.short * (gain / 32768f))
+                val sample = PcmBoost.limit(input.short * normalizedGain)
                 output.putShort((sample * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
             }
         }
         output.flip()
     }
 
-    override fun getOutput(): ByteBuffer = if (borrowed.hasRemaining()) borrowed.also {
-        borrowed = AudioProcessor.EMPTY_BUFFER
-    } else super.getOutput()
+    override fun getOutput(): ByteBuffer = handoff.drain() ?: super.getOutput()
 
-    override fun isEnded() = super.isEnded() && !borrowed.hasRemaining()
+    override fun isEnded() = super.isEnded() && !handoff.hasRemaining()
 
     private fun log() {
         val fmt = configured

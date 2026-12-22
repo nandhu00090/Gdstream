@@ -12,6 +12,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class IsoVirtualFileTest {
+    @Test fun contiguousUnpatchedReadsStripHeadersAndPatchingNeverMutatesSharedInput() {
+        val file = IsoVirtualFile(listOf(50L to 384L), true)
+        val bytes = ByteArray(384) { it.toByte() }
+        val fetch = { start: Long, end: Long ->
+            assertEquals(50L, start)
+            assertEquals(433L, end)
+            bytes
+        }
+        val expected = bytes.copyOfRange(5, 192) + bytes.copyOfRange(196, 383)
+        assertArrayEquals(expected, file.read(1, 374, fetch))
+        val patched = file.read(1, 374, fetch) { data, index -> data[index] = 0 }
+        assertEquals(0, patched[187].toInt())
+        assertEquals(196.toByte(), bytes[196])
+        assertArrayEquals(expected, file.read(1, 374, fetch))
+    }
+
     private val noPatch: (ByteArray, Int) -> Unit = { _, _ -> }
 
     private class Media(packets: Int = 12000) {

@@ -76,7 +76,7 @@ class MainActivity : ReactActivity(), ReactInstanceEventListener, ExtraWindowEve
   }
 
   override fun onDestroy() {
-    window.decorView.removeCallbacks(playerLayout)
+    insetRefresh.cancel()
     (application as MainApplication).reactHost.removeReactInstanceEventListener(this)
     navigationContext?.removeExtraWindowEventListener(this)
     legacyDialogs.keys.toList().forEach(::onExtraWindowDestroy)
@@ -119,19 +119,16 @@ class MainActivity : ReactActivity(), ReactInstanceEventListener, ExtraWindowEve
     }
   }
 
-  private val playerLayout = Runnable {
-    val content = findViewById<android.view.ViewGroup>(android.R.id.content) ?: return@Runnable
-    // Include same-size cutout swaps, which may not trigger a dimension event.
-    for (index in 0 until content.childCount) content.getChildAt(index).requestLayout()
-    content.requestLayout()
-    content.requestApplyInsets()
+  // WindowManager already measures the activity on rotation. Let the surface
+  // follow that transaction and request just the final cutout/system bar insets.
+  private val insetRefresh by lazy {
+    val decor = window.decorView
+    ViewportRefresh({ decor.postOnAnimation(it) }, { decor.removeCallbacks(it) }) {
+      if (decor.isAttachedToWindow) decor.requestApplyInsets()
+    }
   }
 
-  private fun refreshPlayerLayout() {
-    // PiP, immersive mode and rotation can all request the same traversal.
-    window.decorView.removeCallbacks(playerLayout)
-    window.decorView.postOnAnimation(playerLayout)
-  }
+  private fun refreshPlayerLayout() = insetRefresh.schedule()
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)

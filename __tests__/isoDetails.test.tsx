@@ -2100,6 +2100,7 @@ test('portrait buffering stays centered with and without controls and boost cros
   await pressControl('player_fullscreen');
   await Renderer.act(async () => {
     get('player-root').props.onLayout({nativeEvent: {layout: {width: 800, height: 400}}});
+    jest.advanceTimersByTime(32);
   });
   await toggle();
   const manager = NativeModules.VideoPlayerManager;
@@ -2198,6 +2199,7 @@ test('Fit, Fill and pinch zoom only move the picture while both edge meters and 
     const root = get('player-root');
     await Renderer.act(async () => {
       root.props.onLayout({nativeEvent: {layout: {width: 904, height: 407}}});
+      jest.advanceTimersByTime(32);
       root.findByType(SafeAreaListener).props.onChange({insets: {top: 0, bottom: 0, left: 38, right: 0}});
     });
     const foreground = get('player-overlay-viewport'), media = get('player-media-viewport');
@@ -2324,6 +2326,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     expect(get('hud-header').findAllByProps({focusId: 'player_lock'})).toHaveLength(0);
     await Renderer.act(async () => {
       get('player-root').props.onLayout({nativeEvent: {layout: {width: 904, height: 408}}});
+      jest.advanceTimersByTime(32);
       get('player-root').findByType(SafeAreaListener).props.onChange({insets: {top: 0, left: 0, right: 38, bottom: 16}});
     });
     const display = get('player-gesture-surface');
@@ -3370,6 +3373,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   for (const [width, height, left, right] of [[393, 852, 0, 0], [852, 393, 40, 0], [240, 135, 0, 0], [852, 369, 0, 40]]) {
     await Renderer.act(async () => {
       get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}});
+      jest.advanceTimersByTime(32);
       get('player-root').findByType(SafeAreaListener).props.onChange({insets: {top: 0, bottom: 0, left, right}});
     });
     const fill = {position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, width: '100%', height: '100%'};
@@ -4940,7 +4944,15 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
       });
     });
     expect(get('player-root').props === root).toBe(true);
-    await Renderer.act(async () => layout(844, 390));
+    const frame = () => StyleSheet.flatten(get('watch-frame').props.style);
+    const inlineHeight = frame().height;
+    await Renderer.act(async () => { layout(390, 844); jest.advanceTimersByTime(32); });
+    expect(frame().height).toBe(inlineHeight);
+    expect(get('player-root').props === root).toBe(true);
+    await Renderer.act(async () => { layout(824, 390); layout(844, 390); });
+    expect(frame().height).toBe(inlineHeight);
+    await Renderer.act(async () => { jest.advanceTimersByTime(32); });
+    expect(frame()).toMatchObject({width: 844, height: 390});
     const measured = get('player-root').props;
     expect(measured === root).toBe(false);
     await Renderer.act(async () => { layout(0, 0); layout(844, 390); });
@@ -4957,7 +4969,8 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     expect(StyleSheet.flatten(get('player-overlay-viewport').props.style).backgroundImage).toBeUndefined();
     expect(StyleSheet.flatten(get('watch-frame').props.style).elevation).toBeUndefined();
     expect(StyleSheet.flatten(get('miniplayer').props.style).elevation).toBeUndefined();
-    expect(get('player-media-viewport').props.dockRadius).toBeGreaterThan(0);
+    expect(get('player-media-viewport').props.dockRadius).toBeUndefined();
+    expect(StyleSheet.flatten(get('player-media-viewport').props.style).overflow).toBeUndefined();
     expect(renderer.root.findByType('Video' as any)).toBe(video);
   } finally {
     await Renderer.act(async () => Dimensions.set(original));
@@ -4986,6 +4999,11 @@ test('docked clock and durable checkpoints do not commit Home, tabs, Search or m
   }
   const surface = video.props;
   const mini = get('mini-body').props;
+  const playerRoot = get('player-root').props;
+  const grid = renderer.root.findAllByType(FlatList)[0];
+  await Renderer.act(async () => grid.props.onViewableItemsChanged({viewableItems: [{index: 1}]}));
+  expect(get('player-root').props === playerRoot).toBe(true);
+  expect(get('mini-body').props === mini).toBe(true);
   const tick = async (start: number) => {
     commits.mockClear();
     jest.setSystemTime(Date.now() + 13000);

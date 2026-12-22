@@ -58,6 +58,7 @@ import {HeroPlaceholder, type HeroCard} from './src/components/StudioRails';
 import {HeroAmbientFrame} from './src/components/HeroAmbientFrame';
 import {FeaturedHero} from './src/components/FeaturedHero';
 import {usePlaybackNotice} from './src/player/usePlaybackNotice';
+import {useFullscreenFrame} from './src/player/useFullscreenFrame';
 import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
@@ -451,7 +452,7 @@ const parseSeasonFolderSpecs = (folderName: string): string[] => {
 };
 
 const PlayerViewport = Platform.OS === 'android'
-  ? requireNativeComponent<ViewProps & {dockRadius?: number}>('GDStreamPlayerViewport')
+  ? requireNativeComponent<ViewProps>('GDStreamPlayerViewport')
   : View;
 
 const zoomPctToScale = (pct: number): number => {
@@ -1228,6 +1229,48 @@ const AccountBootstrap = (props: AccountProps) => {
 
 const NO_HISTORY: WatchEntry[] = [];
 const NO_LIST: MyListEntry[] = [];
+// Scrolling changes the prefetch window, not the catalog or the live player.
+type PosterPosition = {scope: object; first: number};
+const CatalogPosterPrefetch = React.memo(function CatalogPosterPrefetch({
+  position, scanScope, displayedFiles, metadataMap, ahead, numColumns, catalogActive, isInsideFolder, vaultReady, enrichVisibleArt,
+}: {
+  position: PlayerValue<PosterPosition>; scanScope: object; displayedFiles: any[]; metadataMap: Record<string, MediaMetadata>;
+  ahead: number; numColumns: number; catalogActive: boolean; isInsideFolder: boolean; vaultReady: boolean; enrichVisibleArt: boolean;
+}) {
+  const posterWindow = React.useSyncExternalStore(position.subscribe, position.snapshot);
+  const posterStart = posterWindow.scope === scanScope ? posterWindow.first : 0;
+  const [prefetch] = useState(() => new ArtworkPrefetch());
+  const posterPlan = useMemo(() => JSON.stringify(catalogActive ? displayedFiles.slice(posterStart, posterStart + ahead + numColumns).map(item => {
+    const meta = titleMeta(item, metadataMap);
+    const target = !isInsideFolder && (meta.tmdbId || meta.title || meta.poster) ? artworkTarget(meta, meta.mediaType === 'tv') : '';
+    return [target, displayArtwork(titleArtwork.snapshot(target)?.posterUrl || meta.poster || item.posterUrl, 'poster')];
+  }) : []), [catalogActive, displayedFiles, posterStart, ahead, numColumns, metadataMap, isInsideFolder]);
+  useEffect(() => {
+    let live = true;
+    const plan: [string, string | undefined][] = JSON.parse(posterPlan);
+    const urls = plan.map(([, uri]) => uri);
+    prefetch.update(urls);
+    let next = 0;
+    const metadataEnabled = vaultReady;
+    async function warmArt() {
+      while (live && next < plan.length && enrichVisibleArt && metadataEnabled) {
+        const index = next++;
+        const [target] = plan[index];
+        if (!target) continue;
+        const art = await titleArtwork.load(target, metadataEnabled);
+        const uri = displayArtwork(art?.posterUrl, 'poster');
+        if (live && uri && urls[index] !== uri) {
+          urls[index] = uri;
+          prefetch.update(urls);
+        }
+      }
+    }
+    void Promise.all([warmArt(), warmArt()]);
+    return () => { live = false; prefetch.update([]); };
+  }, [prefetch, posterPlan, enrichVisibleArt, vaultReady]);
+  return null;
+});
+
 const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accountLegacy, initialViewMode, accountTracks, titleCache, profileNavigation}: AccountProps & {
   profileNavigation: ProfileNavigation;
   accountTracks: TrackPreferences; titleCache: CatalogTitleCache; accountLegacy: boolean; initialViewMode: CatalogViewMode;
@@ -1456,6 +1499,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     homeVisible !== false && !profileNavigation.covered ? trailer : null;
   const inlineLayout = launchingInline || !!inlineSession || !!activeTrailer;
   const mainFullscreen = !!session && presentation === 'fullscreen';
+  const [fullscreenFrame, measurePlayerRoot] = useFullscreenFrame(mainFullscreen, syncPlayerFrame);
   const immersive = mainFullscreen || !!activeTrailer?.fullscreen;
   const trailerBack = useCallback(() => {
     setTrailer(current => current?.fullscreen ? {...current, fullscreen: false} : null);
@@ -3055,56 +3099,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const ahead = searchQuery ? 12 : 16;
   const heroFiles = useRef<any[]>([]);
   const reportHeroFiles = useCallback((files: any[]) => { heroFiles.current = files; }, []);
-  const [posterWindow, setPosterWindow] = useState({scope: scanScope, first: 0});
+  const [position] = useState(() => new PlayerValue<PosterPosition>({scope: scanScope, first: 0}));
   const viewScope = useRef(scanScope);
   viewScope.current = scanScope;
   const onPosterView = useCallback(({viewableItems}: {viewableItems: Array<{index?: number | null}>}) => {
     const first = viewableItems[0]?.index;
     if (first == null) return;
     const scope = viewScope.current;
-    setPosterWindow(old => old.scope === scope && old.first === first ? old : {scope, first});
-  }, []);
+    if (position.current.scope !== scope || position.current.first !== first) position.set({scope, first});
+  }, [position]);
   const insideRef = useRef(isInsideFolder);
   insideRef.current = isInsideFolder;
   const onHomePosterView = useCallback((event: Parameters<typeof onPosterView>[0]) => {
     if (!insideRef.current) onPosterView(event);
   }, [onPosterView]);
-  const posterStart = posterWindow.scope === scanScope ? posterWindow.first : 0;
   // Keep the title scan stable during a fling. Only the small image prefetch window follows scrolling.
   const firstNames = useMemo(() => JSON.stringify(displayedFiles.slice(0, ahead).flatMap(item =>
     [item.name, item._folderName, ...(item._versions || []).map((v: any) => v.name)].filter(Boolean))), [displayedFiles, ahead]);
   React.useLayoutEffect(() => { firstCatalogNames.current = new Set(JSON.parse(firstNames)); }, [firstNames]);
-  const [prefetch] = useState(() => new ArtworkPrefetch());
-  const posterPlan = useMemo(() => JSON.stringify(catalogActive ? displayedFiles.slice(posterStart, posterStart + ahead + numColumns).map(item => {
-    const meta = titleMeta(item, metadataMap);
-    const target = !isInsideFolder && (meta.tmdbId || meta.title || meta.poster) ? artworkTarget(meta, meta.mediaType === 'tv') : '';
-    return [target, displayArtwork(titleArtwork.snapshot(target)?.posterUrl || meta.poster || item.posterUrl, 'poster')];
-  }) : []), [catalogActive, displayedFiles, posterStart, ahead, numColumns, metadataMap, isInsideFolder]);
-  const enrichVisibleArt = visibleDone === scanScope && vaultReady;
-  useEffect(() => {
-    let live = true;
-    const plan: [string, string | undefined][] = JSON.parse(posterPlan);
-    const urls = plan.map(([, uri]) => uri);
-    prefetch.update(urls);
-    let next = 0;
-    const metadataEnabled = vaultReady;
-    async function warmArt() {
-      while (live && next < plan.length && enrichVisibleArt && metadataEnabled) {
-        const index = next++;
-        const [target] = plan[index];
-        if (!target) continue;
-        const art = await titleArtwork.load(target, metadataEnabled);
-        const uri = displayArtwork(art?.posterUrl, 'poster');
-        if (live && uri && urls[index] !== uri) {
-          urls[index] = uri;
-          prefetch.update(urls);
-        }
-      }
-    }
-    void Promise.all([warmArt(), warmArt()]);
-    return () => { live = false; prefetch.update([]); };
-  }, [prefetch, posterPlan, enrichVisibleArt]);
-
   const catalogFlights = useRef(new Map<string, Promise<MediaMetadata | null>>());
   useEffect(() => {
     if (catalogActive && vaultReady && activeRawFiles.length) void loadSavedTimesForFiles(activeRawFiles);
@@ -5780,8 +5792,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
       <View testID="player-root" collapsable={false} pointerEvents="box-none"
-        style={[styles.playerWrapper, {backgroundColor: 'transparent'}]}
-        onLayout={({nativeEvent: {layout}}) => { if (immersive) syncPlayerFrame(layout); }}>
+        style={[styles.playerWrapper, {backgroundColor: mainFullscreen ? 'black' : 'transparent'}]}
+        onLayout={({nativeEvent: {layout}}) => measurePlayerRoot(layout)}>
         {/* Android's safe-area provider ignores pointerEvents. Measure in a
             touch-disabled sibling so the native provider can't claim the feed. */}
         <View collapsable={false} pointerEvents="none" style={{flex: 1}}>
@@ -5792,11 +5804,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       {/* While docked only the separately sized FloatingControls accept touches. */}
       <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked || floating.settling ? 'none' : 'box-none'}
         onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
-        style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
+        style={[styles.playerWrapper, fullscreenFrame ?? (mainFullscreen && IS_TV ? null :
+          {top: dockInsets.top, width: bounds.width, height: bounds.height, bottom: undefined, right: undefined, overflow: 'hidden'}),
           watchFrameStyle, docked && {backgroundColor: '#07080C'}]}>
         <PlayerViewport testID="player-media-viewport"
-          dockRadius={docked && !floating.settling ? 12 * bounds.width / bounds.picture : 0}
-          style={[styles.videoPlayer, {overflow: 'hidden'}]}>
+          style={[styles.videoPlayer, mainFullscreen && {overflow: 'hidden'}]}>
         <Animated.View
           testID="player-picture" collapsable={false}
           pointerEvents="none"
@@ -7260,6 +7272,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <StatusBar hidden={immersive} barStyle="light-content" />
       <CatalogWindowObserver frozen={immersive} current={feedSize} update={setFeedSize}/>
 
+      <CatalogPosterPrefetch position={position} scanScope={scanScope} displayedFiles={displayedFiles}
+        metadataMap={metadataMap} ahead={ahead} numColumns={numColumns} catalogActive={catalogActive}
+        isInsideFolder={isInsideFolder} vaultReady={vaultReady} enrichVisibleArt={visibleDone === scanScope && vaultReady}/>
       <CatalogSurface covered={!catalogActive && !watchingSeries}>
       <View testID="catalog-frame" style={IS_TV ? {flex: 1} : {width, height}}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>

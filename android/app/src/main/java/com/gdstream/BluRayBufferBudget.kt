@@ -20,7 +20,7 @@ internal object BluRayBufferBudget {
                 val used = allocator.totalBytesAllocated
                 if (used >= target && parameters.bufferedDurationUs < 500_000 && !reportedPressure) {
                     reportedPressure = true
-                    DebugLogger.log("ISO_BUFFER_PRESSURE", "allocated=$used ceiling=$ceiling bufferedUs=${parameters.bufferedDurationUs}")
+                    DebugLogger.logDeferred("ISO_BUFFER_PRESSURE", "allocated=$used ceiling=$ceiling bufferedUs=${parameters.bufferedDurationUs}")
                 } else if (parameters.bufferedDurationUs >= 5_000_000) {
                     reportedPressure = false
                 }

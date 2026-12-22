@@ -40,7 +40,7 @@ function PosterRequest({uri, imageTestID, onLoad, onError, onLoadEnd}: Props & {
       onLoad={() => { success.current = true; onLoad?.(); }}
       onError={() => { success.current = false; loaded.delete(uri); opacity.setValue(0); setVisible(false); setStatus('failed'); onError?.(); }}
       onLoadEnd={() => {
-        if (success.current) { remember(uri); setStatus('loaded'); }
+        if (success.current) { remember(uri); if (!visible) setStatus('loaded'); }
         onLoadEnd?.();
       }}/>
   </>;

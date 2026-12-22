@@ -6,6 +6,31 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 
+// Keep the six network workers below Media3's audio priority. Scope the
+// adjustment to playback work so pooled threads never promote later probes.
+internal object DiscScheduling {
+    private const val PRIORITY = -2
+
+    fun promote(): Int? = try {
+        val current = android.os.Process.getThreadPriority(android.os.Process.myTid())
+        if (current <= PRIORITY) null else {
+            android.os.Process.setThreadPriority(PRIORITY)
+            current
+        }
+    } catch (_: RuntimeException) { null } catch (_: LinkageError) { null }
+
+    inline fun <T> playback(enabled: Boolean, block: () -> T): T {
+        val previous = if (enabled) promote() else null
+        try {
+            return block()
+        } finally {
+            if (previous != null) try {
+                android.os.Process.setThreadPriority(previous)
+            } catch (_: RuntimeException) { /* Vendor priority restrictions. */ }
+        }
+    }
+}
+
 /** Only the six active transfers hold arrays. Completed lookahead lives on disk. */
 internal class IsoDiscPolicy(heapMax: Long, lowRam: Boolean, television: Boolean) {
     val constrained = lowRam || television || heapMax <= (256L shl 20)
@@ -619,6 +644,8 @@ internal class IsoChunkCache(
                         }
                     }
                 }) {
+                    override fun run() = DiscScheduling.playback(key.discBytes != 0 && !isDone) { super.run() }
+
                     override fun setException(error: Throwable) {
                         // Future.get() may return before done() runs. A retry must see a new flight.
                         synchronized(lock) { flights.remove(key, created) }
