@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OnyxAudioRouteTest {
+    @Test fun stereoPcmHasHeadroomUnderDecoderAndScrollingLoad() {
+        val framesAt48k = OnyxGainAudioProcessor.PCM_MIN_US * 48000L / 1_000_000
+        assertEquals(31200L, framesAt48k)
+        assertTrue(OnyxGainAudioProcessor.PCM_MAX_US in OnyxGainAudioProcessor.PCM_MIN_US..1_000_000)
+    }
+
+    @Test fun gridsRespectSmallHeapAndAbsoluteBitmapLimits() {
+        assertEquals(16 shl 20, bitmapBudget(96, true))
+        assertEquals(24 shl 20, bitmapBudget(512, true))
+        assertEquals(96 shl 20, bitmapBudget(512, false))
+    }
+
     @Test fun bluetoothAlwaysMixesSurroundEvenIfTheDeviceReportsEightChannels() {
         for (type in listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
             AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST)) {

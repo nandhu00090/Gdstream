@@ -14,6 +14,7 @@ class MainApplication : Application(), ReactApplication {
       context = applicationContext,
       packageList =
         PackageList(this).packages.apply {
+          add(0, OnyxImagePackage())
           add(VideoPlayerPackage())
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
@@ -29,7 +30,7 @@ class MainApplication : Application(), ReactApplication {
       SecurityVaultModule.evictIsoChunks()
       VideoPlayerModule.trimSubtitleMemory()
     }
-    DebugLogger.log("MEMORY_TRIM", "level=$level evicted=$pressure heapUsed=${heap.totalMemory() - heap.freeMemory()} heapMax=${heap.maxMemory()}")
+    DebugLogger.logDeferred("MEMORY_TRIM", "level=$level evicted=$pressure heapUsed=${heap.totalMemory() - heap.freeMemory()} heapMax=${heap.maxMemory()}")
   }
 
   override fun onCreate() {

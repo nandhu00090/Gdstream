@@ -65,7 +65,20 @@ internal object DebugLogger {
     private val exporter = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "GDStreamDebugExport").apply { isDaemon = true }
     }
-    private var store: DebugLogStore? = null
+    @Volatile private var store: DebugLogStore? = null
+    private val deferredSlots = java.util.concurrent.Semaphore(64)
+
+    // Audio and UI callbacks must never wait for the file lock, rotation or export.
+    // Bound diagnostic backlog and drop queued events when the session changes.
+    fun logDeferred(tag: String, message: String) {
+        val session = store ?: return
+        if (!deferredSlots.tryAcquire()) return
+        exporter.execute {
+            try {
+                synchronized(this) { if (store === session) log(tag, message) }
+            } finally { deferredSlots.release() }
+        }
+    }
     private var crashMarker: File? = null
     private var export: ((String, Boolean) -> Unit)? = null
     private var exportedStore: DebugLogStore? = null

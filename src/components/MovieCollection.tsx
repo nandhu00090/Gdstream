@@ -6,7 +6,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import {CachedPosterImage} from './CachedPosterImage';
 import {MicroPill} from './CatalogArt';
 import {catalogWindow} from './catalogLayout';
-import {displayArtwork, largeArtworkScreen} from './imageSizing';
+import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 import {collectionAction, type CollectionMovie} from './collectionMovies';
 import type {CollectionArt} from './collectionMetadata';
 
@@ -17,11 +17,11 @@ export const CollectionPoster = React.memo(function CollectionPoster({poster, ti
 }) {
   const [failed, setFailed] = useState<string>();
   const uri = displayArtwork(poster, 'poster');
-  if (uri && failed !== uri) return cached ? <CachedPosterImage uri={uri} onError={() => setFailed(uri)}/> : <Image resizeMethod="resize" source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
+  if (uri && failed !== uri) return cached ? <CachedPosterImage uri={uri} onError={() => setFailed(uri)}/> : <Image resizeMethod={artworkResizeMethod(uri)} source={{uri}} style={s.fill} fadeDuration={150} onError={() => setFailed(uri)} />;
   if (!tiles.length) return <View style={s.monogram}><Text style={s.initial}>{name[0]}</Text></View>;
   const row = (images: string[]) => <View style={s.collageRow}>{images.map(image => {
     const tile = displayArtwork(image, 'avatar');
-    return cached ? <View key={image} style={s.tile}><CachedPosterImage uri={tile}/></View> : <Image resizeMethod="resize" key={image} resizeMode="cover" source={{uri: tile}} style={s.tile} fadeDuration={150} />;
+    return cached ? <View key={image} style={s.tile}><CachedPosterImage uri={tile}/></View> : <Image resizeMethod={artworkResizeMethod(tile)} key={image} resizeMode="cover" source={{uri: tile}} style={s.tile} fadeDuration={150} />;
   })}</View>;
   return <View testID="collection-collage" style={s.collage}>{row(tiles.slice(0, 2))}{tiles.length > 2 && row(tiles.slice(2, 4))}</View>;
 });
@@ -38,12 +38,13 @@ const MoviePart = React.memo(function MoviePart({movie, part, Button, open, inde
   recordFocus: (inFolder: boolean, id: string) => void;
 }) {
   const id = 'fcard_' + index;
+  const poster = displayArtwork(movie.poster, 'poster');
   const onFocus = useCallback(() => recordFocus(true, id), [recordFocus, id]);
   const onPress = useCallback(() => open(movie.file), [movie.file, open]);
   return <Animated.View style={[s.slot, rise(entrance)]}><Button catalog mediaCard activeScale={0.97} focusId={id} focusedStyle={s.focus}
     onFocus={onFocus} onPress={onPress} accessibilityRole="button" accessibilityLabel={'Part ' + part + ', ' + movie.title} style={s.part}>
     <View style={s.poster}>
-      {movie.poster ? <Image resizeMethod="resize" style={s.fill} source={{uri: displayArtwork(movie.poster, 'poster')}} fadeDuration={150} /> :
+      {poster ? <Image resizeMethod={artworkResizeMethod(poster)} style={s.fill} source={{uri: poster}} fadeDuration={150} /> :
         <View style={s.monogram}><Text style={s.initial}>{movie.title[0]}</Text></View>}
       <View style={s.partNumber}><Text style={s.small}>Part {part}</Text></View>
       {movie.progress >= 95 ? <View style={s.watched}><Icon name="check" size={13} color="white"/><Text style={s.small}>Watched</Text></View> :
@@ -102,7 +103,7 @@ export const MovieCollection = React.memo(function MovieCollection({active = tru
       ListHeaderComponent={<Animated.View style={rise(intro)}>
         <View style={{height: heroHeight + insets.top, overflow: 'hidden'}}>
           {!image && <CollectionPoster poster={art?.poster} name={title} tiles={tiles} />}
-          {!!image && <Animated.Image resizeMethod="resize" source={{uri: image}} resizeMode="cover" fadeDuration={150} style={[s.fill, {transform: [
+          {!!image && <Animated.Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="cover" fadeDuration={150} style={[s.fill, {transform: [
             {translateY: scroll.interpolate({inputRange: [0, heroHeight], outputRange: [0, heroHeight * 0.28], extrapolate: 'clamp'})}]}]}/>}
           <View style={s.gradient}/><Text style={s.heading} accessibilityRole="header" numberOfLines={2}>{title}</Text>
         </View>

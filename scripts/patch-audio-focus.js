@@ -1,7 +1,7 @@
 // RNV 6 reports permanent and transient interruptions as the same boolean.
 // Keep transport on the player looper and forward the reason to the HUD/mixer.
 function patchAudioFocus(java) {
-  if (java.includes('private boolean gdFocusHold;')) return java;
+  if (java.includes('private boolean gdFocusHold;')) return patchTransientPause(java);
   function replace(anchor, value) {
     const next = java.replace(anchor, () => value);
     if (next === java) throw new Error('Missing RNV audio focus anchor ' + anchor);
@@ -55,6 +55,20 @@ function patchAudioFocus(java) {
   replace('        eventEmitter.onVideoAudioBecomingNoisy.invoke();', `        if (viewHasDropped) return;
         setPausedModifier(true);
         eventEmitter.onVideoAudioBecomingNoisy.invoke();`);
-  return java;
+  return patchTransientPause(java);
+}
+
+// Also upgrade installs already patched by an earlier branch build.
+function patchTransientPause(java) {
+  const pause = 'if (player.getPlayWhenReady()) player.setPlayWhenReady(false);';
+  if (java.includes('gdFocusHold = true;\n                ' + pause)) return java;
+  const next = java.replace(`if (!gdFocusHold) gdResumeAfterFocus = player.getPlayWhenReady() && !isPaused;
+                gdFocusHold = true;
+                player.setPlayWhenReady(false);`, `if (gdFocusHold) return;
+                gdResumeAfterFocus = player.getPlayWhenReady() && !isPaused;
+                gdFocusHold = true;
+                ${pause}`);
+  if (next === java) throw new Error('Missing RNV transient pause anchor');
+  return next;
 }
 module.exports = {patchAudioFocus};

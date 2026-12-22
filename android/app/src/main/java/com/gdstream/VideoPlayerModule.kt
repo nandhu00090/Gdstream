@@ -612,7 +612,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
     @ReactMethod
     fun setArchiveBridgeAppForeground(foreground: Boolean) {
-        if (foreground) SecurityVaultModule.evictIsoChunks()
+        if (foreground && !ArchiveProxyStreams.hasActivePlayback()) SecurityVaultModule.evictIsoChunks(false)
         ArchiveStreamService.setAppForeground(foreground)
     }
 

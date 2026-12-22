@@ -6,7 +6,7 @@ import {useReducedMotion} from './OnyxGlass';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, DeviceEventEmitter, FlatList, Image, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 import {useTitleArtwork, type TitleArtwork} from './tmdbArtwork';
-import {displayArtwork, largeArtworkScreen} from './imageSizing';
+import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 import {distinctBackdrop} from './tmdbBackdrops';
 import {heroTextCache} from './heroTextDetection';
 
@@ -111,7 +111,7 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
       }]}><ObsidianShimmer hero sweep={!ready}/></Animated.View>}
       <Animated.View testID={'hero-reveal-' + slot} style={[StyleSheet.absoluteFill, {opacity: reveal}]}>
         {!!image && <Animated.View testID={'hero-art-plane-' + slot} style={[StyleSheet.absoluteFill, motion?.back]}>
-          <Image resizeMethod="resize" accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
+          <Image resizeMethod={artworkResizeMethod(image)} accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
             onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }} onError={() => setBackdropReady(true)}/>
         </Animated.View>}
         {decision === 'show' && <>
@@ -120,7 +120,7 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
             <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
               transform: [{translateY: reveal.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
               {(!logo || (logoState !== 'loaded' && (logoState !== 'loading' || timedOut))) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-              {!!logo && logoState !== 'failed' && logoState !== 'unavailable' && <Image resizeMethod="resize" accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
+              {!!logo && logoState !== 'failed' && logoState !== 'unavailable' && <Image resizeMethod={artworkResizeMethod(logo)} accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
                 onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }}
                 onError={() => setLogoState(logoState === 'retrying' ? 'unavailable' : 'failed')}
                 style={{position: 'absolute', left: 0, bottom: 0, opacity: logoState === 'loaded' ? 1 : 0, width: logoWidth, height: logoWidth / ratio,

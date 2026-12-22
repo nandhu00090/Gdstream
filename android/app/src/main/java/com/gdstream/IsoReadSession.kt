@@ -103,7 +103,10 @@ internal class IsoReadSession(
         return AutoCloseable { synchronized(lock) { cancellations.remove(key) }; Unit }
     }
 
-    fun cancel(reason: String = "response finished") {
+    fun cancel(reason: String = "response finished") = cancel(reason, null)
+
+    // Revoke ownership immediately, even when a player callback cannot wait for network teardown.
+    fun cancel(reason: String, closeOn: java.util.concurrent.Executor?) {
         val (reading, sockets, callbacks) = synchronized(lock) {
             if (isCancelled) return
             isCancelled = true
@@ -111,12 +114,16 @@ internal class IsoReadSession(
                 cancellations.clear()
             }
         }
-        log("ISO_REQUEST_CLOSE", reason)
+        DebugLogger.logDeferred("ISO_REQUEST_CLOSE", "request=$id $reason")
         callbacks.forEach { it() }
         // Disconnect off-thread if a range is blocked. Its worker releases the
         // upstream permit in finally, after the connection has unwound.
         sockets.forEach { conn ->
-            if (reading) socketClosers.execute { disconnect(conn) } else disconnect(conn)
+            when {
+                closeOn != null -> closeOn.execute { disconnect(conn) }
+                reading -> socketClosers.execute { disconnect(conn) }
+                else -> disconnect(conn)
+            }
         }
     }
 }

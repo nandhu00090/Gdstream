@@ -19,6 +19,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveRangeRetryTest {
+    @Test fun playerCanRevokeOwnershipWithoutWaitingForSocketClose() {
+        val queue = mutableListOf<Runnable>()
+        val session = IsoReadSession()
+        var closed = false
+        session.track(object : HttpURLConnection(URL("https://media.test/video")) {
+            override fun connect() {}
+            override fun usingProxy() = false
+            override fun disconnect() { closed = true }
+        })
+        session.cancel("release") { queue.add(it) }
+        assertTrue(session.isCancelled)
+        assertFalse(closed)
+        session.cancel("second release")
+        queue.single().run()
+        assertTrue(closed)
+    }
+
     @Test fun nonzeroZipSeekCancelsThePriorUpstreamBeforeItsNextWrite() {
         val registry = ProxyStreamRegistry()
         val size = 4_000_000_000L

@@ -205,3 +205,16 @@ test('the mounted Media3 layout keeps subtitle and output hosts without inflatin
   expect(picture).not.toContain('useController = true');
   expect(installedPlayer).toContain('if (controls) initializePlayerControl();');
 });
+
+test('transient focus loss posts one pause on the player looper and keeps decoder and ISO ownership', () => {
+  const {patchAudioFocus} = require('../scripts/patch-audio-focus');
+  expect(patchAudioFocus(installedPlayer)).toBe(installedPlayer);
+  expect(installedPlayer).toContain('view.mainHandler.post(() -> view.gdFocusChanged(focusChange))');
+  const transient = installedPlayer.split('case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:')[1]
+    .split('case AudioManager.AUDIOFOCUS_GAIN:')[0];
+  expect(transient).toContain('if (gdFocusHold) return;');
+  expect(transient).toContain('if (player.getPlayWhenReady()) player.setPlayWhenReady(false);');
+  const host = installedPlayer.split('public void onHostPause()')[1].split('@Override')[0];
+  expect(host).toContain('setPlayWhenReady(false)');
+  expect(transient + host).not.toMatch(/stopPlayback|releasePlayer|clearSrc|synchronized|\.wait\(|\.join\(/);
+});

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.18-trailer.10]
+
+- Reuse decoded artwork, simplify floating player layers and stage Details recommendations while browsing during playback.
+- Increase PCM buffer headroom and move archive socket shutdown off the player thread.
+
 ## [2.0.18-trailer.9]
 
 - Keep the catalog at its browsing size during fullscreen rotation and downsample artwork for its display slot.

@@ -75,7 +75,7 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
     private fun log() {
         val fmt = configured
         if (fmt == AudioFormat.NOT_SET) return
-        DebugLogger.log("PCM_BOOST", "boostPercent=$percent gainMultiplier=$multiplier gainDb=${(percent-100)*0.14} " +
+        DebugLogger.logDeferred("PCM_BOOST", "boostPercent=$percent gainMultiplier=$multiplier gainDb=${(percent-100)*0.14} " +
             "pcmEncoding=${fmt.encoding} channels=${fmt.channelCount} sampleRate=${fmt.sampleRate} " +
             "isExternalAudio=$external processorActive=${percent > 100}")
     }
@@ -93,6 +93,14 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
             processors.keys.toList().forEach { it.log() }
         }
 
+        // 31,200 frames of PCM at 48 kHz. Keep Media3's encoded/offload calculations.
+        internal const val PCM_MIN_US = 650_000
+        internal const val PCM_MAX_US = 900_000
+        private fun bufferProvider() = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+            .setMinPcmBufferDurationUs(PCM_MIN_US)
+            .setMaxPcmBufferDurationUs(PCM_MAX_US)
+            .build()
+
         @JvmStatic fun createSink(context: Context, playbackParams: Boolean, external: Boolean): AudioSink {
             val gain = OnyxGainAudioProcessor(external)
             synchronized(this) { processors[gain] = Unit }
@@ -100,6 +108,7 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
             val mixer = ChannelMixingAudioProcessor()
             val sink = DefaultAudioSink.Builder(context).setEnableFloatOutput(false)
                 .setAudioTrackProvider(route.provider)
+                .setAudioTrackBufferSizeProvider(bufferProvider())
                 .setEnableAudioTrackPlaybackParams(playbackParams)
                 .setAudioProcessors(arrayOf(mixer, gain)).build()
             return OnyxPcmSink(sink, route, mixer)

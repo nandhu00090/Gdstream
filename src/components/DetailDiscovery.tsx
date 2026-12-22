@@ -4,7 +4,7 @@ import {ShimmerBlock} from './ObsidianShimmer';
 import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
-import {displayArtwork} from './imageSizing';
+import {artworkResizeMethod, displayArtwork} from './imageSizing';
 import {castMembers, mergeCast, type Person} from './titleMetadata';
 import {catalogTitle} from './CatalogArt';
 import {similarLibrary, titleMeta, type DiscoveryMeta, type TitleDetails} from './titleDiscovery';
@@ -44,7 +44,7 @@ const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, 
   const select = useCallback(() => open(entry), [open, entry]);
   return <Button catalog mediaCard focusId={'detail_related_' + index} accessibilityRole="button"
     accessibilityLabel={'Details • ' + name} activeScale={0.98} onPress={select} style={s.recommendation}>
-    <View style={s.art}>{image ? <Image resizeMethod="resize" source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
+    <View style={s.art}>{image ? <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
       <Text style={s.initials}>{name[0]}</Text>}</View>
     <Text numberOfLines={2} style={s.name}>{name}</Text>
   </Button>;
@@ -70,13 +70,19 @@ export function DetailAbout({meta, data}: Pick<DiscoveryProps, 'meta' | 'data'>)
 
 // Static Details can defer off-screen rails. An inline launch has a shorter
 // header, so the rails must occupy their final slots in the opening frame.
-export function DeferredDetailDiscovery(props: DiscoveryProps) {
+export function DeferredDetailDiscovery({staged, ...props}: DiscoveryProps & {staged?: boolean}) {
   const [ready, setReady] = useState(!!props.inline);
   useEffect(() => {
-    if (ready) return;
-    const frame = requestAnimationFrame(() => setReady(true));
+    if (ready || props.inline) return;
+    // Let the first PiP + header frame paint before ranking the library and
+    // mounting the horizontal rails. Continuous playback cannot starve a RAF.
+    const reveal = () => setReady(true);
+    let frame = requestAnimationFrame(() => {
+      if (staged) frame = requestAnimationFrame(reveal);
+      else reveal();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [ready]);
+  }, [ready, staged, props.inline]);
   return ready || props.inline ? <DetailDiscovery {...props} /> : props.loading ? <CastSkeleton/> : null;
 }
 
@@ -94,7 +100,10 @@ function CastSkeleton() {
 }
 
 export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button, loading, inline}: DiscoveryProps) {
-  const related = useMemo(() => similarLibrary(library, file, meta, data, metadata), [library, file, meta, data, metadata]);
+  // The merged title object is rebuilt on unrelated Details updates. Rank
+  // again only when the inputs actually consumed by similarLibrary change.
+  const related = useMemo(() => similarLibrary(library, file, meta, data, metadata),
+    [library, file, meta.tmdbId, meta.mediaType, meta.genreIds?.join(','), meta.originalLanguage, data, metadata]);
   const people = useMemo(() => castMembers(mergeCast(meta.cast, data?.cast)), [meta.cast, data?.cast]);
   const creator = data?.creators?.join(', ');
   const director = meta.director || data?.directors?.join(', ');

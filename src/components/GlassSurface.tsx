@@ -2,11 +2,14 @@ import React, {useEffect, useState} from 'react';
 import {AccessibilityInfo, Platform, StyleSheet, View} from 'react-native';
 import {BlurView} from '@nguyenduy1412/react-native-blur';
 
+// A live blur samples the scrolling hierarchy every frame. During playback
+// keep the existing glass tint and hairlines without a second backdrop pass.
+export const LiveBackdrop = React.createContext(true);
 const tint = 'rgba(10, 12, 18, 0.64)';
 
 // A decorative sibling below the controls. The native backdrop samples earlier siblings.
 export function GlassSurface({radius = 0, active = true}: {radius?: number; active?: boolean}) {
-  const supported = Platform.OS === 'android' && !Platform.isTV && Number(Platform.Version) >= 31;
+  const supported = React.useContext(LiveBackdrop) && Platform.OS === 'android' && !Platform.isTV && Number(Platform.Version) >= 31;
   const [allowBlur, setAllowBlur] = useState(false);
   useEffect(() => {
     if (!supported) return;

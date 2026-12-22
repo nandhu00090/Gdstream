@@ -14,7 +14,7 @@ import {archiveRows, historyCatalog, historyKey, resolveContinueWatching, watchR
 import {catalogFocusTarget} from './src/components/catalogFocus';
 import {catalogColumns, catalogIdentities, catalogItemKey, catalogRowMetrics, catalogWindow, resolveCatalogCard, nextCatalogView, restoreCatalogView, type CatalogViewMode} from './src/components/catalogLayout';
 import {HomeFilterSheet, defaultFilters, hasFilters, type HomeFilters} from './src/components/HomeFilterSheet';
-import {GlassSurface} from './src/components/GlassSurface';
+import {GlassSurface, LiveBackdrop} from './src/components/GlassSurface';
 import {useReducedMotion} from './src/components/OnyxGlass';
 import {navigationHaptics} from './src/utils/navigationHaptics';
 import {LiquidBottomBar, dockClearance, useHomeDockInsets} from './src/components/LiquidBottomBar';
@@ -46,7 +46,7 @@ import {SeriesDetail, type SeriesEpisodeRow, type SeriesAction, type SeriesSeaso
 import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
 import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
 import {collectionMovies, collectionPosters, collectionProgressLookup, type CollectionMovie} from './src/components/collectionMovies';
-import {displayArtwork} from './src/components/imageSizing';
+import {artworkResizeMethod, displayArtwork} from './src/components/imageSizing';
 import {DetailHeaderGlass} from './src/components/DetailHeaderGlass';
 import {DetailBackdrops} from './src/components/DetailBackdrops';
 import {heroReleases, localReleaseDay} from './src/components/heroReleases';
@@ -451,7 +451,7 @@ const parseSeasonFolderSpecs = (folderName: string): string[] => {
 };
 
 const PlayerViewport = Platform.OS === 'android'
-  ? requireNativeComponent<ViewProps>('GDStreamPlayerViewport')
+  ? requireNativeComponent<ViewProps & {dockRadius?: number}>('GDStreamPlayerViewport')
   : View;
 
 const zoomPctToScale = (pct: number): number => {
@@ -1003,7 +1003,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     else if (!imageUri) setAwaitImage(false);
   }, [episodePending, imageUri]);
   const resolving = episodePending || (awaitImage && !!imageUri);
-  const imageReady = awaitImage ? () => setAwaitImage(false) : undefined;
+  const imageReady = useCallback(() => setAwaitImage(false), []);
   const badges = <>
     {collection && <MicroPill amber label={collection.count ? collection.count + (collection.count === 1 ? ' Movie' : ' Movies') : 'Collection'} />}
     {!!season && <MicroPill label={season} />}
@@ -1011,11 +1011,11 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
-  const poster = <CachedPosterImage uri={imageUri} onLoadEnd={imageReady}/>;
+  const poster = <CachedPosterImage uri={imageUri} onLoadEnd={awaitImage ? imageReady : undefined}/>;
   const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
-      {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod="resize" fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
+      {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod={artworkResizeMethod(tint)} fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
         <View pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
@@ -5793,8 +5793,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked || floating.settling ? 'none' : 'box-none'}
         onLayout={({nativeEvent: {layout}}) => { if (!immersive) syncPlayerFrame(layout); }}
         style={[styles.playerWrapper, !immersive && {top: dockInsets.top, height: bounds.height, bottom: undefined, overflow: 'hidden'},
-          watchFrameStyle, docked && {elevation: 8, backgroundColor: '#07080C'}]}>
-        <PlayerViewport testID="player-media-viewport" style={[styles.videoPlayer, {overflow: 'hidden'}]}>
+          watchFrameStyle, docked && {backgroundColor: '#07080C'}]}>
+        <PlayerViewport testID="player-media-viewport"
+          dockRadius={docked && !floating.settling ? 12 * bounds.width / bounds.picture : 0}
+          style={[styles.videoPlayer, {overflow: 'hidden'}]}>
         <Animated.View
           testID="player-picture" collapsable={false}
           pointerEvents="none"
@@ -5946,7 +5948,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             transparent JS responder. Let the fullscreen viewport itself own pans. */}
         <GestureDetector gesture={landscapeSwipe.pan}>
         <View testID="player-overlay-viewport" collapsable={false} pointerEvents={mainFullscreen ? 'auto' : 'box-none'}
-          removeClippedSubviews={false} renderToHardwareTextureAndroid={!docked} style={styles.playerOverlayViewport}>
+          removeClippedSubviews={false} renderToHardwareTextureAndroid={!docked} style={[styles.playerOverlayViewport, !docked && styles.playerOverlayDrawable]}>
         {dvdSelected && englishDvdTrack < 0 && (
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
@@ -6170,7 +6172,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
           {!inline && <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
-              {poster ? <Image resizeMethod="resize" source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
+              {poster ? <Image resizeMethod={artworkResizeMethod(poster)} source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
                 : <ObsidianShimmer/>}
             </View>}
             <View style={{flex: 1}}>
@@ -6278,7 +6280,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DeferredDetailDiscovery inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+          <DeferredDetailDiscovery key={detailPageKey} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={data} Button={FocusableButton} open={selectRelated} />
           {!watchingSeries && <DetailAbout meta={meta} data={data} />}
         </View>;
@@ -6435,7 +6437,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               return (
                 <View style={styles.dlItemCard}>
                   {!!tint && <View pointerEvents="none" style={styles.dlArtTint}>
-                    <Image resizeMethod="resize" source={{uri: tint}} resizeMode="cover" style={styles.fillArt} />
+                    <Image resizeMethod={artworkResizeMethod(tint)} source={{uri: tint}} resizeMode="cover" style={styles.fillArt} />
                   </View>}
                   <View style={{ flexDirection: 'row', gap: 12 }}>
                     {poster ? (
@@ -7248,6 +7250,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const details = renderDetails();
   return (
     <SafeAreaInsetsContext.Provider value={dockInsets}>
+    <LiveBackdrop.Provider value={!session}>
     <CatalogWindow.Provider value={feedSize}>
     <ArtworkEnabled.Provider value={catalogActive && !isInsideFolder && artworkEnabled}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
@@ -7441,6 +7444,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </ActiveLayerContext.Provider>
     </ArtworkEnabled.Provider>
     </CatalogWindow.Provider>
+    </LiveBackdrop.Provider>
     </SafeAreaInsetsContext.Provider>
   );
 };
@@ -7624,8 +7628,8 @@ const styles = StyleSheet.create({
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   // Android uses drawing siblings to compute the transparent region above a SurfaceView.
   // Keep a full-window drawable even between HUD fades; a transparent color alone is elided by RN.
-  playerOverlayViewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%', overflow: 'visible', zIndex: 1,
-    backgroundImage: Platform.OS === 'android' ? 'linear-gradient(180deg, transparent 0%, transparent 100%)' : undefined},
+  playerOverlayViewport: {...StyleSheet.absoluteFill, width: '100%', height: '100%', overflow: 'visible', zIndex: 1},
+  playerOverlayDrawable: {backgroundImage: Platform.OS === 'android' ? 'linear-gradient(180deg, transparent 0%, transparent 100%)' : undefined},
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },

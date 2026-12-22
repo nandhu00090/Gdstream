@@ -258,7 +258,19 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         internal fun archiveEntrySize(url: String) = archiveEntry(url)?.uncompressedSize?.takeIf { it > 0 }
         private val isoChunkCaches = IsoChunkCaches()
         private val hlsSegments = BluRaySegmentCache()
-        internal fun evictIsoChunks() = isoChunkCaches.evict()
+        // Keep cache eviction off the Activity and native module threads. Memory
+        // pressure must still win over a foreground-only trim queued just before it.
+        private val pressureTrim = java.util.concurrent.atomic.AtomicBoolean()
+        private val idleTrim = java.util.concurrent.atomic.AtomicBoolean()
+        internal fun evictIsoChunks(pressure: Boolean = true) {
+            val pending = if (pressure) pressureTrim else idleTrim
+            if (!pending.compareAndSet(false, true)) return
+            java.util.concurrent.ForkJoinPool.commonPool().execute {
+                try {
+                    if (pressure || !ArchiveProxyStreams.hasActivePlayback()) isoChunkCaches.evict()
+                } finally { pending.set(false) }
+            }
+        }
         @Volatile private var bluRayProfile: ((String) -> BluRayProfile?)? = null
         internal fun bluRayProfile(url: String): BluRayProfile? = ArchiveProxyStreams.streamId(url)?.let { bluRayProfile?.invoke(it) }
         @Volatile private var isoMediaInfo: ((String) -> Map<String, Any>?)? = null
@@ -1478,8 +1490,8 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
             val session = IsoReadSession(cancelOrphanedReads = isoPlayback && primary, allowRangeReconnect = reconnect)
             isoSession = session
             registration = (if (downloading) offlineStreams else ArchiveProxyStreams.registry).register(entry.id, primary, !downloading && isPlaybackUserAgent(userAgent)) { reason ->
-                session.cancel(reason)
-                try { socket.close() } catch (_: java.io.IOException) { }
+                session.cancel(reason, ioExecutor)
+                ioExecutor.execute { try { socket.close() } catch (_: java.io.IOException) { } }
             }
             // Close the gap between initial authorization and socket registration.
             if (archiveEntryRegistry[entryId]?.access !== access || access.authorize(token) != kind ||

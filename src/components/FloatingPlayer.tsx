@@ -267,7 +267,7 @@ export const FloatingControls = React.memo(function FloatingControls({motion, cl
 });
 
 const styles = StyleSheet.create({
-  card: {position: 'absolute', top: 0, left: 0, aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden', zIndex: 121, elevation: 9},
+  card: {position: 'absolute', top: 0, left: 0, aspectRatio: 16 / 9, borderRadius: 12, overflow: 'hidden', zIndex: 121},
   button: {position: 'absolute', top: 3, width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
     borderRadius: 22, backgroundColor: 'rgba(7,8,12,0.54)'},
   fill: {height: 2, backgroundColor: '#E11D48'},

@@ -4954,6 +4954,10 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     await settleDock();
     expect(StyleSheet.flatten(get('catalog-frame').props.style)).toMatchObject({width: 400, height: 880});
     expect(get('player-overlay-viewport').props.renderToHardwareTextureAndroid).toBe(false);
+    expect(StyleSheet.flatten(get('player-overlay-viewport').props.style).backgroundImage).toBeUndefined();
+    expect(StyleSheet.flatten(get('watch-frame').props.style).elevation).toBeUndefined();
+    expect(StyleSheet.flatten(get('miniplayer').props.style).elevation).toBeUndefined();
+    expect(get('player-media-viewport').props.dockRadius).toBeGreaterThan(0);
     expect(renderer.root.findByType('Video' as any)).toBe(video);
   } finally {
     await Renderer.act(async () => Dimensions.set(original));

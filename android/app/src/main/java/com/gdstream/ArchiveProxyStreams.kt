@@ -155,6 +155,9 @@ internal object ArchiveProxyStreams {
         if (external?.generation == generation) preparedUrl?.let { stop(it, cleanup) }
     }
 
+    // Returning from a call or system dialog is not a playback teardown.
+    fun hasActivePlayback() = lastPlayback != null
+
     fun ownsEntry(id: String) = lastPlayback == id
 
     fun skipMediaProbe(url: String): Boolean =

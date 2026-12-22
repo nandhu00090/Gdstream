@@ -1,4 +1,5 @@
-import React, {useEffect, useRef, useState} from 'react';
+import {artworkResizeMethod} from './imageSizing';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, StyleSheet} from 'react-native';
 import {ObsidianShimmer, useCatalogMotion} from './ObsidianShimmer';
 
@@ -18,6 +19,7 @@ interface Props {
 }
 
 function PosterRequest({uri, imageTestID, onLoad, onError, onLoadEnd}: Props & {uri: string}) {
+  const source = useMemo(() => ({uri, cache: 'force-cache' as const}), [uri]);
   const motion = useCatalogMotion();
   const [warm] = useState(() => loaded.has(uri));
   const [visible, setVisible] = useState(warm);
@@ -33,8 +35,8 @@ function PosterRequest({uri, imageTestID, onLoad, onError, onLoadEnd}: Props & {
   }, [status, visible, motion, opacity, warm]);
   return <>
     {!visible && <ObsidianShimmer sweep={status !== 'failed'}/>}
-    <Animated.Image resizeMethod="resize" pointerEvents="none" testID={imageTestID} accessible={false} resizeMode="cover" fadeDuration={0}
-      source={{uri, cache: 'force-cache'}} style={[StyleSheet.absoluteFill, {opacity: visible ? 1 : opacity}]}
+    <Animated.Image resizeMethod={artworkResizeMethod(uri)} pointerEvents="none" testID={imageTestID} accessible={false} resizeMode="cover" fadeDuration={0}
+      source={source} style={[StyleSheet.absoluteFill, {opacity: visible ? 1 : opacity}]}
       onLoad={() => { success.current = true; onLoad?.(); }}
       onError={() => { success.current = false; loaded.delete(uri); opacity.setValue(0); setVisible(false); setStatus('failed'); onError?.(); }}
       onLoadEnd={() => {
@@ -48,4 +50,5 @@ function PosterRequest({uri, imageTestID, onLoad, onError, onLoadEnd}: Props & {
 // callbacks or fade cannot reveal the next poster.
 export const CachedPosterImage = React.memo(function CachedPosterImage(props: Props) {
   return props.uri ? <PosterRequest key={props.uri} {...props} uri={props.uri}/> : <ObsidianShimmer/>;
-});
+}, (a, b) => a.uri === b.uri && a.imageTestID === b.imageTestID &&
+  a.onLoad === b.onLoad && a.onError === b.onError && a.onLoadEnd === b.onLoadEnd);

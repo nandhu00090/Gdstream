@@ -683,8 +683,10 @@ class IsoChunkCacheTest {
             val oldView = requireNotNull(ArchiveProxyStreams.bindPlayer(player) { caches.stopPlayback(url, size) })
             val currentView = requireNotNull(ArchiveProxyStreams.bindPlayer(player) { caches.stopPlayback(url, size) })
             oldView.close()
+            assertTrue(ArchiveProxyStreams.hasActivePlayback())
             assertFalse(owner.isCancelled)
             currentView.close()
+            assertFalse(ArchiveProxyStreams.hasActivePlayback())
             assertTrue(stopped.await(500, TimeUnit.MILLISECONDS))
             assertEquals(1, attempts.get())
             assertThrows(java.io.InterruptedIOException::class.java) {

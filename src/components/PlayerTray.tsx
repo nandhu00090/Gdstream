@@ -1,4 +1,4 @@
-import {displayArtwork} from './imageSizing';
+import {artworkResizeMethod, displayArtwork} from './imageSizing';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, FlatList, Image, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import Motion, {useAnimatedStyle} from 'react-native-reanimated';
@@ -51,8 +51,9 @@ function TrayTabs({options, selected, select, seasons = false, slot, disabled, B
 function WatchLogo({backdrop, logo}: {backdrop: string; logo: string}) {
   const allowed = React.useSyncExternalStore(heroTextCache.subscribe, () => heroTextCache.allowsOverlay(backdrop));
   useEffect(() => { void heroTextCache.hydrate(); }, []);
+  const uri = displayArtwork(logo, 'thumbnail');
   return allowed ? <View pointerEvents="none" style={s.logoSlot}>
-    <Image resizeMethod="resize" accessible={false} source={{uri: displayArtwork(logo, 'thumbnail')}} resizeMode="contain" style={s.logo} />
+    <Image resizeMethod={artworkResizeMethod(uri)} accessible={false} source={{uri}} resizeMode="contain" style={s.logo} />
   </View> : null;
 }
 
@@ -69,7 +70,7 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
     displayArtwork(card.image, 'thumbnail'), displayArtwork(card.fallbackImage, 'thumbnail'), displayArtwork(artwork?.posterUrl, 'thumbnail')]
     .find(src => src && !failed.includes(src));
   return <View testID="tray-thumbnail" style={[s.thumbnail, card.current && s.activeThumbnail]}>
-    {uri ? <Image resizeMethod="resize" source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
+    {uri ? <Image resizeMethod={artworkResizeMethod(uri)} source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
       onError={() => {
         setFailed(old => old.includes(uri) ? old : [...old, uri]);
       }} /> :

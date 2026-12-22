@@ -25,6 +25,22 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
         addView(subtitlePlane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
     }
 
+    private var cornerPx = 0f
+    private val dockOutline = object : android.view.ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: android.graphics.Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+        }
+    }
+
+    fun setDockRadius(dp: Float) {
+        val pixels = dp * resources.displayMetrics.density
+        if (pixels == cornerPx) return
+        cornerPx = pixels
+        outlineProvider = if (pixels > 0f) dockOutline else android.view.ViewOutlineProvider.BACKGROUND
+        clipToOutline = pixels > 0f
+        invalidateOutline()
+    }
+
     private var lastInsets: androidx.core.graphics.Insets? = null
     // System bars and the cutout can change separately within one rotation frame.
     private val refreshLayout = Runnable {
@@ -67,6 +83,9 @@ internal class PlayerViewport(context: Context) : FrameLayout(context) {
 internal class PlayerViewportManager : ViewGroupManager<PlayerViewport>() {
     override fun getName() = "GDStreamPlayerViewport"
     override fun createViewInstance(reactContext: ThemedReactContext) = PlayerViewport(reactContext)
+    @com.facebook.react.uimanager.annotations.ReactProp(name = "dockRadius")
+    fun setDockRadius(view: PlayerViewport, radius: Float) = view.setDockRadius(radius)
+
     // React inserts/removes only its own children, before the fixed native subtitle plane.
     override fun getChildCount(parent: PlayerViewport) = parent.childCount - 1
 }

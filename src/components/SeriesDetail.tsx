@@ -8,7 +8,7 @@ import {CatalogArtMotion, ObsidianShimmer} from './ObsidianShimmer';
 import {CachedPosterImage} from './CachedPosterImage';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {catalogWindow} from './catalogLayout';
-import {displayArtwork, largeArtworkScreen} from './imageSizing';
+import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 import {tmdbImageUrl} from '../../tmdbEndpoints';
 
 type ButtonType = React.ComponentType<any>;
@@ -78,7 +78,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
         })}]}]}>
           <View style={s.thumb}>
             <Icon name="movie" size={24} color="#686877"/>
-            {!!uri && uri !== failed && <Image resizeMethod="resize" key={uri} testID="episode-still" source={{uri}} style={s.cover}
+            {!!uri && uri !== failed && <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="episode-still" source={{uri}} style={s.cover}
               resizeMode="cover" fadeDuration={120} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
@@ -188,14 +188,14 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
         {inlineHeader || <>
           <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
-            {!!image && insets.top > 0 && <Image resizeMethod="resize" source={{uri: image}} resizeMode="contain" style={s.reflection} />}
+            {!!image && insets.top > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
             <CatalogArtMotion active={visible}>
               {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
               {titled ? <>
                 {loadedImage !== image && <ObsidianShimmer/>}
-                <Image resizeMethod="resize" pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
+                <Image resizeMethod={artworkResizeMethod(image)} pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
                   source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
                   fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
               </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}

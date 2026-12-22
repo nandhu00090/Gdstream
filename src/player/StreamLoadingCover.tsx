@@ -2,7 +2,7 @@ import React, {useLayoutEffect, useMemo, useState} from 'react';
 import {Animated, Easing, Image, StyleSheet, View} from 'react-native';
 import {parseMediaFilename} from '../../mediaClassification';
 import {episodeMetadata, type episodeIdentity} from '../components/episodeMetadata';
-import {displayArtwork} from '../components/imageSizing';
+import {artworkResizeMethod, displayArtwork} from '../components/imageSizing';
 import {StudioSpinner} from '../components/StudioPlayer';
 import {artworkTarget, useTitleArtwork} from '../components/tmdbArtwork';
 import {distinctBackdrop} from '../components/tmdbBackdrops';
@@ -21,7 +21,7 @@ function CoverImage({urls}: {urls: string[]}) {
   const uri = urls[index];
   if (!uri) return null;
   return <>
-    <Image resizeMethod="resize" key={uri} testID="stream-artwork" source={{uri}} style={StyleSheet.absoluteFill} resizeMode="cover"
+    <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="stream-artwork" source={{uri}} style={StyleSheet.absoluteFill} resizeMode="cover"
       fadeDuration={0} onError={() => setIndex(index + 1)} />
     <View testID="stream-artwork-scrim" style={styles.scrim}/>
   </>;
