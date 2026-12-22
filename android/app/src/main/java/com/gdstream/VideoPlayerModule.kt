@@ -231,14 +231,18 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
             val indexedTs = Uri.parse(url).videoExtension in setOf("m2ts", "ts") &&
                 SecurityVaultModule.bluRayProfile(url)?.let { it.pcrIndex == null && it.durationUs > 0 && it.points.size >= 2 } == true
             val resume = discResumeMap(url, startPositionMs) != null
+            val owner = ArchiveProxyStreams.playerLease(url)
+            val renewal = WorkerAccess.session.takeIf {
+                owner != null && SecurityVaultModule.archiveEntry(url)?.archiveUrl?.let(WorkerAccess::isWorker) == true
+            }
             val source = DataSource.Factory {
                 val network = http.createDataSource()
-                val ranges = if (indexedTs || resume) BluRaySeekDataSource(network) else network
+                val ranges = if (indexedTs || resume) BluRaySeekDataSource(network, owner ?: { true }, renewal) else network
                 if (resume) DiscResumeDataSource(ranges) else ranges
             }
             val retry = object : DefaultLoadErrorHandlingPolicy(retryCount) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                    if (info.exception is BluRaySeekException ||
+                    if (info.exception is BluRaySeekException || info.exception is BluRaySeekCancelled ||
                         (info.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(404, 429, 503) ||
                         super.getRetryDelayMsFor(info) == C.TIME_UNSET) C.TIME_UNSET else 150L
             }
@@ -343,6 +347,16 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 "m2ts", "ts" -> Unit
                 else -> return null
             }
+            // Run once before prepare, never per PCM write. Media3 normally supplies
+            // an audio-priority looper. Restore it on devices that reset thread nice.
+            val playback = player.playbackLooper
+            if (playback !== android.os.Looper.getMainLooper()) android.os.Handler(playback).post {
+                try {
+                    if (android.os.Process.getThreadPriority(android.os.Process.myTid()) > android.os.Process.THREAD_PRIORITY_AUDIO) {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                    }
+                } catch (_: RuntimeException) { /* Respect the device's scheduler policy. */ }
+            }
             return IsoAudioClockGuard(player) {
                 instance?.reactApplicationContext?.takeIf { it.hasActiveReactInstance() }
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -354,6 +368,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun recoverArchiveAudio(controller: Any?, error: Any): Boolean {
             val failure = error as? androidx.media3.common.PlaybackException ?: return false
+            if (generateSequence<Throwable>(failure) { it.cause }.take(8).any { it is BluRaySeekCancelled }) return true
             return (controller as? IsoAudioClockGuard)?.recover(failure) ?: false
         }
 

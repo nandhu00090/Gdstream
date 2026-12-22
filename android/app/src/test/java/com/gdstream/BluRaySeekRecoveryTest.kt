@@ -19,6 +19,44 @@ class BluRaySeekRecoveryTest {
     private val early = BluRayPoint(4_080_355, 7_191_000)
     private val points = listOf(BluRayPoint(0, 0), early, target, BluRayPoint(timeUs + 800_000, target.position + 188))
 
+    @Test fun aDeniedReopenRenewsOnceUnlessAnotherPlayerOwnsTheSourceOrTheProxyRetried() {
+        val spec = DataSpec.Builder().setUri("http://localhost/movie.m2ts")
+            .setPosition(42_839_747_060L).setLength(188L).build()
+        for (outcome in listOf("renew", "superseded", "exhausted")) {
+            var current = true
+            var attempts = 0
+            var refreshes = 0
+            val auth = PlaybackRenewal { 10L }
+            auth.publish("before", 10_000L, 20_000L)
+            auth.request = { refreshes++; auth.publish("after", 20_000L, 30_000L) }
+            val upstream = object : DataSource {
+                override fun open(dataSpec: DataSpec): Long {
+                    assertSame(spec, dataSpec)
+                    if (++attempts == 1)
+                        throw InvalidResponseCodeException(502, "Bad Gateway", null, emptyMap(), dataSpec, byteArrayOf())
+                    if (attempts == 3) return 188L
+                    current = outcome != "superseded"
+                    val headers = if (outcome == "exhausted") mapOf("x-onyx-range-exhausted" to listOf("1")) else emptyMap()
+                    throw InvalidResponseCodeException(403, "Forbidden", null, headers, dataSpec, byteArrayOf())
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = error("no body yet")
+                override fun close() {}
+                override fun getUri(): Uri = spec.uri
+                override fun addTransferListener(listener: TransferListener) {}
+            }
+            val source = BluRaySeekDataSource(upstream, { current }, auth)
+            try {
+                when (outcome) {
+                    "superseded" -> assertNull(assertThrows(BluRaySeekCancelled::class.java) { source.open(spec) }.cause)
+                    "exhausted" -> assertThrows(BluRaySeekException::class.java) { source.open(spec) }
+                    else -> assertEquals(188L, source.open(spec))
+                }
+                assertEquals(if (outcome == "renew") 1 else 0, refreshes)
+                assertEquals(2 + refreshes, attempts)
+            } finally { source.close() }
+        }
+    }
+
     @Test fun failedOpenReusesTheIdenticalDataSpecOrReturnsARetryableError() {
         val spec = DataSpec.Builder().setUri("http://localhost/movie.m2ts").setPosition(target.position).build()
         for (recover in listOf(true, false)) {

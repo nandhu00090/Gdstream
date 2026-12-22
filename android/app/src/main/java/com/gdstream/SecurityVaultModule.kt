@@ -1178,21 +1178,11 @@ class SecurityVaultModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun openLibraryIsoRange(url: String, from: Long, to: Long, session: IsoReadSession): HttpURLConnection {
-        session.checkActive()
-        ensureVaultSessionReady(session)
-        val revision = WorkerAccess.beforeRange(url)
-        var conn = rangeConnections.openIsoRange(url, from, to, session)
-        if (conn.responseCode == 401) {
-            session.log("ISO_UPSTREAM_AUTH", "HTTP=401 physical=$from-$to; retrying with current session once")
-            val renew = WorkerAccess.isWorker(conn.url.toString())
-            session.disconnect(conn)
-            if (renew) WorkerAccess.session.awaitReplacement(revision)
+    private fun openLibraryIsoRange(url: String, from: Long, to: Long, session: IsoReadSession): HttpURLConnection =
+        authorizedIsoRange(url, from, to, session) { start, end ->
             ensureVaultSessionReady(session)
-            conn = rangeConnections.openIsoRange(url, from, to, session)
+            rangeConnections.openIsoRange(url, start, end, session)
         }
-        return conn
-    }
 
     private fun fetchIsoByteRange(isoUrl: String, start: Long, endInclusive: Long,
                                   session: IsoReadSession = IsoReadSession(), cancelWithPlayback: Boolean = true,

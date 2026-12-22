@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveBridgeLifetimeTest {
+    @Test fun aReboundUrlInvalidatesOnlyThePreviousSeekLease() {
+        val url = ArchiveProxyStreams.prepare("http://127.0.0.1/zip/lease-rebind/movie.m2ts", ProxyAccess())
+        try {
+            val prior = checkNotNull(ArchiveProxyStreams.bindPlayer(url) {})
+            val current = checkNotNull(ArchiveProxyStreams.playerLease(url))
+            assertTrue(current())
+            val replacement = checkNotNull(ArchiveProxyStreams.bindPlayer(url) {})
+            val next = checkNotNull(ArchiveProxyStreams.playerLease(url))
+            prior.close()
+            assertFalse(current())
+            assertTrue(next())
+            replacement.close()
+            assertFalse(next())
+        } finally {
+            ArchiveProxyStreams.stop(url)
+            ArchiveProxyStreams.registry.resumePlayback("lease-rebind")
+        }
+    }
+
     @Test fun activeTransferAndHotHandlesSurviveIdleEntryEviction() {
         val cache = RegistrationCache<ProxyAccess>(3, 6L, { 2L }, { it.inUse() })
         val grant = ProxyAccess()

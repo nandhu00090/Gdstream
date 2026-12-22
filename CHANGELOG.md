@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.18-trailer.12]
+
+- Retry an expired Blu-ray range once at the original byte offset and discard seeks from a replaced player.
+- Give TrueHD, DTS-HD and multichannel PCM more audio buffering during demanding 4K playback.
+- Combine fullscreen inset updates and delay Watch Next thumbnails until the new viewport settles.
+
 ## [2.0.18-trailer.11]
 
 - Hold the inline video size through rotation and avoid duplicate surface clipping in Floating PiP.

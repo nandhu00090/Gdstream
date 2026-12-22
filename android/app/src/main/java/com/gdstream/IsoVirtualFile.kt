@@ -256,7 +256,11 @@ internal class IsoVirtualFile(
             return false
         } catch (e: Exception) {
             if (session.isCancelled) return false
-            if (!sentHeaders) try { error(isoProxyErrorStatus(e)) } catch (_: IsoClientDisconnected) { }
+            if (!sentHeaders) try {
+                // A signed redirect or Worker denial has already consumed its refresh.
+                val extra = if (e.isoRangeFailure()?.status == 403) "X-Onyx-Range-Exhausted: 1\r\n" else ""
+                error(isoProxyErrorStatus(e), extra)
+            } catch (_: IsoClientDisconnected) { }
             throw IsoProxyReadException(pendingStart, pendingCount, e)
         } finally {
             session.cancel()

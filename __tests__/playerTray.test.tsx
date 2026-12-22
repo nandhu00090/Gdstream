@@ -23,14 +23,37 @@ const recommendation = {key: 'movie', title: 'Blue Hour', tags: watchTrayTags(['
 const choose = jest.fn();
 const close = jest.fn();
 const noop = () => {};
-function Tray({open, playing = false, width = 844, height = 390, series = episodes}: {open: boolean; playing?: boolean; width?: number; height?: number; series?: TrayCard[]}) {
+function Tray({open, playing = false, width = 844, height = 390, series = episodes, deferCards = false}: {deferCards?: boolean; open: boolean; playing?: boolean; width?: number; height?: number; series?: TrayCard[]}) {
   const motion = useWatchMotion();
   const [tab, setTab] = useState<PlayerTrayTab>('watch');
-  return <WatchTray motion={motion} playing={playing} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
+  return <WatchTray deferCards={deferCards} motion={motion} playing={playing} Button={Pressable} tab={tab} selectTab={setTab} choose={choose}
     episodes={series} cards={[recommendation]} open={open} preview={false} visible openPeek={noop}
     viewport={{width, height}} gutters={{paddingLeft: 44, paddingRight: 24, paddingBottom: 8}}
     closing={false} close={close} closed={noop} />;
 }
+
+test('rotation defers thumbnail work until after the new frame and keeps the peek interactive', async () => {
+  jest.useFakeTimers();
+  let tree!: Renderer.ReactTestRenderer;
+  const thumbnails = () => tree.root.findAll(node => node.type === View && node.props.testID === 'tray-thumbnail');
+  try {
+    await act(async () => { tree = Renderer.create(<Tray open={false} deferCards />); });
+    const list = tree.root.findByProps({testID: 'tray-card-list'});
+    expect(tree.root.findByProps({testID: 'tray-peek-button'})).toBeTruthy();
+    await act(async () => { jest.advanceTimersByTime(80); });
+    expect(thumbnails()).toHaveLength(0);
+    await act(async () => tree.update(<Tray open={false} />));
+    expect(thumbnails()).toHaveLength(0);
+    await act(async () => { jest.advanceTimersByTime(32); });
+    expect(thumbnails()).toHaveLength(1);
+    expect(tree.root.findByProps({testID: 'tray-card-list'})).toBe(list);
+    await act(async () => tree.update(<Tray key="new" open deferCards />));
+    expect(thumbnails()).toHaveLength(1);
+  } finally {
+    await act(async () => tree?.unmount());
+    jest.useRealTimers();
+  }
+});
 
 test('the peek rises with the rail, and Episodes opens on the playing season and card', async () => {
   jest.useFakeTimers();

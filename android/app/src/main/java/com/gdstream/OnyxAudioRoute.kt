@@ -17,6 +17,7 @@ import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 
@@ -136,10 +137,42 @@ internal class OnyxAudioRoute(private val context: Context) : PcmRoute, AudioRou
     }
 }
 
+/** Each sink gets its own selector. Media3 sizes the final PCM frames after mixing,
+ * but the cost of decoding a lossless 7.1 stream is unchanged by a stereo route. */
+internal class PcmBufferPolicy : DefaultAudioSink.AudioTrackBufferSizeProvider {
+    companion object {
+        const val SURROUND_MIN_US = 1_500_000
+        const val SURROUND_MAX_US = 2_000_000
+        fun lossless(mime: String?) = mime == MimeTypes.AUDIO_TRUEHD || mime == MimeTypes.AUDIO_DTS_HD
+        fun needsHeadroom(channels: Int, source: Any?) = channels > 2 || lossless(source as? String)
+    }
+
+    private val normal = DefaultAudioTrackBufferSizeProvider.Builder()
+        .setMinPcmBufferDurationUs(OnyxGainAudioProcessor.PCM_MIN_US)
+        .setMaxPcmBufferDurationUs(OnyxGainAudioProcessor.PCM_MAX_US)
+        .build()
+    private val surround = DefaultAudioTrackBufferSizeProvider.Builder()
+        .setMinPcmBufferDurationUs(SURROUND_MIN_US)
+        .setMaxPcmBufferDurationUs(SURROUND_MAX_US)
+        .setPcmBufferMultiplicationFactor(8)
+        .build()
+    private var provider = normal
+
+    fun select(channels: Int, source: Any?) {
+        provider = if (needsHeadroom(channels, source)) surround else normal
+    }
+
+    override fun getBufferSizeInBytes(minBufferSizeInBytes: Int, encoding: Int, outputMode: Int,
+        pcmFrameSize: Int, sampleRate: Int, bitrate: Int, maxAudioTrackPlaybackSpeed: Double): Int =
+        provider.getBufferSizeInBytes(minBufferSizeInBytes, encoding, outputMode, pcmFrameSize,
+            sampleRate, bitrate, maxAudioTrackPlaybackSpeed)
+}
+
 internal class OnyxPcmSink(
     sink: AudioSink,
     private val route: PcmRoute,
-    private val mixer: ChannelMixingAudioProcessor
+    private val mixer: ChannelMixingAudioProcessor,
+    private val buffers: PcmBufferPolicy = PcmBufferPolicy()
 ) : ForwardingAudioSink(sink) {
     private var input: Format? = null
     private var mapping: IntArray? = null
@@ -155,6 +188,7 @@ internal class OnyxPcmSink(
     }
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+        buffers.select(inputFormat.channelCount, inputFormat.customData)
         val channels = outputChannels?.size ?: inputFormat.channelCount
         stereo = route.stereo(channels, audioAttributes)
         mixer.putChannelMixingMatrix(PcmOutput.matrix(channels, stereo))

@@ -87,7 +87,7 @@ test('the trailer job is branch-scoped and uploads only verified APKs to drafts'
   expect(upload.if).toBe("success() && steps.verify.outcome == 'success'");
   expect(upload.env).toEqual({
     GH_REPO: '${{ github.repository }}', GH_TOKEN: '${{ github.token }}',
-    TAG: 'v2.0.18-trailer.11', APK: '${{ steps.release.outputs.apk }}',
+    TAG: 'v2.0.18-trailer.12', APK: '${{ steps.release.outputs.apk }}',
   });
   expect(steps.find(step => step.id === 'release').run).toContain('apk=Onyx-' + upload.env.TAG + '.apk');
   expect(upload.run).toContain('(.draft and .prerelease)');

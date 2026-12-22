@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OnyxAudioRouteTest {
+    @Test fun losslessAndSurroundPcmRetainHeadroomAfterStereoDownmix() {
+        assertTrue(PcmBufferPolicy.needsHeadroom(2, MimeTypes.AUDIO_TRUEHD))
+        assertTrue(PcmBufferPolicy.needsHeadroom(2, MimeTypes.AUDIO_DTS_HD))
+        for (channels in listOf(6, 8)) assertTrue(PcmBufferPolicy.needsHeadroom(channels, null))
+        assertFalse(PcmBufferPolicy.needsHeadroom(2, null))
+        assertFalse(PcmBufferPolicy.needsHeadroom(2, MimeTypes.AUDIO_AAC))
+        assertEquals(72_000L, PcmBufferPolicy.SURROUND_MIN_US * 48_000L / 1_000_000)
+        assertEquals(96_000L, PcmBufferPolicy.SURROUND_MAX_US * 48_000L / 1_000_000)
+    }
+
     @Test fun unityHandsOffTheDecoderSliceWithoutReadingOrCopying() {
         val handoff = PcmHandoff()
         for (level in listOf(50, 100)) {

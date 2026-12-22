@@ -145,7 +145,11 @@ internal class BluRayTsExtractor(private val profile: BluRayProfile?, dolbyVisio
                                 else if (enriched.colorInfo?.colorTransfer in listOf(C.COLOR_TRANSFER_ST2084, C.COLOR_TRANSFER_HLG)) "HDR10" else "SDR"
                             DebugLogger.log("ISO_VIDEO_FORMAT", "pid=$id mode=$mode mime=${enriched.sampleMimeType} codecs=${enriched.codecs}")
                         }
-                        target.format(enriched)
+                        // DecoderAudioRenderer carries customData through FFmpeg's raw PCM
+                        // output even when the decoder itself reports just two channels.
+                        val tagSource = type == C.TRACK_TYPE_AUDIO && enriched.customData == null &&
+                            PcmBufferPolicy.lossless(enriched.sampleMimeType)
+                        target.format(if (tagSource) enriched.buildUpon().setCustomData(enriched.sampleMimeType).build() else enriched)
                     }
                 }
             }

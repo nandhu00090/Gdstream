@@ -4949,10 +4949,16 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     await Renderer.act(async () => { layout(390, 844); jest.advanceTimersByTime(32); });
     expect(frame().height).toBe(inlineHeight);
     expect(get('player-root').props === root).toBe(true);
-    await Renderer.act(async () => { layout(824, 390); layout(844, 390); });
+    const cutout = (left: number) => get('player-root').findByType(SafeAreaListener).props.onChange({
+      insets: {top: 0, bottom: 0, left, right: 0},
+    });
+    await Renderer.act(async () => { layout(824, 390); cutout(24); });
+    await Renderer.act(async () => { layout(844, 390); cutout(36); });
+    expect(get('player-root').props === root).toBe(true);
     expect(frame().height).toBe(inlineHeight);
     await Renderer.act(async () => { jest.advanceTimersByTime(32); });
     expect(frame()).toMatchObject({width: 844, height: 390});
+    expect(StyleSheet.flatten(get('hud-header').props.style).paddingLeft).toBe(44);
     const measured = get('player-root').props;
     expect(measured === root).toBe(false);
     await Renderer.act(async () => { layout(0, 0); layout(844, 390); });

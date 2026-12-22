@@ -94,7 +94,8 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
 
 const MAIN_TABS = [{key: 'watch', label: 'Watch Next'}, {key: 'episodes', label: 'Episodes'}];
 export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, selectTab, choose, motion, open, preview, visible, openPeek,
-  closing, close, closed, Button, gutters, viewport, emptyImage, artworkEnabled = false, playing = false}: {
+  closing, close, closed, Button, gutters, viewport, emptyImage, artworkEnabled = false, playing = false, deferCards = false}: {
+  deferCards?: boolean;
   cards: TrayCard[]; episodes: TrayCard[]; tab: PlayerTrayTab; selectTab: (tab: PlayerTrayTab) => void; choose: (card: TrayCard) => void;
   motion: WatchMotion; open: boolean; preview: boolean; visible: boolean; openPeek: () => void;
   closing: boolean; close: () => void; closed: () => void; Button: ButtonType; gutters: Gutters; viewport: Viewport; emptyImage?: string; artworkEnabled?: boolean; playing?: boolean;
@@ -180,7 +181,16 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   const tabs = episodes.length ? MAIN_TABS : MAIN_TABS.slice(0, 1);
   const tabWidth = Math.max(1, Math.min(104, Math.floor((availableWidth - 44) / tabs.length)));
   const expanded = open || preview;
-  const renderCard = React.useCallback(({item, index}: {item: TrayCard; index: number}) => (
+  // Keep the gesture surface and peek geometry live. Mount thumbnails locally
+  // after the rotation commit, or immediately on an explicit open/swipe.
+  const [ready, setReady] = useState(!deferCards);
+  useEffect(() => {
+    if (ready || deferCards) return;
+    const frame = requestAnimationFrame(() => setReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [ready, deferCards]);
+  const paintCards = ready || expanded;
+  const renderCard = React.useCallback(({item, index}: {item: TrayCard; index: number}) => !paintCards ? null : (
     <Button catalog mediaCard disabled={!interactive} activeScale={0.96} pressedOpacity={0.86}
       accessibilityRole="button" accessibilityLabel={[item.title, item.badge, ...item.tags, item.quality].filter(Boolean).join(', ')}
       focusId={(episodeTab ? 'episode_card_' : 'watch_card_') + index} glowBorderRadius={9}
@@ -194,7 +204,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
         {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
       </>}
     </Button>
-  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing]);
+  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing, paintCards]);
   if (!showing && !fading) return null;
   const sheetContent = <>
       <Motion.View style={[{height: headerHeight + (episodeTab ? seasonsHeight : 0)}, fadeStyle]}>
@@ -217,10 +227,10 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
           initialScrollIndex={activeIndex || undefined} getItemLayout={(_, index) => ({index, length: stride, offset: index * stride})}
           initialNumToRender={5} windowSize={5} contentContainerStyle={[horizontal, s.cardRow]}
           renderItem={renderCard}
-          ListEmptyComponent={<View style={{width: cardWidth}}>
+          ListEmptyComponent={paintCards ? <View style={{width: cardWidth}}>
             <TrayThumbnail playable={false} card={{key: 'empty', title: '', tags: [], image: emptyImage}} />
             <Text style={s.cardTitle}>No other titles available</Text>
-          </View>} />
+          </View> : undefined} />
       </Animated.View>
   </>;
   return <Animated.View testID="player-tray-viewport" pointerEvents={open ? 'auto' : 'box-none'}

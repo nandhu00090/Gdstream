@@ -12,9 +12,9 @@ internal object WorkerAccess {
     @Volatile private var origin: URI? = null
     val session = PlaybackRenewal()
     val authenticated: Boolean get() = session.valid
-    fun beforeRange(url: String): PlaybackRenewal.Revision {
+    fun beforeRange(url: String, checkActive: () -> Unit = {}): PlaybackRenewal.Revision {
         val version = session.version
-        if (isWorker(url) && !authenticated) session.awaitReplacement(version)
+        if (isWorker(url) && !authenticated) session.awaitReplacement(version, checkActive)
         return session.version
     }
 
@@ -111,13 +111,24 @@ internal class PlaybackRenewal(private val clock: () -> Long = System::currentTi
         return latch
     }
 
-    fun awaitReplacement(expected: Revision) {
+    fun awaitReplacement(expected: Revision, checkActive: () -> Unit = {}) {
+        checkActive()
         try {
-            begin(expected)?.await(12, java.util.concurrent.TimeUnit.SECONDS)
+            val latch = begin(expected)
+            if (latch != null) {
+                // One cancelled range may leave a shared refresh without cancelling
+                // the other readers. No socket or authorization lock is held here.
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
+                while (!latch.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    checkActive()
+                    if (System.nanoTime() >= deadline) break
+                }
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             throw java.io.InterruptedIOException("Playback renewal interrupted")
         }
+        checkActive()
         synchronized(this) {
             if (expected.account !== version.account || expected === version || !valid) throw IOException("Playback authorization unavailable")
         }

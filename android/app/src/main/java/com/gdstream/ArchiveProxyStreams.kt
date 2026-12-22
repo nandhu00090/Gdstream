@@ -216,6 +216,14 @@ internal object ArchiveProxyStreams {
         }
     }
 
+    // A view can rebind the very same URL. A previous loader must never inherit
+    // its replacement's grant, even when the archive entry and path match.
+    @Synchronized fun playerLease(url: String): (() -> Boolean)? {
+        val owner = playerOwner ?: return null
+        if (preparedUrl != url) return null
+        return { synchronized(this) { playerOwner === owner && preparedUrl == url } }
+    }
+
     @Synchronized fun stop(url: String, cleanup: (String) -> Unit = {}) {
         val id = streamId(url) ?: return
         pending.remove(url)?.let { it.unreserve(); return }

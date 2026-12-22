@@ -106,25 +106,22 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
             processors.keys.toList().forEach { it.log() }
         }
 
-        // 31,200 frames of PCM at 48 kHz. Keep Media3's encoded/offload calculations.
+        // Ordinary stereo retains 31,200 frames of PCM at 48 kHz.
         internal const val PCM_MIN_US = 650_000
         internal const val PCM_MAX_US = 900_000
-        private fun bufferProvider() = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(PCM_MIN_US)
-            .setMaxPcmBufferDurationUs(PCM_MAX_US)
-            .build()
 
         @JvmStatic fun createSink(context: Context, playbackParams: Boolean, external: Boolean): AudioSink {
             val gain = OnyxGainAudioProcessor(external)
             synchronized(this) { processors[gain] = Unit }
             val route = OnyxAudioRoute(context.applicationContext)
             val mixer = ChannelMixingAudioProcessor()
+            val buffers = PcmBufferPolicy()
             val sink = DefaultAudioSink.Builder(context).setEnableFloatOutput(false)
                 .setAudioTrackProvider(route.provider)
-                .setAudioTrackBufferSizeProvider(bufferProvider())
+                .setAudioTrackBufferSizeProvider(buffers)
                 .setEnableAudioTrackPlaybackParams(playbackParams)
                 .setAudioProcessors(arrayOf(mixer, gain)).build()
-            return OnyxPcmSink(sink, route, mixer)
+            return OnyxPcmSink(sink, route, mixer, buffers)
         }
     }
 }

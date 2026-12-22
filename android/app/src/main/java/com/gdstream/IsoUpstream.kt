@@ -43,6 +43,31 @@ internal object IsoHostPolicy {
     @Synchronized fun throttled(url: String): Boolean = redirects[url] == true || throttled(URL(url))
 }
 
+/** Repeat only the failed physical range. Worker credentials never follow signed redirects. */
+internal fun authorizedIsoRange(
+    url: String, from: Long, to: Long, session: IsoReadSession,
+    open: (Long, Long) -> HttpURLConnection
+): HttpURLConnection {
+    session.checkActive()
+    val revision = WorkerAccess.beforeRange(url, session::checkActive)
+    session.checkActive()
+    val first = open(from, to)
+    val status = first.responseCode
+    val worker = WorkerAccess.isWorker(url) && WorkerAccess.isWorker(first.url.toExternalForm())
+    if (status != 401 && !(status == 403 && worker)) return first
+    session.disconnect(first)
+    session.checkActive()
+    if (worker) try {
+        WorkerAccess.session.awaitReplacement(revision, session::checkActive)
+    } catch (error: IOException) {
+        session.checkActive()
+        throw RangeConnectionException(status, url, error)
+    }
+    session.checkActive()
+    session.log("ISO_UPSTREAM_AUTH", "HTTP=$status retrying range with current session once")
+    return open(from, to)
+}
+
 /** Keeps signed query strings verbatim and reapplies Range to every redirect hop. */
 internal class RangeConnections(
     private val headers: () -> Map<String, String>,
@@ -70,8 +95,10 @@ internal class RangeConnections(
         val first = openOnce(original, range, connectTimeout, readTimeout, session, false)
         val status = first.responseCode
         // The ranged reader reopens the original URL on 404 with its shared backoff budget.
+        val signedRedirect = session != null && status == 403 && WorkerAccess.isWorker(rawUrl) &&
+            !WorkerAccess.isWorker(first.url.toExternalForm())
         if ((session != null && status == 404) || !expiredDownloadStatus(status) || first.url.toExternalForm() == original.toExternalForm() ||
-            !first.url.path.substringAfterLast('/').equals("download.aspx", true)) return first
+            (!signedRedirect && !first.url.path.substringAfterLast('/').equals("download.aspx", true))) return first
 
         // Each open starts at the library URL. Never keep a signed Location,
         // and force intermediaries to revalidate the worker response on refresh.
@@ -224,6 +251,7 @@ internal class IsoRangeException(
 internal fun Throwable.isoRangeFailure() = generateSequence(this) { it.cause }.take(12).filterIsInstance<IsoRangeException>().firstOrNull()
 
 internal fun isoProxyErrorStatus(failure: Throwable): String = when (failure.isoRangeFailure()?.status) {
+    403 -> "403 Forbidden"
     404 -> "404 Not Found"
     429 -> "429 Too Many Requests"
     503 -> "503 Service Unavailable"

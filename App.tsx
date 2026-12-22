@@ -1370,6 +1370,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setHudFrame(playerBounds.current);
   }, []);
   const [playerInsets, setPlayerInsets] = useState(initialWindowMetrics?.insets ?? {top: 0, bottom: 0, left: 0, right: 0});
+  const syncPlayerInsets = useCallback((insets: typeof playerInsets) => {
+    setPlayerInsets(prev => prev.top === insets.top && prev.bottom === insets.bottom &&
+      prev.left === insets.left && prev.right === insets.right ? prev : insets);
+  }, []);
   const viewport = hudFrame ?? Dimensions.get('window');
   const landscape = viewport.width > viewport.height;
   const horizontalGutters = {
@@ -1499,7 +1503,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     homeVisible !== false && !profileNavigation.covered ? trailer : null;
   const inlineLayout = launchingInline || !!inlineSession || !!activeTrailer;
   const mainFullscreen = !!session && presentation === 'fullscreen';
-  const [fullscreenFrame, measurePlayerRoot] = useFullscreenFrame(mainFullscreen, syncPlayerFrame);
+  const [fullscreenFrame, measurePlayerRoot, measurePlayerInsets] =
+    useFullscreenFrame(mainFullscreen, syncPlayerFrame, syncPlayerInsets);
   const immersive = mainFullscreen || !!activeTrailer?.fullscreen;
   const trailerBack = useCallback(() => {
     setTrailer(current => current?.fullscreen ? {...current, fullscreen: false} : null);
@@ -1713,7 +1718,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }>({ loading: false, available: false, cacheKey: '', bestQuality: '', title: '' });
 
   // Preparing the same file keeps its in-flight Details lookup and trailer state.
-  const detailMode = launchingInline ? null : browseMode;
+  // Rotation of the same phone session must not abort and restart the title,
+  // trailer and MediaInfo jobs as the HUD changes shape.
+  const watchingSelection = !!inlineSession || (!IS_TV && mainFullscreen && session.file === selectedFile);
+  const inspectionMode = watchingSelection ? null : browseMode;
+  const detailMode = launchingInline ? null : inspectionMode;
   React.useEffect(() => {
     if (detailMode && detailMode !== 'external') return;
     let cancelled = false;
@@ -3539,10 +3548,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   // The visible file owns its own inspection, across preview -> playback.
   // Changing player generations or unrelated catalog metadata must not restart it.
-  const inspectionGroup = inlineSession ? null : versionGroup;
+  const inspectionGroup = watchingSelection ? null : versionGroup;
   // Only a frame from the committed source can release the visible episode's
   // probe. A preview may already show the next episode while the old ID is ready.
-  const frameReady = !!inlineSession && !previewing && playbackIdentity !== null &&
+  const frameReady = watchingSelection && !previewing && playbackIdentity !== null &&
     displayedPlayer === playbackIdentity;
   const waitingProbe = useRef<{file: any; release: () => void} | null>(null);
   React.useLayoutEffect(() => {
@@ -3554,7 +3563,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     inspectionInputs.current = {mediaInfoMap, metadataMap, getStreamUrl, resolvePlaybackUrl};
   });
   useEffect(() => {
-    if (!selectedFile || selectedFile.isoPending || browseMode !== null) return;
+    if (!selectedFile || selectedFile.isoPending || inspectionMode !== null) return;
     const inline = inspectionGroup === null;
     if (inline && selectedFile.mediaInfo) return;
     const targets = inline ? [selectedFile] : [selectedFile, ...inspectionGroup.filter(file => file !== selectedFile && file.name !== selectedFile.name)];
@@ -3671,7 +3680,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       clearTimeout(deadline);
       setSpecProbe(null);
     };
-  }, [inspectionGroup, selectedFile, browseMode, mediaProbes, scope]);
+  }, [inspectionGroup, selectedFile, inspectionMode, mediaProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
@@ -5797,9 +5806,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {/* Android's safe-area provider ignores pointerEvents. Measure in a
             touch-disabled sibling so the native provider can't claim the feed. */}
         <View collapsable={false} pointerEvents="none" style={{flex: 1}}>
-          <SafeAreaListener onChange={({insets}) => setPlayerInsets(prev =>
-            prev.top === insets.top && prev.bottom === insets.bottom &&
-            prev.left === insets.left && prev.right === insets.right ? prev : insets)}/>
+          <SafeAreaListener onChange={measurePlayerInsets}/>
         </View>
       {/* While docked only the separately sized FloatingControls accept touches. */}
       <Motion.View testID="watch-frame" collapsable={false} pointerEvents={docked || floating.settling ? 'none' : 'box-none'}
@@ -6035,7 +6042,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </View>}
         {fitHint && !isLocked && <FitHud key={resizeMode} label={resizeMode === 'cover' ? 'Fill Screen' : 'Fit to Screen'} />}
         {!portrait && trayReady && activeMenu !== 'settings' && !isLocked && <FocusLayerContext.Provider value="playerMenu">
-          <WatchTray key={playbackIdentity} motion={watchMotion} playing={!isPaused && !busy && appInForeground && !updateModalOpen} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkEnabled={artworkEnabled}
+          <WatchTray key={playbackIdentity} deferCards={!IS_TV && mainFullscreen && !fullscreenFrame}
+            motion={watchMotion} playing={!isPaused && !busy && appInForeground && !updateModalOpen} cards={watchCards} episodes={episodeCards} emptyImage={trayArt} artworkEnabled={artworkEnabled}
             tab={trayTab} selectTab={setTrayTab} open={activeMenu === 'watch'} preview={watchPreview} visible={showControls}
             openPeek={openPeek} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={trayGutters} viewport={viewport} choose={onChooseTrayCard} />

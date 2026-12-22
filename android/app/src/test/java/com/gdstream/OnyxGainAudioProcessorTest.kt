@@ -21,6 +21,19 @@ import java.nio.ByteOrder
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class OnyxGainAudioProcessorTest {
+    @Test fun bufferSizeUsesFinalPcmFrameWidthAndResetsOnTrackChange() {
+        val policy = PcmBufferPolicy()
+        fun frames(bytes: Int) = policy.getBufferSizeInBytes(4096, C.ENCODING_PCM_16BIT,
+            androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM, bytes, 48_000, -1, 1.0) / bytes
+        policy.select(8, MimeTypes.AUDIO_TRUEHD)
+        assertEquals(72_000, frames(4))
+        assertEquals(72_000, frames(16))
+        policy.select(2, MimeTypes.AUDIO_DTS_HD)
+        assertEquals(72_000, frames(4))
+        policy.select(2, null)
+        assertEquals(31_200, frames(4))
+    }
+
     @Test fun channelMixerPreservesFrameCountAndDialogueBeforeGain() {
         for (channels in listOf(6, 8)) {
             val mixer = ChannelMixingAudioProcessor()

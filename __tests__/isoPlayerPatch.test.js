@@ -108,7 +108,8 @@ test('both disc and sidecar players decode to the same route-aware PCM sink', ()
   const chain = native('OnyxGainAudioProcessor');
   expect(chain).toContain('.setAudioTrackProvider(route.provider)');
   expect(chain).toContain('.setAudioProcessors(arrayOf(mixer, gain))');
-  expect(chain).toContain('return OnyxPcmSink(sink, route, mixer)');
+  expect(chain).toContain('.setAudioTrackBufferSizeProvider(buffers)');
+  expect(chain).toContain('return OnyxPcmSink(sink, route, mixer, buffers)');
   const sink = native('OnyxAudioRoute');
   expect(sink).toContain('AudioOffloadSupport.DEFAULT_UNSUPPORTED');
   expect(sink).toContain('AudioSink.OFFLOAD_MODE_DISABLED');
