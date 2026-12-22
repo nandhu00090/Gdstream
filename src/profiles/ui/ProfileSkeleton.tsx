@@ -1,9 +1,12 @@
 import React from 'react';
 import {StyleSheet, View, useWindowDimensions} from 'react-native';
 import {CatalogArtMotion, ShimmerBlock} from '../../components/ObsidianShimmer';
+import {LaunchLockup} from '../../components/OnyxLogo';
 
-export function ProfileSkeleton() {
+// A manual login can reach this boundary after the cold splash has ended.
+export function ProfileSkeleton({picker = false}: {picker?: boolean}) {
   const {width} = useWindowDimensions();
+  if (!picker) return <View pointerEvents="none" style={s.pending}><LaunchLockup/></View>;
   const size = Math.max(68, Math.min(104, (width - 60) / 3 - 20));
   return <View testID="profile-hydration" pointerEvents="none" accessible accessibilityRole="progressbar"
     accessibilityLabel="Loading profiles" style={s.page}>
@@ -20,6 +23,7 @@ export function ProfileSkeleton() {
 }
 
 const s = StyleSheet.create({
+  pending: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#05060A'},
   page: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', paddingTop: 30},
   heading: {width: 202, height: 24, marginBottom: 30},
   tiles: {flexDirection: 'row', gap: 20},

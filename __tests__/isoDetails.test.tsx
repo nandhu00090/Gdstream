@@ -54,7 +54,7 @@ jest.mock('react-native', () => {
   };
   rn.NativeModules.MediaInfoModule = { inspectMedia: jest.fn() };
   rn.NativeModules.VideoPlayerManager = {
-    getAllWatchProgress: jest.fn().mockResolvedValue({ times: {}, durations: {} }),
+    getAllWatchProgress: jest.fn(),
     playVideo: jest.fn().mockResolvedValue(true),
     resetWindowBrightness: jest.fn(),
     setDvdDialogue: jest.fn(),
@@ -142,6 +142,16 @@ async function firstFrame() {
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
 }
+async function landscapeLayout() {
+  await Renderer.act(async () => {
+    renderer.root.findByProps({testID: 'player-root'}).props.onLayout({nativeEvent: {layout: {width: 844, height: 390}}});
+    jest.advanceTimersByTime(32);
+  });
+}
+async function enterLandscape() {
+  await pressControl('player_fullscreen');
+  await landscapeLayout();
+}
 // Exercise Pressability's actual enabled state and responder dispatch on the mounted cell.
 async function tapPoster(id: string, root = renderer.root) {
   const button = root.findByProps({focusId: id});
@@ -191,6 +201,8 @@ jest.mock('../src/auth/tmdbSession', () => ({tmdbSession: () => ({token: 'fixtur
 const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   jest.useFakeTimers();
+  // A stale-history fixture must not turn later fresh ISO plays into resumes.
+  NativeModules.VideoPlayerManager.getAllWatchProgress.mockResolvedValue({times: {}, durations: {}});
   jest.spyOn(ToastAndroid, 'show').mockImplementation(() => {});
   let savedDebugMode = false;
   NativeModules.DebugClipboard = {
@@ -557,7 +569,7 @@ test('playback clock updates the HUD without reconciling the player or Home, che
   expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
   await Renderer.act(async () => prepared());
   await firstFrame();
-  await pressControl('player_fullscreen');
+  await enterLandscape();
   expect(renderer.root.findAllByProps({testID: 'tray-card-list'})).toHaveLength(0);
   const player = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { await player.props.onLoad({duration: 600}); player.props.onBuffer({isBuffering: false}); });
@@ -2157,6 +2169,8 @@ test('fullscreen swipe routes by visibility and drawer state without replacing t
   await swipe('portrait-pan', 120, -90, -700, false);
   expect(watchGesture('portrait-pan').enabled).toBe(true);
   await swipe('portrait-pan', 120, -19, -780);
+  expect(renderer.root.findAllByProps({testID: 'tray-card-list'})).toHaveLength(0);
+  await landscapeLayout();
   expect(renderer.root.findByType('Video' as any)).toBe(movie);
   const get = (testID: string) => renderer.root.findByProps({testID});
   // A transparent JS responder is not an Android RNGH hit. Exercise the
@@ -2318,7 +2332,7 @@ test('a steady display hold locks Fill playback and a single right-edge orb tap 
     await pressControl('card_0');
     await pressControl('detail_play_btn');
     await firstFrame();
-    await pressControl('player_fullscreen');
+    await enterLandscape();
     await pressControl('player_menu_fit');
     const media = get('player-media-viewport'), foreground = get('player-overlay-viewport');
     const video = media.findByType('Video' as any);
@@ -2418,7 +2432,7 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
   await firstFrame();
-  await pressControl('player_fullscreen');
+  await enterLandscape();
   const viewport = renderer.root.findByType('GDStreamPlayerViewport' as any);
   const picture = viewport.findByType('Video' as any);
   const normal = picture.props.subtitleStyle;
@@ -3293,8 +3307,17 @@ test('portrait loading exposes only collapse, then the resumed timeline and all 
     expect(hud().findAllByProps({accessibilityLabel})).toHaveLength(0);
   await firstFrame();
   expect(hud().findAllByProps({testID: 'player-seekbar'})).toHaveLength(0);
-  await Renderer.act(async () => video.props.onLoad({duration: 600}));
+  expect(video.props.source.startPosition).toBe(135000);
+  await Renderer.act(async () => {
+    video.props.onLoad({duration: 600, currentTime: 0});
+    video.props.onProgress({currentTime: 0});
+  });
+  await advance(300);
+  expect(renderer.root.findByProps({testID: 'stream-loading-cover'})).toBeTruthy();
+  expect(hud().findAllByProps({testID: 'player-seekbar'})).toHaveLength(0);
+  await Renderer.act(async () => video.props.onProgress({currentTime: 135}));
   expect(renderedText(hud())).toContain('02:15');
+  expect(renderedText(hud()).replace(/\s/g, '')).toContain('-07:45');
   const visible = () => {
     expect(controls()).toEqual(['player_back', 'player_settings', 'player_fullscreen', 'player_play_btn']);
     expect(hud().findByProps({testID: 'player-seekbar'})).toBeTruthy();
@@ -3358,7 +3381,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   await pressControl('card_0');
   await pressControl('detail_play_btn');
   await firstFrame();
-  await pressControl('player_fullscreen');
+  await enterLandscape();
   const video = renderer.root.findByType('Video' as any);
   await Renderer.act(async () => { video.props.onReadyForDisplay(); await video.props.onLoad({duration: 600}); });
   await Renderer.act(async () => { jest.advanceTimersByTime(220); video.props.onBuffer({isBuffering: true}); });
@@ -3370,7 +3393,7 @@ test('landscape controls and scrim fill the root while a hidden HUD keeps the bu
   const hud = get('player-hud');
   expect(hud.findAllByProps({testID: 'studio-spinner'})).toHaveLength(0);
   expect(renderedText(renderer.toJSON()).match(/Buffering\.\.\./g)).toHaveLength(1);
-  for (const [width, height, left, right] of [[393, 852, 0, 0], [852, 393, 40, 0], [240, 135, 0, 0], [852, 369, 0, 40]]) {
+  for (const [width, height, left, right] of [[852, 393, 40, 0], [240, 135, 0, 0], [852, 369, 0, 40]]) {
     await Renderer.act(async () => {
       get('player-root').props.onLayout({nativeEvent: {layout: {width, height}}});
       jest.advanceTimersByTime(32);
@@ -3709,7 +3732,7 @@ test.each([false, true])('studio player routes movie and series actions (series=
   await press('card_0');
   await press('detail_play_btn');
   await firstFrame();
-  await pressControl('player_fullscreen');
+  await enterLandscape();
   const video = renderer.root.findByType('Video' as any);
   expect(renderer.root.findAllByType('OnyxStudioArc' as any)).toHaveLength(1);
   await Renderer.act(async () => { video.props.onReadyForDisplay(); await video.props.onLoad({duration: 600, audioTracks: [{language: 'ta', type: 'audio/eac3', channelCount: 6, bitrate: 192000}],
@@ -3782,7 +3805,7 @@ test('a single-episode library can browse its season from the Watch Next peek', 
   await pressControl('card_0');
   await pressControl('detail_play_btn');
   await firstFrame();
-  await pressControl('player_fullscreen');
+  await enterLandscape();
   await pressControl('player_watch');
   expect(renderer.root.findByProps({focusId: 'watch_card_0'}).props.accessibilityLabel).toBe('Browse episodes');
   await pressControl('watch_card_0');
@@ -3836,8 +3859,9 @@ test.each(['direct', 'zip'])('Continue Watching hydrates the playing season firs
   try {
     await mount();
     await pressControl('cw_play_0');
+    await Renderer.act(async () => renderer.root.findByType('Video' as any).props.onLoad({duration: 2700}));
     await firstFrame();
-    await pressControl('player_fullscreen');
+    await enterLandscape();
     const player = () => renderer.root.findByType('Video' as any);
     const oldDiscovery = player().props.onAudioTracks;
     await Renderer.act(async () => oldDiscovery([{index: 5, language: 'ta'}]));
@@ -4934,6 +4958,7 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     await pressControl('player_fullscreen');
     const video = renderer.root.findByType('Video' as any);
     const source = video.props.source;
+    expect(renderer.root.findAllByProps({testID: 'player-hud'})).toHaveLength(0);
     const catalog = get('catalog-frame').props;
     const root = get('player-root').props;
     await Renderer.act(async () => resize(824, 390));
@@ -4949,6 +4974,8 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     await Renderer.act(async () => { layout(390, 844); jest.advanceTimersByTime(32); });
     expect(frame().height).toBe(inlineHeight);
     expect(get('player-root').props === root).toBe(true);
+    expect(renderer.root.findAllByProps({testID: 'hud-header'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({testID: 'hud-bottom'})).toHaveLength(0);
     const cutout = (left: number) => get('player-root').findByType(SafeAreaListener).props.onChange({
       insets: {top: 0, bottom: 0, left, right: 0},
     });
@@ -4959,6 +4986,7 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     await Renderer.act(async () => { jest.advanceTimersByTime(32); });
     expect(frame()).toMatchObject({width: 844, height: 390});
     expect(StyleSheet.flatten(get('hud-header').props.style).paddingLeft).toBe(44);
+    expect(get('hud-bottom').findByProps({focusId: 'player_watch'})).toBeTruthy();
     const measured = get('player-root').props;
     expect(measured === root).toBe(false);
     await Renderer.act(async () => { layout(0, 0); layout(844, 390); });
@@ -5140,7 +5168,7 @@ test('one disc view survives repeated fullscreen, portrait, settings and mini tr
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
     for (let i = 0; i < 3; i++) {
       expect(controls()).toEqual(['player_back', 'player_settings', 'player_fullscreen']);
-      await pressControl('player_fullscreen');
+      await enterLandscape();
       expect(controls()).toEqual(['player_back', 'player_pip', 'player_settings', 'player_menu_fit']);
       if (i === 1) await hardwareBack();
       else await pressControl('player_back');
@@ -5291,6 +5319,9 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   await Renderer.act(async () => track.props.onLayout({nativeEvent: {layout: {width: 360}}}));
   const bar = get('liquid-bottom-bar');
   const pill = get('dock-pill');
+  const barColor = (id: string) => StyleSheet.flatten(get(id).props.style).backgroundColor;
+  expect(barColor('catalog-header')).toBeUndefined();
+  expect(barColor('liquid-bottom-bar')).toBeUndefined();
   const assertStableDock = () => {
     expect(get('liquid-bottom-bar')).toBe(bar);
     expect(get('dock-tabs')).toBe(track);
@@ -5347,6 +5378,8 @@ test('only a deliberate unobstructed portrait drag docks and the list keeps its 
   });
   await settleDock();
   expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+  expect(barColor('catalog-header')).toBe('#0A0C12');
+  expect(barColor('liquid-bottom-bar')).toBe('#0A0C12');
   const slide = (dx: number, dy: number) => {
     const gesture = watchGesture('mini-pan');
     gesture.onBegin({absoluteX: 100, absoluteY: 100});
@@ -5460,6 +5493,15 @@ test.each(['Resume', 'Continue Watching'])('%s keeps cached credits, related tit
     await Renderer.act(async () => done());
     expect(get('cast-loaded')).toBe(cast);
     expect(get('detail-related')).toBe(rail);
+    const video = renderer.root.findByType('Video' as any);
+    expect(video.props.source.startPosition).toBe(80000);
+    await Renderer.act(async () => {
+      video.props.onLoad({duration: 800, currentTime: 80});
+      video.props.onProgress({currentTime: 0});
+    });
+    expect(get('stream-loading-cover')).toBeTruthy();
+    await firstFrame();
+    expect(renderedText(get('hud-bottom'))).toContain('01:20');
   } finally {
     resolve.mockRestore();
   }
@@ -5506,7 +5548,9 @@ test('inline quality from Continue Watching switches the mounted stream at the l
   expect(renderedText(card())).toContain('4K');
   const covers = () => renderer.root.findAllByProps({testID: 'stream-loading-cover'});
   const firstReady = video.props.onReadyForDisplay;
-  await Renderer.act(async () => { firstReady(); await video.props.onLoad({duration: 800}); });
+  await Renderer.act(async () => { firstReady(); await video.props.onLoad({duration: 800, currentTime: 80}); });
+  await Renderer.act(async () => video.props.onProgress({currentTime: 0}));
+  expect(renderedText(renderer.root.findByProps({testID: 'hud-bottom'}))).toContain('01:20');
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(covers()).toHaveLength(0);
   await Renderer.act(async () => video.props.onProgress({currentTime: 125.375}));
@@ -5531,6 +5575,7 @@ test('inline quality from Continue Watching switches the mounted stream at the l
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(covers().length).toBeGreaterThan(0);
   await Renderer.act(async () => video.props.onReadyForDisplay());
+  await Renderer.act(async () => video.props.onLoad({duration: 800, currentTime: 125.375}));
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
   expect(covers()).toHaveLength(0);
   expect(renderedText(card())).toContain('1080p');

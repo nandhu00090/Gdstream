@@ -215,6 +215,8 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
     var host: InlineTrailerHost? = null
     val portrait get() = host?.fullscreen == false
+    var awaitingLandscape = false
+        private set
     private var sheet: Dialog? = null
     private var availableHeight = 0
     private val panel = object : LinearLayout(context) {
@@ -351,6 +353,16 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
 
     fun updateMode() {
+        awaitingLandscape = host?.let { it.fullscreen && !it.landscapeReady } == true
+        if (awaitingLandscape) {
+            controls.animate().cancel()
+            controls.visibility = View.INVISIBLE
+            return
+        }
+        if (controls.visibility == View.INVISIBLE) {
+            controls.alpha = 1f
+            controls.visibility = View.VISIBLE
+        }
         if (portrait) landscapeSeekBubble.visibility = View.GONE
         showSeekSide(null)
         back.text = if (portrait) "\ue5cd" else "\ue5c4"
@@ -456,6 +468,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         toast.postDelayed(hideToast, 960)
     }
     fun showControls(show: Boolean) {
+        if (awaitingLandscape) return
         if (!show && (!playing || scrubbing || settingsOpen || restricted)) return
         if (controlsShown == show) return
         controlsShown = show

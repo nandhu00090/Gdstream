@@ -20,6 +20,16 @@ internal class InlineTrailerHost(private val react: ThemedReactContext) : FrameL
     private var layoutPending = false
     private var loading = true
 
+    // The inline 16:9 slot is already wide in portrait. Check the activity
+    // window as well as the stage before revealing the fullscreen controls.
+    val landscapeReady get() = rootView.width > rootView.height && width > height && height > 0
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val current = hud ?: return
+        if (current.awaitingLandscape && landscapeReady) current.updateMode()
+    }
+
     fun signal(action: String) {
         if (!started) return
         val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(react, id)

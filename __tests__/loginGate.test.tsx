@@ -276,24 +276,20 @@ test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian bef
   expect(entered).toHaveBeenCalledTimes(1);
 });
 
-test('slow profile routing cannot hold the logo at center after the X glint', async () => {
+test.each(['home', 'profiles'] as const)('slow routing holds the centered splash without placeholder avatars before %s', async route => {
   verify.mockResolvedValueOnce(fresh());
-  await mount(true);
+  await mount(route === 'profiles');
   await finishIntro();
-  // Neither a measured native target nor the destination route has arrived.
-  await act(async () => jest.advanceTimersByTime(100));
-  expect(stages.has(500)).toBe(true);
-  await finishStage(500);
-  expect(tree.root.findByProps({testID: 'home-logo-flight'})).toBeDefined();
-  const loading = tree.root.findByProps({testID: 'profile-hydration'});
-  expect(loading.props.pointerEvents).toBe('none');
-  expect(loading.findAllByType(View).filter(view => view.props.testID === 'profile-avatar-skeleton')).toHaveLength(3);
   await act(async () => jest.advanceTimersByTime(3500));
-  expect(tree.root.findByProps({testID: 'profile-hydration'})).toBeTruthy();
+  expect(stages.has(500)).toBe(false);
+  expect(tree.root.findByProps({testID: 'launch-logo-source'}).props.style.opacity).toBe(1);
+  expect(tree.root.findAllByProps({testID: 'profile-avatar-skeleton'})).toHaveLength(0);
   expect(tree.root.findAllByProps({children: "Who's Watching?"})).toHaveLength(0);
-  await act(async () => markHomeReady('uid', 'profiles'));
+  await act(async () => markHomeReady('uid', route));
+  await act(async () => jest.advanceTimersByTime(110));
+  await finishStage(500);
   expect(tree.root.findAllByProps({testID: 'profile-hydration'})).toHaveLength(0);
-  expect(tree.root.findAllByProps({children: "Who's Watching?"}).length).toBeGreaterThan(0);
+  expect(tree.root.findAllByProps({children: "Who's Watching?"}).length > 0).toBe(route === 'profiles');
   expect(tree.root.findAllByProps({testID: 'home-logo-flight'})).toHaveLength(0);
   expect(stages.has(500)).toBe(false);
 });

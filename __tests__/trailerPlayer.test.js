@@ -285,6 +285,14 @@ describe('native trailer studio controls', () => {
   const dialog = fs.readFileSync(path.join(dir, 'SecurityVaultModule.kt'), 'utf8')
     .split('fun playYoutubeTrailer(')[1].split('promise.resolve(true)')[0];
 
+  test('the wide inline trailer cannot reveal its landscape HUD before the window rotates', () => {
+    const host = fs.readFileSync(path.join(dir, 'InlineTrailerHost.kt'), 'utf8');
+    expect(host).toContain('rootView.width > rootView.height && width > height');
+    expect(host).toContain('if (current.awaitingLandscape && landscapeReady) current.updateMode()');
+    expect(hud).toMatch(/it\.fullscreen && !it\.landscapeReady[\s\S]*?controls\.visibility = View\.INVISIBLE\s+return/);
+    expect(hud).toMatch(/fun showControls\(show: Boolean\) \{\s+if \(awaitingLandscape\) return/);
+  });
+
   test('inline portrait uses close and fullscreen, with a solid bottom sheet sharing the live track actions', () => {
     expect(hud).toContain('if (portrait) "Close trailer" else "Back"');
     expect(hud).toContain('if (portrait) "Fullscreen" else "Fit"');

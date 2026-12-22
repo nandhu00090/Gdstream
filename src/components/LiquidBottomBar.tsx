@@ -39,6 +39,7 @@ export function useHomeDockInsets(active: boolean) {
 }
 
 type DockProps = {
+  backgroundColor?: string;
   category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton;
   filtered: boolean; openFilters: () => void; sheetVisible?: boolean; blurActive?: boolean;
 };
@@ -130,7 +131,7 @@ function MobileDockItem({icon, label, active, dot = false}: {icon: string; label
 
 const dockSpring = {...nativeMotion, stiffness: 320, damping: 28, mass: 0.82, overshootClamping: true};
 
-function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false, blurActive = true}: DockProps) {
+function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false, blurActive = true, backgroundColor}: DockProps) {
   const reduced = useReducedMotion();
   const index = tabs.findIndex(tab => tab.id === category);
   const [width, setWidth] = useState(0);
@@ -213,7 +214,7 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
     <View testID="dock-scrim" pointerEvents="none" style={[s.mobileScrim, {height: insets.bottom + 48}]}/>
     <View testID="home-navigation" pointerEvents="box-none" style={[s.anchor, {bottom: insets.bottom + 8,
     left: insets.left + 12, right: insets.right + 12}]}>
-    <View testID="liquid-bottom-bar" style={s.mobileBar}>
+    <View testID="liquid-bottom-bar" style={[s.mobileBar, {backgroundColor}]}>
       <GlassSurface radius={dockHeight / 2} active={blurActive}/>
       <View testID="dock-tabs" onLayout={measure} {...pan.panHandlers} style={[s.track, s.clip, {paddingRight: shown ? filterSlot : 0}]}>
         {width > 0 && index >= 0 && <Animated.View pointerEvents="none" testID="dock-pill"

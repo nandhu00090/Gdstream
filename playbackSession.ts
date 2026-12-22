@@ -27,6 +27,12 @@ export function isArchiveProxyUrl(uri: string) {
   return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/(?:zip|hls)\//i.test(uri);
 }
 
+// Some sources round to the preceding frame. Never accept the pre-seek zero
+// sample. Engines without a load timestamp still have the native start offset.
+export function resumePositionReached(target: number, seconds: number | undefined) {
+  return target <= 0 || seconds === undefined || (seconds > 0 && seconds >= target - 0.5);
+}
+
 /** Metadata, UI updates and completed-download notifications cannot change a playing source. */
 export function usePlaybackSource(uri: string, identity: string | null, archiveEntry = false, startPositionMs = 0) {
   const bufferConfig = NativeModules.VideoPlayerManager?.useShortPlaybackBuffer

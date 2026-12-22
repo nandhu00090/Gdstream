@@ -1,8 +1,7 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {playColdStartIntro} from '../startupSound';
 import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
 import LottieView from 'lottie-react-native';
-import {ProfileSkeleton} from '../profiles/ui/ProfileSkeleton';
 import {LaunchLockup} from './OnyxLogo';
 import {HomeLogoFlight} from './HomeLogoFlight';
 export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
@@ -14,12 +13,11 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
   const clock = useRef(new Animated.Value(0)).current;
   const [playing, setPlaying] = useState(false);
   const source = useRef<React.ComponentRef<typeof View>>(null);
-  const [handoff, setHandoff] = useState<'fade' | 'glide' | null>(null);
-  const [docked, setDocked] = useState(false);
-  const finishFlight = useCallback(() => setDocked(true), []);
-  const routeRef = useRef(route);
-  routeRef.current = route;
+  const [introComplete, setIntroComplete] = useState(false);
   const [simple, setSimple] = useState<boolean | null>(Platform.isTV ? true : null);
+  // Hold the centered lockup until the actual destination can receive it.
+  const fade = introComplete && (simple || route === 'login');
+  const glide = introComplete && !fade && !!route;
   useEffect(() => {
     if (Platform.isTV) return;
     let pending = true;
@@ -33,7 +31,7 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
     let live = true;
     const start = () => {
       if (!live) return;
-      if (simple) { finishedIntro.current = true; setHandoff('fade'); }
+      if (simple) { finishedIntro.current = true; setIntroComplete(true); }
       else setPlaying(true);
     };
     const deadline = setTimeout(start, 120);
@@ -49,8 +47,7 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
       clearTimeout(deadline);
       finishedIntro.current = true;
       clock.setValue(1220);
-      // Routing can still be hydrating. Dock first, then hand over the screen when ready.
-      setHandoff(routeRef.current === 'login' ? 'fade' : 'glide');
+      setIntroComplete(true);
     };
     const deadline = setTimeout(finish, 1250);
     const intro = Animated.timing(clock, {toValue: 1220, duration: 1220, easing: Easing.linear,
@@ -59,28 +56,23 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
     return () => { live = false; clearTimeout(deadline); intro.stop(); };
   }, [clock, playing]);
   useEffect(() => {
-    if (!route || !handoff) return;
-    if (handoff === 'glide') {
-      if (docked) onIntroDone();
-      return;
-    }
+    if (!route || !fade) return;
     const exit = Animated.timing(progress, {toValue: 1, duration: 200, useNativeDriver: true, isInteraction: false});
     let live = true;
     exit.start(({finished}) => { if (live && finished) onIntroDone(); });
     return () => { live = false; exit.stop(); };
-  }, [handoff, docked, route, progress, onIntroDone]);
+  }, [fade, route, progress, onIntroDone]);
 
-  return <HomeLogoFlight active={handoff === 'glide'} progress={progress} source={source}
-    sourceMark={<LaunchLockup/>} finished={finishFlight}>
-    {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: handoff !== 'fade' ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
+  return <HomeLogoFlight active={glide} progress={progress} source={source}
+    sourceMark={<LaunchLockup/>} finished={onIntroDone}>
+    {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: !fade ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
       <StatusBar barStyle="light-content"/>
       <View testID="launch-logo-source" ref={source} collapsable={false} style={{opacity: flying ? 0 : 1}}>
-        <LaunchLockup clock={simple ? undefined : clock} burst={playing && !handoff &&
+        <LaunchLockup clock={simple ? undefined : clock} burst={playing && !introComplete &&
           <LottieView testID="onyx-burst" source={require('../../assets/onyx_burst_fx.json')}
             autoPlay loop={false} resizeMode="contain" renderMode="AUTOMATIC"
             style={{position: 'absolute', left: 18, top: -48, width: 180, height: 180}}/>}/>
       </View>
-      {docked && !route && <ProfileSkeleton/>}
     </Animated.View>}
   </HomeLogoFlight>;
 }

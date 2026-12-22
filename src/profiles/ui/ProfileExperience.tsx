@@ -42,8 +42,12 @@ type LaunchProps = {
   onReady?: () => void;
 };
 export function ProfileExperience(props: LaunchProps) {
-  const { isHydratingProfiles } = useProfiles();
-  if (isHydratingProfiles) return props.visible ? <ProfileSkeleton/> : null;
+  const { isHydratingProfiles, activeProfile, store } = useProfiles();
+  // AccountBootstrap has read the account-scoped profile list and preference.
+  // Only a locally unlocked launch selection can enter Home during cloud sync.
+  if (isHydratingProfiles && !activeProfile) {
+    return props.visible ? <ProfileSkeleton picker={store.getLaunchProfileRoute() === 'picker'}/> : null;
+  }
   return <ProfileRoutes {...props} />;
 }
 function ProfileRoutes({ children, visible, onReady }: LaunchProps) {

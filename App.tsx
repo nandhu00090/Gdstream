@@ -108,7 +108,7 @@ import Orientation from 'react-native-orientation-locker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
-import { isArchiveProxyUrl, usePlaybackSource } from './playbackSession';
+import { isArchiveProxyUrl, resumePositionReached, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import Motion, {type SharedValue} from 'react-native-reanimated';
 import {GestureDetector} from 'react-native-gesture-handler';
@@ -1478,7 +1478,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [playMode, setPlayMode] = useState<string | null>(null);
   type Session = WatchSession<any, SeasonFolderItem> & {
     series?: {path: string; displayPath: string};
-    resume: number | null;
   };
   type InlineSwitch = {from: Session; kind: 'quality' | 'episode'; signal?: AbortSignal};
   const [session, setSession] = useState<Session | null>(null);
@@ -1947,10 +1946,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
 
   const [displayedPlayer, setDisplayedPlayer] = useState<string | null>(null);
+  const [clockReady, setClockReady] = useState<string | null>(null);
   const [qualityPending, setQualityPending] = useState<{from: Session} | null>(null);
   const streamLoading = playMode === 'resuming' || !!previewing || (portrait && qualityPending?.from === session) ||
-    displayedPlayer !== playbackIdentity;
-  const [clockReady, setClockReady] = useState<string | null>(null);
+    displayedPlayer !== playbackIdentity || (!!playbackSource.startPosition && clockReady !== playbackIdentity);
   const [loadedPlayer, setLoadedPlayer] = useState<string | null>(null);
 
   const videoRef = useRef<any>(null);
@@ -1965,7 +1964,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const retryMetadataAfter = useRef(new Map<string, number>());
   const [refreshAttempts, setRefreshAttempts] = useState<{checked: Set<string>; home: boolean; at: number} | null>(null);
 
-  const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false}), [playbackIdentity]);
+  const trackSession = useMemo(() => ({id: playbackIdentity, audio: false, subtitle: false,
+    pendingStart: (playbackSource.startPosition ?? 0) / 1000}), [playbackIdentity, playbackSource]);
   const activeTrackSession = useRef(trackSession);
   React.useLayoutEffect(() => { activeTrackSession.current = trackSession; setInterruption(null); }, [trackSession]);
   const [audioTracks, setAudioTracks] = useState<PlayerTrack[]>([]);
@@ -3683,6 +3683,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [inspectionGroup, selectedFile, inspectionMode, mediaProbes, scope]);
 
   const seekBothPlayers = useCallback((targetTime: number) => {
+    activeTrackSession.current.pendingStart = 0;
     if (isIsoPlayback) SecurityVault.seekIsoPlayback(playbackSource.uri, targetTime);
     videoRef.current?.seek(targetTime);
     currentTimeRef.set(targetTime);
@@ -4592,10 +4593,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const url = /\.vob$/i.test(source) && SecurityVault?.dvdPlaybackUrl ? await SecurityVault.dvdPlaybackUrl(source) : source;
       if (!current()) return;
       let startMs = 0;
-      if (!live && file.archiveFormat === 'ISO') {
-        const record = history.rows.find(row => row.mediaKey === historyKey(file, currentPath));
-        const durationSec = playbackDuration(file, 0, (record?.durationMs || 0) / 1000 || savedDurationsRef.current[file.name]);
-        startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, requestedResume.current) * 1000);
+      if (!changingQuality) {
+        // Start at the saved position in Media3. A JS seek issued from onLoad
+        // is too late on Android, which can deliver display-ready first.
+        const key = historyKey(file, file._parentPath || live?.path || currentPath);
+        const record = history.rows.find(row => row.mediaKey === key);
+        const durationSec = playbackDuration(file, 0, (record?.durationMs || 0) / 1000 || savedDurationsMap[file.name]);
+        startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, live ? null : requestedResume.current) * 1000);
       }
       if (!current()) return;
       const prepared = await SecurityVault?.prepareArchivePlayback?.(url);
@@ -4603,20 +4607,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (!current()) return;
       await VideoPlayerManager?.setPreferredHdrMode?.(mode);
       if (!current()) return;
-      // Only encodes of the same episode share a clock. A new episode restores
-      // its own history on load, keeping the existing browser stack and siblings.
+      // Only encodes of the same episode share the outgoing clock.
       if (changingQuality) startMs = Math.round(currentTimeRef.current * 1000);
       const next: Session = live ? {
         ...live, file, editions, path: file._parentPath || live.path,
         listKey: !changingQuality && live.listKey === live.file.name ? file.name : live.listKey,
-        resume: changingQuality ? startMs / 1000 : null,
       } : {
         file, path: file._parentPath || currentPath, show: file._discoveryTitle || seriesParentTitle,
         season: activeSeason, seasons: seasonFolders,
         siblings: sameShowEpisodes(file, file._archiveSiblings || displayedFiles, parseMediaFilename),
         editions: editionIndex(editions, file, file._parentPath || currentPath) >= 0 ? editions : file._editionGroup || file._versions || [file],
         listKey: inSeries ? seriesListKey : file.name,
-        resume: requestedResume.current,
         series: inSeries && (!selectedFile || session?.series && !docked)
           ? {path: seriesPath, displayPath: currentPath} : undefined,
       };
@@ -4629,10 +4630,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         requestedResume.current = null;
       }
       if (replacing) {
-        resetPlayback(file, live ? startMs / 1000 : 0);
+        resetPlayback(file, startMs / 1000);
         setActiveMenu(null);
         setClosingPanel(false);
-      }
+      } else currentTimeRef.set(startMs / 1000);
       awaitingSource.current = live ? next : null;
       owner.current = next;
       setSession(next);
@@ -5296,7 +5297,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     });
   }, [videoScaleAnim, videoPanXAnim, videoPanYAnim]);
 
-  const handleVideoLoad = async (meta: any) => {
+  const handleVideoLoad = (meta: any) => {
     if (dvdPlayerUrl && meta?.naturalSize?.height > 0) setDvdAspect(meta.naturalSize.width / meta.naturalSize.height);
     const key = historyKey(playerFile, playerPath);
     const record = history.rows.find(row => row.mediaKey === key);
@@ -5316,24 +5317,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     hasRestoredResumeRef.current = true;
     const modeSeek = hdrResume.current;
     hdrResume.current = null;
-    if (isIsoPlayback || (!modeSeek && playbackSource.startPosition)) {
-      const seconds = (playbackSource.startPosition ?? 0) / 1000;
-      currentTimeRef.set(seconds);
-      return;
-    }
-    if (modeSeek && modeSeek.uri === playbackSource.uri) {
+    if (!isIsoPlayback && modeSeek && modeSeek.uri === playbackSource.uri) {
       seekBothPlayers(modeSeek.time);
-      return;
     }
-    try {
-      const explicit = session?.resume ?? null;
-      const savedTime = await savedPlaybackSeconds(playerFile, record, loadedDur, explicit);
-      if (activeTrackSession.current !== trackSession || owner.current !== session) return;
-      if (savedTime > 0) {
-        videoRef.current?.seek(savedTime);
-        currentTimeRef.set(savedTime);
-      }
-    } catch {}
+    if (resumePositionReached(trackSession.pendingStart, meta.currentTime)) setClockReady(playbackIdentity);
   };
 
   const knownNext = useMemo(() => {
@@ -5784,6 +5771,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
 
     const busy = loading || isVideoBuffering;
+    // The 16:9 inline slot is already wider than tall. Only the measured
+    // fullscreen root tells us when Android has actually rotated the window.
+    const hudReady = !mainFullscreen || IS_TV || (fullscreenFrame && fullscreenFrame.width > fullscreenFrame.height);
     const seekSide = portrait && !loading && seekOverlay.visible ? seekOverlay.position : null;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
@@ -5868,10 +5858,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             if (activeTrackSession.current !== trackSession) return;
             awaitingSource.current = null;
             setLoadedPlayer(playbackIdentity);
-            // First frame and saved-position restoration may arrive in either order.
-            void handleVideoLoad(meta).then(() => {
-              if (activeTrackSession.current === trackSession) setClockReady(playbackIdentity);
-            });
+            handleVideoLoad(meta);
           }}
           onBuffer={(b: any) => {
             if (activeTrackSession.current !== trackSession) return;
@@ -5889,6 +5876,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           }}
           onProgress={(p: any) => {
             if (activeTrackSession.current !== trackSession || !Number.isFinite(p.currentTime)) return;
+            // Suppress queued pre-seek samples before they can repaint the
+            // scrubber, checkpoint history or resync the external audio clock.
+            if (trackSession.pendingStart > 0) {
+              if (!resumePositionReached(trackSession.pendingStart, p.currentTime)) return;
+              trackSession.pendingStart = 0;
+              setClockReady(playbackIdentity);
+            }
             if (p.currentTime !== currentTimeRef.current) isoProgressAtRef.current = Date.now();
             currentTimeRef.set(p.currentTime);
             if (p.seekableDuration > 0 && durationRef.current <= 0) {
@@ -5982,7 +5976,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           collapseGesture={portrait ? portraitPan : undefined}
           controlsVisible={showControls} panHandlers={playerPanResponder.panHandlers} onLock={lockPlayer}
           onTap={handleZoneTap} showControls={() => setShowControls(true)} selectOrb={down => lockControl.current?.select(down)} />}
-        {!docked && <Motion.View style={[StyleSheet.absoluteFill, portrait && floating.detailStyle]} pointerEvents="box-none">
+        {!docked && hudReady && <Motion.View style={[StyleSheet.absoluteFill, portrait && floating.detailStyle]} pointerEvents="box-none">
 
         <SeekBurstOverlay {...seekOverlay} portrait={portrait} visible={!loading && seekOverlay.visible}/>
 
@@ -7162,6 +7156,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
   const liveGlass = !isCatalogCovered && !profileNavigation.covered;
+  // Live blur is suspended while video owns the surface. Back the entire
+  // header (including the status inset) independently of the scroll opacity.
+  const barBackground = !IS_TV && session ? '#0A0C12' : undefined;
   const dockGlass = IS_TV ? liveGlass : appInForeground && !profileNavigation.covered && !hubOpen && !diagnostics && !openingNotice;
   const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
     <GlassSurface radius={14}/>
@@ -7178,8 +7175,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <Icon name="close" size={20} color="white" />
     </FocusableButton>
   </View>;
-  const catalogHeader = <View pointerEvents="box-none" onLayout={measureChrome}
-    style={[styles.fixedCatalogHeader, profileNavigation.covered && {opacity: 0}]}>
+  const catalogHeader = <View testID="catalog-header" pointerEvents="box-none" onLayout={measureChrome}
+    style={[styles.fixedCatalogHeader, {backgroundColor: barBackground}, profileNavigation.covered && {opacity: 0}]}>
     {scrollUnderHeader && <View pointerEvents="none" style={styles.headerScrim}/>}
     {scrollUnderHeader && <Animated.View testID="catalog-header-frost" pointerEvents="none"
       style={[StyleSheet.absoluteFill, {opacity: headerOpacity}]}>
@@ -7319,7 +7316,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={styles.emptyDownloadsTitle}>Your List is Empty</Text>
             <Text style={styles.emptyDownloadsSub}>Tap the heart icon on any movie or series to save it here for quick access.</Text>
           </View>}
-          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={dockGlass}
+          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={dockGlass} backgroundColor={barBackground}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}

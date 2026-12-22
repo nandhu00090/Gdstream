@@ -214,6 +214,30 @@ async function seed(count: number, locked = false) {
   disk.close();
   return ids;
 }
+test.each([1, 2])('local launch with %i profile(s) skips avatar placeholders and opens the unlocked selection before cloud sync', async count => {
+  const ids = await seed(count);
+  if (count > 1) {
+    const disk = new ProfileStore('viewer', () => undefined);
+    await disk.hydrateLocal();
+    await disk.switchActiveProfile(ids[1]);
+    await disk.setRememberLastProfile(true);
+    disk.close();
+  }
+  let release!: () => void;
+  const pending = new Promise<void>(done => { release = done; });
+  globalThis.fetch = jest.fn(async (url, opts) => { await pending; return cloud.fetch(url, opts); });
+  try {
+    await mount();
+    expect(globalThis.fetch).toHaveBeenCalled();
+    expect(tree.root.findAllByProps({testID: 'profile-avatar-skeleton'})).toHaveLength(0);
+    expect(labels()).not.toContain("Who's Watching?");
+    expect(tree.root.findByProps({testID: 'home-profile'}).props.children).toBe('Viewer ' + count);
+  } finally {
+    await act(async () => release());
+  }
+  expect(mounts).toBe(1);
+});
+
 test("Who's Watching enforces PINs, caps profiles at five and keeps Home mounted across switches", async () => {
   const ids = await seed(5, true);
   await mount();
@@ -541,7 +565,8 @@ test.each([1, 3])(
       await act(async () => {
         tree = Renderer.create(session());
       });
-      expect(tree.root.findByProps({ testID: 'profile-hydration' })).toBeTruthy();
+      expect(tree.root.findAllByProps({testID: 'profile-avatar-skeleton'})).toHaveLength(0);
+      expect(tree.root.findByProps({testID: 'launch-gem'})).toBeTruthy();
       await act(async () => tree.update(session('fresh-token')));
       expect(calls.some(url => url.includes('/users/' + uid + '/profiles?'))).toBe(true);
       expect(phases.every(Boolean)).toBe(true);

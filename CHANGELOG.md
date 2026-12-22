@@ -1,5 +1,12 @@
 # Onyx release notes
 
+## [2.0.18-trailer.13]
+
+- Keep the catalog header and bottom tabs dark while floating video plays.
+- Hold the Onyx intro until the launch profile is known and skip the picker for unlocked automatic selections.
+- Show fullscreen controls after rotation for both movies and trailers.
+- Start resumed playback at the saved timestamp and ignore early zero-position updates.
+
 ## [2.0.18-trailer.12]
 
 - Retry an expired Blu-ray range once at the original byte offset and discard seeks from a replaced player.
