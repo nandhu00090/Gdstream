@@ -63,7 +63,9 @@ test('only main publishes production APKs to the public OTA channel', () => {
   expect(steps.find(step => step.id === 'release').run).toContain('python3 scripts/android-release.py');
   expect(publish.run).toContain('--draft=false --prerelease=false');
   expect(steps.filter(step => step.env?.GH_TOKEN)).toEqual([publish]);
-  expect(steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
+  const artifact = steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  expect(artifact.if).toBe(false);
+  expect(artifact.with['retention-days']).toBe(1);
 });
 
 test('the trailer job is branch-scoped and uploads only verified APKs to drafts', () => {

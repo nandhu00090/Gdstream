@@ -1,72 +1,13 @@
 # Onyx release notes
 
-## [2.0.18-trailer.13]
+## [2.0.18]
 
-- Keep the catalog header and bottom tabs dark while floating video plays.
-- Hold the Onyx intro until the launch profile is known and skip the picker for unlocked automatic selections.
-- Show fullscreen controls after rotation for both movies and trailers.
-- Start resumed playback at the saved timestamp and ignore early zero-position updates.
-
-## [2.0.18-trailer.12]
-
-- Retry an expired Blu-ray range once at the original byte offset and discard seeks from a replaced player.
-- Give TrueHD, DTS-HD and multichannel PCM more audio buffering during demanding 4K playback.
-- Combine fullscreen inset updates and delay Watch Next thumbnails until the new viewport settles.
-
-## [2.0.18-trailer.11]
-
-- Hold the inline video size through rotation and avoid duplicate surface clipping in Floating PiP.
-- Isolate poster prefetch updates from playback and reduce PCM and Blu-ray range processing overhead.
-
-## [2.0.18-trailer.10]
-
-- Reuse decoded artwork, simplify floating player layers and stage Details recommendations while browsing during playback.
-- Increase PCM buffer headroom and move archive socket shutdown off the player thread.
-
-## [2.0.18-trailer.9]
-
-- Keep the catalog at its browsing size during fullscreen rotation and downsample artwork for its display slot.
-- Detach video output before releasing the decoder or replacing a playback source.
-
-## [2.0.18-trailer.8]
-
-- Keep floating playback progress and history checkpoints from redrawing the browser while scrolling or opening Details.
-- Reuse the video surface and floating controls across browsing changes while continuing to save playback position.
-
-## [2.0.18-trailer.7]
-
-- Load the browsed series independently of floating playback and reveal episode titles without waiting for still images.
-- Leave room to scroll the last episode above the floating player.
-
-## [2.0.18-trailer.6]
-
-- Keep Details in place when playback starts and show cached credits, suggestions and specs during resume.
-- Keep Hero artwork mounted and align both copies of each slide when swiping across the loop boundary.
-
-## [2.0.18-trailer.5]
-
-- Keep the portrait status bar and the area behind a lifting video black for both trailers and full playback.
-- Show cumulative portrait seeks in a compact pill while keeping the skip buttons tappable.
-
-## [2.0.18-trailer.4]
-
-- Restore the landscape volume swipe up to 200% with a highlighted PCM boost range.
-- Center the portrait buffering spinner and keep the video on its current path when reversing a miniplayer transition.
-
-## [2.0.18-trailer.3]
-
-- Restore fullscreen swipes across the video. With controls hidden, swipe on the left for brightness or the right for volume.
-- With controls visible, swipe up to open Watch Next and down to dismiss it before returning to portrait.
-
-## [2.0.18-trailer.2]
-
-- Swipe up on a portrait video or trailer to go fullscreen. Swipe down with controls visible to return.
-- Pull up Watch Next from across the fullscreen player. Hide the controls to adjust brightness on the left or volume on the right.
-
-## [2.0.18-trailer.1]
-
-- Watch trailers above Details on Android phones. Expand to fullscreen and return without restarting the trailer.
-- Choose quality and language in portrait. Close the trailer or start the movie to return to regular playback.
+- Watch trailers above Details, change quality or language, and switch to fullscreen and back without restarting.
+- Swipe up to enter fullscreen. With controls visible, swipe up for Watch Next or down to return to portrait.
+- With controls hidden in fullscreen, swipe on the left for brightness or on the right for volume and up to 200% PCM boost.
+- Browse more smoothly during floating playback, with darker navigation bars, faster episode lists and steadier artwork as the Home carousel loops.
+- Resume at the saved timestamp and skip the profile picker for an unlocked single or remembered profile.
+- Improve Blu-ray seeking, audio buffering for TrueHD and DTS-HD, and fullscreen rotation during 4K playback.
 
 ## [2.0.17]
 
