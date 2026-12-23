@@ -27,7 +27,7 @@ import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/Prof
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
-import {useBrowseMotion} from './src/components/useBrowseMotion';
+import {useBrowseMotion, useEpisodeTextMotion} from './src/components/useBrowseMotion';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
@@ -83,7 +83,7 @@ import {editionIndex, playbackEditions} from './src/components/playbackEditions'
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
 import {cachedTitleDetails, detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
-import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
+import {editionCacheKeys, incompleteTitle, mergeCast, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
 import {MetadataBadges} from './src/components/MetadataBadges';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
@@ -218,6 +218,7 @@ function allRootItems(files: any[], classifications: Record<string, FolderClassi
     sortBy: 'newest', folderClassifications: classifications, metadataMap: identities, getFolderPath: rootPath});
 }
 
+type ArchiveListing = {path: string; url: string; size: number};
 interface SeriesView {
   files: any[]; displayPath: string; seasons: SeasonFolderItem[]; season: SeasonFolderItem | null; title: string;
 }
@@ -1024,9 +1025,9 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod={artworkResizeMethod(tint)} fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+        <Animated.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.listPosterFallback, {opacity: binding.opacity}]}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
-        </View>
+        </Animated.View>
         <View pointerEvents="none" style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
           <View style={styles.listCardMetaRow}>{!!year && <Text style={styles.cardSubText}>{year}</Text>}{badges}</View>
@@ -1049,7 +1050,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
     <FocusableButton catalog mediaCard activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
-      <View ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
+      <Animated.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.posterImageContainer, {opacity: binding.opacity}, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
           <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
         {!collection && poster}
@@ -1061,7 +1062,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
         </View>
         {progress > 0 && <View style={styles.resumeBarBg}>
           <View style={[styles.resumeBarFill, {width: `${progress}%`}]} /></View>}
-      </View>
+      </Animated.View>
       <View pointerEvents="none" style={[styles.posterCardFooter, {height: footerHeight}]}>
         <Text style={[styles.posterTitle, numColumns === 2 && styles.spaciousPosterTitle]} numberOfLines={2}>{title}</Text>
         <Text style={styles.posterYear} numberOfLines={1}>{footer}</Text>
@@ -1342,6 +1343,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [folderFiles, setFolderFiles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const seriesViews = useRef(new Map<string, SeriesView>()).current;
+  // Directory persistence holds the ZIP file itself, never process-local
+  // proxy links. Keep a bounded set of already expanded packs for warm opens.
+  const warmPacks = useRef(new Map<string, SeriesView & {archive: ArchiveListing}>()).current;
   const [folderLoading, setFolderLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
@@ -1471,7 +1475,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const hdrResume = useRef<{ uri: string; time: number } | null>(null);
   const [playerInstanceKey, setPlayerInstanceKey] = useState(0);
 
-  const archiveListing = useRef<{ path: string; url: string; size: number } | null>(null);
+  const archiveListing = useRef<ArchiveListing | null>(null);
   const [navigationReady, setNavigationReady] = useState(true);
   useEffect(() => {
     if (navigationReady) onHomeReady?.(uid);
@@ -3438,8 +3442,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }
       const enterArchiveFolder = () => {
         zipParentBackupRef.current = prevBackup;
-        setFolderLoading(true);
-        setFolderFiles([]);
+        const pack = warmPacks.get(directoryKey(virtualZipPath));
+        const warm = pack?.archive.url === zipUrl && pack.archive.size === sizeHint ? pack : undefined;
+        archiveListing.current = warm?.archive || null;
+        setFolderLoading(!warm);
+        setFolderFiles(warm?.files || []);
         setSeasonFolders([]);
         setActiveSeason(null);
         setSeriesParentTitle(info.cleanTitle || zipItem.name.replace(/\.(zip|rar|iso)$/i, ''));
@@ -4286,16 +4293,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!baseUrl) { setLoading(false); setFolderLoading(false); return; }
     const isRoot = path === '/0:/';
     if (isRoot) setFreshCatalog(undefined);
-    archiveListing.current = null;
     const generation = ++directoryRequest.current;
     const current = () => generation === directoryRequest.current;
     const key = directoryKey(path);
+    const pack = warmPacks.get(key);
+    archiveListing.current = pack?.archive || null;
     let showingCache = false;
     const remember = (files: any[], displayPath = path, seasons: SeasonFolderItem[] = [],
       season: SeasonFolderItem | null = null, title = '') => {
       const view = {files, displayPath, seasons, season, title};
-      if (!isRoot && hasEpisodeRows(view)) seriesViews.set(key, view);
-      else seriesViews.delete(key);
+      if (!isRoot && hasEpisodeRows(view)) {
+        warmPacks.delete(key);
+        seriesViews.set(key, view);
+      } else seriesViews.delete(key);
       void AsyncStorage.setItem(key, JSON.stringify(view)).catch(() => {});
       if (isRoot) {
         void AsyncStorage.setItem('gdstream_last_root_dir_key_v1', key).catch(() => {});
@@ -4315,18 +4325,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (homeFilesRef.current.length > 0) setSyncingCatalog(true);
       else setLoading(true);
     }
-    else setFolderLoading(!seriesViews.has(key));
+    else setFolderLoading(!pack && !seriesViews.has(key));
 
     try {
       const startedAt = Date.now();
       const refreshAt = isPullRefresh ? startedAt : undefined;
       const listing = requestDirectoryPage(path, refreshAt).catch(error => ({error}));
       const [raw] = await Promise.all([
-        seriesViews.has(key) || (isPullRefresh && isRoot && homeFilesRef.current.length) ? null : AsyncStorage.getItem(key).catch(() => null),
+        pack || seriesViews.has(key) || (isPullRefresh && isRoot && homeFilesRef.current.length) ? null : AsyncStorage.getItem(key).catch(() => null),
         titleCache.hydrate(), titleArtwork.hydrate(), episodeMetadata.hydrate(), heroReleases.hydrate(),
       ]);
       try {
-        const cache = seriesViews.get(key) || JSON.parse(raw || 'null');
+        const cache = pack || seriesViews.get(key) || JSON.parse(raw || 'null');
         if (!current()) return;
         if (Array.isArray(cache?.files)) {
           restorePosters(cache.files);
@@ -4403,8 +4413,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
         if (detectedSeasons.length > 0 && videoFiles.length === 0) {
           detectedSeasons.sort((a, b) => a.seasonNum - b.seasonNum);
-          const targetSeason = (isPullRefresh && activeSeason)
-            ? (detectedSeasons.find(s => s.seasonNum === activeSeason.seasonNum) || detectedSeasons[0])
+          const previousSeason = isPullRefresh ? activeSeason : pack?.season;
+          const targetSeason = previousSeason
+            ? (detectedSeasons.find(s => s.seasonNum === previousSeason.seasonNum) || detectedSeasons[0])
             : detectedSeasons[0];
 
           const rawFolderTitle = decodeURIComponent(path.split('/').filter(Boolean).pop() || '');
@@ -4469,6 +4480,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           if (inspectEpisodePack && !isSeasonSwitch) folderFromSearch.current = null;
         }
         if (!current()) return;
+        if (pack && inspectEpisodePack) return; // revalidation failed, keep the usable rows
+        warmPacks.delete(key);
         setFolderFiles(incomingFiles);
       }
       remember(incomingFiles);
@@ -4512,7 +4525,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const season = seasonFolders.find(option => option.path === path);
     if (!season || season.path === activeSeason?.path) return;
     setActiveSeason(season);
-    setFolderFiles(seriesViews.get(directoryKey(season.path))?.files || []);
+    setFolderFiles((warmPacks.get(directoryKey(season.path)) || seriesViews.get(directoryKey(season.path)))?.files || []);
     setCurrentPath(season.path);
     void fetchDirectory(season.path, false, true);
   };
@@ -4935,7 +4948,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       searchReturnCard.current = catalogItemKey(item);
       Keyboard.dismiss();
     }
-    const cachedSeries = seriesViews.get(directoryKey(folderPath));
+    const cachedSeries = warmPacks.get(directoryKey(folderPath)) || seriesViews.get(directoryKey(folderPath));
     setFolderFiles(cachedSeries?.files || []);
     setSeasonFolders(cachedSeries?.seasons || []);
     setActiveSeason(cachedSeries?.season || null);
@@ -5608,6 +5621,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const folderEpisodes = useMemo(() => isInsideFolder ? folderFiles.map(file =>
     describeEpisode(file, folderHint, activeSeason?.seasonNum, currentPath)) : [],
     [isInsideFolder, folderFiles, folderHint, activeSeason?.seasonNum, currentPath, describeEpisode]);
+  React.useLayoutEffect(() => {
+    const archive = archiveListing.current;
+    if (!archive || archive.path !== currentPath || !inSeries || !folderFiles[0]?.isZipEntry ||
+        !folderEpisodes.some(Boolean)) return;
+    const pack = {archive, displayPath: currentPath, files: folderFiles, seasons: seasonFolders,
+      season: activeSeason, title: seriesParentTitle};
+    for (const path of new Set([seriesPath, currentPath])) {
+      const key = directoryKey(path);
+      warmPacks.delete(key);
+      warmPacks.set(key, pack);
+      if (warmPacks.size > 12) warmPacks.delete(warmPacks.keys().next().value!);
+    }
+  }, [inSeries, currentPath, seriesPath, folderFiles, folderEpisodes, seasonFolders, activeSeason, seriesParentTitle, warmPacks]);
   const folderPlan = useMemo(() => episodePlan(folderEpisodes), [folderEpisodes]);
   const folderPending = useEpisodePlan(folderPlan, vaultReady && !browseMode && !selectedFile, 5000);
 
@@ -6171,17 +6197,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
     const known = mergeTitleMetadata(inspectedArt, resolved?.meta);
     const data = resolved?.data ?? cachedTitleDetails(known);
-    const meta = mergeTitleMetadata(data?.summary, known);
+    const shared = sharedShow.current?.group === episodeGroup ? sharedShow.current : null;
+    const currentMeta = mergeTitleMetadata(data?.summary, known);
+    const meta = shared ? {...currentMeta, title: currentMeta.title || shared.title,
+      cast: mergeCast(shared.cast, currentMeta.cast)} : currentMeta;
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
     const realMi: RealMediaInfo | undefined = selectedProbe;
     const {seconds: savedSec, duration: knownDuration} = progressFor(selectedFile);
     const totalDur = playbackDuration(selectedFile, realMi?.durationSec || 0, knownDuration);
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
     const itemKey = catalogItemKey(selectedFile);
-    const poster = displayArtwork(detailArt?.posterUrl || meta?.poster, 'poster') || tapPoster;
+    const poster = displayArtwork(detailArt?.posterUrl || meta?.poster || shared?.poster, 'poster') || tapPoster || (episodeGroup ? seriesPage?.poster : undefined);
     const landscape = (uri?: string | null) => distinctBackdrop(uri, detailArt?.posterUrl, meta.poster);
     const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || landscape(detailArt?.heroBackdropUrl)
       || landscape(metadataBackdrop(meta));
+    const episodeStill = episodeGroup && (selectedMeta?.stillUrl || selectedFile.stillUrl);
     const artworkStills = detailArt?.detailBackdrops.filter(landscape);
     const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(data?.summary?.overview) || (watchingSeries ? seriesPage?.overview : undefined);
@@ -6222,23 +6252,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const qualityCard = selectedVersionIndex >= 0 && <SelectedVersionCard instant={reduceChromeMotion}
       Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
       open={qualityPicker.visible} show={qualityPicker.show}/>;
-    const nextCard = nextEpisode && <StaggeredSection delayMs={135} style={styles.episodeSection}>
+    const nextCard = nextEpisode && <StaggeredSection immediate={!!episodeGroup} delayMs={135} style={styles.episodeSection}>
             <FocusableButton catalog touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} focusId="detail_next_ep_btn" style={styles.detailNextEpisode}
               onPress={openNextEpisode}>
               <Icon name="skip-next" size={22} color="#E2CDD4" />
-              <View style={{flex: 1}}>
+              <Motion.View style={[styles.catalogViewport, episodeText]}>
                 <Text style={styles.miTileLabel}>NEXT EPISODE</Text>
                 <Text style={styles.detailActionLabel} numberOfLines={1}>
                   {episodeDisplayTitle(nextEpisode.name, episodeForFile(nextEpisode)?.episodeTitle, nextEpisode._seriesSeason || activeSeason?.seasonNum)}
                 </Text>
-              </View>
+              </Motion.View>
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
           </StaggeredSection>;
     const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
-          {!inline && <StaggeredSection immediate={!!posterBridge.source || reduceChromeMotion} delayMs={45} style={styles.detailHeaderRow}>
+          {!inline && <StaggeredSection immediate={!!episodeGroup || !!posterBridge.source || reduceChromeMotion} delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterSlot}>
-              <PosterAnchor key={detailPageKey} identity={itemKey} bridge={posterBridge}
+              <PosterAnchor key={detailMountKey} identity={itemKey} bridge={posterBridge}
                 destination={{x: Math.max(0, (width - 980) / 2) + 18, y: heroHeight - 65, width: 88, height: 132}}
                 lightweight={docked || reduceChromeMotion}>
                 <View style={styles.detailPosterThumb}>
@@ -6247,7 +6277,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 </View>
               </PosterAnchor>
             </View>}
-            <View style={{flex: 1}}>
+            <Motion.View style={[styles.catalogViewport, episodeText]}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
               {!!selectedMeta?.episodeTitle && (
                 <Text style={{ color: '#D1D5DB', fontSize: 14, fontWeight: '600', marginTop: 2, marginBottom: 4 }} numberOfLines={2}>
@@ -6260,7 +6290,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 render={label => label === displayYear ? <Text style={styles.detailYearText}>{label}</Text> :
                   <MicroPill label={label} amber={label.startsWith('★')}/>}
                 pending={pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}/>
-            </View>
+            </Motion.View>
           </StaggeredSection>}
 
           {!inline && qualityCard}
@@ -6271,7 +6301,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               Couldn't load disc details right now. Check your connection and try again.
             </Text>
           </View>}
-          <StaggeredSection immediate={launchingInline || !!inlineSession} delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
+          <StaggeredSection immediate={!!episodeGroup || launchingInline || !!inlineSession} delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
             {(!inline || !!activeTrailer) && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
@@ -6352,13 +6382,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DeferredDetailDiscovery key={detailPageKey} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+          <DeferredDetailDiscovery key={detailMountKey} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={data} Button={FocusableButton} open={selectRelated} />
           {!watchingSeries && <DetailAbout meta={meta} data={data} />}
         </View>;
 
-    const backdrop = <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-      poster={episodeThumb || tapPoster || poster} stills={stills} fallback={bannerImage || undefined} active={detailActive}
+    const backdrop = <DetailBackdrops key={episodeGroup || selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
+      poster={episodeThumb || tapPoster || poster} stills={episodeStill ? [episodeStill] : stills} episode={!!episodeGroup} fallback={bannerImage || undefined} active={detailActive}
       height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
       <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
     </DetailBackdrops>;
@@ -6372,11 +6402,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           slot. Only the content fades, so a late surface cannot expose Home. */}
       <Motion.View testID="watch-details" collapsable={false}
         style={[styles.detailScreen, activeTrailer ? {top: bounds.below} :
-          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, episodeRoute ? episodeMotion.style : detailsOpacity]}
+          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, episodeRoute ? [styles.browseRoot, episodeMotion.root] : detailsOpacity]}
         pointerEvents={downloadsOverDetail || launchingInline ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
+        <Motion.View pointerEvents="box-none" style={[styles.catalogViewport, episodeRoute && episodeMotion.style]}>
         <Animated.ScrollView
-          key={detailPageKey} ref={detailScroll} testID="detail-scroll"
+          key={detailMountKey} ref={detailScroll} testID="detail-scroll"
           focusable={false}
           style={{flex: 1, opacity: inlineReveal}}
           contentContainerStyle={{paddingBottom: IS_TV ? 40 : Math.max(40, dockInsets.bottom + 16) + miniClearance}}
@@ -6391,9 +6422,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
             opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
           }]}>
-            {episodeRoute && episodeThumb && !docked && !reduceChromeMotion
-              ? <PosterAnchor key={detailPageKey} series="episode" bridge={episodeBridge} identity={itemKey}
-                  lightweight={false} destination={{x: 0, y: 0, width, height: heroHeight}}>
+            {episodeRoute
+              ? <PosterAnchor key={detailMountKey} series="episode" bridge={episodeBridge} identity={itemKey}
+                  lightweight={docked || reduceChromeMotion} destination={{x: 0, y: 0, width, height: heroHeight}}>
                   {backdrop}
                 </PosterAnchor>
               : backdrop}
@@ -6419,6 +6450,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </Animated.Text>
           </View>
         </View>}
+        </Motion.View>
       </Motion.View>
       </CatalogArtMotion>}
       {specsPicker.visible && <FocusLayerContext.Provider value="specs">
@@ -6806,11 +6838,27 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const backingOpacity = useWatchDetailOpacity(floating.phase, portrait);
   const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
   const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
-  const episodeRoute = !IS_TV && inSeries && !inlineLayout && selectedFile &&
-    (selectedEpisode || selectedFileInfo?.episodeNum || episodeThumb) ? detailPageKey : null;
-  const episodeMotion = useBrowseMotion('episode', episodeRoute, docked || reduceChromeMotion);
+  // The route belongs to the show. Episode-specific probes, scroll and
+  // the player source still follow detailPageKey on in-place replacements.
+  const episodeGroup = inSeries && selectedFile && (selectedEpisode || selectedFileInfo?.episodeNum || episodeThumb)
+    ? seriesPath : selectedEpisode ? JSON.stringify(['show', selectedEpisode.show.title, selectedEpisode.show.year]) : null;
+  const episodeRoute = !IS_TV && inSeries && !inlineLayout ? episodeGroup : null;
+  const detailMountKey = episodeGroup || detailPageKey;
+  const sharedShow = useRef<{group: string; poster?: string; cast?: MediaMetadata['cast']; title?: string} | null>(null);
+  const episodeText = useEpisodeTextMotion(episodeGroup, detailPageKey, reduceChromeMotion || docked);
+  React.useLayoutEffect(() => {
+    if (!episodeGroup) { sharedShow.current = null; return; }
+    const previous = sharedShow.current?.group === episodeGroup ? sharedShow.current : null;
+    const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
+    const known = mergeTitleMetadata(inspectedArt, resolved?.meta);
+    const details = resolved?.data ?? cachedTitleDetails(known);
+    sharedShow.current = {group: episodeGroup, title: known.title || previous?.title,
+      poster: detailArt?.posterUrl || known.poster || details?.summary?.poster || previous?.poster,
+      cast: mergeCast(previous?.cast, mergeCast(known.cast, details?.cast))};
+  }, [episodeGroup, selectedFile, inspectedArt, detailArt, openDetails]);
+  const episodeMotion = useBrowseMotion('episode', episodeRoute, docked || reduceChromeMotion, episodeBridge);
   const seriesMotion = useBrowseMotion('series', catalogBehindSeries ? seriesPath : null,
-    docked || reduceChromeMotion, watchingSeries || !!selectedFile);
+    docked || reduceChromeMotion, posterBridge, watchingSeries || !!selectedFile);
   backFromFolder.current = () => seriesMotion.dismiss(goBack);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
@@ -7478,8 +7526,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
-          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : seriesMotion.style]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} bridge={posterBridge} identity={seriesPath} lightweight={docked}
+          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : [styles.browseRoot, seriesMotion.root]]}>
+        <Motion.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, !watchingSeries && seriesMotion.style]}>
+        <SeriesDetail key={seriesPath} {...seriesPage} bridge={posterBridge} episodeBridge={episodeBridge} identity={seriesPath} lightweight={docked}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
@@ -7493,6 +7542,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
           refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={openSeriesEpisode}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
+        </Motion.View>
         </Motion.View>
         </ActiveLayerContext.Provider>
       </FocusLayerContext.Provider>}
@@ -7583,6 +7633,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#07070B' },
+  browseRoot: {backgroundColor: '#08090D'},
   concealedCatalog: {opacity: 0},
   catalogViewport: { flex: 1 },
   noticeCover: {...StyleSheet.absoluteFill, zIndex: 40, backgroundColor: '#07080C', overflow: 'hidden'},

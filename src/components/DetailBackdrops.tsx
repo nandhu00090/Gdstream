@@ -9,8 +9,8 @@ const displayMs = 5000;
 const dissolveMs = 900;
 const loadTimeoutMs = 7000;
 
-function Scene({uri, slot, base, hasBase, reduced, reveal, drift, active, onPromote, onFailure}: {
-  uri: string; slot: number; base: boolean; hasBase: boolean; reduced: boolean; reveal: boolean; drift: boolean; active: boolean;
+function Scene({uri, slot, base, hasBase, replacingEpisode, reduced, reveal, drift, active, onPromote, onFailure}: {
+  uri: string; slot: number; base: boolean; hasBase: boolean; replacingEpisode: boolean; reduced: boolean; reveal: boolean; drift: boolean; active: boolean;
   onPromote: (uri: string, slot: number) => void; onFailure: (uri: string) => void;
 }) {
   const [decoded, setDecoded] = useState(false);
@@ -31,11 +31,11 @@ function Scene({uri, slot, base, hasBase, reduced, reveal, drift, active, onProm
     if (base || !decoded || !reveal) return;
     if (reduced) { onPromote(uri, slot); return; }
     let live = true;
-    const animation = Animated.timing(fade, {toValue: 1, duration: hasBase ? dissolveMs : 180,
+    const animation = Animated.timing(fade, {toValue: 1, duration: replacingEpisode ? 120 : hasBase ? dissolveMs : 180,
       easing: Easing.inOut(Easing.ease), isInteraction: false, useNativeDriver: true});
     animation.start(({finished}) => { if (finished && live) onPromote(uri, slot); });
     return () => { live = false; animation.stop(); };
-  }, [base, decoded, fade, hasBase, reduced, onPromote, reveal, slot, uri]);
+  }, [base, decoded, fade, hasBase, reduced, onPromote, reveal, replacingEpisode, slot, uri]);
 
   useEffect(() => {
     if (!drift) return;
@@ -64,8 +64,8 @@ export function PosterUnderlay({uri}: {uri?: string}) {
   </View>;
 }
 
-export function DetailBackdrops({poster, stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
-  poster?: string; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
+export function DetailBackdrops({poster, episode, stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
+  poster?: string; episode?: boolean; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
   const [front, setFront] = useState<{uri: string; slot: number}>();
@@ -89,6 +89,8 @@ export function DetailBackdrops({poster, stills, fallback, reduced = false, acti
   slots[front?.slot === 0 ? 1 : 0] = incoming;
 
   useEffect(() => {
+    onScreen.current = true;
+    setVisible(true);
     const listener = scrollY.addListener(({value}) => {
       if (onScreen.current !== (value < height)) {
         onScreen.current = value < height;
@@ -117,7 +119,7 @@ export function DetailBackdrops({poster, stills, fallback, reduced = false, acti
     {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;
-      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front} reduced={reduced}
+      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front} replacingEpisode={!!episode && !!front && index < 0} reduced={reduced}
         reveal={advance || index < 0} active={showing} drift={base && cycling && !reduced} onPromote={promote} onFailure={reject} /> : null;
     })}
     {front && cycling && <Button catalog mediaCard focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"

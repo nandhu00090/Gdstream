@@ -3,7 +3,7 @@ import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
-import {browseFrame} from '../src/components/useBrowseMotion';
+import {browseFrame, useBrowseMotion} from '../src/components/useBrowseMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
 jest.mock('react-native-vector-icons/Feather', () => 'Icon');
@@ -115,8 +115,8 @@ test('catalog and related bindings snapshot poster geometry synchronously before
 });
 
 test.each([
-  ['series', 24, 1, 20, .94],
-  ['episode', 18, .96, 16, .96],
+  ['series', 24, 1, 18, .94],
+  ['episode', 18, .96, 18, .94],
 ] as const)('%s glides in and reverses with a transform-free PiP / reduced motion fallback', (page, up, initial, down, end) => {
   const frame = (opacity: number, translateY: number, scale: number) => ({opacity, transform: [{translateY}, {scale}]});
   expect(browseFrame(page, 0, 0, false)).toEqual(frame(0, up, initial));
@@ -124,4 +124,32 @@ test.each([
   expect(browseFrame(page, 1, 1, false)).toEqual(frame(0, down, end));
   expect(browseFrame(page, .25, 0, true)).toEqual(frame(.25, 0, 1));
   expect(browseFrame(page, 1, .25, true)).toEqual(frame(.75, 0, 1));
+});
+
+test.each([
+  ['episode', false, 160], ['episode', true, 140], ['series', false, 140], ['series', true, 140],
+] as const)('%s offscreen Back with lightweight mode %s never launches a stale overlay', async (page, lightweight, duration) => {
+  const bridge = createPosterBridge();
+  const close = jest.fn();
+  const paint = jest.fn();
+  const measure = jest.fn(cb => cb(12, 9000, 112, 63));
+  const target = {uri: 'card.jpg', node: {current: {measureInWindow: measure} as any}};
+  bridge.paint = paint;
+  bridge.hero = {node: {current: {measureInWindow: (cb: Function) => cb(0, 0, 320, 180)} as any},
+    returning: false, target: () => target, phase: {value: 1} as any};
+  let back!: () => void;
+  function Screen() {
+    const motion = useBrowseMotion(page, 'show', lightweight, bridge);
+    back = () => motion.dismiss(close);
+    return <View/>;
+  }
+  let root!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { root = Renderer.create(<Screen/>); });
+    await act(async () => back());
+    expect(measure).toHaveBeenCalledTimes(lightweight ? 0 : 1);
+    expect(paint).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration}), expect.any(Function));
+  } finally { await act(async () => root?.unmount()); }
 });

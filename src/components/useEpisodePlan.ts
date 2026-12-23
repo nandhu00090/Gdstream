@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {episodeMetadata, type SeriesIdentity} from './episodeMetadata';
 
 type Request = {show: SeriesIdentity; seasons: number[]};
@@ -24,6 +24,12 @@ export function episodePlan(episodes: (Episode | undefined)[]) {
 // after its placeholder has given way to the filename.
 export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0) {
   const [settled, setSettled] = useState('');
+  const completed = useRef(new Set<string>()).current;
+  const requests = useMemo<Request[]>(() => key ? JSON.parse(key) : [], [key]);
+  // Cold plans can still fetch in the background after a revisit. A cached
+  // season or a previously resolved filename fallback is ready on frame zero.
+  const pending = !!placeholderMs && enabled && !!key && settled !== key && !completed.has(key) &&
+    requests.some(({show, seasons}) => seasons.some(n => !episodeMetadata.season(show, n)));
   useEffect(() => {
     if (!key || !enabled) {
       setSettled('');
@@ -31,11 +37,14 @@ export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0)
     }
     let cancelled = false;
     const finish = () => {
-      if (!cancelled && placeholderMs) setSettled(key);
+      if (!cancelled && placeholderMs && !completed.has(key)) {
+        if (completed.size >= 32) completed.delete(completed.values().next().value!);
+        completed.add(key);
+        setSettled(key);
+      }
     };
     const timer = placeholderMs ? setTimeout(finish, placeholderMs) : undefined;
     const load = async () => {
-      const requests: Request[] = JSON.parse(key);
       for (const {show, seasons} of requests) {
         if (cancelled) return;
         await episodeMetadata.load(show, seasons, enabled, () => cancelled);
@@ -46,6 +55,6 @@ export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0)
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [key, enabled, placeholderMs]);
-  return !!placeholderMs && enabled && !!key && settled !== key;
+  }, [key, requests, completed, enabled, placeholderMs]);
+  return pending;
 }

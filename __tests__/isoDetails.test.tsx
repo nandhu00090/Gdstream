@@ -4266,6 +4266,17 @@ test.each(['mkv', 'zip'])('the series Hero opens Series Detail for a %s library'
     expect(screen.findByProps({focusId: 'fcard_1'})).toBeDefined();
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
     expect(vault.prepareArchivePlayback).not.toHaveBeenCalled();
+    await pressControl('f_back');
+    const page = jest.spyOn(require('../src/components/SeriesDetail'), 'SeriesDetail');
+    try {
+      await pressControl('featured_details');
+      // Inspect the first render, before any listing promise or effect can run.
+      const first = page.mock.calls[0][0] as any;
+      expect(first.action.label).toContain('Start S1 E1');
+      expect(first.episodes).toHaveLength(2);
+      expect(first.busy).toBe(false);
+      expect(page.mock.calls.some(([props]: any[]) => props.busy && !props.episodes.length)).toBe(false);
+    } finally { page.mockRestore(); }
   } finally {
     vault.securePostDirectory.mockImplementation(savedListing);
     vault.listZipMediaEntries.mockImplementation(savedArchive);
@@ -5687,7 +5698,7 @@ describe('Series episode navigation', () => {
     const previous = timing.getMockImplementation();
     const pending: Array<(finished: boolean) => void> = [];
     timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-      if (done && to === 1 && [170, 190].includes(options?.duration)) {
+      if (done && to === 1 && [160, 140].includes(options?.duration)) {
         pending.push(done);
         return .5;
       }
@@ -5708,6 +5719,8 @@ describe('Series episode navigation', () => {
       expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}), expect.any(Function));
       await pressControl('detail_back_btn');
       await pressControl('detail_back_btn');
+      await Renderer.act(async () => { jest.advanceTimersByTime(50); }); // native measurement missed its deadline
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 160}), expect.any(Function));
       expect(pending).toHaveLength(1);
       expect(renderer.root.findByProps({testID: 'watch-details'})).toBeTruthy();
       await Renderer.act(async () => pending.shift()!(true));
@@ -5719,6 +5732,88 @@ describe('Series episode navigation', () => {
       await Renderer.act(async () => pending.shift()!(true));
       expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
     } finally { timing.mockImplementation(previous); }
+  });
+
+  test.each(['header', 'hardware'])('both visible heroes fly back to their bound slots via %s Back', async mode => {
+    const back = jest.spyOn(BackHandler, 'addEventListener');
+    const timing = require('react-native-reanimated').withTiming;
+    const previous = timing.getMockImplementation();
+    let land!: (finished: boolean) => void;
+    const dismiss = async (button: string) => {
+      if (mode === 'header') return pressControl(button);
+      const handler = back.mock.calls.filter(([name]) => name === 'hardwareBackPress').pop()![1];
+      await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
+    };
+    const press = {nativeEvent: {pageX: 72, pageY: 256, locationX: 60, locationY: 26}};
+    const measure = (root: Renderer.ReactTestInstance, testID: string, bounds: number[]) => {
+      const node = root.findAllByType(View).find(view => view.props.testID === testID)!;
+      node.instance.measureInWindow.mockImplementation((cb: Function) => cb(...bounds));
+    };
+    const slotOpacity = (slot: Renderer.ReactTestInstance) => StyleSheet.flatten(slot.props.style).opacity.__getValue();
+    try {
+      vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+        [{name: 'Crest', mimeType: 'folder', metadata: {title: 'Crest', poster: '/crest.jpg', mediaType: 'tv'}}] : files}}));
+      await mount();
+      const card = renderer.root.findByProps({focusId: 'card_0'});
+      const poster = card.findByProps({testID: 'catalog-artwork'});
+      const image = poster.find(node => !!node.props.source?.uri && !!node.props.onLoad);
+      await Renderer.act(async () => {
+        image.props.onLoad();
+        poster.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
+        card.props.onPress(press);
+      });
+      const list = renderer.root.findByProps({testID: 'series-detail'});
+      expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style)).toMatchObject({
+        opacity: 1, backgroundColor: '#08090D',
+      });
+      const thumb = list.findByProps({focusId: 'fcard_1'}).findByProps({testID: 'episode-thumbnail'});
+      await Renderer.act(async () => thumb.findByProps({testID: 'episode-still'}).props.onLoad());
+      await pressControl('fcard_0');
+      await pressControl('detail_next_ep_btn');
+      measure(renderer.root.findByProps({testID: 'watch-details'}), 'poster-anchor', [0, 0, 320, 180]);
+      measure(list.findByProps({focusId: 'fcard_1'}), 'episode-thumbnail', [16, 260, 112, 63]);
+      timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
+        if (done && to === 0 && [210, 230].includes(options?.duration)) { land = done; return .6; }
+        return previous(to, options, done);
+      });
+      await dismiss('detail_back_btn');
+      expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+      expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain('S01E02.jpg');
+      expect(slotOpacity(thumb)).toBe(0);
+      await Renderer.act(async () => land(true));
+      expect(slotOpacity(thumb)).toBe(1);
+      measure(card, 'catalog-artwork', [12, 220, 100, 150]);
+      measure(list, 'poster-anchor', [0, 24, 320, 180]);
+      await dismiss('f_back');
+      expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+      expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain('crest.jpg');
+      expect(slotOpacity(poster)).toBe(0);
+      await Renderer.act(async () => land(true));
+      expect(slotOpacity(poster)).toBe(1);
+    } finally { timing.mockImplementation(previous); back.mockRestore(); }
+  });
+
+  test('Next Episode updates stills in place and retains the opaque route, cast, poster and controls', async () => {
+    const cast = [{id: 421, name: 'Actor', profileUrl: '/actor.jpg'}];
+    const first = {...files[0], metadata: {title: 'Crest', mediaType: 'tv', poster: '/crest.jpg', cast}};
+    vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+      [{name: 'Crest', mimeType: 'folder'}] : [first, ...files.slice(1)]}}));
+    await openEpisodeList();
+    await pressControl('fcard_0');
+    await Renderer.act(async () => { jest.advanceTimersByTime(350); });
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const control = (focusId: string) => renderer.root.findByProps({focusId});
+    const stable = () => [get('watch-details'), get('detail-scroll'), get('cast-avatar'), control('detail_play_btn'),
+      control('detail_next_ep_btn'), control('detail_ext_btn'), get('watch-details').findAllByProps({testID: 'poster-anchor'}).at(-1)];
+    const before = stable();
+    const timing = require('react-native-reanimated').withTiming;
+    timing.mockClear();
+    await pressControl('detail_next_ep_btn');
+    stable().forEach((node, i) => expect(node === before[i]).toBe(true));
+    expect(StyleSheet.flatten(get('watch-details').props.style)).toMatchObject({opacity: 1, backgroundColor: '#08090D'});
+    expect(get('backdrop-incoming').props.source.uri).toContain('S01E02.jpg');
+    expect(renderedText(control('detail_next_ep_btn'))).toContain('Return');
+    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
   });
 
   test('series focus and episode replacement clear the sticky glass before scrolling', async () => {

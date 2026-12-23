@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.5]
+
+- Fly the episode thumbnail or series poster back to its visible card on Back.
+- Reuse warm season and archive listings and keep shared Details controls and cast in place on Next Episode.
+
 ## [2.0.19-motion.4]
 
 - Expand series and episode artwork into Details and ease back to the previous list on Back.

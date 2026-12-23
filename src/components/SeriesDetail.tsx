@@ -10,7 +10,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
 import {CatalogArtMotion, ObsidianShimmer, useShimmerClock} from './ObsidianShimmer';
 import {navigationHaptics} from '../utils/navigationHaptics';
-import {catalogWindow} from './catalogLayout';
+import {catalogItemKey, catalogWindow} from './catalogLayout';
 import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 import {tmdbImageUrl} from '../../tmdbEndpoints';
 
@@ -42,7 +42,8 @@ function EpisodeSkeleton({phase}: {phase: Animated.Value}) {
   </View>;
 }
 
-const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, details, recordFocus, phase, visible, reduced}: {
+const EpisodeRow = React.memo(function EpisodeRow({row, episodeBridge, playing, index, Button, details, recordFocus, phase, visible, reduced}: {
+  episodeBridge?: ReturnType<typeof createPosterBridge>;
   playing?: 'paused' | 'playing'; row: SeriesEpisodeRow; index: number; Button: ButtonType;
   details: OpenEpisode; recordFocus: (folder: boolean, id: string) => void;
   phase: Animated.Value; visible: boolean; reduced: boolean;
@@ -51,6 +52,14 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
   const uri = row.image && tmdbImageUrl(row.image, 'w342');
   const [failed, setFailed] = useState<string>();
   const thumb = usePosterBinding(row.key, uri || undefined);
+  React.useLayoutEffect(() => {
+    if (!episodeBridge || failed === uri || !uri) return;
+    const keys = [row.file, ...(row.file._versions || [])].map(catalogItemKey);
+    for (const key of keys) episodeBridge.rows.set(key, thumb);
+    return () => {
+      for (const key of keys) if (episodeBridge.rows.get(key) === thumb) episodeBridge.rows.delete(key);
+    };
+  }, [row.file, episodeBridge, failed, uri, thumb]);
   // A bitmap can arrive late or never send onLoadEnd. Only the metadata
   // request owns the row skeleton; the thumbnail has its own fallback.
   return <View style={s.episode}>
@@ -70,7 +79,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
       }}>
       <View pointerEvents="none" testID="series-episode-card">
         <View style={s.episodeContent}>
-          <View style={s.thumb} ref={thumb.node} collapsable={false} onLayout={thumb.onLayout}>
+          <Animated.View testID="episode-thumbnail" style={[s.thumb, {opacity: thumb.opacity}]} ref={thumb.node} collapsable={false} onLayout={thumb.onLayout}>
             <Icon name="movie" size={24} color="#686877"/>
             {row.pending && !uri && <Animated.View testID="episode-skeleton" pointerEvents="none"
               style={[s.sheen, {opacity: phase.interpolate({inputRange: [0, .5, 1], outputRange: [.14, .45, .14]})}]}/>}
@@ -80,7 +89,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
             {playing && !row.pending && <PlayingEpisode animate={playing === 'playing' && !reduced && visible}/>}
             {row.progress > 0 && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, row.progress)}%`}]} /></View>}
-          </View>
+          </Animated.View>
           <View style={s.copy}><Text style={s.name} numberOfLines={3} ellipsizeMode="tail">{row.episode}. {row.title}</Text></View>
         </View>
       </View>
@@ -111,6 +120,7 @@ function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
 }
 
 type Props = {
+  episodeBridge?: ReturnType<typeof createPosterBridge>;
   bridge?: ReturnType<typeof createPosterBridge>; identity?: string; lightweight?: boolean; poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
@@ -120,7 +130,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, poster, bridge, identity, lightweight, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, poster, bridge, episodeBridge, identity, lightweight, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -163,9 +173,9 @@ export function SeriesDetail({title, poster, bridge, identity, lightweight, over
     [active?.key, episodeRevision, pending]);
   const shimmer = useShimmerClock(pending && visible && !reduced);
   const renderRow = useCallback(({item, index}: {item: SeriesEpisodeRow; index: number}) =>
-    <EpisodeRow row={item} playing={item.key === playingKey ? (paused ? 'paused' : 'playing') : undefined}
+    <EpisodeRow episodeBridge={episodeBridge} row={item} playing={item.key === playingKey ? (paused ? 'paused' : 'playing') : undefined}
       index={index} Button={Button} details={details} recordFocus={recordFocus}
-      phase={shimmer} visible={visible} reduced={reduced}/>, [playingKey, paused, Button, details, recordFocus, shimmer, visible, reduced]);
+      phase={shimmer} visible={visible} reduced={reduced}/>, [episodeBridge, playingKey, paused, Button, details, recordFocus, shimmer, visible, reduced]);
   useEffect(() => {
     if (reduced) { reveal.setValue(expanded ? 1 : 0); return; }
     const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 120,

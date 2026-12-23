@@ -7,7 +7,7 @@ import {artworkResizeMethod} from './imageSizing';
 
 type Node = React.ComponentRef<typeof View>;
 type Rect = {x: number; y: number; width: number; height: number};
-export type CardAnchor = {node: React.RefObject<Node | null>; uri: string; rect?: Rect};
+export type CardAnchor = {node: React.RefObject<Node | null>; uri: string; rect?: Rect; opacity?: Animated.Value};
 
 export function usePosterBinding(key: string, uri?: string) {
   const layout = useRef<Rect | undefined>(undefined);
@@ -15,19 +15,20 @@ export function usePosterBinding(key: string, uri?: string) {
   // Retain only the geometry. Old cells lose their ref and decoded flag.
   return React.useMemo(() => {
     const node = React.createRef<Node>();
+    const opacity = new Animated.Value(1);
     let decoded = false;
     return {
-      node,
+      node, opacity,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
       onLoad: () => { decoded = true; },
       capture(event?: GestureResponderEvent): CardAnchor | undefined {
-        return uri && decoded ? {node, uri, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined} : undefined;
+        return uri && decoded ? {node, uri, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined} : undefined;
       },
     };
   }, [key, uri]);
 }
 type Source = CardAnchor & {keys: string[]};
-type Path = {uri: string; from: Rect; to: Rect; returning: boolean; series: boolean | 'episode'; phase: SharedValue<number>};
+type Path = {uri: string; landing?: Animated.Value; from: Rect; to: Rect; returning: boolean; series: boolean | 'episode'; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
@@ -37,11 +38,49 @@ export function canFlyPoster(rect: Rect, window: {width: number; height: number}
 export function createPosterBridge() {
   return {
     source: null as Source | null,
+    rows: new Map<string, ReturnType<typeof usePosterBinding>>(),
+    hero: null as null | {node: React.RefObject<Node | null>; target: () => CardAnchor | undefined;
+      phase: SharedValue<number>; returning: boolean},
     dismiss: null as null | ((close: () => void) => void),
     paint: null as null | ((path: Path | null) => void),
   };
 }
 type Bridge = ReturnType<typeof createPosterBridge>;
+
+// A different episode can be selected without remounting its Details hero.
+// Resolve the current row on Back, then validate both live native views.
+export function returnHero(bridge: Bridge, episode: boolean, current: () => boolean,
+  pop: () => void, fallback: () => void) {
+  const hero = bridge.hero;
+  const source = hero?.target();
+  const card = source?.node.current;
+  const banner = hero?.node.current;
+  if (!hero || !source || !card?.measureInWindow || !banner?.measureInWindow || !bridge.paint) {
+    fallback();
+    return;
+  }
+  let from: Rect | undefined, to: Rect | undefined, settled = false;
+  const deadline = setTimeout(finish, 48);
+  function finish() {
+    if (settled) return;
+    settled = true;
+    clearTimeout(deadline);
+    if (!current()) return;
+    const window = Dimensions.get('window');
+    if (!from || !to || !source || !hero || bridge.hero !== hero || !bridge.paint ||
+        !canFlyPoster(from, window, hero.target()?.node.current === card, false, false) ||
+        !canFlyPoster(to, window, hero.node.current === banner, false, false)) {
+      fallback();
+      return;
+    }
+    hero.returning = true;
+    bridge.paint({from, to, uri: source.uri, returning: true, phase: hero.phase,
+      series: episode ? 'episode' : true, landing: source.opacity});
+    pop();
+  }
+  card.measureInWindow((x, y, width, height) => { from = {x, y, width, height}; if (to) finish(); });
+  banner.measureInWindow((x, y, width, height) => { to = {x, y, width, height}; if (from) finish(); });
+}
 
 // Forward geometry is available in the navigation commit. Only Back
 // remeasures the two nodes, since either list may have moved by then.
@@ -59,6 +98,17 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
   });
   const {source} = entry;
   const phase = useSharedValue(source ? 0 : 1);
+  const heroReturning = useRef(false);
+  useLayoutEffect(() => {
+    if (!series) return;
+    const hero = {node: anchor, phase, returning: false,
+      target: () => series === 'episode' ? bridge.rows.get(identity)?.capture() : source || undefined};
+    bridge.hero = hero;
+    return () => {
+      heroReturning.current = hero.returning;
+      if (bridge.hero === hero) bridge.hero = null;
+    };
+  }, [bridge, series, identity, phase, source]);
   const reveal = useAnimatedStyle(() => ({opacity: series ? phase.value : Number(phase.value >= 1)}));
   const alpha = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
@@ -78,7 +128,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
       alpha.setValue(0);
       Animated.timing(alpha, {toValue: 1, duration: 140, useNativeDriver: true, isInteraction: false}).start();
     }
-    if (series) return () => { alpha.stopAnimation(); bridge.paint?.(null); };
+    if (series) return () => { alpha.stopAnimation(); if (!heroReturning.current) bridge.paint?.(null); };
     let live = true;
     let deadline: ReturnType<typeof setTimeout>;
     let returning = false;
@@ -140,18 +190,25 @@ export const PosterOverlay = React.memo(function PosterOverlay({bridge}: {bridge
 
 function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
   const {from, to, uri, series, returning} = path;
+  // The overlay survives the pop. Restore the exact bound slot on landing
+  // or interruption, without affecting a recycled cell's new binding.
+  useLayoutEffect(() => {
+    path.landing?.setValue(0);
+    return () => path.landing?.setValue(1);
+  }, [path.landing]);
   const reverse = useSharedValue(1);
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
-    phase.value = withTiming(returning ? 0 : 1, {duration: series === 'episode' ? 200 : series ? 220 : 230, easing: Easing.out(Easing.cubic)},
+    const duration = series === 'episode' ? (returning ? 210 : 200) : series && !returning ? 220 : 230;
+    phase.value = withTiming(returning ? 0 : 1, {duration, easing: Easing.out(Easing.cubic)},
       finished => { if (finished) scheduleOnRN(done); });
   }, [path, complete, phase, returning, series]);
   const style = useAnimatedStyle(() => {
     const p = phase.value;
     const scale = 1 + (to.width / from.width - 1) * p;
     return {
-      opacity: series ? Math.min(1, (1 - p) * 2) : Number(returning || p < 1),
+      opacity: series && !returning ? Math.min(1, (1 - p) * 2) : Number(returning || p < 1),
       borderRadius: (10 + (series ? -10 : 2) * p) / scale,
       transform: [
         {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},

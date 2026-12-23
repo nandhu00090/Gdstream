@@ -1,6 +1,6 @@
 {
   "name": "Gdstream",
-  "version": "2.0.19-motion.4",
+  "version": "2.0.19-motion.5",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
