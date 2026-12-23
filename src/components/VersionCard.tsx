@@ -1,7 +1,7 @@
 import {SelectionCheck} from './SelectionCheck';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import React from 'react';
-import {StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Animated, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -53,11 +53,26 @@ function tierHeight(tier: string) {
   return parseInt(tier, 10) || 0;
 }
 
-function PlayingBadge({dropdown = false}: {dropdown?: boolean}) {
-  return <View style={s.morePill}>
-    <Icon name={dropdown ? "check-circle" : "fiber-manual-record"} size={dropdown ? 14 : 8} color="#FFFFFF" />
-    <Text style={[s.moreText, s.white]}>Playing</Text>
-    {dropdown && <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" />}
+function PlayingBadge({previous, instant}: {previous?: string; instant?: boolean}) {
+  const dropdown = !!previous;
+  const phase = React.useRef(new Animated.Value(instant ? 1 : 0)).current;
+  React.useEffect(() => {
+    if (instant) { phase.setValue(1); return; }
+    const fade = Animated.timing(phase, {toValue: 1, duration: 140, useNativeDriver: true, isInteraction: false});
+    fade.start();
+    return () => fade.stop();
+  }, [phase, instant]);
+  return <View>
+    {previous && !instant && <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants"
+      style={[s.morePill, StyleSheet.absoluteFill, {opacity: Animated.subtract(1, phase)}]}>
+      <Text numberOfLines={1} style={s.moreText}>{previous}</Text>
+      <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" />
+    </Animated.View>}
+    <Animated.View style={[s.morePill, {opacity: phase}]}>
+      <Icon name={dropdown ? "check-circle" : "fiber-manual-record"} size={dropdown ? 14 : 8} color="#FFFFFF" />
+      <Text style={[s.moreText, s.white]}>Playing</Text>
+      {dropdown && <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" />}
+    </Animated.View>
   </View>;
 }
 
@@ -73,7 +88,7 @@ export function SelectedVersionCard({playingIndex, instant, Button, options, sel
       accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, playing ? 'Playing' : more].filter(Boolean).join(', ')}
       activeScale={instant ? 1 : 0.96} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
       <VersionText option={selected} selected />
-      {playing ? <PlayingBadge dropdown /> : <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
+      {playing ? <PlayingBadge key={selected.key} instant={instant} previous={more} /> : <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
         <Icon name="keyboard-arrow-down" size={16} color="#E0E1E6" /></View>}
     </Button>
   </View>;
@@ -105,7 +120,7 @@ export function VersionSheet({playingIndex, instant, Button, options, selectedIn
             if (!selected) choose(index);
           }}>
           <VersionText option={option} selected={selected} />
-          {playingIndex === index && <PlayingBadge />}
+          {playingIndex === index && <PlayingBadge instant={instant} />}
           <View style={s.ring}><SelectionCheck selected={selected} instant={instant}/></View>
         </Button>;
       })}

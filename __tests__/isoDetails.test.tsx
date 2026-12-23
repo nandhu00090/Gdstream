@@ -6,7 +6,7 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Alert, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
+import { Image, Alert, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -2804,6 +2804,20 @@ test('the Home carousel stops beyond its own measured height and restarts on ret
     expect(carousel.props.active).toBe(true);
     await Renderer.act(async () => { jest.advanceTimersByTime(5500); });
     expect(label()).not.toBe(first);
+    const second = label();
+    const selectedSlide = carousel.findByProps({testID: 'hero-reveal-4'});
+    const decoded = selectedSlide.findByType(Image);
+    await Renderer.act(async () => decoded.props.onLoad!({} as any));
+    await Renderer.act(async () => { jest.advanceTimersByTime(220); });
+    const metadata = carousel.findByProps({testID: 'hero-metadata'});
+    await pressControl('dock_watchlist');
+    expect(carousel.props.active).toBe(false);
+    await Renderer.act(async () => { jest.advanceTimersByTime(6000); });
+    await pressControl('dock_all');
+    expect(renderer.root.findByType(HeroCarousel)).toBe(carousel);
+    expect(carousel.findByProps({testID: 'hero-reveal-4'}).findByType(Image)).toBe(decoded);
+    expect(carousel.findByProps({testID: 'hero-metadata'})).toBe(metadata);
+    expect(label()).toBe(second);
   } finally { foreground.mockRestore(); }
 }, 20000);
 
@@ -5545,11 +5559,12 @@ test('inline quality from Continue Watching switches the mounted stream at the l
   const video = renderer.root.findByType('Video' as any);
   const card = () => renderer.root.findByProps({focusId: 'detail_quality_btn'});
   const option = (i: number) => renderer.root.findByProps({focusId: 'detail_ver_' + i});
-  expect(renderedText(card())).toContain('Playing');
+  expect(renderedText(card())).not.toContain('Playing');
   expect(renderedText(card())).toContain('4K');
   const covers = () => renderer.root.findAllByProps({testID: 'stream-loading-cover'});
   const firstReady = video.props.onReadyForDisplay;
   await Renderer.act(async () => { firstReady(); await video.props.onLoad({duration: 800, currentTime: 80}); });
+  expect(renderedText(card())).toContain('Playing');
   await Renderer.act(async () => video.props.onProgress({currentTime: 0}));
   expect(renderedText(renderer.root.findByProps({testID: 'hud-bottom'}))).toContain('01:20');
   await Renderer.act(async () => { jest.advanceTimersByTime(250); });
@@ -5599,6 +5614,12 @@ test('inline quality from Continue Watching switches the mounted stream at the l
     expect(alert).toHaveBeenCalled();
     expect(video.props.source).toMatchObject({uri: source.uri, startPosition: 125375});
     expect(renderedText(card())).toContain('1080p');
+    // A rollback reloads the previous URI under a new source revision.
+    expect(renderedText(card())).not.toContain('Playing');
+    await Renderer.act(async () => {
+      video.props.onLoadStart();
+      video.props.onReadyForDisplay();
+    });
     expect(renderedText(card())).toContain('Playing');
   } finally { alert.mockRestore(); }
 }, 30000);
@@ -5623,7 +5644,13 @@ test('inline episode keeps only matching encodes between Next Episode and MEDIAI
     await pressControl('detail_quality_btn');
     expect(renderedText(renderer.root.findByType(ChoiceModal))).toContain('2 versions');
     await pressControl('detail_ver_1');
-    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E01');
+    const activeVideo = renderer.root.findByType('Video' as any);
+    expect(activeVideo.props.source.uri).toContain('S01E01');
+    expect(renderedText(renderer.root.findByProps({focusId: 'detail_quality_btn'}))).not.toContain('Playing');
+    await Renderer.act(async () => {
+      activeVideo.props.onLoadStart();
+      activeVideo.props.onReadyForDisplay();
+    });
     expect(renderedText(renderer.root.findByProps({focusId: 'detail_quality_btn'}))).toContain('Playing');
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);

@@ -17,13 +17,21 @@ function shimmerClock() {
   }};
 }
 
+const sharedClock = shimmerClock();
+const still = new Animated.Value(0);
+
+export function useShimmerClock(active: boolean) {
+  useEffect(() => active ? sharedClock.subscribe() : undefined, [active]);
+  return active ? sharedClock.phase : still;
+}
+
 const Motion = createContext<ReturnType<typeof shimmerClock> | null>(null);
 export const useCatalogMotion = () => useContext(Motion) !== null;
 
 export function CatalogArtMotion({active, children}: React.PropsWithChildren<{active: boolean}>) {
   const reduced = useReducedMotion();
-  const clock = useMemo(shimmerClock, []);
-  return <Motion.Provider value={active && !reduced && !Platform.isTV ? clock : null}>{children}</Motion.Provider>;
+
+  return <Motion.Provider value={active && !reduced && !Platform.isTV ? sharedClock : null}>{children}</Motion.Provider>;
 }
 
 export const ObsidianShimmer = React.memo(function ObsidianShimmer({hero = false, sweep = true}: {hero?: boolean; sweep?: boolean}) {
@@ -33,9 +41,12 @@ export const ObsidianShimmer = React.memo(function ObsidianShimmer({hero = false
     inputRange: [0, 1], outputRange: [-width, width],
   }) : null, [clock, width, sweep]);
   useEffect(() => { if (travel) return clock?.subscribe(); }, [travel, clock]);
+  const breath = useMemo(() => travel && clock ? clock.phase.interpolate({
+    inputRange: [0, .5, 1], outputRange: [.62, 1, .62],
+  }) : 1, [clock, travel]);
   return <View testID="obsidian-shimmer" pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
     onLayout={clock && sweep ? e => setWidth(e.nativeEvent.layout.width) : undefined} style={s.surface}>
-    {travel && <Animated.View testID="obsidian-sweep" style={[s.sheen, {transform: [{translateX: travel}]}]}/>}
+    {travel && <Animated.View testID="obsidian-sweep" style={[s.sheen, {opacity: breath, transform: [{translateX: travel}]}]}/>}
     {hero && <View style={s.copy}><View style={s.title}/><View style={s.pill}/></View>}
   </View>;
 });

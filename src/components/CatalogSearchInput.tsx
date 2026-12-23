@@ -40,3 +40,18 @@ export function SearchFocusRing({focused, instant}: {focused: boolean; instant: 
     borderRadius: 14, borderWidth: 1, borderColor: '#FFFFFF80', opacity: phase,
   }]}/>;
 }
+
+// Only the glass grows. The native editor, caret and search icon never move.
+export function SearchBackdrop({instant, children}: React.PropsWithChildren<{instant: boolean}>) {
+  const scale = useRef(new Animated.Value(instant ? 1 : .12)).current;
+  useEffect(() => {
+    if (instant) { scale.setValue(1); return; }
+    const expand = Animated.timing(scale, {toValue: 1, duration: 180, useNativeDriver: true, isInteraction: false});
+    expand.start();
+    return () => expand.stop();
+  }, [instant, scale]);
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {borderRadius: 14,
+    borderWidth: 1, borderColor: '#FFFFFF22', transformOrigin: 'left center', transform: [{scaleX: scale}]}]}>
+    {children}
+  </Animated.View>;
+}

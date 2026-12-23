@@ -63,21 +63,29 @@ export function ProfileSwitchTransition({avatarId, source, destination, dock, pr
     if (!start) return;
     let live = true;
     let hold: ReturnType<typeof setTimeout> | undefined;
+    let frame = 0;
     const motion = Animated.timing(lift, {...nativeMotion, toValue: 1, duration: 280, easing: Easing.out(Easing.cubic)});
     motion.start(async () => {
       if (!live) return;
-      let elapsed = false, prepared = false;
-      const next = () => {
-        if (!elapsed || !prepared || !live) return;
-        let done = false;
-        measure(destination, to => { if (live && !done) { done = true; setEnd({to}); } });
-        hold = setTimeout(() => { if (live && !done) { done = true; setEnd({}); } }, 80);
+      // The authorized Home commit, not a fixed hold, makes the dock measurable.
+      if (!await callbacks.current.prepare() || !live) return;
+      let done = false;
+      const target = () => {
+        if (!live || done) return;
+        measure(destination, to => {
+          if (!live || done) return;
+          done = true;
+          clearTimeout(hold);
+          setEnd({to});
+        });
+        if (!done) frame = requestAnimationFrame(target);
       };
-      hold = setTimeout(() => { elapsed = true; next(); }, 340);
-      prepared = await callbacks.current.prepare();
-      next();
+      frame = requestAnimationFrame(target);
+      hold = setTimeout(() => {
+        if (live && !done) { done = true; setEnd({}); }
+      }, 144);
     });
-    return () => { live = false; clearTimeout(hold); motion.stop(); };
+    return () => { live = false; cancelAnimationFrame(frame); clearTimeout(hold); motion.stop(); };
   }, [start, lift, destination]);
 
   useLayoutEffect(() => {

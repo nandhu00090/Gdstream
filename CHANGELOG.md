@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.19-motion.2]
+
+- Keep Home artwork and title information ready across tab changes.
+- Open attributes and rating details in themed popovers and connect posters to Details.
+- Coordinate profile selection, episode artwork, playback controls and mini-player progress.
+
 ## [2.0.19-motion.1]
 
 - Reveal Home and placeholder artwork during launch and retain artwork until new images load.

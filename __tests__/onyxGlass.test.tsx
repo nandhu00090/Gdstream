@@ -372,7 +372,10 @@ test('measured attributes expose a focusable +N and restore complete badges when
   expect(row().findAllByProps({children: 'Multi Audio'})).toHaveLength(0);
   const display = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await tap(more.props.onPress);
-  expect(display).toHaveBeenCalledWith('All attributes', labels.join('  •  '));
+  expect(display).not.toHaveBeenCalled();
+  expect(tree.root.findByType(Modal).findAllByType(Text).map(t => t.props.children)).toEqual(['All attributes', '✕', ...labels]);
+  await tap(tree.root.findByType(Modal).props.onRequestClose);
+  display.mockRestore();
   await tap(() => row().props.onLayout(layout(300)));
   expect(row().findAllByProps({focusId: 'attributes_more'})).toHaveLength(0);
   expect(row().findAllByType(Text).map(t => t.props.children)).toEqual(labels);

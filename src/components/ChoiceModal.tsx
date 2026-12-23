@@ -28,7 +28,7 @@ export function useChoiceModal(enabled = true) {
 }
 
 type ModalProps = React.PropsWithChildren<{control: ReturnType<typeof useChoiceModal>; sheet?: boolean; cardStyle?: StyleProp<ViewStyle>;
-  onLightweightEntry?: () => void; compactBottom?: boolean; diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
+  onLightweightEntry?: () => void; compactBottom?: boolean; diagnostic?: boolean; virtualizedBody?: boolean; compact?: boolean; instant?: boolean; floating?: boolean; backdropColor?: string; initialScale?: number; origin?: {x: number; y: number}; dragHeader?: React.ReactElement; staticContent?: boolean; scrollProps?: Pick<ScrollViewProps, 'style' | 'contentContainerStyle'>}>;
 
 export function ChoiceModal(props: ModalProps) {
   if (Platform.isTV && (props.floating || props.compact || props.diagnostic)) {
@@ -44,17 +44,21 @@ export function ChoiceModal(props: ModalProps) {
   return props.dragHeader ? <DraggableSheet {...props} /> : <ChoiceDialog {...props} />;
 }
 
-function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor, initialScale = 0.94, children}: ModalProps) {
+function ChoiceDialog({control, origin, instant, sheet = false, cardStyle, backdropColor, initialScale = 0.94, children}: ModalProps) {
   const {top, clearance} = useSheetInsets();
+  const {width, height} = useWindowDimensions();
   const {closing, close, onClosed} = control;
   const phase = useRef(new Animated.Value(0)).current;
+  // Offset the centered scale pivot to the touch point without measuring the panel every frame.
+  const offset = (d: number) => phase.interpolate({inputRange: [0, 1], outputRange: [d * (1 - initialScale), 0]});
   useEffect(() => {
     if (instant) { phase.setValue(1); if (closing) onClosed(); return; }
-    const motion = Animated.spring(phase, {toValue: closing ? 0 : 1, stiffness: closing ? 420 : 270,
+    const motion = origin ? Animated.timing(phase, {toValue: closing ? 0 : 1, duration: 160,
+      useNativeDriver: true, isInteraction: false}) : Animated.spring(phase, {toValue: closing ? 0 : 1, stiffness: closing ? 420 : 270,
       damping: closing ? 34 : 26, mass: 0.8, overshootClamping: true, useNativeDriver: true});
     motion.start(({finished}) => { if (finished && closing) onClosed(); });
     return () => motion.stop();
-  }, [closing, instant, onClosed, phase]);
+  }, [closing, instant, onClosed, phase, origin]);
   return <Modal visible transparent statusBarTranslucent={!Platform.isTV} navigationBarTranslucent={!Platform.isTV} animationType="none" onRequestClose={close}>
     <View style={[styles.layer, sheet && styles.bottom, !Platform.isTV && {paddingTop: top, paddingBottom: clearance}]}>
       <Animated.View pointerEvents="none" style={[styles.dim, backdropColor && {backgroundColor: backdropColor}, {opacity: phase}]} />
@@ -62,7 +66,8 @@ function ChoiceDialog({control, instant, sheet = false, cardStyle, backdropColor
       <Animated.View pointerEvents={closing ? 'none' : 'auto'} style={[sheet ? styles.sheet : styles.card, cardStyle,
         {opacity: phase}, sheet
           ? {transform: [{translateY: phase.interpolate({inputRange: [0, 1], outputRange: [64, 0]})}]}
-          : {transform: [{scale: phase.interpolate({inputRange: [0, 1], outputRange: [initialScale, 1]})}]}]}>
+          : {transform: [...(origin ? [{translateX: offset(origin.x - width / 2)}, {translateY: offset(origin.y - height / 2)}] : []),
+            {scale: phase.interpolate({inputRange: [0, 1], outputRange: [initialScale, 1]})}]}]}>
         {children}
       </Animated.View>
     </View>

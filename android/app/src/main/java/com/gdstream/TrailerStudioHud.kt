@@ -475,6 +475,12 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         host?.signal(if (show) "shown" else "hidden")
         controls.animate().cancel()
         if (show) controls.visibility = View.VISIBLE
+        if (show && (android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled())) {
+            play.animate().cancel()
+            play.scaleX = .92f
+            play.scaleY = .92f
+            play.animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(DecelerateInterpolator()).start()
+        }
         controls.animate().alpha(if (show) 1f else 0f)
             .setDuration(220).setInterpolator(DecelerateInterpolator())
             .withEndAction { if (!controlsShown) controls.visibility = View.GONE }.start()

@@ -27,7 +27,8 @@ import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/Prof
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
-import {CatalogSearchInput, SearchFocusRing} from './src/components/CatalogSearchInput';
+import {createPosterBridge, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
+import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
@@ -62,8 +63,9 @@ import {useFullscreenFrame} from './src/player/useFullscreenFrame';
 import {PlayerValue} from './src/player/playerValue';
 import {TrackPreferences, trackSubject} from './src/player/trackPreferences';
 import {matchTrack, trackFingerprint, type PlayerTrack, type TrackKind} from './src/player/trackFingerprint';
-import {PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
-import {WatchTray, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
+import {onyxHaptics} from './src/utils/onyxHaptics';
+import {HudPlayGlyph, SpeedReadout, PlayerLevelIndicator, SeekThumb, StudioHud, StudioSettings, StudioSpinner, type StudioTab} from './src/components/StudioPlayer';
+import {TrayChevron, WatchTray, trayPeekHeight, type PlayerTrayTab, type TrayCard} from './src/components/PlayerTray';
 import {FitHud} from './src/components/PlayerGlass';
 import {LockGestureSurface} from './src/components/LockGestureSurface';
 import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/components/PlayerLock';
@@ -114,7 +116,7 @@ import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
 import Motion, {type SharedValue} from 'react-native-reanimated';
 import {GestureDetector} from 'react-native-gesture-handler';
 import {useLandscapePan, useWatchMotion} from './src/player/verticalSwipes';
-import {FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity, useWatchFrameStyle} from './src/components/FloatingPlayer';
+import {MiniProgress, playbackFraction, FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity, useWatchFrameStyle} from './src/components/FloatingPlayer';
 import {initialWatchMode, watchBack, type WatchMode, type WatchSession} from './watchPresentation';
 import { resolveArchiveMember, isArchiveMember, isIsoArchiveUrl, withArchiveTimeout, playbackDuration, playbackErrorMessage, getPlayableUrl, encodeLibraryName, archiveSourceUrl, isoMovieDetails, sameShowEpisodes } from './archivePlayback';
 import {
@@ -881,7 +883,7 @@ const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, is
   const [progressWidth, setProgressWidth] = useState(0);
   const duration = React.useSyncExternalStore(length.subscribe, length.snapshot);
   if (duration <= 0) return null;
-  const progressPercent = Math.min(100, Math.max(0, (effectiveDisplayTime / duration) * 100));
+  const progressPercent = playbackFraction(effectiveDisplayTime, duration) * 100;
   const remainingTime = Math.max(0, duration - effectiveDisplayTime);
   const timeLabelWidth = 160;
   const safeBarWidth = progressWidth > 0 ? progressWidth : 300;
@@ -975,7 +977,7 @@ interface CatalogCardItemProps {
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
   seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
-  onSelect: (item: any, folder: boolean, play: boolean) => void;
+  onSelect: (item: any, folder: boolean, play: boolean, anchor?: CardAnchor) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
 }
 
@@ -990,10 +992,18 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const cardFocusId = (isFolderCard ? 'fcard_' : 'card_') + index;
   const handleFocus = useCallback(() => onRecordFocus(isFolderCard, cardFocusId),
     [onRecordFocus, isFolderCard, cardFocusId]);
+  // FlashList can bind this instance to a new item without unmounting.
+  // A new ref invalidates any outstanding return path from the old binding.
+  const posterKey = catalogItemKey(item);
+  const binding = useMemo(() => ({node: React.createRef<React.ComponentRef<typeof View>>(), decoded: false}),
+    [posterKey, imageUri]);
+  const rememberDecode = useCallback(() => { binding.decoded = true; }, [binding]);
   const handlePressCard = useCallback(() => {
     handleFocus();
-    onSelect(item, isFolderCard, false);
-  }, [handleFocus, item, isFolderCard, onSelect]);
+    const anchor = !IS_TV && !collection && !seriesCard && imageUri && binding.decoded
+      ? {node: binding.node, uri: imageUri} : undefined;
+    onSelect(item, isFolderCard, false, anchor);
+  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesCard, imageUri, binding]);
   const handlePlay = useCallback(() => {
     handleFocus();
     onSelect(item, isFolderCard, canPlay);
@@ -1013,13 +1023,13 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
-  const poster = <CachedPosterImage uri={imageUri} onLoadEnd={awaitImage ? imageReady : undefined}/>;
+  const poster = <CachedPosterImage uri={imageUri} onLoad={rememberDecode} onLoadEnd={awaitImage ? imageReady : undefined}/>;
   const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod={artworkResizeMethod(tint)} fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <View pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+        <View ref={binding.node} pointerEvents="none" style={styles.listPosterFallback}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
         </View>
         <View pointerEvents="none" style={styles.listCardBody}>
@@ -1044,7 +1054,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
     <FocusableButton catalog mediaCard activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
-      <View pointerEvents="none" style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
+      <View ref={binding.node} pointerEvents="none" style={[styles.posterImageContainer, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
           <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
         {!collection && poster}
@@ -1526,6 +1536,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
   const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const reduceChromeMotion = useReducedMotion();
+  const [posterBridge] = useState(createPosterBridge);
+  React.useLayoutEffect(() => {
+    if (!selectedFile || inlineLayout) posterBridge.source = null;
+  }, [selectedFile, inlineLayout, posterBridge]);
   const floating = useFloatingPlayer(presentation, session,
     {...dockInsets, width, height, navigation: dockClearance, header: chromeHeight});
   const {bounds} = floating;
@@ -2716,7 +2730,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         setActiveTab('catalog');
         return true;
       } else if (selectedFile) {
-        closeDetails();
+        dismissDetails();
         return true;
       } else if (searchOpen && pathStack.length === 1) {
         closeSearch();
@@ -3354,6 +3368,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [openingIso, setOpeningIso] = useState(false);
   const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
+  const dismissDetails = () => {
+    if (posterBridge.dismiss) posterBridge.dismiss(closeDetails);
+    else closeDetails();
+  };
   const closeDetails = () => {
     setTrailer(null);
     cancelEpisode();
@@ -3822,7 +3840,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const selectedVersionIndex = qualityVersions.length < 2 ? -1 :
     editionIndex(qualityVersions, selectedFile, inlineSession?.path || currentPath);
-  const playingIndex = inlineSession && !previewing ? selectedVersionIndex : undefined;
+  const playingIndex = inlineSession && frameReady ? selectedVersionIndex : undefined;
   const versionOptions = useMemo(() => {
     if (selectedVersionIndex < 0) return [];
     return qualityVersions.map((file, index) => {
@@ -5734,9 +5752,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </ScrollView>}
         {settingsTab === 'speed' && <ScrollView {...scroll} showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
           {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => <FocusableButton catalog touchScaleOnly key={rate} accessibilityState={{selected: rate === playbackRate}}
-            style={rowStyle(rate === playbackRate)} onPress={() => { setPlaybackRate(rate); dismissPanel(); }}>
-            <Text style={rowLabel(rate === playbackRate)}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
-            {rate === playbackRate && <Icon name="check" size={20} color="#FFFFFF" />}
+            style={rowStyle(rate === playbackRate)} onPress={() => {
+              if (rate !== playbackRate && !closingPanel) { onyxHaptics.tick(); setPlaybackRate(rate); }
+              dismissPanel();
+            }}>
+            <SpeedReadout instant={reduceChromeMotion} selected={rate === playbackRate}>
+              <Text style={rowLabel(rate === playbackRate)}>{rate === 1 ? '1.0x Normal' : Number.isInteger(rate) ? rate.toFixed(1) + 'x' : rate + 'x'}</Text>
+            </SpeedReadout>
           </FocusableButton>)}
         </ScrollView>}
       </StudioSettings>
@@ -5792,7 +5814,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     };
     const action = (id: string, label: string, icon: string, press: () => void, disabled = false) =>
       <FocusableButton catalog touchScaleOnly disabled={disabled} accessibilityRole="button" accessibilityState={{disabled}} activeScale={0.95} focusId={id} style={[styles.studioAction, disabled && {opacity: 0.4}]} onPress={press}>
-        <Icon name={icon} size={19} color="white" /><Text style={styles.netflixActionText}>{label}</Text></FocusableButton>;
+        {id === 'player_watch' ? <TrayChevron phase={watchMotion.phase}/> : <Icon name={icon} size={19} color="white" />}<Text style={styles.netflixActionText}>{label}</Text></FocusableButton>;
     return (
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
@@ -6013,7 +6035,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 const nextPaused = !isPaused;
                 setIsPaused(nextPaused);
               }} style={[styles.netflixMainPlayBtn, busy && styles.bufferingPlayButton]}>
-                {!busy && <Icon name={isPaused ? 'play-arrow' : 'pause'} size={40} color="white" />}
+                {!busy && <HudPlayGlyph paused={isPaused} reduced={reduceChromeMotion}/>}
               </FocusableButton>
               <FocusableButton catalog touchScaleOnly activeScale={0.92} accessibilityRole="button" accessibilityLabel="Forward 10 seconds" glowBorderRadius={26} style={styles.netflixSeekCircleBtn} onPress={() => triggerStepSeek(true)}>
                 {seekSide !== 'right' && <Icon name="forward-10" size={31} color="white" />}
@@ -6054,6 +6076,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </Motion.View>}
         </View>
         </GestureDetector>
+        {portrait && !floating.settling && !loading && <MiniProgress phase={floating.phase} clock={currentTimeRef}
+          duration={durationRef} width={bounds.width}/>}
       </Motion.View>
       </View>
       {portrait && <Motion.View pointerEvents="none" style={[styles.portraitSettings, floating.detailStyle,
@@ -6191,10 +6215,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </FocusableButton>
           </StaggeredSection>;
     const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
-          {!inline && <StaggeredSection delayMs={45} style={styles.detailHeaderRow}>
+          {!inline && <StaggeredSection immediate={!!posterBridge.source || reduceChromeMotion} delayMs={45} style={styles.detailHeaderRow}>
             {(poster || pendingMetadata) && <View style={styles.detailPosterThumb}>
-              {poster ? <Image resizeMethod={artworkResizeMethod(poster)} source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
-                : <ObsidianShimmer/>}
+              <PosterAnchor key={detailPageKey} identity={catalogItemKey(selectedFile)} bridge={posterBridge}
+                lightweight={docked || reduceChromeMotion}>
+                {poster ? <Image resizeMethod={artworkResizeMethod(poster)} source={{uri: poster}} fadeDuration={150} resizeMode="cover" style={styles.detailPosterArt} />
+                  : <ObsidianShimmer/>}
+              </PosterAnchor>
             </View>}
             <View style={{flex: 1}}>
               <Text accessibilityRole="header" style={styles.detailTitle}>{detailHeaderTitle}</Text>
@@ -6348,7 +6375,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {!inline && <View style={styles.detailStickyBar} pointerEvents="box-none">
           <DetailHeaderGlass scrollY={detailScrollY}/>
           <View style={styles.detailStickyRow} pointerEvents="box-none">
-            <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
+            <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={dismissDetails}>
               <Icon name="arrow-back" size={22} color="white" />
             </FocusableButton>
             <Animated.Text
@@ -6606,7 +6633,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const folderRowLayout = useCallback((_: ArrayLike<any> | null | undefined, index: number) => ({
     length: rowMetrics.episodeRow, offset: index * rowMetrics.episodeRow, index,
   }), [rowMetrics.episodeRow]);
-  const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean) => {
+  const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean, anchor?: CardAnchor) => {
     if (searchOpen) Keyboard.dismiss();
     let item = rendered;
     if (!inFolder && !gridIsCurrent) {
@@ -6617,12 +6644,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         searchQuery: '', activeCategory: 'all', sortBy: 'newest', getFolderPath: folderPathForItem});
       item = resolveCatalogCard(rendered, current, currentPath);
     }
+    posterBridge.source = !play && anchor && item && catalogItemKey(rendered) === catalogItemKey(item)
+      ? {...anchor, keys: [item, ...(item._versions || [])].map(catalogItemKey)} : null;
     (play ? onPlayCatalogCard : onCatalogCardPress)(item);
   };
   const currentSelection = useRef(selectCurrentCard);
   React.useLayoutEffect(() => { currentSelection.current = selectCurrentCard; });
-  const selectCard = useCallback((rendered: any, inFolder: boolean, play: boolean) =>
-    currentSelection.current(rendered, inFolder, play), []);
+  const selectCard = useCallback((rendered: any, inFolder: boolean, play: boolean, anchor?: CardAnchor) =>
+    currentSelection.current(rendered, inFolder, play, anchor), []);
 
   const episodeForFile = (file: any) => {
     const ep = describeEpisode(file, seriesParentTitle, activeSeason?.seasonNum, currentPath);
@@ -7125,12 +7154,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const ambientFrame = heroHost || (!IS_TV && homeRails && !!searchQuery);
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader} style={!ambientFrame && scrollUnderHeader && {paddingTop: chromeHeight}}>
-      {ambientFrame ? <HeroAmbientFrame visible={heroHost} headerHeight={scrollUnderHeader ? chromeHeight : 0}>
-        {heroHost && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
-          {hasFeatured ? <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
-            metadataEnabled={artworkEnabled} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} /> : <HeroPlaceholder empty={!reserveHero}/>}
-        </View>}
-      </HeroAmbientFrame> : null}
+      {/* Preserve the decoded native slides and scroll offset while the tab is hidden. */}
+      <View collapsable={false} style={!ambientFrame && styles.hiddenHero}>
+        <HeroAmbientFrame visible={heroHost || !ambientFrame} headerHeight={scrollUnderHeader ? chromeHeight : 0}>
+          <View testID={heroHost ? 'home-hero-viewport' : undefined} collapsable={false}
+            pointerEvents={heroHost ? 'auto' : 'none'} importantForAccessibility={heroHost ? 'auto' : 'no-hide-descendants'}
+            style={!heroHost && styles.hiddenHero} onLayout={heroHost ? homeViewport.measureHero : undefined}>
+            {library.length ? <FeaturedHero hidden={!heroHost} deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
+              metadataEnabled={artworkEnabled} active={heroHost && heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} /> : <HeroPlaceholder empty={!reserveHero}/>}
+          </View>
+        </HeroAmbientFrame>
+      </View>
       <View style={ambientFrame && {paddingHorizontal: 10}}><ContinueWatchingHeader render={renderContinueWatching}/></View>
     </View>
   ), [ambientFrame, scrollUnderHeader, chromeHeight, heroHost, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkEnabled, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
@@ -7191,7 +7225,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const barBackground = !IS_TV && session ? '#0A0C12' : undefined;
   const dockGlass = IS_TV ? liveGlass : appInForeground && !profileNavigation.covered && !hubOpen && !diagnostics && !openingNotice;
   const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}]}>
-    <GlassSurface radius={14}/>
+    <SearchBackdrop instant={IS_TV || reduceChromeMotion}><GlassSurface radius={14}/></SearchBackdrop>
     <SearchFocusRing focused={searchFocused} instant={IS_TV || reduceChromeMotion}/>
     <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
     <CatalogSearchInput onDebugCommand={debugMode.toggleFromSearch} key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
@@ -7444,6 +7478,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <ActiveLayerContext.Provider value={portrait && currentActiveLayer === 'player' ? 'detail' : currentActiveLayer}>
         {details?.overlay}
       </ActiveLayerContext.Provider>
+      <PosterOverlay bridge={posterBridge}/>
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
         <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
           control={qualityPicker} choose={chooseQuality} />
@@ -7527,8 +7562,9 @@ const styles = StyleSheet.create({
   exitPromptText: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 14, color: '#FFFFFF', textAlign: 'center'},
   avatarSlot: {width: 34, height: 34, borderRadius: 17, overflow: 'hidden'},
   avatarRim: {...StyleSheet.absoluteFill, borderRadius: 17, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)'},
+  hiddenHero: {height: 0, overflow: 'hidden'},
   searchRow: {flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, borderRadius: 14,
-    borderWidth: 1, borderColor: '#FFFFFF22', overflow: 'hidden'},
+    overflow: 'hidden'},
   searchBarInput: { flex: 1, color: 'white', paddingVertical: 11, paddingHorizontal: 10, fontSize: 15 },
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },

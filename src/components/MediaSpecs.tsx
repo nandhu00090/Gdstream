@@ -1,3 +1,4 @@
+import {useShimmerClock} from './ObsidianShimmer';
 import {useCatalogWindow} from './CatalogWindow';
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Platform, StyleSheet, Text, View} from 'react-native';
@@ -70,15 +71,8 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
   const [presented, setPresented] = useState(!!instant);
   const entered = React.useCallback(() => setPresented(true), []);
   const loading = status === 'scanning' || status === 'lookup';
-  const pulse = useRef(new Animated.Value(0)).current;
   const active = useIsAppActive();
-  useEffect(() => {
-    if (!active || !loading || instant) return;
-    const loop = Animated.loop(Animated.timing(pulse, {toValue: 1, duration: 2100,
-      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
-    loop.start();
-    return () => loop.stop();
-  }, [active, loading, pulse, instant]);
+  const pulse = useShimmerClock(active && loading && !instant);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
   // Keep the header stationary when the placeholder gives way to measured rows.
   return <ChoiceModal cardStyle={styles.surface} onLightweightEntry={entered} compactBottom instant={instant} control={control} sheet staticContent

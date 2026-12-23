@@ -663,9 +663,8 @@ test.each([false, true])('picker lifts the measured avatar, holds for Home and d
     expect(tree.root.findByProps({testID: 'home-profile'}).props.children).toBe('Viewer 2');
     const target = node('header-avatar');
     target.instance.measureInWindow.mockImplementation(measure);
-    await act(async () => { jest.advanceTimersByTime(339); });
     expect(stages.has(410)).toBe(false);
-    await act(async () => { jest.advanceTimersByTime(1); });
+    await act(async () => { jest.advanceTimersByTime(32); });
     expect(target.instance.measureInWindow).toHaveBeenCalled();
     expect(stages.has(410)).toBe(true);
     expect((nav.avatarOpacity as any).__getValue()).toBe(0);

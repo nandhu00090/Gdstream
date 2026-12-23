@@ -22,7 +22,7 @@ function edgeOpacity(width: number, rightDock: number, x: number) {
 // Removing a Reanimated style can leave the last opacity on a mounted view.
 // Explicitly restore static Details and the underlying episode list after docking.
 export function useWatchDetailOpacity(phase: {value: number}, inline: boolean) {
-  return useAnimatedStyle(() => ({opacity: inline ? clamp(1 - phase.value / 0.35, 0, 1) : 1}));
+  return useAnimatedStyle(() => ({opacity: inline ? 1 - timelineMix(phase.value) : 1}));
 }
 
 export function useFloatingPlayer(mode: WatchMode, session: object | null, window: WatchWindow) {
@@ -183,19 +183,30 @@ export function usePortraitPan({bounds, phase, y, limitY}: MotionState, enabled:
     }), [bounds, enabled, distance, origin, startPixels, phase, y, limitY, dock, expand]);
 }
 
-function MiniProgress({clock, duration, width}: {clock: PlayerValue<number>; duration: PlayerValue<number>; width: number}) {
-  const fraction = useSharedValue(0);
+export function timelineMix(phase: number) {
+  'worklet';
+  return clamp(phase / .35, 0, 1);
+}
+
+export function playbackFraction(time: number, duration: number) {
+  'worklet';
+  return duration > 0 ? clamp(time / duration, 0, 1) : 0;
+}
+
+export function MiniProgress({clock, duration, width, phase}: {phase: SharedValue<number>; clock: PlayerValue<number>; duration: PlayerValue<number>; width: number}) {
+  const fraction = useSharedValue(playbackFraction(clock.current, duration.current));
   useLayoutEffect(() => {
-    const update = () => { fraction.value = duration.current > 0 ? clamp(clock.current / duration.current, 0, 1) : 0; };
+    const update = () => { fraction.value = playbackFraction(clock.current, duration.current); };
     update();
     const stopClock = clock.subscribe(update);
     const stopLength = duration.subscribe(update);
     return () => { stopClock(); stopLength(); };
   }, [clock, duration, fraction]);
   const fill = useAnimatedStyle(() => ({transform: [{translateX: (fraction.value - 1) * width}]}));
-  return <View pointerEvents="none" style={styles.track}>
+  const alpha = useAnimatedStyle(() => ({opacity: timelineMix(phase.value)}));
+  return <Motion.View pointerEvents="none" style={[styles.track, alpha]}>
     <Motion.View testID="mini-progress" style={[styles.fill, fill]}/>
-  </View>;
+  </Motion.View>;
 }
 
 export const FloatingControls = React.memo(function FloatingControls({motion, clock, duration, paused, toggle, close, expand, Button}: {
@@ -261,7 +272,7 @@ export const FloatingControls = React.memo(function FloatingControls({motion, cl
         style={[styles.button, {right: 3}]} onPress={close}>
         <Icon name="x" size={22} color="#FFFFFF"/>
       </Button>
-      <MiniProgress clock={clock} duration={duration} width={bounds.picture}/>
+      <MiniProgress phase={phase} clock={clock} duration={duration} width={bounds.picture}/>
     </Motion.View>
   </GestureDetector>;
 });

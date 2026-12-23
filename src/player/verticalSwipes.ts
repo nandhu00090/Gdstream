@@ -3,6 +3,12 @@ import {Gesture} from 'react-native-gesture-handler';
 import {cancelAnimation, useAnimatedStyle, useSharedValue, withSpring} from 'react-native-reanimated';
 import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 import {clamp} from '../../watchPresentation';
+import {onyxHaptics} from '../utils/onyxHaptics';
+
+export function enteredBoost(previous: number, next: number) {
+  'worklet';
+  return previous <= 1 && next > 1;
+}
 
 const spring = {stiffness: 625, damping: 50, overshootClamping: true};
 
@@ -104,6 +110,8 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
   const start = useSharedValue(0);
   const offset = useSharedValue(0);
   const meter = useSharedValue(0);
+  const previousLevel = useSharedValue(0);
+  const ticked = useSharedValue(false);
   const left = useSharedValue(false);
   const intent = useSharedValue<'tray' | 'exit' | 'level' | 'released' | 'none'>('none');
   const controls = useSharedValue(false);
@@ -114,7 +122,13 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
       'worklet';
       const state = screen.value;
       if (!state.enabled || state.visible || state.open || start.value < 0) return;
-      meter.value = swipeLevel(start.value, delta.value, state.height, left.value);
+      const next = swipeLevel(start.value, delta.value, state.height, left.value);
+      if (!left.value && !ticked.value && enteredBoost(previousLevel.value, next)) {
+        ticked.value = true;
+        scheduleOnRN(onyxHaptics.tick);
+      }
+      previousLevel.value = next;
+      meter.value = next;
       scheduleOnRN(apply, left.value, meter.value, false);
     }
 
@@ -126,6 +140,8 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
         'worklet';
         if (id !== sequence.value) return;
         start.value = left.value ? levels.brightness : levels.volume;
+        previousLevel.value = start.value;
+        ticked.value = false;
         if (intent.value === 'level' || intent.value === 'released') updateLevel();
         if (intent.value === 'released') {
           scheduleOnRN(apply, left.value, meter.value, true);
@@ -212,5 +228,5 @@ export function useLandscapePan({enabled, visible, open, available, zoomed, widt
       });
     return {pan, offset, meter};
   }, [screen, enabled, open, scrollY, seekbar, phase, travel, origin, start, left, controls, intent,
-    offset, delta, meter, sequence, readLevels, apply, begin, settle]);
+    offset, delta, meter, previousLevel, ticked, sequence, readLevels, apply, begin, settle]);
 }

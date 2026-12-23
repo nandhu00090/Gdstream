@@ -2,7 +2,7 @@ import {navigationHaptics} from '../utils/navigationHaptics';
 import {useReducedMotion, nativeMotion} from './OnyxGlass';
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Platform, StyleSheet, Text, TextInput, View, requireNativeComponent, type ViewProps} from 'react-native';
-import Motion, {useAnimatedProps, useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
+import Motion, {withTiming, useAnimatedProps, useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {SpinningIcon} from './OnyxHeaderBrand';
 
@@ -15,6 +15,33 @@ export const StudioSpinner = React.memo(function StudioSpinner({caption, centere
     {caption && <Text style={[styles.caption, centered && styles.centeredCaption]}>{caption}</Text>}
   </View>;
 });
+
+const HudPhase = React.createContext<Animated.Value | null>(null);
+
+export function HudPlayGlyph({paused, reduced}: {paused: boolean; reduced: boolean}) {
+  const phase = React.useContext(HudPhase);
+  const scale = !reduced && phase ? phase.interpolate({
+    inputRange: [0, 140 / 220], outputRange: [.92, 1], extrapolate: 'clamp',
+  }) : 1;
+  return <Animated.View pointerEvents="none" style={{transform: [{scale}]}}>
+    <Icon name={paused ? 'play-arrow' : 'pause'} size={40} color="white" />
+  </Animated.View>;
+}
+
+export function SpeedReadout({selected, instant, children}: React.PropsWithChildren<{selected: boolean; instant: boolean}>) {
+  const phase = useRef(new Animated.Value(selected ? 1 : 0)).current;
+  useEffect(() => {
+    if (instant) { phase.setValue(selected ? 1 : 0); return; }
+    const highlight = Animated.timing(phase, {...nativeMotion, toValue: selected ? 1 : 0, duration: 120});
+    highlight.start();
+    return () => highlight.stop();
+  }, [instant, phase, selected]);
+  return <>
+    <Animated.View pointerEvents="none" style={{flex: 1, opacity: phase.interpolate({inputRange: [0, 1], outputRange: [.76, 1]}),
+      transform: [{translateX: phase.interpolate({inputRange: [0, 1], outputRange: [0, 4]})}]}}>{children}</Animated.View>
+    <Animated.View pointerEvents="none" style={{opacity: phase}}><Icon name="check" size={20} color="white"/></Animated.View>
+  </>;
+}
 
 export function StudioHud({visible, interactive, trayPhase, loading, children}: React.PropsWithChildren<{
   visible: boolean; interactive: boolean; trayPhase: SharedValue<number>; loading: boolean;
@@ -35,7 +62,7 @@ export function StudioHud({visible, interactive, trayPhase, loading, children}: 
     importantForAccessibility={enabled ? 'auto' : 'no-hide-descendants'} style={[styles.viewport, {opacity: phase}]}>
     <Motion.View pointerEvents="box-none" style={[styles.viewport, trayFade]}>
       {!loading && <View testID="hud-scrim" pointerEvents="none" style={[styles.viewport, styles.scrim]} />}
-      <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}>{children}</View>
+      <View testID="hud-controls" pointerEvents="box-none" style={[styles.viewport, styles.controls]}><HudPhase.Provider value={phase}>{children}</HudPhase.Provider></View>
     </Motion.View>
   </Animated.View>;
 }
@@ -54,7 +81,9 @@ export function PlayerLevelIndicator({visible, type, value, meter, leftInset, ri
     transform: [{scaleY: volume ? meter.value / 2 : meter.value}],
     backgroundColor: volume && meter.value > 1 ? '#F5C518' : '#FFFFFF',
   }));
-  const boost = useAnimatedStyle(() => ({opacity: meter.value > 1 ? 1 : 0}));
+  const boost = useAnimatedStyle(() => ({
+    opacity: withTiming(volume && meter.value > 1 ? 1 : 0, {duration: 100}),
+  }));
   const opacity = useRef(new Animated.Value(0)).current;
   const color = '#FFFFFF';
   useEffect(() => {

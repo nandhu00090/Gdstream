@@ -62,14 +62,19 @@ function WatchThumbnail({card, metadataEnabled}: {card: TrayCard; metadataEnable
   return <TrayThumbnail card={card} artwork={artwork} />;
 }
 
-function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean; animateBadge?: boolean}) {
+export function TrayChevron({phase}: {phase: WatchMotion['phase']}) {
+  const rotation = useAnimatedStyle(() => ({transform: [{rotate: (phase.value * 180) + 'deg'}]}));
+  return <Motion.View pointerEvents="none" style={rotation}><Icon name="expand-less" size={22} color="white"/></Motion.View>;
+}
+
+function TrayThumbnail({card, artwork, playable = true, animateBadge = false, highlight}: {highlight?: ReturnType<typeof useAnimatedStyle>; card: TrayCard; artwork?: TitleArtwork | null; playable?: boolean; animateBadge?: boolean}) {
   const [failed, setFailed] = useState<string[]>([]);
   const watchBackdrop = displayArtwork(artwork?.watchBackdropUrl, 'thumbnail');
   const heroBackdrop = displayArtwork(artwork?.heroBackdropUrl, 'thumbnail');
   const uri = [watchBackdrop, artwork?.detailBackdrops.length ? heroBackdrop : undefined,
     displayArtwork(card.image, 'thumbnail'), displayArtwork(card.fallbackImage, 'thumbnail'), displayArtwork(artwork?.posterUrl, 'thumbnail')]
     .find(src => src && !failed.includes(src));
-  return <View testID="tray-thumbnail" style={[s.thumbnail, card.current && s.activeThumbnail]}>
+  return <View testID="tray-thumbnail" style={s.thumbnail}>
     {uri ? <Image resizeMethod={artworkResizeMethod(uri)} source={{uri}} resizeMode="cover" style={StyleSheet.absoluteFill}
       onError={() => {
         setFailed(old => old.includes(uri) ? old : [...old, uri]);
@@ -89,6 +94,7 @@ function TrayThumbnail({card, artwork, playable = true, animateBadge = false}: {
     </View>
     {playable && <View style={s.playMark}><Icon name="play-arrow" size={19} color="white" /></View>}
     {!!card.progress && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, card.progress)}%`}]} /></View>}
+    {card.current && <Motion.View pointerEvents="none" style={[StyleSheet.absoluteFill, s.activeThumbnail, highlight]}/>}
   </View>;
 }
 
@@ -141,6 +147,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
   const travel = Math.max(1, viewport.height - gutters.paddingBottom - peek - railTop);
   useLayoutEffect(() => { motion.travel.value = travel; }, [motion, travel]);
   const sheetStyle = useAnimatedStyle(() => ({transform: [{translateY: travel * (1 - phase.value)}]}));
+  const highlight = useAnimatedStyle(() => ({opacity: .36 + .64 * phase.value}));
   const fadeStyle = useAnimatedStyle(() => ({opacity: phase.value}));
   const showing = visible || open || preview;
   const shown = useRef(new Animated.Value(showing ? 1 : 0)).current;
@@ -197,14 +204,14 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
       style={[s.card, {width: cardWidth, height: railHeight - 4}]} onPress={() => choose(item)}>
       {!episodeTab && item.artTarget
         ? <WatchThumbnail card={item} metadataEnabled={interactive && artworkEnabled} />
-        : <TrayThumbnail card={item} animateBadge={episodeTab && interactive && playing} />}
+        : <TrayThumbnail card={item} highlight={highlight} animateBadge={episodeTab && interactive && playing} />}
       {expanded && <>
         <Text numberOfLines={1} ellipsizeMode="tail" style={s.cardTitle}>{item.title}</Text>
         {!!item.tags.length && <Text numberOfLines={1} ellipsizeMode="tail" style={s.meta}>{item.tags.join(' • ')}</Text>}
         {episodeTab && !!item.synopsis && <Text numberOfLines={3} ellipsizeMode="tail" style={s.synopsis}>{item.synopsis}</Text>}
       </>}
     </Button>
-  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing, paintCards]);
+  ), [Button, interactive, episodeTab, choose, cardWidth, railHeight, expanded, artworkEnabled, playing, paintCards, highlight]);
   if (!showing && !fading) return null;
   const sheetContent = <>
       <Motion.View style={[{height: headerHeight + (episodeTab ? seasonsHeight : 0)}, fadeStyle]}>
@@ -213,7 +220,7 @@ export const WatchTray = React.memo(function WatchTray({cards, episodes, tab, se
             <TrayTabs options={tabs} slot={tabWidth} selected={episodeTab ? 'episodes' : 'watch'}
               select={key => selectTab(key as PlayerTrayTab)} Button={Button} disabled={!interactive} />
             <Button catalog touchScaleOnly disabled={!interactive} style={s.close} activeScale={0.92} focusId="watch_close"
-              accessibilityLabel="Close tray" onPress={close}><Icon name="keyboard-arrow-down" size={24} color="white" /></Button>
+              accessibilityLabel="Close tray" onPress={close}><TrayChevron phase={phase}/></Button>
           </View>
           {episodeTab && <View style={[s.divider, horizontal]}>
             <TrayTabs seasons slot={90} options={Array.from(groups.keys(), n => ({key: String(n), label: 'Season ' + n}))}
@@ -267,7 +274,7 @@ const s = StyleSheet.create({
   cardRow: {gap: GAP, alignItems: 'flex-start'},
   card: {borderRadius: 9},
   thumbnail: {width: '100%', aspectRatio: 16/9, borderRadius: 9, overflow: 'hidden', backgroundColor: '#141722'},
-  activeThumbnail: {borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.85)'},
+  activeThumbnail: {borderRadius: 9, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.85)'},
   fallback: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundImage: 'linear-gradient(130deg, #30374A 0%, #151824 54%, #272234 100%)'},
   watermark: {width: '58%', height: '65%', opacity: 0.65},
   thumbnailLabels: {...StyleSheet.absoluteFill, justifyContent: 'space-between'},

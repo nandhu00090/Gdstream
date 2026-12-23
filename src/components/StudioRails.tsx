@@ -211,7 +211,7 @@ export function HeroPlaceholder({empty = false}: {empty?: boolean} = {}) {
   </View>;
 }
 
-export function HeroCarousel({cards, active, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; artworkActive?: boolean; Button: ButtonType;
+export function HeroCarousel({cards, active, hidden, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; hidden?: boolean; artworkActive?: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const {width: windowWidth, height, fontScale} = useCatalogWindow();
   const large = largeArtworkScreen(windowWidth, height, Platform.isTV);
@@ -327,7 +327,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
   if (!current) return <HeroPlaceholder empty/>;
   return <View style={s.section} onLayout={e => setMeasuredWidth(Math.max(0, e.nativeEvent.layout.width))}>
     <Button catalog mediaCard focusScale={1} activeScale={1} glowBorderRadius={18}
-      focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
+      disabled={hidden} focusId={hidden ? undefined : 'featured_details'} accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
       onFocus={() => { focused(); setTvFocus(!!Platform.isTV); }} onBlur={() => setTvFocus(false)}
       style={s.hero} onPress={openCurrent}>
       <Animated.FlatList<HeroCard> horizontal focusable={false} accessible={false} importantForAccessibility="no-hide-descendants"

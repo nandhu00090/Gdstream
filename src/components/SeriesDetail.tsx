@@ -6,7 +6,7 @@ import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, Statu
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
-import {CatalogArtMotion, ObsidianShimmer} from './ObsidianShimmer';
+import {CatalogArtMotion, ObsidianShimmer, useShimmerClock} from './ObsidianShimmer';
 import {CachedPosterImage} from './CachedPosterImage';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {catalogWindow} from './catalogLayout';
@@ -24,74 +24,50 @@ export interface SeriesAction {label: string; file?: any; history?: import('../a
 const seasonLabel = (number: number) => 'Season ' + String(number).padStart(2, '0');
 const loadingRows = [0, 1, 2, 3];
 
-function EpisodeSkeleton({phase, index}: {phase: Animated.Value; index: number}) {
-  const offset = (index % loadingRows.length) * 0.08;
-  const opacity = phase.interpolate({inputRange: [0, 0.1 + offset, 0.38 + offset, 0.68 + offset, 1],
-    outputRange: [0.14, 0.14, 0.78, 0.14, 0.14]});
+function EpisodeSkeleton({phase}: {phase: Animated.Value}) {
+  const opacity = phase.interpolate({inputRange: [0, .5, 1], outputRange: [.14, .45, .14]});
   return <View testID="episode-skeleton" style={s.episodeContent} pointerEvents="none" accessible={false}>
     <View style={[s.thumb, s.skeletonThumb]}>
       <Animated.View style={[s.sheen, {opacity}]}/>
     </View>
     <Animated.View style={[s.copy, s.skeletonTitle, {opacity: phase.interpolate({
-      inputRange: [0, 0.38 + offset, 1], outputRange: [0.60, 1, 0.60],
+      inputRange: [0, .5, 1], outputRange: [0.60, 1, 0.60],
     })}]}>
       <View style={[s.titleBar, s.longBar]}/><View style={[s.titleBar, s.shortBar]}/>
     </Animated.View>
   </View>;
 }
 
-const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, details, recordFocus, phase, enter, visible, reduced}: {
+const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, details, recordFocus, phase, visible, reduced}: {
   playing?: 'paused' | 'playing'; row: SeriesEpisodeRow; index: number; Button: ButtonType;
   details: (file: any) => void; recordFocus: (folder: boolean, id: string) => void;
-  phase: Animated.Value; enter: boolean; visible: boolean; reduced: boolean;
+  phase: Animated.Value; visible: boolean; reduced: boolean;
 }) {
   const id = 'fcard_' + index;
   const uri = row.image && tmdbImageUrl(row.image, 'w342');
   const [failed, setFailed] = useState<string>();
   // A bitmap can arrive late or never send onLoadEnd. Only the metadata
   // request owns the row skeleton; the thumbnail has its own fallback.
-  const needsReveal = useRef(row.pending || enter);
-  const reveal = useRef(new Animated.Value(row.pending || enter ? 0 : 1)).current;
-  React.useLayoutEffect(() => {
-    if (row.pending) {
-      needsReveal.current = true;
-      reveal.setValue(0);
-      return;
-    }
-    if (!needsReveal.current || !visible || reduced) {
-      needsReveal.current = false;
-      reveal.setValue(1);
-      return;
-    }
-    needsReveal.current = false;
-    const fade = Animated.timing(reveal, {toValue: 1, duration: 200, easing: Easing.out(Easing.cubic),
-      useNativeDriver: true, isInteraction: false});
-    fade.start();
-    return () => fade.stop();
-  }, [row.pending, reveal, visible, reduced]);
   return <View style={s.episode}>
     <Button catalog mediaCard activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
       accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title + (playing ? ', ' + playing : '')}
       onPress={() => { navigationHaptics.selection(); details(row.file); }}>
       <View testID="series-episode-card">
-        <Animated.View style={[s.episodeContent, {opacity: reveal, transform: [{translateY: reveal.interpolate({
-          inputRange: [0, 1], outputRange: [8, 0],
-        })}]}]}>
+        <View style={s.episodeContent}>
           <View style={s.thumb}>
             <Icon name="movie" size={24} color="#686877"/>
+            {row.pending && !uri && <Animated.View testID="episode-skeleton" pointerEvents="none"
+              style={[s.sheen, {opacity: phase.interpolate({inputRange: [0, .5, 1], outputRange: [.14, .45, .14]})}]}/>}
             {!!uri && uri !== failed && <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="episode-still" source={{uri}} style={s.cover}
-              resizeMode="cover" fadeDuration={120} onError={() => setFailed(uri)}/>}
+              resizeMode="cover" fadeDuration={reduced ? 0 : 140} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
             {playing && !row.pending && <PlayingEpisode animate={playing === 'playing' && !reduced && visible}/>}
             {row.progress > 0 && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, row.progress)}%`}]} /></View>}
           </View>
           <View style={s.copy}><Text style={s.name} numberOfLines={3} ellipsizeMode="tail">{row.episode}. {row.title}</Text></View>
-        </Animated.View>
-        {row.pending && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <EpisodeSkeleton phase={phase} index={index}/>
-        </View>}
+        </View>
       </View>
     </Button>
   </View>;
@@ -147,34 +123,34 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const pending = emptyLoading || rows.some(row => row.pending);
   const hydration = useMemo(() => ({season: active?.key, episodeRevision, pending}),
     [active?.key, episodeRevision, pending]);
-  const shimmer = useRef(new Animated.Value(0)).current;
-  const wasLoading = useRef(emptyLoading);
-  const enter = wasLoading.current;
-  React.useLayoutEffect(() => { wasLoading.current = emptyLoading; }, [emptyLoading]);
-  useEffect(() => {
-    if (!pending || !visible || reduced) return;
-    shimmer.setValue(0);
-    const wave = Animated.loop(Animated.timing(shimmer, {toValue: 1, duration: 1550,
-      easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
-    wave.start();
-    return () => wave.stop();
-  }, [pending, visible, shimmer, reduced]);
+  const shimmer = useShimmerClock(pending && visible && !reduced);
   const renderRow = useCallback(({item, index}: {item: SeriesEpisodeRow; index: number}) =>
     <EpisodeRow row={item} playing={item.key === playingKey ? (paused ? 'paused' : 'playing') : undefined}
       index={index} Button={Button} details={details} recordFocus={recordFocus}
-      phase={shimmer} enter={enter} visible={visible} reduced={reduced}/>, [playingKey, paused, Button, details, recordFocus, shimmer, enter, visible, reduced]);
+      phase={shimmer} visible={visible} reduced={reduced}/>, [playingKey, paused, Button, details, recordFocus, shimmer, visible, reduced]);
   useEffect(() => {
     if (reduced) { reveal.setValue(expanded ? 1 : 0); return; }
-    const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 180,
+    const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 120,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
     motion.start();
     return () => motion.stop();
   }, [expanded, reveal, reduced]);
   function toggle(open: boolean) {
     navigationHaptics.selection();
-    if (!reduced) LayoutAnimation.configureNext({...LayoutAnimation.Presets.easeInEaseOut, duration: 180});
+    if (!reduced) LayoutAnimation.configureNext({...LayoutAnimation.Presets.easeInEaseOut, duration: 120});
     setExpanded(open);
   }
+  const seasonTitle = useRef(new Animated.Value(1)).current;
+  const lastSeason = useRef(active?.key);
+  useEffect(() => {
+    const changed = lastSeason.current && lastSeason.current !== active?.key;
+    lastSeason.current = active?.key;
+    if (!changed || reduced) { seasonTitle.setValue(1); return; }
+    seasonTitle.setValue(.45);
+    const selected = Animated.timing(seasonTitle, {toValue: 1, duration: 120, useNativeDriver: true, isInteraction: false});
+    selected.start();
+    return () => selected.stop();
+  }, [active?.key, reduced, seasonTitle]);
   const format = [rows[0]?.quality, ...(active?.specs || [])];
   const score = Number(rating);
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
@@ -251,7 +227,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
             {!active && emptyLoading ? <View testID="series-season-skeleton" pointerEvents="none" style={s.badgeSkeleton}/> :
              seasons.length > 1 ? <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="f_season" style={s.pick} focusedStyle={s.focus}
               accessibilityRole="button" accessibilityState={{expanded}} onPress={() => toggle(!expanded)}>
-              <Text style={s.name}>{active && seasonLabel(active.number)}</Text>
+              <Animated.Text style={[s.name, {opacity: seasonTitle}]}>{active && seasonLabel(active.number)}</Animated.Text>
               <Animated.View style={{transform: [{rotate: reveal.interpolate({inputRange: [0, 1], outputRange: ['0deg', '180deg']})}]}}>
                 <Icon name="keyboard-arrow-down" color="white" size={21}/></Animated.View>
             </Button> : <Text style={s.name}>{active ? seasonLabel(active.number) : 'Episodes'}</Text>}
@@ -267,14 +243,14 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
                 chooseSeason(option.key);
               }}>
               <Text style={s.name}>{seasonLabel(option.number)}</Text>
-              {option.key === active?.key && <Icon name="check" size={17} color="#EE8A9E"/>}
+              {option.key === active?.key && <Icon name="check" size={17} color="#FFFFFF"/>}
             </Button>)}
           </Animated.View>}
         </View>
       </>}
       ListEmptyComponent={emptyLoading ? <View testID="series-episode-loader" accessible accessibilityLabel="Loading episodes">
         {loadingRows.map(index => <View key={index} style={s.episode}><View style={s.episodeButton}>
-          <EpisodeSkeleton phase={shimmer} index={index}/>
+          <EpisodeSkeleton phase={shimmer}/>
         </View></View>)}
       </View> : !otherFiles.length ? <Text style={s.empty}>No episodes available.</Text> : undefined}
       ListFooterComponent={!emptyLoading && otherFiles.length ? <View style={gutters}>{otherFiles.map((file, index) =>
