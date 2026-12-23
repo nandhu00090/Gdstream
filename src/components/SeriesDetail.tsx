@@ -1,4 +1,4 @@
-import {PosterAnchor, createPosterBridge} from './PosterFlight';
+import {PosterAnchor, createPosterBridge, usePosterBinding, type CardAnchor} from './PosterFlight';
 import {PosterUnderlay} from './DetailBackdrops';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
@@ -22,6 +22,9 @@ export interface SeriesEpisodeRow {
 export interface SeriesSeason {key: string; number: number; specs: string[]}
 export interface SeriesAction {label: string; file?: any; history?: import('../auth/cloudSync').WatchEntry}
 
+const episodePadding = 4;
+type OpenEpisode = (file: any, anchor?: CardAnchor) => void;
+
 const seasonLabel = (number: number) => 'Season ' + String(number).padStart(2, '0');
 const loadingRows = [0, 1, 2, 3];
 
@@ -41,26 +44,37 @@ function EpisodeSkeleton({phase}: {phase: Animated.Value}) {
 
 const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, details, recordFocus, phase, visible, reduced}: {
   playing?: 'paused' | 'playing'; row: SeriesEpisodeRow; index: number; Button: ButtonType;
-  details: (file: any) => void; recordFocus: (folder: boolean, id: string) => void;
+  details: OpenEpisode; recordFocus: (folder: boolean, id: string) => void;
   phase: Animated.Value; visible: boolean; reduced: boolean;
 }) {
   const id = 'fcard_' + index;
   const uri = row.image && tmdbImageUrl(row.image, 'w342');
   const [failed, setFailed] = useState<string>();
+  const thumb = usePosterBinding(row.key, uri || undefined);
   // A bitmap can arrive late or never send onLoadEnd. Only the metadata
   // request owns the row skeleton; the thumbnail has its own fallback.
   return <View style={s.episode}>
     <Button catalog mediaCard activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
       accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title + (playing ? ', ' + playing : '')}
-      onPress={() => { navigationHaptics.selection(); details(row.file); }}>
-      <View testID="series-episode-card">
+      onPress={(event: import('react-native').GestureResponderEvent) => {
+        navigationHaptics.selection();
+        const anchor = !Platform.isTV && uri !== failed ? thumb.capture(event) : undefined;
+        // Thumbnail layout is local to the padded row, touch coordinates
+        // are relative to the pressable itself.
+        if (anchor?.rect) {
+          anchor.rect.x += episodePadding;
+          anchor.rect.y += episodePadding;
+        }
+        details(row.file, anchor);
+      }}>
+      <View pointerEvents="none" testID="series-episode-card">
         <View style={s.episodeContent}>
-          <View style={s.thumb}>
+          <View style={s.thumb} ref={thumb.node} collapsable={false} onLayout={thumb.onLayout}>
             <Icon name="movie" size={24} color="#686877"/>
             {row.pending && !uri && <Animated.View testID="episode-skeleton" pointerEvents="none"
               style={[s.sheen, {opacity: phase.interpolate({inputRange: [0, .5, 1], outputRange: [.14, .45, .14]})}]}/>}
-            {!!uri && uri !== failed && <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="episode-still" source={{uri}} style={s.cover}
+            {!!uri && uri !== failed && <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="episode-still" onLoad={thumb.onLoad} source={{uri}} style={s.cover}
               resizeMode="cover" fadeDuration={reduced ? 0 : 140} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
@@ -100,7 +114,7 @@ type Props = {
   bridge?: ReturnType<typeof createPosterBridge>; identity?: string; lightweight?: boolean; poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
-  inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
+  inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
@@ -326,7 +340,7 @@ const s = StyleSheet.create({
   selected: {backgroundColor: '#302028'},
   indicator: {height: 3, width: 26, backgroundColor: '#CF4967', borderRadius: 2},
   episode: {marginHorizontal: 12, borderBottomWidth: hair, borderColor: '#27252A', paddingVertical: 8},
-  episodeButton: {borderRadius: 8, padding: 4},
+  episodeButton: {borderRadius: 8, padding: episodePadding},
   episodeContent: {flexDirection: 'row', alignItems: 'center'},
   thumb: {width: '38%', maxWidth: 224, aspectRatio: 16/9, backgroundColor: '#201E24', borderRadius: 8, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
   copy: {flex: 1, justifyContent: 'center', paddingLeft: 12}, name: {fontFamily: bold, color: '#FFF', fontSize: 14},

@@ -269,8 +269,9 @@ function MobileDock({savePulse, category, select, insets, Button, filtered, open
           <Button catalog Component={GlassPressable} focusId="dock_filter" disabled={!shown} accessibilityRole="button"
             accessibilityLabel="Filter and sort" accessibilityHint={filtered ? 'Custom filters or sort active' : undefined}
             focusedStyle={glass.focus} style={s.filterButton} onPress={open}>
-            {({pressed}: {pressed: boolean}) => <View style={[s.filterContent, pressed && s.pressed]}>
-              <MobileDockItem icon="tune" label="Filter" active={filtered} dot={filtered}/>
+            {({pressed}: {pressed: boolean}) => <View testID="dock-filter-content" style={[s.filterContent, pressed && s.pressed]}>
+              <MobileDockItem icon="tune" active={filtered} dot={filtered}/>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[s.label, !filtered && s.mutedLabel]}>Filter</Text>
             </View>}
           </Button>
         </Animated.View>
@@ -304,7 +305,7 @@ const s = StyleSheet.create({
   inlineFilter: {position: 'absolute', right: 0, top: 0, bottom: 0, justifyContent: 'center'},
   filterDivider: {position: 'absolute', left: 0, width: 1, height: 24, backgroundColor: 'rgba(148, 184, 255, 0.16)'},
   filterButton: {flex: 1, margin: 3, justifyContent: 'center', alignItems: 'center'},
-  filterContent: {alignItems: 'center', gap: 2},
+  filterContent: {flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, maxHeight: '100%'},
   pressed: {opacity: 0.7},
   mutedLabel: {color: mutedSlate},
   activeDot: {position: 'absolute', right: -2, top: 0, width: 5, height: 5, borderRadius: 3,

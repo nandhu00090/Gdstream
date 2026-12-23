@@ -817,7 +817,16 @@ test('the Home dock combines tabs, sort and filters, and resets without losing M
     await openDockFilters();
     expect(renderer.root.findByProps({testID: 'swipe-sheet'}).findByType(GlassSurface)).toBeTruthy();
     expect(control('filter_newest').props.accessibilityState.selected).toBe(true);
+    const mark = (id: string) => StyleSheet.flatten(renderer.root.findByProps({testID: 'filter_mark_' + id}).props.style);
+    for (const id of ['az', 'dv', 'collections']) {
+      expect(mark(id)).toMatchObject({position: 'absolute'});
+      expect(StyleSheet.flatten(control('filter_' + id).props.style)).toMatchObject({
+        paddingHorizontal: 16, justifyContent: 'center', alignItems: 'center',
+      });
+    }
     await pressControl('filter_az');
+    expect(mark('az')?.position).toBeUndefined();
+    expect(mark('newest')).toMatchObject({position: 'absolute'});
     expect(indicator()).toBe(true);
     expect(names()).toEqual([episode, folder.name, name]);
     await pressControl('filter_dv');
@@ -5672,6 +5681,45 @@ describe('Series episode navigation', () => {
     await tapPoster('card_0');
     return renderer.root.findByProps({testID: 'series-detail'});
   }
+
+  test('Series and episode routes enter on press and wait for each reverse before popping the mounted list', async () => {
+    const timing = require('react-native-reanimated').withTiming;
+    const previous = timing.getMockImplementation();
+    const pending: Array<(finished: boolean) => void> = [];
+    timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
+      if (done && to === 1 && [170, 190].includes(options?.duration)) {
+        pending.push(done);
+        return .5;
+      }
+      return previous(to, options, done);
+    });
+    try {
+      const list = await openEpisodeList();
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 220}));
+      const rows = list.findByType(FlatList);
+      const button = list.findByProps({focusId: 'fcard_0'});
+      const still = button.findByProps({testID: 'episode-still'});
+      await Renderer.act(async () => {
+        still.props.onLoad();
+        still.parent!.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 112, height: 63}}});
+        button.props.onPress({nativeEvent: {pageX: 72, pageY: 256, locationX: 60, locationY: 26}});
+      });
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}), expect.any(Function));
+      await pressControl('detail_back_btn');
+      await pressControl('detail_back_btn');
+      expect(pending).toHaveLength(1);
+      expect(renderer.root.findByProps({testID: 'watch-details'})).toBeTruthy();
+      await Renderer.act(async () => pending.shift()!(true));
+      expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+      expect(renderer.root.findByProps({testID: 'series-detail'}).findByType(FlatList)).toBe(rows);
+      await pressControl('f_back');
+      expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
+      expect(pending).toHaveLength(1);
+      await Renderer.act(async () => pending.shift()!(true));
+      expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+    } finally { timing.mockImplementation(previous); }
+  });
 
   test('series focus and episode replacement clear the sticky glass before scrolling', async () => {
     const list = await openEpisodeList();

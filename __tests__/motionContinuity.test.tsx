@@ -3,6 +3,7 @@ import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
+import {browseFrame} from '../src/components/useBrowseMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
 jest.mock('react-native-vector-icons/Feather', () => 'Icon');
@@ -111,4 +112,16 @@ test('catalog and related bindings snapshot poster geometry synchronously before
   } finally {
     await act(async () => root?.unmount());
   }
+});
+
+test.each([
+  ['series', 24, 1, 20, .94],
+  ['episode', 18, .96, 16, .96],
+] as const)('%s glides in and reverses with a transform-free PiP / reduced motion fallback', (page, up, initial, down, end) => {
+  const frame = (opacity: number, translateY: number, scale: number) => ({opacity, transform: [{translateY}, {scale}]});
+  expect(browseFrame(page, 0, 0, false)).toEqual(frame(0, up, initial));
+  expect(browseFrame(page, 1, 0, false)).toEqual(frame(1, 0, 1));
+  expect(browseFrame(page, 1, 1, false)).toEqual(frame(0, down, end));
+  expect(browseFrame(page, .25, 0, true)).toEqual(frame(.25, 0, 1));
+  expect(browseFrame(page, 1, .25, true)).toEqual(frame(.75, 0, 1));
 });

@@ -26,7 +26,12 @@ export function HomeFilterSheet({value, change, inset, Button, control, instant}
   function pill(id: string, label: string, selected: boolean, next: HomeFilters) {
     return <Button catalog android_disableSound focusId={'filter_' + id} accessibilityRole="button" accessibilityLabel={label}
       accessibilityState={{selected}} focusedStyle={glass.focus} style={[s.pill, selected && s.selected]}
-      onPress={() => apply(next)}><SelectionCheck selected={selected} instant={instant}/><Text style={[s.option, selected && s.selectedText]}>{label}</Text></Button>;
+      onPress={() => apply(next)}>
+      <View testID={'filter_mark_' + id} pointerEvents="none" style={!selected && s.outgoingMark}>
+        <SelectionCheck selected={selected} instant={instant}/>
+      </View>
+      <Text style={[s.option, selected && s.selectedText]}>{label}</Text>
+    </Button>;
   }
   return <ChoiceModal instant={instant} control={control} floating staticContent cardStyle={[s.sheet, !Platform.isTV && {marginBottom: bottom,
     maxHeight: Math.max(112, height - bottom - Math.max(44, safe.top + 8))}]} dragHeader={<>
@@ -58,7 +63,8 @@ const s = StyleSheet.create({
   reset: {paddingHorizontal: 12, minHeight: 40, borderRadius: 16, justifyContent: 'center'},
   section: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, color: '#B8B9C8'},
   row: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 5},
-  pill: {minHeight: 42, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 4, justifyContent: 'center', borderRadius: 22,
+  outgoingMark: {position: 'absolute', left: 0},
+  pill: {minHeight: 42, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 4, justifyContent: 'center', borderRadius: 22,
     borderColor: '#FFFFFF24', borderWidth: 1, backgroundColor: '#FFFFFF09'},
   selected: {borderColor: '#FFFFFF88', backgroundColor: '#FFFFFF16'},
   option: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: '#B7B8C7'},

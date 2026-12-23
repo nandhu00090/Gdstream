@@ -27,6 +27,7 @@ import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/Prof
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
+import {useBrowseMotion} from './src/components/useBrowseMotion';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
@@ -1531,9 +1532,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const reduceChromeMotion = useReducedMotion();
   const [posterBridge] = useState(createPosterBridge);
+  // An episode can be opened with the series hero still mounted underneath.
+  const [episodeBridge] = useState(createPosterBridge);
   React.useLayoutEffect(() => {
+    if (!selectedFile || inlineLayout) episodeBridge.source = null;
     if ((!selectedFile && !isInsideFolder) || inlineLayout) posterBridge.source = null;
-  }, [selectedFile, inlineLayout, isInsideFolder, posterBridge]);
+  }, [selectedFile, inlineLayout, isInsideFolder, posterBridge, episodeBridge]);
   const floating = useFloatingPlayer(presentation, session,
     {...dockInsets, width, height, navigation: dockClearance, header: chromeHeight});
   const {bounds} = floating;
@@ -1666,7 +1670,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, []);
   // The measured mobile header includes the input so the glow fills both rows.
   // Keep the same input mounted when a folder or Series Detail covers Search.
-  const scrollUnderHeader = !isInsideFolder && (!IS_TV || !searchOpen);
+  // A phone series page animates above the catalog. Keep the grid and its
+  // header in the same coordinates on both sides of the transition.
+  const catalogBehindSeries = !IS_TV && inSeries;
+  const scrollUnderHeader = (!isInsideFolder || catalogBehindSeries) && (!IS_TV || !searchOpen);
   const folderViewport = useCatalogViewport({...structural, files: folderFiles}, currentPath + viewMode + numColumns);
   const resetCatalog = isInsideFolder ? folderViewport.reset : homeViewport.reset;
   const selectCategory = useCallback((category: string) => {
@@ -2074,6 +2081,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     selectedFile?.id, selectedFile?._parentPath, selectedFile?.name]);
   const tapPoster = useMemo(() => selectedFile && posterBridge.source?.keys.includes(catalogItemKey(selectedFile))
     ? posterBridge.source.uri : undefined, [detailPageKey, posterBridge]);
+  const episodeThumb = useMemo(() => selectedFile && episodeBridge.source?.keys.includes(catalogItemKey(selectedFile))
+    ? episodeBridge.source.uri : undefined, [detailPageKey, episodeBridge]);
   const detailScrollY = useMemo(() => new Animated.Value(0), [detailPageKey, inlineLayout]);
   const detailScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const detailFocused = !!selectedFile && appInForeground && homeVisible !== false && !downloadsOverDetail && !immersive;
@@ -2737,7 +2746,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         closeSearch();
         return true;
       } else if (pathStack.length > 1) {
-        goBack();
+        backFromFolder.current();
         return true;
       }
       return false;
@@ -3372,7 +3381,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [isoInspectionError, setIsoInspectionError] = useState(false);
   const retryInspection = useRef<(() => void) | null>(null);
   const dismissDetails = () => {
-    if (posterBridge.dismiss) posterBridge.dismiss(closeDetails);
+    if (episodeRoute) episodeMotion.dismiss(closeDetails);
+    else if (posterBridge.dismiss) posterBridge.dismiss(closeDetails);
     else closeDetails();
   };
   const closeDetails = () => {
@@ -3433,6 +3443,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         setSeasonFolders([]);
         setActiveSeason(null);
         setSeriesParentTitle(info.cleanTitle || zipItem.name.replace(/\.(zip|rar|iso)$/i, ''));
+        if (posterBridge.source?.keys.includes(catalogItemKey(zipItem))) posterBridge.source.keys.push(virtualZipPath);
         setCurrentPath(virtualZipPath);
         // CRITICAL FIX: Push onto pathStack so isInsideFolder (pathStack.length > 1) becomes true IMMEDIATELY!
         setPathStack(prev => [...prev, virtualZipPath]);
@@ -6346,6 +6357,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {!watchingSeries && <DetailAbout meta={meta} data={data} />}
         </View>;
 
+    const backdrop = <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
+      poster={episodeThumb || tapPoster || poster} stills={stills} fallback={bannerImage || undefined} active={detailActive}
+      height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
+      <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
+    </DetailBackdrops>;
+
     // Series uses this same content as its FlatList header, keeping one vertical scroller.
     const overlay = (
       <FocusLayerContext.Provider value="detail">
@@ -6355,7 +6372,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           slot. Only the content fades, so a late surface cannot expose Home. */}
       <Motion.View testID="watch-details" collapsable={false}
         style={[styles.detailScreen, activeTrailer ? {top: bounds.below} :
-          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, detailsOpacity]}
+          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, episodeRoute ? episodeMotion.style : detailsOpacity]}
         pointerEvents={downloadsOverDetail || launchingInline ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Animated.ScrollView
@@ -6368,17 +6385,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             [{ nativeEvent: { contentOffset: { y: detailScrollY } } }],
             { useNativeDriver: true },
           )}>
-        {!inline && <StaggeredSection immediate={!!poster || reduceChromeMotion} style={[styles.detailHero, {height: heroHeight}]}>
+        {!inline && <StaggeredSection immediate={!!episodeRoute || !!poster || reduceChromeMotion} style={[styles.detailHero, {height: heroHeight}]}>
           <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {
             transform: [{translateY: detailScrollY.interpolate({inputRange: [0, heroHeight],
               outputRange: [0, heroHeight * 0.32], extrapolate: 'clamp'})}],
             opacity: detailScrollY.interpolate({inputRange: [0, heroHeight], outputRange: [1, 0.55], extrapolate: 'clamp'}),
           }]}>
-            <DetailBackdrops key={selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-              poster={tapPoster || poster} stills={stills} fallback={bannerImage || undefined} active={detailActive}
-              height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
-              <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
-            </DetailBackdrops>
+            {episodeRoute && episodeThumb && !docked && !reduceChromeMotion
+              ? <PosterAnchor key={detailPageKey} series="episode" bridge={episodeBridge} identity={itemKey}
+                  lightweight={false} destination={{x: 0, y: 0, width, height: heroHeight}}>
+                  {backdrop}
+                </PosterAnchor>
+              : backdrop}
           </Animated.View>
           <View pointerEvents="none" style={styles.detailHeroShade} />
         </StaggeredSection>}
@@ -6590,7 +6608,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const activeDownloadsCount = downloads.filter(d => d.status === 'downloading').length;
 
   const backFromFolder = useRef(goBack);
-  backFromFolder.current = goBack;
   const closeCollection = useCallback(() => backFromFolder.current(), []);
   const handlePressRef = useRef<(it: any) => void>(() => {});
   handlePressRef.current = handlePress;
@@ -6606,6 +6623,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
   const startCollection = useCallback((movie: CollectionMovie) => collectionTarget.current(movie), []);
   const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
+  const openSeriesEpisode = useCallback((file: any, anchor?: CardAnchor) => {
+    episodeBridge.source = anchor ? {...anchor, keys: [file, ...(file._versions || [])].map(catalogItemKey)} : null;
+    onCatalogCardPress(file);
+  }, [onCatalogCardPress, episodeBridge]);
   const playCatalogItem = (item: any) => {
     if (expandPlaying(item)) return;
     const versions = item._versions?.length ? item._versions : [item];
@@ -6785,6 +6806,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const backingOpacity = useWatchDetailOpacity(floating.phase, portrait);
   const seriesOpacity = useWatchDetailOpacity(floating.phase, watchingSeries);
   const detailsOpacity = useWatchDetailOpacity(floating.phase, !!inlineSession && !watchingSeries);
+  const episodeRoute = !IS_TV && inSeries && !inlineLayout && selectedFile &&
+    (selectedEpisode || selectedFileInfo?.episodeNum || episodeThumb) ? detailPageKey : null;
+  const episodeMotion = useBrowseMotion('episode', episodeRoute, docked || reduceChromeMotion);
+  const seriesMotion = useBrowseMotion('series', catalogBehindSeries ? seriesPath : null,
+    docked || reduceChromeMotion, watchingSeries || !!selectedFile);
+  backFromFolder.current = () => seriesMotion.dismiss(goBack);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
   useEffect(() => {
@@ -7362,15 +7389,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <View testID="catalog-frame" style={IS_TV ? {flex: 1} : {width, height}}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
+      <Motion.View pointerEvents="box-none" style={[styles.catalogViewport, seriesMotion.underlay]}>
       <SafeAreaListener onChange={measureDockInsets}
-        style={[styles.catalogViewport, inSeries && !watchingSeries && styles.concealedCatalog]}
+        style={[styles.catalogViewport, IS_TV && inSeries && !watchingSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
         pointerEvents={isCatalogCovered || inCollection || inSeries ? 'none' : 'auto'}>
         {IS_TV && catalogHeader}
 
         {IS_TV && searchBar}
 
-        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !watchingSeries && (!IS_TV || !searchOpen) ? chromeHeight : 0 }}>
+        <HomeRevealSurface style={{ flex: 1, position: 'relative', marginTop: isInsideFolder && !catalogBehindSeries && !watchingSeries && (!IS_TV || !searchOpen) ? chromeHeight : 0 }}>
           {/* Home catalog list stays permanently mounted so scroll position & card focus ref NEVER reset! */}
           <FocusLayerContext.Provider value="home">
           <AnimationActiveProvider active={!isCatalogCovered && !isInsideFolder}>
@@ -7444,12 +7472,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </HomeRevealSurface>
         {!IS_TV && catalogHeader}
       </SafeAreaListener>
+      </Motion.View>
 
       {seriesPage && <FocusLayerContext.Provider value="series">
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
-          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, seriesOpacity]}>
+          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : seriesMotion.style]}>
         <SeriesDetail key={seriesPath} {...seriesPage} bridge={posterBridge} identity={seriesPath} lightweight={docked}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
@@ -7462,7 +7491,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           chooseSeason={handleSelectSeason}
           recordFocus={onRecordCatalogFocus} active={watchingSeries || !isCatalogCovered} busy={folderLoading} activeKey={activeSeason?.path}
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
-          refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={onCatalogCardPress}
+          refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={openSeriesEpisode}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
         </Motion.View>
         </ActiveLayerContext.Provider>
@@ -7491,6 +7520,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {details?.overlay}
       </ActiveLayerContext.Provider>
       <PosterOverlay bridge={posterBridge}/>
+      <PosterOverlay bridge={episodeBridge}/>
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
         <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
           control={qualityPicker} choose={chooseQuality} />

@@ -229,6 +229,8 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
   expect(style('dock-filter-slot').width).toBe(72);
   expect(style('dock-filter-divider')).toMatchObject({width: 1, height: 24, backgroundColor: 'rgba(148, 184, 255, 0.16)'});
   expect(filter().findByType(Text).props.children).toBe('Filter');
+  expect(style('dock-filter-content')).toMatchObject({flexDirection: 'column', gap: 2, alignItems: 'center'});
+  expect(filter().findByType(Text).parent?.props.testID).toBe('dock-filter-content');
   expect(StyleSheet.flatten(filter().findByType(Text).props.style)).toMatchObject({color: '#8A94A6'});
   expect(StyleSheet.flatten(filter().props.style).backgroundColor).toBeUndefined();
   expect(StyleSheet.flatten(filter().props.style).borderWidth).toBeUndefined();

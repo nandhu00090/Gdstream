@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.4]
+
+- Expand series and episode artwork into Details and ease back to the previous list on Back.
+- Keep the Filter label below its icon and center unselected filter and sort options.
+
 ## [2.0.19-motion.3]
 
 - Start movie and series artwork transitions directly from Home and More Like This taps.

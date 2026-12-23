@@ -27,7 +27,7 @@ export function usePosterBinding(key: string, uri?: string) {
   }, [key, uri]);
 }
 type Source = CardAnchor & {keys: string[]};
-type Path = {uri: string; from: Rect; to: Rect; returning: boolean; series: boolean; phase: SharedValue<number>};
+type Path = {uri: string; from: Rect; to: Rect; returning: boolean; series: boolean | 'episode'; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
@@ -46,7 +46,7 @@ type Bridge = ReturnType<typeof createPosterBridge>;
 // Forward geometry is available in the navigation commit. Only Back
 // remeasures the two nodes, since either list may have moved by then.
 export function PosterAnchor({bridge, identity, lightweight, destination, series = false, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: boolean;
+  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: boolean | 'episode';
 }>) {
   const anchor = useRef<Node>(null);
   const skipFlight = useRef(lightweight);
@@ -144,7 +144,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
-    phase.value = withTiming(returning ? 0 : 1, {duration: series ? 220 : 230, easing: Easing.out(Easing.cubic)},
+    phase.value = withTiming(returning ? 0 : 1, {duration: series === 'episode' ? 200 : series ? 220 : 230, easing: Easing.out(Easing.cubic)},
       finished => { if (finished) scheduleOnRN(done); });
   }, [path, complete, phase, returning, series]);
   const style = useAnimatedStyle(() => {
