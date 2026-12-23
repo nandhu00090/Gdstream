@@ -3996,13 +3996,20 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
   const original = vault.securePostDirectory.getMockImplementation();
   vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
-    [{name: 'Summit', mimeType: 'application/vnd.google-apps.folder'}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
+    [{name: 'Summit', mimeType: 'application/vnd.google-apps.folder', metadata: {title: 'Summit', mediaType: 'tv', poster: '/summit-grid.jpg'}}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
   let release!: () => void;
   const api = episodeTmdb('Summit', 413, () => new Promise<void>(resolve => { release = resolve; }));
   const sources = () => renderer.root.findByProps({testID: 'series-episode-card'}).findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
   try {
     await mount();
+    const slot = renderer.root.findByProps({focusId: 'card_0'}).findByProps({testID: 'catalog-artwork'});
+    const gridPoster = slot.find(node => !!node.props.source?.uri && !!node.props.onLoad).props.source.uri;
+    expect(gridPoster).toContain('/w342/');
     await pressControl('card_0');
+    const preview = renderer.root.findByProps({testID: 'series-hero'}).findByProps({testID: 'backdrop-poster'});
+    expect(preview.props).toMatchObject({resizeMode: 'cover', fadeDuration: 0,
+      source: {uri: gridPoster, cache: 'force-cache'}});
+    expect(preview.props.blurRadius).toBeUndefined();
     expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
     expect(sources()).toEqual([]);
     await Renderer.act(async () => release());
@@ -4035,7 +4042,8 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
       expect(heroStyle[padding] || 0).toBe(0);
     }
     expect(screen.findByType(DetailHeaderGlass).findByType(GlassSurface)).toBeTruthy();
-    expect(hero.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
+    expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
+    expect(StyleSheet.flatten(hero.findByProps({testID: 'backdrop-scrim'}).props.style).backgroundImage).toContain('linear-gradient');
     expect(StyleSheet.flatten(imageNode().props.style)).toMatchObject({width: '100%', height: '100%', left: 0, right: 0});
     expect(imageNode().props.resizeMode).toBe('contain');
     expect(imageNode().props.source.uri).toMatch(/\/w(?:780|1280)\/series-title\.jpg$/);
@@ -4043,6 +4051,19 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     await Renderer.act(async () => imageNode().props.onError());
     expect(imageNode().props.source.uri).toContain('/neutral.jpg');
     expect(renderedText(hero.findByProps({testID: 'series-hero-title'}))).toContain('Summit');
+    expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
+    const timing = jest.spyOn(Animated, 'timing').mockImplementationOnce((_value, config) => ({
+      start: done => { setTimeout(() => done?.({finished: true}), config.duration); },
+      stop: jest.fn(), reset: jest.fn(),
+    }));
+    try {
+      await Renderer.act(async () => imageNode().props.onLoad());
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 160, toValue: 1, useNativeDriver: true}));
+      await Renderer.act(async () => { jest.advanceTimersByTime(80); });
+      expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
+      await Renderer.act(async () => { jest.advanceTimersByTime(160); });
+      expect(hero.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+    } finally { timing.mockRestore(); }
     await pressControl('f_back');
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
@@ -5698,7 +5719,7 @@ describe('Series episode navigation', () => {
     const previous = timing.getMockImplementation();
     const pending: Array<(finished: boolean) => void> = [];
     timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-      if (done && to === 1 && [160, 140].includes(options?.duration)) {
+      if (done && ((to === 1 && options?.duration === 160) || (to === 0 && options?.duration === 180))) {
         pending.push(done);
         return .5;
       }
@@ -5706,7 +5727,7 @@ describe('Series episode navigation', () => {
     });
     try {
       const list = await openEpisodeList();
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
       const rows = list.findByType(FlatList);
       const button = list.findByProps({focusId: 'fcard_0'});
       const still = button.findByProps({testID: 'episode-still'});
@@ -5734,7 +5755,7 @@ describe('Series episode navigation', () => {
     } finally { timing.mockImplementation(previous); }
   });
 
-  test.each(['header', 'hardware'])('episode thumbnail flies and Series dark container collapses via %s Back', async mode => {
+  test.each(['header', 'hardware'])('episode thumbnail flies and Series depth reverses with an intact grid via %s Back', async mode => {
     const back = jest.spyOn(BackHandler, 'addEventListener');
     const timing = require('react-native-reanimated').withTiming;
     const previous = timing.getMockImplementation();
@@ -5756,17 +5777,22 @@ describe('Series episode navigation', () => {
       await mount();
       const card = renderer.root.findByProps({focusId: 'card_0'});
       const poster = card.findByProps({testID: 'catalog-artwork'});
+      const dock = renderer.root.findByProps({testID: 'liquid-bottom-bar'});
       await Renderer.act(async () => {
         poster.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
         card.props.onPress(press);
       });
       const list = renderer.root.findByProps({testID: 'series-detail'});
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
       expect(list.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
       expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
-      expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style)).toMatchObject({
-        opacity: 1, backgroundColor: '#08090D',
-      });
+      const depth = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'catalog-depth'}).props.style);
+      const screen = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style);
+      expect(depth()).toMatchObject({opacity: .72, transform: [{scale: .97}]});
+      expect(screen()).toMatchObject({opacity: 1, transform: [{translateY: 0}, {scale: 1}]});
+      expect(screen().borderRadius).toBeUndefined();
+      expect(slotOpacity(poster)).toBe(1);
+      expect(list.findByProps({testID: 'backdrop-poster'}).props.source.uri).toContain('/crest.jpg');
       const thumb = list.findByProps({focusId: 'fcard_1'}).findByProps({testID: 'episode-thumbnail'});
       await Renderer.act(async () => thumb.findByProps({testID: 'episode-still'}).props.onLoad());
       await pressControl('fcard_0');
@@ -5775,7 +5801,7 @@ describe('Series episode navigation', () => {
       measure(list.findByProps({focusId: 'fcard_1'}), 'episode-thumbnail', [16, 260, 112, 63]);
       timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
         if (done && to === 0 && options?.duration === 210) { land = done; return .6; }
-        if (done && to === 1 && options?.duration === 200) { land = done; return .5; }
+        if (done && to === 0 && options?.duration === 180) { land = done; return .5; }
         return previous(to, options, done);
       });
       await dismiss('detail_back_btn');
@@ -5784,16 +5810,22 @@ describe('Series episode navigation', () => {
       expect(slotOpacity(thumb)).toBe(0);
       await Renderer.act(async () => land(true));
       expect(slotOpacity(thumb)).toBe(1);
-      measure(card, 'catalog-artwork', [12, 220, 100, 150]);
+      const artwork = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!;
+      // RN's Jest views share their measure mock. Isolate the Series dismissal
+      // from the two expected measurements made by the episode thumbnail flight.
+      artwork.instance.measureInWindow.mockClear();
       await dismiss('f_back');
       expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
       expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
-      const panel = StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style);
-      expect(panel.opacity).toBe(1);
-      expect(panel.borderRadius).toBeGreaterThan(0);
-      expect(panel.transform[2].scaleX).toBeLessThan(1);
+      expect(screen()).toMatchObject({opacity: .5, transform: [{translateY: 11}, {scale: .97}]});
+      expect(depth()).toMatchObject({opacity: .86, transform: [{scale: .985}]});
+      expect(artwork.instance.measureInWindow).not.toHaveBeenCalled();
+      expect(slotOpacity(poster)).toBe(1);
       await Renderer.act(async () => land(true));
       expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
+      expect(depth().opacity).toBe(1);
+      expect(renderer.root.findByProps({testID: 'liquid-bottom-bar'})).toBe(dock);
+      expect(card.findByProps({testID: 'catalog-artwork'})).toBe(poster);
       expect(slotOpacity(poster)).toBe(1);
     } finally { timing.mockImplementation(previous); back.mockRestore(); }
   });

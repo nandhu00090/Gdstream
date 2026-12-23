@@ -29,7 +29,7 @@ import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
 import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useBrowseMotion, useEpisodeTextMotion} from './src/components/useBrowseMotion';
-import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
+import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor, type CatalogSelection} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
@@ -980,7 +980,7 @@ interface CatalogCardItemProps {
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
   seriesFolder: boolean; seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
-  onSelect: (item: any, folder: boolean, play: boolean, anchor?: CardAnchor) => void;
+  onSelect: (item: any, folder: boolean, play: boolean, anchor?: CatalogSelection) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
 }
 
@@ -998,9 +998,13 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const binding = usePosterBinding(catalogItemKey(item), imageUri);
   const handlePressCard = useCallback((event?: import('react-native').GestureResponderEvent) => {
     handleFocus();
-    const anchor = !IS_TV && !collection && !seriesCard ? binding.capture(event, seriesFolder) : undefined;
+    let anchor: CatalogSelection | undefined;
+    if (!IS_TV && !collection && !seriesCard) {
+      if (!seriesFolder) anchor = binding.capture(event);
+      else if (imageUri) anchor = {seriesPoster: imageUri};
+    }
     onSelect(item, isFolderCard, false, anchor);
-  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding]);
+  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding, imageUri]);
   const handlePlay = useCallback(() => {
     handleFocus();
     onSelect(item, isFolderCard, canPlay);
@@ -6700,7 +6704,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const folderRowLayout = useCallback((_: ArrayLike<any> | null | undefined, index: number) => ({
     length: rowMetrics.episodeRow, offset: index * rowMetrics.episodeRow, index,
   }), [rowMetrics.episodeRow]);
-  const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean, anchor?: CardAnchor) => {
+  const selectCurrentCard = (rendered: any, inFolder: boolean, play: boolean, anchor?: CatalogSelection) => {
     if (searchOpen) Keyboard.dismiss();
     let item = rendered;
     if (!inFolder && !gridIsCurrent) {
@@ -6717,7 +6721,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
   const currentSelection = useRef(selectCurrentCard);
   React.useLayoutEffect(() => { currentSelection.current = selectCurrentCard; });
-  const selectCard = useCallback((rendered: any, inFolder: boolean, play: boolean, anchor?: CardAnchor) =>
+  const selectCard = useCallback((rendered: any, inFolder: boolean, play: boolean, anchor?: CatalogSelection) =>
     currentSelection.current(rendered, inFolder, play, anchor), []);
 
   const episodeForFile = (file: any) => {
@@ -6858,8 +6862,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       cast: mergeCast(previous?.cast, mergeCast(known.cast, details?.cast))};
   }, [episodeGroup, selectedFile, inspectedArt, detailArt, openDetails]);
   const episodeMotion = useBrowseMotion(episodeRoute, docked || reduceChromeMotion, episodeBridge);
+  // Snapshot the actual grid image before any later TMDB hydration replaces it.
+  const seriesPreview = useMemo(() => {
+    const source = posterBridge.source;
+    if (!inSeries || !source?.keys.includes(seriesPath)) return;
+    return 'seriesPoster' in source ? source.seriesPoster : source.uri;
+  }, [inSeries, seriesPath, posterBridge]);
+  React.useLayoutEffect(() => {
+    if (inSeries && posterBridge.source?.keys.includes(seriesPath)) posterBridge.source = null;
+  }, [inSeries, seriesPath, posterBridge]);
   const seriesMotion = useSeriesMotion(catalogBehindSeries ? seriesPath : null,
-    docked || reduceChromeMotion, posterBridge, watchingSeries || !!selectedFile, width, height);
+    docked || reduceChromeMotion, watchingSeries || !!selectedFile);
   backFromFolder.current = () => seriesMotion.dismiss(goBack);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
@@ -7275,21 +7288,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
   const isCatalogCovered = !catalogActive || updateModalOpen || openingNotice;
-  // Keep the measured phone dock behind Details while its catalog surface is frozen.
+  // Keep the dock in the receding mobile grid so it does not pop back in after Back.
   const showHomeDock = (IS_TV ? onCatalogRoute : activeTab === 'catalog') && (homeVisible !== false || profileNavigation.covered) &&
-    !updateModalOpen && !isInsideFolder && !searchOpen;
+    !updateModalOpen && (!isInsideFolder || catalogBehindSeries) && !searchOpen;
   useEffect(() => {
     const save = pendingSave.current;
     if (!save) return;
     if (scope !== save.scope || IS_TV || reduceChromeMotion) { pendingSave.current = null; return; }
-    if (!showHomeDock || isCatalogCovered || profileNavigation.covered) return;
+    if (!showHomeDock || isInsideFolder || isCatalogCovered || profileNavigation.covered) return;
     pendingSave.current = null;
     if (!myList.rows.some(item => item.mediaKey === save.name && !item.deleted)) return;
     const beat = (toValue: number) => Animated.timing(savePulse, {
       toValue, duration: 60, isInteraction: false, useNativeDriver: true,
     });
     Animated.sequence([beat(1.12), beat(1)]).start();
-  }, [scope, myList, reduceChromeMotion, showHomeDock, isCatalogCovered, profileNavigation.covered, savePulse]);
+  }, [scope, myList, reduceChromeMotion, showHomeDock, isInsideFolder, isCatalogCovered, profileNavigation.covered, savePulse]);
 
   if (securityCompromised) {
     return (
@@ -7438,7 +7451,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <View testID="catalog-frame" style={IS_TV ? {flex: 1} : {width, height}}>
       <ActiveLayerContext.Provider value={isCatalogCovered ? 'covered' : currentActiveLayer}>
       <AnimationActiveProvider active={!isCatalogCovered}>
-      <Motion.View pointerEvents="box-none" style={[styles.catalogViewport, seriesMotion.underlay]}>
+      <Motion.View testID="catalog-depth" pointerEvents="box-none" style={[styles.catalogViewport, seriesMotion.grid]}>
       <SafeAreaListener onChange={measureDockInsets}
         style={[styles.catalogViewport, IS_TV && inSeries && !watchingSeries && styles.concealedCatalog]}
         importantForAccessibility={isCatalogCovered || inCollection || inSeries ? 'no-hide-descendants' : 'auto'}
@@ -7527,9 +7540,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
-          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : [styles.browseRoot, {overflow: 'hidden'}, seriesMotion.root]]}>
-        <Motion.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, !watchingSeries && seriesMotion.style]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} heroStyle={seriesMotion.hero} episodeBridge={episodeBridge}
+          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : !IS_TV && seriesMotion.screen]}>
+        <SeriesDetail key={seriesPath} {...seriesPage} poster={seriesPreview || seriesPage.poster} episodeBridge={episodeBridge}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
@@ -7543,7 +7555,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           refresh={seriesPath.startsWith('episodes:') ? undefined : zipParentBackupRef.current ? refreshSeriesArchive : handleRefresh}
           refreshing={refreshing} back={watchingSeries ? playerBack : closeCollection} details={openSeriesEpisode}
           start={choice => { if (choice.history) void resumeFromHistory(choice.history); else onPlayCatalogCard(choice.file); }}/>
-        </Motion.View>
         </Motion.View>
         </ActiveLayerContext.Provider>
       </FocusLayerContext.Provider>}

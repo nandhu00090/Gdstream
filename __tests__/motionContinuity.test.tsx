@@ -1,9 +1,9 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
-import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
+import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
-import {seriesFrame, useSeriesMotion} from '../src/components/useSeriesMotion';
+import {useSeriesMotion} from '../src/components/useSeriesMotion';
 import {browseFrame, useBrowseMotion} from '../src/components/useBrowseMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
@@ -86,39 +86,35 @@ test('volume crosses boost once on the rising edge, never when already boosted',
   expect(enteredBoost(1.2, 1)).toBe(false);
 });
 
-test('Series expands a dark container synchronously without measuring or flying a portrait bitmap', async () => {
-  const bridge = createPosterBridge();
-  const layout = {x: 3, y: 5, width: 104, height: 156};
-  const touch = {nativeEvent: {pageX: 85, pageY: 126, locationX: 48, locationY: 31}};
-  let binding!: ReturnType<typeof usePosterBinding>;
-  function Card() {
-    binding = usePosterBinding('series', 'series.jpg');
-    return <View ref={binding.node}/>;
+test.each([
+  [0, .94, 22, 1, 1], [.5, .97, 11, .985, .86], [1, 1, 0, .97, .72],
+])('Series depth push and Back share a single screen and grid phase at %s', async (phase, scale, y, gridScale, gridOpacity) => {
+  let motion!: ReturnType<typeof useSeriesMotion>;
+  function Screen() {
+    motion = useSeriesMotion('show', false, false);
+    return <View/>;
   }
-  timing.mockReturnValue(.4);
+  const checkPlanes = () => {
+    expect(motion.screen).toEqual({opacity: phase, transform: [{translateY: y}, {scale}]});
+    expect(motion.grid).toEqual({opacity: gridOpacity, transform: [{scale: gridScale}]});
+  };
+  timing.mockReturnValue(phase);
   let root!: Renderer.ReactTestRenderer;
   try {
-    await act(async () => { root = Renderer.create(<><PosterOverlay bridge={bridge}/><Card/></>); });
-    binding.onLayout({nativeEvent: {layout}} as any);
-    const source = binding.capture(touch as any, true)!;
-    expect(source.rect).toEqual({...layout, x: 40, y: 100});
-    expect(source.uri).toBe('');
-    bridge.source = {...source, keys: ['series']};
-    let panel!: ReturnType<typeof useSeriesMotion>;
-    function Series() {
-      panel = useSeriesMotion('series', false, bridge, false, 320, 640);
-      return <View/>;
-    }
-    await act(async () => root.update(<><PosterOverlay bridge={bridge}/><Card/><Series/></>));
-    expect(source.node.current?.measureInWindow).not.toHaveBeenCalled();
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}));
-    expect(root.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
-    expect(panel.root).toMatchObject({opacity: 1});
-    expect(panel.style).toMatchObject({opacity: 0});
-    expect(panel.hero).toMatchObject({transform: [{scale: 1.03}]});
-  } finally {
-    await act(async () => root?.unmount());
-  }
+    await act(async () => { root = Renderer.create(<Screen/>); });
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+    expect(timing.mock.calls[0][1].easing(.5)).toBeCloseTo(.875);
+    checkPlanes();
+    const close = jest.fn();
+    await act(async () => { motion.dismiss(close); motion.dismiss(close); });
+    expect(timing).toHaveBeenCalledTimes(2);
+    expect(timing).toHaveBeenLastCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
+    expect(timing.mock.calls[1][1].easing(.25)).toBeCloseTo(.0625);
+    checkPlanes();
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => timing.mock.calls[1][2](true));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally { await act(async () => root?.unmount()); }
 });
 
 test('episode glides in and reverses with a transform-free PiP / reduced motion fallback', () => {
@@ -158,45 +154,44 @@ test.each([
   } finally { await act(async () => root?.unmount()); }
 });
 
-test('Series clip exactly retraces the card and reveals undistorted landscape content only in the last 110ms', () => {
-  const rect = {x: 12, y: 220, width: 90, height: 135};
-  const at = (open: number, back = 0) => seriesFrame(rect, 360, 720, open / 230, back / 200);
-  expect(at(0).root.transform).toEqual([{translateX: -123}, {translateY: -72.5}, {scaleX: .25}, {scaleY: .1875}]);
-  expect(at(230, 200).root).toEqual(at(0).root);
-  expect(at(110).style.opacity).toBe(0);
-  expect(at(175).style.opacity).toBeCloseTo(.875);
-  expect(at(230).root.borderRadius).toBe(0);
-  expect(at(230).hero.transform).toEqual([{scale: 1}]);
-  expect(at(230, 35).style.opacity).toBeCloseTo(.5);
-  expect(at(230, 70).style.opacity).toBe(0);
-  expect(at(230, 100).root.opacity).toBe(1);
-  const {root, style} = at(175);
-  expect(root.transform[2].scaleX! * style.transform[0].scaleX!).toBeCloseTo(1);
-  expect(root.transform[3].scaleY! * style.transform[1].scaleY!).toBeCloseTo(1);
-});
-
-test.each(['PiP', 'reduced motion', 'recycled', 'offscreen'])('Series %s fallback uses a 140ms fade without a poster overlay', async reason => {
-  const bridge = createPosterBridge();
-  const close = jest.fn();
-  const measure = jest.fn(cb => cb(12, 9000, 112, 168));
-  const node = {current: {measureInWindow: measure} as any};
-  const lightweight = reason === 'PiP' || reason === 'reduced motion';
-  bridge.source = {uri: 'series.jpg', node, keys: ['show'], rect: {x: 12, y: 20, width: 100, height: 150}};
-  bridge.paint = jest.fn();
-  let panel!: ReturnType<typeof useSeriesMotion>;
-  function Screen() {
-    panel = useSeriesMotion('show', lightweight, bridge, false, 320, 640);
+test('returning from an episode preserves the settled Series screen and invalidates late Back callbacks', async () => {
+  let motion!: ReturnType<typeof useSeriesMotion>;
+  function Screen({covered}: {covered: boolean}) {
+    motion = useSeriesMotion('show', false, covered);
     return <View/>;
   }
   let root!: Renderer.ReactTestRenderer;
+  const close = jest.fn();
+  try {
+    await act(async () => { root = Renderer.create(<Screen covered={false}/>); });
+    timing.mockReturnValueOnce(.5);
+    await act(async () => motion.dismiss(close));
+    const stale = timing.mock.calls[1][2];
+    await act(async () => root.update(<Screen covered/>));
+    await act(async () => root.update(<Screen covered={false}/>));
+    await act(async () => stale(true));
+    expect(close).not.toHaveBeenCalled();
+    expect(timing).toHaveBeenCalledTimes(2);
+    expect(motion.screen).toMatchObject({opacity: 1, transform: [{translateY: 0}, {scale: 1}]});
+  } finally { await act(async () => root?.unmount()); }
+});
+
+test('Series PiP or reduced motion keeps the grid still and fades only the screen for 140ms', async () => {
+  let motion!: ReturnType<typeof useSeriesMotion>;
+  function Screen() {
+    motion = useSeriesMotion('show', true, false);
+    return <View/>;
+  }
+  timing.mockReturnValue(.5);
+  let root!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { root = Renderer.create(<Screen/>); });
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: lightweight ? 140 : 230}));
-    if (reason === 'recycled') node.current = null;
-    await act(async () => panel.dismiss(close));
-    expect(measure).toHaveBeenCalledTimes(reason === 'offscreen' ? 1 : 0);
-    expect(bridge.paint).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}), expect.any(Function));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140, reduceMotion: 'never'}));
+    expect(motion.screen).toEqual({opacity: .5, transform: []});
+    expect(motion.grid).toEqual({opacity: 1, transform: []});
+    await act(async () => motion.dismiss(jest.fn()));
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 140}), expect.any(Function));
+    expect(motion.screen).toEqual({opacity: .5, transform: []});
+    expect(motion.grid).toEqual({opacity: 1, transform: []});
   } finally { await act(async () => root?.unmount()); }
 });

@@ -1,6 +1,5 @@
 import {createPosterBridge, usePosterBinding, type CardAnchor} from './PosterFlight';
-import Motion from 'react-native-reanimated';
-import type {useSeriesMotion} from './useSeriesMotion';
+import {PosterUnderlay} from './DetailBackdrops';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
@@ -98,20 +97,23 @@ const EpisodeRow = React.memo(function EpisodeRow({row, episodeBridge, playing, 
   </View>;
 });
 
-function SeriesArtwork({image, titled, title, reduced, reject}: {
-  image?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
+function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
+  image?: string; poster?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
 }) {
-  const [loaded, setLoaded] = useState(false);
-  const opacity = useRef(new Animated.Value(0)).current;
+  // A fallback can retry a previously displayed URI with a new native image.
+  const opacity = useMemo(() => new Animated.Value(0), [image]);
+  const [shown, setShown] = useState<Animated.Value>();
   useEffect(() => () => opacity.stopAnimation(), [opacity]);
   const reveal = () => {
-    if (reduced || Platform.isTV) { opacity.setValue(1); setLoaded(true); return; }
-    Animated.timing(opacity, {toValue: 1, duration: 180, useNativeDriver: true, isInteraction: false})
-      .start(({finished}) => { if (finished) setLoaded(true); });
+    if (reduced || Platform.isTV) { opacity.setValue(1); setShown(opacity); return; }
+    Animated.timing(opacity, {toValue: 1, duration: 160, useNativeDriver: true, isInteraction: false})
+      .start(({finished}) => { if (finished) setShown(opacity); });
   };
+  // Only the landscape request changes on a failed or upgraded URL. Keep the
+  // cache-backed preview mounted through decoding and the entire dissolve.
   return <>
-    {!loaded && <ObsidianShimmer/>}
-    {!!image && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity}]}>
+    {(shown !== opacity) && (poster ? <PosterUnderlay uri={poster} series/> : <ObsidianShimmer/>)}
+    {!!image && <Animated.View key={image} pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity, backgroundColor: '#08080B'}]}>
       <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
         accessible={titled} accessibilityLabel={titled ? title : undefined}
         source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode={titled ? 'contain' : 'cover'}
@@ -122,7 +124,7 @@ function SeriesArtwork({image, titled, title, reduced, reject}: {
 
 type Props = {
   episodeBridge?: ReturnType<typeof createPosterBridge>;
-  heroStyle?: ReturnType<typeof useSeriesMotion>['hero'];
+  poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
@@ -131,7 +133,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, heroStyle, episodeBridge, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -206,7 +208,7 @@ export function SeriesDetail({title, heroStyle, episodeBridge, overview, backdro
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const heroArt = <CatalogArtMotion active={visible}>
-    <SeriesArtwork key={image} image={image}
+    <SeriesArtwork image={image} poster={poster}
       title={title} titled={titled} reduced={reduced} reject={rejectImage}/>
     <View style={s.gradient} pointerEvents="none"/>
   </CatalogArtMotion>;
@@ -225,7 +227,7 @@ export function SeriesDetail({title, heroStyle, episodeBridge, overview, backdro
             {!!image && insets.top > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
-            <Motion.View style={[StyleSheet.absoluteFill, heroStyle]}>{heroArt}</Motion.View>
+            {heroArt}
             {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
           </View>
         </>}

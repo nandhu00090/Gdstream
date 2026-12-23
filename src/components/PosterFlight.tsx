@@ -21,15 +21,16 @@ export function usePosterBinding(key: string, uri?: string) {
       node, opacity,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
       onLoad: () => { decoded = true; },
-      capture(event?: GestureResponderEvent, geometryOnly = false): CardAnchor | undefined {
-        // A Series container needs the card bounds even before its poster decodes.
-        if (!geometryOnly && !(uri && decoded)) return undefined;
-        return {node, uri: geometryOnly ? '' : uri!, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
+      capture(event?: GestureResponderEvent): CardAnchor | undefined {
+        if (!uri || !decoded) return undefined;
+        return {node, uri, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
       },
     };
   }, [key, uri]);
 }
-type Source = CardAnchor & {keys: string[]};
+// A Series preview carries just the displayed cache key, never a flight target.
+export type CatalogSelection = CardAnchor | {seriesPoster: string; uri?: never};
+type Source = CatalogSelection & {keys: string[]};
 type Path = {uri: string; landing?: Animated.Value; from: Rect; to: Rect; returning: boolean; series: false | 'episode'; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {

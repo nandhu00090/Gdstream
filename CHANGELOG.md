@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.19-motion.7]
+
+- Ease the Series page over the still-visible catalog grid and reverse the motion on Back. Show the cached poster behind the Hero until the landscape artwork fades in.
+
 ## [2.0.19-motion.6]
 
 - Open series in a dark expanding panel and collapse it back to the original card without stretching the poster. Use a short fade for PiP, reduced motion or unavailable cards.
