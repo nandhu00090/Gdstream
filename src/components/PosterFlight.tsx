@@ -77,6 +77,9 @@ export function returnHero(bridge: Bridge, current: () => boolean,
       return;
     }
     hero.returning = true;
+    // Only take the hero away once both live endpoints have passed validation.
+    // The returning plane runs on its own phase and survives the route pop.
+    hero.phase.value = 0;
     bridge.paint({from, to, uri: source.uri, returning: true, phase: hero.phase,
       series: 'episode', landing: source.opacity});
     pop();
@@ -112,7 +115,9 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
       if (bridge.hero === hero) bridge.hero = null;
     };
   }, [bridge, series, identity, phase, source]);
-  const reveal = useAnimatedStyle(() => ({opacity: series ? phase.value : Number(phase.value >= 1)}));
+  // The destination decodes behind the flight. Swap ownership in a single
+  // UI frame, so a still is never drawn at two different scales at once.
+  const reveal = useAnimatedStyle(() => ({opacity: Number(phase.value >= 1)}));
   const alpha = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
     if (!source) return;
@@ -211,7 +216,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
     const p = phase.value;
     const scale = 1 + (to.width / from.width - 1) * p;
     return {
-      opacity: series && !returning ? Math.min(1, (1 - p) * 2) : Number(returning || p < 1),
+      opacity: Number(returning || p < 1),
       borderRadius: (10 + (series ? -10 : 2) * p) / scale,
       transform: [
         {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},
@@ -227,7 +232,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
     const h = 1 + (to.height / from.height - 1) * phase.value;
     return {transform: [{scaleY: w / h}]};
   });
-  return <Motion.View pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
+  return <Motion.View testID="poster-plane" pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
     overflow: 'hidden', width: from.width, height: from.height}, style]}>
     <Motion.View pointerEvents="none" style={[StyleSheet.absoluteFill, crop]}>
       <Image pointerEvents="none" accessible={false} testID="poster-flight" fadeDuration={0}

@@ -97,14 +97,29 @@ const EpisodeRow = React.memo(function EpisodeRow({row, episodeBridge, playing, 
   </View>;
 });
 
+// Remember successful, size-specific decodes only. Fresco owns the bitmaps.
+const loadedSeriesBackdrops = new Set<string>();
+const seriesBackdropLimit = 128;
+
 function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
   image?: string; poster?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
 }) {
-  // A fallback can retry a previously displayed URI with a new native image.
-  const opacity = useMemo(() => new Animated.Value(0), [image]);
+  // Snapshot per request so re-renders during the first 160ms dissolve
+  // cannot remove its underlay early when onLoad populates the cache.
+  const {warm, opacity} = useMemo(() => {
+    const warm = !!image && loadedSeriesBackdrops.has(image);
+    return {warm, opacity: new Animated.Value(warm ? 1 : 0)};
+  }, [image]);
   const [shown, setShown] = useState<Animated.Value>();
   useEffect(() => () => opacity.stopAnimation(), [opacity]);
   const reveal = () => {
+    if (!image) return;
+    loadedSeriesBackdrops.delete(image);
+    loadedSeriesBackdrops.add(image);
+    if (loadedSeriesBackdrops.size > seriesBackdropLimit) {
+      loadedSeriesBackdrops.delete(loadedSeriesBackdrops.values().next().value!);
+    }
+    if (warm) return;
     if (reduced || Platform.isTV) { opacity.setValue(1); setShown(opacity); return; }
     Animated.timing(opacity, {toValue: 1, duration: 160, useNativeDriver: true, isInteraction: false})
       .start(({finished}) => { if (finished) setShown(opacity); });
@@ -112,12 +127,12 @@ function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
   // Only the landscape request changes on a failed or upgraded URL. Keep the
   // cache-backed preview mounted through decoding and the entire dissolve.
   return <>
-    {(shown !== opacity) && (poster ? <PosterUnderlay uri={poster} series/> : <ObsidianShimmer/>)}
-    {!!image && <Animated.View key={image} pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity, backgroundColor: '#08080B'}]}>
+    {!warm && shown !== opacity && (poster ? <PosterUnderlay uri={poster} series/> : <ObsidianShimmer/>)}
+    {!!image && <Animated.View key={image} testID="series-landscape" pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity, backgroundColor: '#08080B'}]}>
       <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
         accessible={titled} accessibilityLabel={titled ? title : undefined}
         source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode={titled ? 'contain' : 'cover'}
-        fadeDuration={0} onLoad={reveal} onError={reject}/>
+        fadeDuration={0} onLoad={reveal} onError={() => { loadedSeriesBackdrops.delete(image); reject(); }}/>
     </Animated.View>}
   </>;
 }
@@ -162,8 +177,12 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
   const large = largeArtworkScreen(width, height, Platform.isTV);
   const english = displayArtwork(landscape?.english, 'hero', large);
   const [failed, setFailed] = useState<string[]>([]);
-  const image = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)]
-    .find(uri => uri && !failed.includes(uri));
+  const candidates = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)];
+  // The preferred titled asset may have failed last time. Reopen directly
+  // on a decoded alternative if it still belongs to this season's artwork.
+  const [preview] = useState(() => candidates.find(uri => uri && loadedSeriesBackdrops.has(uri)));
+  const image = preview && candidates.includes(preview) && !failed.includes(preview)
+    ? preview : candidates.find(uri => uri && !failed.includes(uri));
   const titled = !!image && image === english;
   const rejectImage = () => {
     if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);

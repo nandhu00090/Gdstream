@@ -636,24 +636,32 @@ function NotificationDetailsSkeleton() {
   </View>;
 }
 
-function DetailSynopsis({text}: {text: string}) {
+const synopsisLine = IS_TV ? 25 : 23;
+const synopsisToggleHeight = 38;
+
+function DetailSynopsis({text, reserve}: {text: string; reserve: boolean}) {
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // Let native text layout budget a fourth line for Read more before
+  // onTextLayout reaches JS. Short summaries still size to their own text.
+  const preview = reserve && !expanded;
   return <View style={{marginTop: 16}}>
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-      style={styles.synopsisMeasure}>
-      <Text style={styles.detailOverview} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
+      style={preview ? styles.synopsisReserve : styles.synopsisMeasure}>
+      <Text style={styles.detailOverview} numberOfLines={4} onTextLayout={e => setLong(e.nativeEvent.lines.length > 3)}>{text}</Text>
     </View>
-    <Text style={styles.detailOverview} numberOfLines={expanded ? undefined : 3}>{text}</Text>
-    {long && <FocusableButton catalog touchScaleOnly focusId="detail_synopsis" accessibilityRole="button"
-      {...(!IS_TV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
-      accessibilityState={{expanded}} style={styles.synopsisToggle} onPress={() => {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-        setExpanded(value => !value);
-      }}>
-      <Text style={styles.detailActionLabel}>{expanded ? 'Less' : 'Read more'}</Text>
-      <Icon name={expanded ? 'expand-less' : 'expand-more'} size={16} color="#D7D2DB" />
-    </FocusableButton>}
+    <View testID="synopsis-copy" style={preview && StyleSheet.absoluteFill}>
+      <Text style={styles.detailOverview} numberOfLines={expanded ? undefined : 3}>{text}</Text>
+      {long && <FocusableButton catalog touchScaleOnly focusId="detail_synopsis" accessibilityRole="button"
+        {...(!IS_TV && {focusable: false, activeScale: .99, pressedOpacity: .65})}
+        accessibilityState={{expanded}} style={styles.synopsisToggle} onPress={() => {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setExpanded(value => !value);
+        }}>
+        <Text style={styles.detailActionLabel}>{expanded ? 'Less' : 'Read more'}</Text>
+        <Icon name={expanded ? 'expand-less' : 'expand-more'} size={16} color="#D7D2DB" />
+      </FocusableButton>}
+    </View>
   </View>;
 }
 
@@ -6199,11 +6207,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const renderDetails = () => {
     if (!selectedFile || (!launchingInline && browseMode !== null && browseMode !== 'external')) return null;
     const info = selectedFileInfo!;
-    const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
-    const known = mergeTitleMetadata(inspectedArt, resolved?.meta);
-    const data = resolved?.data ?? cachedTitleDetails(known);
+    const data = detailData;
     const shared = sharedShow.current?.group === episodeGroup ? sharedShow.current : null;
-    const currentMeta = mergeTitleMetadata(data?.summary, known);
+    const currentMeta = mergeTitleMetadata(data?.summary, detailKnown);
     const meta = shared ? {...currentMeta, title: currentMeta.title || shared.title,
       cast: mergeCast(shared.cast, currentMeta.cast)} : currentMeta;
     const displayYear = meta?.year || info.year || selectedFile._folderYear || '';
@@ -6247,7 +6253,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       outputRange: [reduceChromeMotion ? 0 : 5, 0],
       extrapolate: 'clamp',
     });
-    const pendingMetadata = !resolved?.complete && !isoInspectionError && !!selectedFile.name;
+    const pendingMetadata = !detailResolved?.complete && !isoInspectionError && !!selectedFile.name;
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
     const preparing = playMode === 'resuming' || preparingFile.current?.file === selectedFile;
@@ -6270,9 +6276,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               <Icon name="chevron-right" size={20} color="#AFA6B5" />
             </FocusableButton>
           </StaggeredSection>;
+    const showPoster = !!poster || pendingMetadata;
+    const badgeWidth = Math.min(styles.detailContent.maxWidth, width) - 2 * styles.detailContent.paddingHorizontal -
+      (showPoster ? styles.detailPosterSlot.width + styles.detailHeaderRow.gap : 0);
     const content = <View testID="detail-content" style={[styles.detailContent, inline && {marginTop: 0}]}>
-          {!inline && <StaggeredSection immediate={!!episodeGroup || !!posterBridge.source || reduceChromeMotion} delayMs={45} style={styles.detailHeaderRow}>
-            {(poster || pendingMetadata) && <View style={styles.detailPosterSlot}>
+          {!inline && <View testID="detail-header" style={styles.detailHeaderRow}>
+            {showPoster && <View style={styles.detailPosterSlot}>
               <PosterAnchor key={detailMountKey} identity={itemKey} bridge={posterBridge}
                 destination={{x: Math.max(0, (width - 980) / 2) + 18, y: heroHeight - 65, width: 88, height: 132}}
                 lightweight={docked || reduceChromeMotion}>
@@ -6289,14 +6298,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   {selectedEpisode?.code ? `${selectedEpisode?.code} • ` : ''}{selectedMeta.episodeTitle}
                 </Text>
               )}
-              <MetadataBadges id="detail-meta-row" style={styles.detailMetaViewport} Button={FocusableButton} gap={5}
+              <MetadataBadges id="detail-meta-row" initialWidth={badgeWidth} style={styles.detailMetaViewport} Button={FocusableButton} gap={5}
                 labels={[...new Set([displayYear && String(displayYear), rating > 0 && '★ ' + rating.toFixed(1), effectiveResolution,
                   ...topChips, info.seasonEpisode].filter((v): v is string => typeof v === 'string' && !!v))]}
                 render={label => label === displayYear ? <Text style={styles.detailYearText}>{label}</Text> :
                   <MicroPill label={label} amber={label.startsWith('★')}/>}
                 pending={pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}/>
             </Motion.View>
-          </StaggeredSection>}
+          </View>}
 
           {!inline && qualityCard}
 
@@ -6306,7 +6315,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               Couldn't load disc details right now. Check your connection and try again.
             </Text>
           </View>}
-          <StaggeredSection immediate={!!episodeGroup || launchingInline || !!inlineSession} delayMs={inline ? 0 : 95} style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
+          <View testID="detail-actions" style={[styles.detailActionButtons, inline && {marginTop: 14}]}>
             {(!inline || !!activeTrailer) && <FocusableButton catalog focusId="detail_play_btn" accessibilityRole="button"
               hasTVPreferredFocus={detailFocusId === 'detail_play_btn'} touchScaleOnly activeScale={reduceChromeMotion ? 1 : 0.96} glowBorderRadius={28}
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
@@ -6328,7 +6337,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </FocusableButton>}
             {!inline && !openingIso && !isoInspectionError && !!route.notice &&
               <Text style={{color: hdrBlocked ? '#FCA5A5' : '#B5BECA', fontSize: 13}}>{route.notice}</Text>}
-            <View style={styles.detailActionRow}>
+            <View testID="detail-action-row" style={styles.detailActionRow}>
               <FocusableButton catalog focusId="detail_trailer_btn" accessibilityRole="button" disabled={trailerDisabled}
                 accessibilityLabel={trailerState.loading ? 'Checking trailer' : trailerDisabled ? 'Trailer unavailable' :
                   ['Play trailer', trailerState.bestQuality].filter(Boolean).join(', ')}
@@ -6372,9 +6381,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               {dlTask.status} • {formatBytes(dlTask.downloadedBytes)} / {formatBytes(dlTask.totalBytes)}
               {dlTask.status === 'downloading' ? ' • ' + formatBytes(dlTask.speedBytesPerSec) + '/s' : ''}
             </Text>}
-          </StaggeredSection>
+          </View>
 
-          {synopsis && <DetailSynopsis key={synopsis} text={synopsis} />}
+          {synopsis ? <DetailSynopsis key={synopsis} text={synopsis} reserve={!inline}/> :
+            !inline && pendingMetadata && <View testID="synopsis-loading" pointerEvents="none"
+              style={{marginTop: 16, minHeight: synopsisLine * 3 * fontScale + synopsisToggleHeight, gap: 10}}>
+              <ShimmerBlock style={{height: 13}}/>
+              <ShimmerBlock style={{height: 13, width: '72%'}}/>
+            </View>}
           {nextCard}
           {inline && qualityCard}
           <Text accessibilityRole="header" style={[styles.versionHeading, {marginTop: 20}]}>MEDIAINFO</Text>
@@ -6388,8 +6402,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
           <DeferredDetailDiscovery key={detailMountKey} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
-            data={data} Button={FocusableButton} open={selectRelated} />
-          {!watchingSeries && <DetailAbout meta={meta} data={data} />}
+            data={data} Button={FocusableButton} open={selectRelated}>
+            {!watchingSeries && <DetailAbout meta={meta} data={data} />}
+          </DeferredDetailDiscovery>
         </View>;
 
     const backdrop = <DetailBackdrops key={episodeGroup || selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
@@ -6829,7 +6844,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
         (partial && remaining > 0 ? ' • ' + remaining + 'm left' : '')};
     }
-    return {title, seriesId, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, poster: displayArtwork(show?.poster_path || parentMeta.poster, 'poster'), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
+    return {title, seriesId, parentMeta, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, poster: displayArtwork(show?.poster_path || parentMeta.poster, 'poster'), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
       year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
   }, [inSeries, seriesPath, seriesFolderName, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
@@ -6849,18 +6864,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     ? seriesPath : selectedEpisode ? JSON.stringify(['show', selectedEpisode.show.title, selectedEpisode.show.year]) : null;
   const episodeRoute = !IS_TV && inSeries && !inlineLayout ? episodeGroup : null;
   const detailMountKey = episodeGroup || detailPageKey;
+  // A season row can have no TMDB key of its own. Read the same show
+  // credits as the resolver on the opening render, including on Next Episode.
+  const detailResolved = openDetails?.file === selectedFile ? openDetails : undefined;
+  const detailKnown = useMemo(() => {
+    const parent = episodeGroup ? seriesPage?.parentMeta : undefined;
+    const base = mergeTitleMetadata(parent?.mediaType === 'tv' ? parent : undefined, inspectedArt);
+    const showId = episodeGroup ? selectedEpisode?.show.tmdbId || cachedShow?.id || seriesPage?.seriesId : undefined;
+    const tmdbId = base.tmdbId || showId;
+    const mediaType = base.mediaType ?? (episodeGroup ? 'tv' : 'movie');
+    const identified: MediaMetadata = tmdbId && (!base.tmdbId || !base.mediaType) ? {...base, tmdbId, mediaType} : base;
+    return mergeTitleMetadata(identified, detailResolved?.meta);
+  }, [episodeGroup, seriesPage?.parentMeta, seriesPage?.seriesId, inspectedArt, selectedEpisode?.show.tmdbId, cachedShow?.id, detailResolved?.meta]);
+  const detailData = detailResolved?.data ?? cachedTitleDetails(detailKnown);
   const sharedShow = useRef<{group: string; poster?: string; cast?: MediaMetadata['cast']; title?: string} | null>(null);
   const episodeText = useEpisodeTextMotion(episodeGroup, detailPageKey, reduceChromeMotion || docked);
   React.useLayoutEffect(() => {
     if (!episodeGroup) { sharedShow.current = null; return; }
     const previous = sharedShow.current?.group === episodeGroup ? sharedShow.current : null;
-    const resolved = openDetails?.file === selectedFile ? openDetails : undefined;
-    const known = mergeTitleMetadata(inspectedArt, resolved?.meta);
-    const details = resolved?.data ?? cachedTitleDetails(known);
-    sharedShow.current = {group: episodeGroup, title: known.title || previous?.title,
-      poster: detailArt?.posterUrl || known.poster || details?.summary?.poster || previous?.poster,
-      cast: mergeCast(previous?.cast, mergeCast(known.cast, details?.cast))};
-  }, [episodeGroup, selectedFile, inspectedArt, detailArt, openDetails]);
+    sharedShow.current = {group: episodeGroup, title: detailKnown.title || previous?.title,
+      poster: detailArt?.posterUrl || detailKnown.poster || detailData?.summary?.poster || previous?.poster,
+      cast: mergeCast(previous?.cast, mergeCast(detailKnown.cast, detailData?.cast))};
+  }, [episodeGroup, detailKnown, detailArt, detailData]);
   const episodeMotion = useBrowseMotion(episodeRoute, docked || reduceChromeMotion, episodeBridge);
   // Snapshot the actual grid image before any later TMDB hydration replaces it.
   const seriesPreview = useMemo(() => {
@@ -7734,7 +7759,7 @@ const styles = StyleSheet.create({
   detailMetaViewport: {flexGrow: 0, minHeight: 24, marginTop: 9},
   detailMetaRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 5},
   detailYearText: { color: '#B0BAC9', fontSize: 14, fontWeight: '700' },
-  detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: IS_TV ? 25 : 23},
+  detailOverview: {color: '#D0CBD4', fontSize: IS_TV ? 16 : 15, lineHeight: synopsisLine},
   detailActionButtons: {marginTop: 22, gap: 9},
   detailPosterArt: {width: '100%', height: '100%', borderRadius: 12},
   inspectingButton: {backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0},
@@ -7749,8 +7774,9 @@ const styles = StyleSheet.create({
   episodeSection: {marginTop: 14},
   detailNextEpisode: {flexDirection: 'row', gap: 10, alignItems: 'center', padding: 13, borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(235,227,241,0.2)', backgroundColor: '#191820'},
+  synopsisReserve: {opacity: 0, paddingBottom: synopsisToggleHeight - synopsisLine},
   synopsisMeasure: {position: 'absolute', left: 0, right: 0, opacity: 0},
-  synopsisToggle: {...(!IS_TV && {borderWidth: 0, borderColor: 'transparent'}), minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
+  synopsisToggle: {...(!IS_TV && {borderWidth: 0, borderColor: 'transparent'}), minHeight: synopsisToggleHeight, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
   miSubPrimary: {backgroundColor: 'rgba(99,40,53,0.23)', borderColor: 'rgba(226,122,145,0.42)'},
   primaryPlayButton: {minHeight: 52, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},

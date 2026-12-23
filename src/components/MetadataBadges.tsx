@@ -20,16 +20,25 @@ export function fitBadges(widths: number[], available: number, gap: number, more
 }
 
 type Props = {
-  id: string; labels: string[]; render: (label: string) => React.ReactNode;
+  id: string; initialWidth?: number; labels: string[]; render: (label: string) => React.ReactNode;
   Button: CatalogButton; style: ViewStyle; gap: number; pending?: React.ReactNode;
 };
 
 export function MetadataBadges(props: Props) {
   const {fontScale} = useCatalogWindow();
-  return <MeasuredRow key={JSON.stringify([props.labels, fontScale])} {...props}/>;
+  return <MeasuredRow key={JSON.stringify([props.labels, fontScale])} {...props} fontScale={fontScale}/>;
 }
 
-function MeasuredRow({id, labels, render, Button, style, gap, pending}: Props) {
+// Details knows the poster and gutter widths before native onLayout runs.
+// Budget conservatively for the year, 10sp chips and overflow control until
+// the actual glyph measurements replace this first-frame estimate.
+function initialFit(labels: string[], width: number, fontScale: number, gap: number) {
+  const sizes = labels.map(label => /^\d{4}$/.test(label) ? 38 * fontScale :
+    14 + (/^(2160p|4k(?: uhd)?|uhd)$/i.test(label) ? 2 : label.length) * 7 * fontScale);
+  return fitBadges(sizes, width, gap, 18 + (1 + String(labels.length).length) * 9 * fontScale);
+}
+
+function MeasuredRow({id, labels, render, Button, style, gap, pending, initialWidth, fontScale}: Props & {fontScale: number}) {
   const modal = useChoiceModal();
   const reduced = useReducedMotion();
   const [target, setTarget] = useState<{rating?: string; origin: {x: number; y: number}}>();
@@ -50,19 +59,21 @@ function MeasuredRow({id, labels, render, Button, style, gap, pending}: Props) {
     if (values.filter(Boolean).length === labels.length + 1) setSizes(values.slice());
   }
   const ready = sizes && width > 0;
-  const count = ready ? fitBadges(sizes.slice(0, -1), width, gap, sizes[labels.length]) : labels.length;
+  const count = ready ? fitBadges(sizes.slice(0, -1), width, gap, sizes[labels.length]) :
+    initialWidth !== undefined ? initialFit(labels, width || initialWidth, fontScale, gap) : labels.length;
   const hidden = labels.length - count;
   return <><ScrollView testID={id} horizontal scrollEnabled={false} focusable={false} showsHorizontalScrollIndicator={false}
     onLayout={event => setWidth(event.nativeEvent.layout.width)}
-    style={style} contentContainerStyle={[s.row, {gap, opacity: ready || !labels.length ? 1 : 0}]}>
-    {labels.slice(0, count).map((label, i) =>
-      <View key={label} onLayout={sizes ? undefined : e => measure(i, e.nativeEvent.layout.width)}>
-        {label.startsWith('★') ? <Button catalog focusId={id + '_rating'} accessibilityRole="button"
+    style={style} contentContainerStyle={[s.row, {gap, opacity: initialWidth !== undefined || ready || !labels.length ? 1 : 0}]}>
+    {labels.slice(0, ready ? count : labels.length).map((label, i) =>
+      <View key={label} onLayout={sizes ? undefined : e => measure(i, e.nativeEvent.layout.width)}
+        {...(i >= count && {style: s.measure, pointerEvents: 'none', importantForAccessibility: 'no-hide-descendants'} as const)}>
+        {i < count && label.startsWith('★') ? <Button catalog focusId={id + '_rating'} accessibilityRole="button"
           accessibilityLabel={'Rating ' + label.slice(1).trim() + ' out of 10'} focusedStyle={s.ratingFocus}
           onPress={(event: any) => show(event, label)}>{render(label)}</Button> : render(label)}
       </View>)}
     {!sizes && labels.length > 0 && <View pointerEvents="none" importantForAccessibility="no-hide-descendants"
-      style={s.more} onLayout={e => measure(labels.length, e.nativeEvent.layout.width)}>
+      style={[s.more, s.measure]} onLayout={e => measure(labels.length, e.nativeEvent.layout.width)}>
       <Text style={s.text}>+{labels.length}</Text>
     </View>}
     {hidden > 0 && <Button catalog focusId={id + '_more'} accessibilityRole="button"
@@ -94,6 +105,7 @@ const s = StyleSheet.create({
   close: {width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#FFFFFF22', alignItems: 'center', justifyContent: 'center'},
   ratingFocus: {borderRadius: 8, backgroundColor: '#FFFFFF33'},
   chips: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  measure: {position: 'absolute', opacity: 0},
   row: {flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', paddingRight: 12},
   more: {paddingHorizontal: 8, minHeight: 24, justifyContent: 'center', borderRadius: 12, borderWidth: 1,
     backgroundColor: '#FFFFFF14', borderColor: '#FFFFFF26'},

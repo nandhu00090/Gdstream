@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.8]
+
+- Show movie and episode controls, badges and cached cast as soon as Details opens.
+- Hand the episode thumbnail to the backdrop on landing and reuse loaded Series artwork on return.
+
 ## [2.0.19-motion.7]
 
 - Ease the Series page over the still-visible catalog grid and reverse the motion on Back. Show the cached poster behind the Hero until the landscape artwork fades in.

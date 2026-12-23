@@ -13,6 +13,7 @@ import type {StudioEntry} from './studioCatalog';
 import {playerTrackLanguage} from './playerTrackLabel';
 
 type DiscoveryProps = {
+  children?: React.ReactNode;
   inline?: boolean; loading?: boolean; file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
   open: (entry: StudioEntry, anchor?: CardAnchor) => void; Button: React.ComponentType<any>;
 };
@@ -23,11 +24,11 @@ const relatedKey = (entry: StudioEntry) => entry.key;
 const castLayout = (_: unknown, index: number) => ({length: 88, offset: 3 + index * 98, index});
 const posterLayout = (_: unknown, index: number) => ({length: 104, offset: 3 + index * 114, index});
 
-const CastCard = React.memo(function CastCard({person, index, Button, inline}: {inline?: boolean; person: Person; index: number; Button: DiscoveryProps['Button']}) {
+const CastCard = React.memo(function CastCard({person, index, Button, immediate}: {immediate: boolean; person: Person; index: number; Button: DiscoveryProps['Button']}) {
   const photo = displayArtwork(person.profileUrl, 'avatar');
   const [failed, setFailed] = useState<string>();
   const motion = useCatalogMotion();
-  return <StaggeredSection immediate={inline || !motion || index >= 4} delayMs={index < 4 ? index * 25 : 0}>
+  return <StaggeredSection immediate={immediate || !motion || index >= 4} delayMs={index < 4 ? index * 25 : 0}>
     <Button catalog touchScaleOnly focusId={'detail_cast_' + index} accessibilityRole="text"
       accessibilityLabel={[person.name, person.character].filter(Boolean).join(', ')} style={s.person}>
       <View style={s.portrait}>
@@ -76,14 +77,13 @@ export function DetailAbout({meta, data}: Pick<DiscoveryProps, 'meta' | 'data'>)
   </View>;
 }
 
-// Static Details can defer off-screen rails. An inline launch has a shorter
-// header, so the rails must occupy their final slots in the opening frame.
+// Credits already in memory own their space on the first render. Only
+// library ranking and the content following it can wait for the next frame.
 export function DeferredDetailDiscovery({staged, ...props}: DiscoveryProps & {staged?: boolean}) {
   const [ready, setReady] = useState(!!props.inline);
   useEffect(() => {
     if (ready || props.inline) return;
-    // Let the first PiP + header frame paint before ranking the library and
-    // mounting the horizontal rails. Continuous playback cannot starve a RAF.
+    // Keep the extra frame before ranking under PiP. Playback cannot starve a RAF.
     const reveal = () => setReady(true);
     let frame = requestAnimationFrame(() => {
       if (staged) frame = requestAnimationFrame(reveal);
@@ -91,7 +91,7 @@ export function DeferredDetailDiscovery({staged, ...props}: DiscoveryProps & {st
     });
     return () => cancelAnimationFrame(frame);
   }, [ready, staged, props.inline]);
-  return ready || props.inline ? <DetailDiscovery {...props} /> : props.loading ? <CastSkeleton/> : null;
+  return <DetailDiscovery {...props} deferRelated={!ready && !props.inline}/>;
 }
 
 function CastSkeleton() {
@@ -107,16 +107,19 @@ function CastSkeleton() {
   </View>;
 }
 
-export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, data, library, metadata, open, Button, loading, inline}: DiscoveryProps) {
+export const DetailDiscovery = React.memo(function DetailDiscovery({
+  file, meta, data, library, metadata, open, Button, loading, inline, deferRelated, children,
+}: DiscoveryProps & {deferRelated?: boolean}) {
   // The merged title object is rebuilt on unrelated Details updates. Rank
   // again only when the inputs actually consumed by similarLibrary change.
-  const related = useMemo(() => similarLibrary(library, file, meta, data, metadata),
-    [library, file, meta.tmdbId, meta.mediaType, meta.genreIds?.join(','), meta.originalLanguage, data, metadata]);
+  const related = useMemo(() => deferRelated ? [] : similarLibrary(library, file, meta, data, metadata),
+    [deferRelated, library, file, meta.tmdbId, meta.mediaType, meta.genreIds?.join(','), meta.originalLanguage, data, metadata]);
   const people = useMemo(() => castMembers(mergeCast(meta.cast, data?.cast)), [meta.cast, data?.cast]);
   const creator = data?.creators?.join(', ');
   const director = meta.director || data?.directors?.join(', ');
+  const cachedCast = React.useRef(people.length > 0).current;
   const renderPerson = useCallback(({item, index}: {item: Person; index: number}) =>
-    <CastCard person={item} index={index} Button={Button} inline={inline} />, [Button, inline]);
+    <CastCard person={item} index={index} Button={Button} immediate={cachedCast || !!inline} />, [Button, cachedCast, inline]);
   const renderRelated = useCallback(({item, index}: {item: StudioEntry; index: number}) => {
     const m = titleMeta(item.item, metadata);
     const name = catalogTitle(m.title, parseMediaFilename(item.item.name, !!item.item.mimeType?.includes('folder')).cleanTitle);
@@ -124,7 +127,7 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
   }, [Button, metadata, open]);
   return <>
     {loading && !people.length ? <CastSkeleton/> :
-      (!!people.length || !!creator || !!director) && <View testID="cast-loaded" style={[s.section, !!people.length && s.castSection]}>
+      (!!people.length || (!deferRelated && (creator || director))) && <View testID="cast-loaded" style={[s.section, !!people.length && s.castSection]}>
       <Text accessibilityRole="header" style={s.heading}>CAST &amp; CREW</Text>
       {!!(creator || director) && <Text style={s.credit}>{creator ? 'Created by  ' + creator : 'Directed by  ' + director}</Text>}
       {!!people.length && <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
@@ -144,6 +147,8 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({file, meta, 
       <FlatList horizontal focusable={false} showsHorizontalScrollIndicator={false} contentContainerStyle={s.rail}
         {...railWindow} data={related} keyExtractor={relatedKey} renderItem={renderRelated} getItemLayout={posterLayout} ItemSeparatorComponent={gap} />
     </View>}
+    {/* Never paint About in the slot that credits or recommendations will occupy. */}
+    {!deferRelated && (inline || !loading || (!!people.length && !!related.length)) && children}
   </>;
 });
 const s = StyleSheet.create({

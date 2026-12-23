@@ -225,6 +225,46 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
+// No timer advance, native text measurement or row onLayout before these checks.
+function openingDetails() {
+  const content = renderer.root.findByProps({testID: 'detail-content'});
+  const get = (testID: string) => content.findByProps({testID});
+  const header = get('detail-header');
+  const actions = get('detail-actions');
+  for (const node of [header, actions]) {
+    const style = StyleSheet.flatten(node.props.style);
+    expect(style.opacity ?? 1).toBe(1);
+    expect(style.transform).toBeUndefined();
+  }
+  const badges = get('detail-meta-row');
+  expect(StyleSheet.flatten(badges.props.contentContainerStyle).opacity).toBe(1);
+  expect(StyleSheet.flatten(badges.props.style).minHeight).toBe(24);
+  expect(renderedText(badges)).toContain('★ 7.6');
+  const play = actions.findByProps({focusId: 'detail_play_btn'});
+  const row = get('detail-action-row');
+  for (const id of ['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']) {
+    expect(row.find(n => n.props.focusId === id || n.props.buttonId === id)).toBeTruthy();
+  }
+  expect(content.findAllByProps({testID: 'cast-loading'})).toHaveLength(0);
+  const cast = get('cast-loaded');
+  expect(StyleSheet.flatten(cast.props.style).minHeight).toBe(214);
+  expect(renderedText(cast)).toContain('Lead Actor');
+  return [header, actions, play, row, cast, get('cast-avatar')];
+}
+
+const cachedCredits = {year: '2024', rating: '7.6', cast: [{id: 445, name: 'Lead Actor', profileUrl: '/lead.jpg'}]};
+
+test('Movie Details opens with visible controls, metadata and cached cast before the first frame', async () => {
+  const file = {name: 'Voyager.2024.1080p.mkv', id: 'movie-open', mimeType: 'video/x-matroska',
+    metadata: {title: 'Voyager', mediaType: 'movie', ...cachedCredits}};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  await mount();
+  await pressControl('card_0');
+  const initial = openingDetails();
+  await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+  openingDetails().forEach((node, i) => expect(node === initial[i]).toBe(true));
+});
+
 test('uncached ISO opens details before inspection resolves; back rejects late completion', async () => {
   let finish!: (json: string) => void;
   NativeModules.SecurityVault.listZipMediaEntries.mockImplementation(() => new Promise<string>(resolve => { finish = resolve; }));
@@ -260,7 +300,11 @@ test('the Details action row preserves My List, expandable synopsis and selectab
   await Renderer.act(async () => control('detail_fav_btn').props.onPress());
   expect(control('detail_fav_btn').props.accessibilityState.selected).toBe(true);
   const measure = renderer.root.findAllByType(Text).find(n => n.props.children === 'Card overview' && n.props.onTextLayout)!;
+  expect(measure.props.numberOfLines).toBe(4);
+  const preview = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'synopsis-copy'}).props.style);
+  expect(preview().position).toBe('absolute');
   await Renderer.act(async () => measure.props.onTextLayout({nativeEvent: {lines: [{}, {}, {}, {}]}}));
+  expect(preview().position).toBe('absolute');
   const toggle = () => control('detail_synopsis');
   for (const expanded of [false, true]) {
     expect(toggle().props.accessibilityState.expanded).toBe(expanded);
@@ -4067,6 +4111,11 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     await pressControl('f_back');
     await pressControl('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    const reopened = renderer.root.findByProps({testID: 'series-hero'});
+    expect(reopened.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+    expect(reopened.findByProps({testID: 'series-hero-image'}).props.source.uri).toContain('/neutral.jpg');
+    const decoded = StyleSheet.flatten(reopened.findByProps({testID: 'series-landscape'}).props.style);
+    expect(decoded.opacity.__getValue()).toBe(1);
     expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
   } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
@@ -5828,6 +5877,18 @@ describe('Series episode navigation', () => {
       expect(card.findByProps({testID: 'catalog-artwork'})).toBe(poster);
       expect(slotOpacity(poster)).toBe(1);
     } finally { timing.mockImplementation(previous); back.mockRestore(); }
+  });
+
+  test('Episode Details uses the parent show credits and renders controls and badges before the first frame', async () => {
+    const folder = {name: 'Crest', mimeType: 'application/vnd.google-apps.folder',
+      metadata: {title: 'Crest', mediaType: 'tv', ...cachedCredits}};
+    vault.securePostDirectory.mockImplementation(async (path: string) =>
+      JSON.stringify({data: {files: path === '/0:/' ? [folder] : files}}));
+    await openEpisodeList();
+    await pressControl('fcard_0');
+    const initial = openingDetails();
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    openingDetails().forEach((node, i) => expect(node === initial[i]).toBe(true));
   });
 
   test('Next Episode updates stills in place and retains the opaque route, cast, poster and controls', async () => {

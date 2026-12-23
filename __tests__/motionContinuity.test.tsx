@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
-import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
+import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster, returnHero} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
 import {useSeriesMotion} from '../src/components/useSeriesMotion';
 import {browseFrame, useBrowseMotion} from '../src/components/useBrowseMotion';
@@ -68,6 +68,47 @@ test.each([true, false])('the cached overlay reverses only to a visible bound ce
     await act(async () => root?.unmount());
     jest.restoreAllMocks();
     jest.useRealTimers();
+  }
+});
+
+test('episode still belongs to the plane until landing, then leaves the hero on reverse flight', async () => {
+  const bridge = createPosterBridge();
+  const node = React.createRef<React.ComponentRef<typeof View>>();
+  const opacity = new Animated.Value(1);
+  const rect = {x: 10, y: 250, width: 112, height: 63};
+  const destination = {x: 0, y: 0, width: 320, height: 180};
+  const card = {keys: ['episode'], node, opacity, rect, uri: 'https://art.example/episode.jpg'};
+  bridge.source = card;
+  bridge.rows.set('episode', {node, opacity, capture: () => card, onLayout: jest.fn(), onLoad: jest.fn()});
+  timing.mockImplementation(() => .92);
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      tree = Renderer.create(<>
+        <View ref={node}/>
+        <PosterOverlay bridge={bridge}/>
+        <PosterAnchor series="episode" bridge={bridge} identity="episode" destination={destination} lightweight={false}>
+          <View testID="episode-backdrop"/>
+        </PosterAnchor>
+      </>);
+    });
+    const hero = bridge.hero!;
+    const plane = () => tree.root.findByProps({testID: 'poster-plane'}).props.style[1].opacity;
+    const backdrop = () => tree.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity;
+    expect(tree.root.findByProps({testID: 'episode-backdrop'})).toBeTruthy();
+    expect([plane(), backdrop()]).toEqual([1, 0]);
+    hero.phase.value = 1;
+    expect([plane(), backdrop()]).toEqual([0, 1]);
+
+    jest.mocked(node.current!.measureInWindow).mockImplementationOnce(cb => cb(10, 250, 112, 63));
+    jest.mocked(hero.node.current!.measureInWindow).mockImplementationOnce(cb => cb(0, 0, 320, 180));
+    const pop = jest.fn();
+    await act(async () => returnHero(bridge, () => true, pop, jest.fn()));
+    expect(pop).toHaveBeenCalledTimes(1);
+    expect([plane(), backdrop()]).toEqual([1, 0]);
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 210}), expect.any(Function));
+  } finally {
+    await act(async () => tree?.unmount());
   }
 });
 

@@ -102,6 +102,24 @@ test('sized posters retain one source through load, fade and repeated parent ren
   expect(artworkResizeMethod('file:///original.jpg')).toBe('resize');
 });
 
+test('cold credits reserve the cast slot and About never appears ahead of it during PiP staging', async () => {
+  const details = (loaded: boolean) => <DeferredDetailDiscovery staged loading={!loaded}
+    file={{name: 'Voyager.mkv'}} library={[]} metadata={{}} Button={View} open={jest.fn()}
+    meta={loaded ? {cast: ['First Actor']} : {}}>
+    <View testID="about"/>
+  </DeferredDetailDiscovery>;
+  await act(async () => { tree = Renderer.create(details(false)); });
+  const slot = StyleSheet.flatten(tree.root.findByProps({testID: 'cast-loading'}).props.style);
+  expect(tree.root.findAllByProps({testID: 'about'})).toHaveLength(0);
+  await act(async () => { tree.update(details(true)); });
+  const loaded = tree.root.findByProps({testID: 'cast-loaded'});
+  expect(StyleSheet.flatten(loaded.props.style).minHeight).toBe(slot.minHeight);
+  expect(tree.root.findAllByProps({testID: 'about'})).toHaveLength(0);
+  await act(async () => { jest.advanceTimersByTime(100); });
+  expect(tree.root.findByProps({testID: 'cast-loaded'})).toBe(loaded);
+  expect(tree.root.findByProps({testID: 'about'})).toBeTruthy();
+});
+
 test('PiP defers secondary rails, cancels stale frames and preserves immediate inline metadata', async () => {
   const details = (name: string, inline = false) => <DeferredDetailDiscovery key={name} staged inline={inline}
     file={{name}} library={[]} meta={{director: name}} metadata={{}} Button={View} open={jest.fn()}/>;

@@ -245,7 +245,7 @@ jobs:
       - *config
       - name: Prepare Motion test APK
         id: release
-        run: echo "apk=Onyx-v2.0.19-motion.7.apk" >> "$GITHUB_OUTPUT"
+        run: echo "apk=Onyx-v2.0.19-motion.8.apk" >> "$GITHUB_OUTPUT"
       - *assemble
       - *verify
       - name: Upload verified Motion APK to private draft
@@ -253,6 +253,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.19-motion.7
+          TAG: v2.0.19-motion.8
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload
