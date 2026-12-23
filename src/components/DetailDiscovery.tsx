@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {FlatList, Image, StyleSheet, Text, View} from 'react-native';
-import {ShimmerBlock} from './ObsidianShimmer';
+import {ShimmerBlock, useCatalogMotion} from './ObsidianShimmer';
 import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -25,12 +25,13 @@ const posterLayout = (_: unknown, index: number) => ({length: 104, offset: 3 + i
 const CastCard = React.memo(function CastCard({person, index, Button, inline}: {inline?: boolean; person: Person; index: number; Button: DiscoveryProps['Button']}) {
   const photo = displayArtwork(person.profileUrl, 'avatar');
   const [failed, setFailed] = useState<string>();
-  return <StaggeredSection immediate={inline} delayMs={Math.min(index, 6) * 35}>
+  const motion = useCatalogMotion();
+  return <StaggeredSection immediate={inline || !motion || index >= 4} delayMs={index < 4 ? index * 25 : 0}>
     <Button catalog touchScaleOnly focusId={'detail_cast_' + index} accessibilityRole="text"
       accessibilityLabel={[person.name, person.character].filter(Boolean).join(', ')} style={s.person}>
       <View style={s.portrait}>
-        {photo && photo !== failed ? <CachedPosterImage uri={photo} imageTestID="cast-avatar" onError={() => setFailed(photo)}/> :
-          <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>}
+        <Text style={s.initials}>{person.name.split(/\s+/).slice(0, 2).map(n => n[0]).join('')}</Text>
+        {photo && photo !== failed && <CachedPosterImage uri={photo} revealMs={140} imageTestID="cast-avatar" onError={() => setFailed(photo)}/>}
       </View>
       <Text numberOfLines={2} style={s.name}>{person.name}</Text>
       {!!person.character && <Text numberOfLines={2} style={[s.role, s.character]}>{person.character}</Text>}
@@ -43,7 +44,7 @@ const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, 
 }) {
   const select = useCallback(() => open(entry), [open, entry]);
   return <Button catalog mediaCard focusId={'detail_related_' + index} accessibilityRole="button"
-    accessibilityLabel={'Details • ' + name} activeScale={0.98} onPress={select} style={s.recommendation}>
+    accessibilityLabel={'Details • ' + name} activeScale={0.96} onPress={select} style={s.recommendation}>
     <View style={s.art}>{image ? <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
       <Text style={s.initials}>{name[0]}</Text>}</View>
     <Text numberOfLines={2} style={s.name}>{name}</Text>

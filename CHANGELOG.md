@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.19-motion.1]
+
+- Reveal Home and placeholder artwork during launch and retain artwork until new images load.
+- Show cached technical specs immediately and tuck extra metadata into an accessible badge.
+- Synchronize tab, picker, search, episode and download feedback with their active states.
+
 ## [2.0.18]
 
 - Watch trailers above Details, change quality or language, and switch to fullscreen and back without restarting.

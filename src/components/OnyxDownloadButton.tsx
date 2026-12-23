@@ -9,7 +9,7 @@ const diameter = 34, radius = diameter / 2;
 const emerald = 'linear-gradient(145deg, #065F46, #087354 65%, #10B981)';
 
 // Rotate two masked semicircles. Only transforms are animated, including across the 50% seam.
-function Orbit({value, reduced}: {value: number; reduced: boolean}) {
+function Orbit({value, reduced, paused}: {value: number; reduced: boolean; paused: boolean}) {
   const progress = useRef(new Animated.Value(value)).current;
   const glow = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -19,12 +19,12 @@ function Orbit({value, reduced}: {value: number; reduced: boolean}) {
     return () => move.stop();
   }, [progress, value, reduced]);
   useEffect(() => {
-    if (reduced) { glow.setValue(0); return; }
+    if (paused || reduced) { glow.setValue(0); return; }
     glow.setValue(0);
     const pulse = Animated.loop(Animated.timing(glow, {...nativeMotion, toValue: 1, duration: 1840, easing: Easing.linear}));
     pulse.start();
     return () => pulse.stop();
-  }, [reduced, glow]);
+  }, [reduced, paused, glow]);
   return <View accessible={false} style={s.orbit} testID="download-orbit">
     <Animated.View style={[s.condensation, {opacity: glow.interpolate({inputRange: [0, .5, 1], outputRange: [0.2, .75, 0.2]})}]}/>
     <View style={[s.circle, s.track]}/>
@@ -36,7 +36,7 @@ function Orbit({value, reduced}: {value: number; reduced: boolean}) {
         </View>
       </Animated.View>
     </View>)}
-    <Text style={s.percent}>{value + '%'}</Text>
+    {paused ? <Icon name="pause" size={15} color="#FFFFFF"/> : <Text style={s.percent}>{value + '%'}</Text>}
   </View>;
 }
 
@@ -76,6 +76,19 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
     previous.current = status;
   }, [status, celebrate]);
   const active = task?.status === 'downloading';
+  const inProgress = active || status === 'paused';
+  const glyph = saved ? 'check' : inProgress ? 'ring' : 'arrow';
+  const entrance = useRef(new Animated.Value(1)).current;
+  const lastGlyph = useRef(glyph);
+  React.useLayoutEffect(() => {
+    const changed = glyph !== lastGlyph.current;
+    lastGlyph.current = glyph;
+    if (!changed || reduced) { entrance.setValue(1); return; }
+    entrance.setValue(0);
+    const transition = Animated.timing(entrance, {...nativeMotion, duration: 150, toValue: 1});
+    transition.start();
+    return () => transition.stop();
+  }, [entrance, glyph, reduced]);
   const percent = task && Number.isFinite(task.progress) ? Math.max(0, Math.min(99, Math.floor(task.progress))) : 0;
   const label = saved ? 'Saved' : active ? 'Downloading' : task?.status === 'paused' ? 'Paused' : task?.status === 'error' ? 'Failed' : 'Download';
   return <Animated.View style={[glass.slot, {opacity: disabled ? .45 : 1, transform: [{scale: feedback.scale}]}]}>
@@ -88,8 +101,14 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
         onPress();
       }}>
       <GlassFinish active={saved} gradient={emerald} reduced={reduced}/>
-      {active ? <Orbit value={percent} reduced={reduced}/> : saved ? <SavedCheck draw={enteredSaved} reduced={reduced}/> :
-        <Icon name={task?.status === 'paused' ? 'pause' : task?.status === 'error' ? 'error-outline' : 'file-download'} size={20} color="#FFFFFF"/>}
+      <Animated.View style={[s.glyph, {
+        transform: [{scale: entrance.interpolate({inputRange: [0, 1], outputRange: [.8, 1]})}],
+        opacity: entrance.interpolate({inputRange: [0, 1], outputRange: [.45, 1]}),
+      }]}>
+        {inProgress ? <Orbit value={percent} paused={!active} reduced={reduced}/> :
+          saved ? <SavedCheck draw={enteredSaved} reduced={reduced}/> :
+          <Icon name={status === 'error' ? 'error-outline' : 'file-download'} size={20} color="#FFFFFF"/>}
+      </Animated.View>
       <Text style={glass.label} adjustsFontSizeToFit numberOfLines={1}>{label}</Text>
     </Button>
     {!reduced && <CrystalSparkles phase={feedback.crystals}/>}
@@ -97,6 +116,7 @@ export function OnyxDownloadButton({task, disabled, Button, buttonId, onPress}: 
 }
 
 const s = StyleSheet.create({
+  glyph: {width: diameter, height: diameter, alignItems: 'center', justifyContent: 'center'},
   orbit: {width: diameter, height: diameter, alignItems: 'center', justifyContent: 'center'},
   rotor: {position: 'absolute', width: diameter, height: diameter},
   half: {position: 'absolute', width: radius, height: diameter, overflow: 'hidden'},

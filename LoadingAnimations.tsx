@@ -295,6 +295,7 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
   highlighted = false,
   enableSheen = false,
   unstable_pressDelay = 0,
+  onTouchCancel,
   onPressIn,
   onPressOut,
   children,
@@ -407,6 +408,13 @@ export const TactileSpringPressable: React.FC<TactileSpringPressableProps> = Rea
       unstable_pressDelay={unstable_pressDelay}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
+      onTouchCancel={event => {
+        if (scaleOnly && pressed.current) {
+          pressed.current = false;
+          scale.setValue(1);
+        }
+        onTouchCancel?.(event);
+      }}
       style={[resolvedStyle, { transform: [{ scale }] }, pressedOpacity != null && activeScale < 1 && {
         opacity: scale.interpolate({inputRange: [activeScale, 1], outputRange: [pressedOpacity, 1], extrapolate: 'clamp'}),
       }]}

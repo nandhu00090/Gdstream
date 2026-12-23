@@ -38,38 +38,47 @@ async function render(stills: string[], fallback?: string, active = true) {
 }
 const image = (role: 'base' | 'incoming') =>
   tree!.root.findAllByType(Image).find(node => node.props.testID === 'backdrop-' + role);
-const load = () => act(async () => {
+const decode = () => act(async () => {
   const incoming = image('incoming')!;
   incoming.props.onLoad!({} as any);
   incoming.props.onLoadEnd!();
 });
+const load = async () => {
+  const first = !image('base');
+  await decode();
+  if (first) await tick(180);
+};
 const fail = () => act(async () => image('incoming')!.props.onError!({} as any));
 const tap = () => act(async () => tree!.root.findByType(NextButton).props.onPress());
 const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
 const fades = () => jest.mocked(Animated.timing).mock.calls.filter(([, config]) => config.duration === 900);
 const monograms = () => tree!.root.findAllByType(Text);
 
-test('first decoded backdrop fades over a touch-transparent shimmer and revisits are immediate', async () => {
+test('first decoded backdrop fades over a touch-transparent shimmer even after Fresco evicts a remembered URI', async () => {
   const scene = <CatalogArtMotion active><DetailBackdrops stills={['fresh-detail.jpg']} active
     scrollY={scroll} height={240} Button={NextButton}/></CatalogArtMotion>;
   await act(async () => { tree = Renderer.create(scene); });
   expect(tree!.root.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
   expect(image('incoming')?.props.pointerEvents).toBe('none');
-  await load();
+  await decode();
+  expect(tree!.root.findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
   expect(Animated.timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-    duration: 200, useNativeDriver: true, toValue: 1,
+    duration: 180, useNativeDriver: true, toValue: 1,
   }));
   await tick(200);
   expect(tree!.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
   await act(async () => tree!.unmount());
   await act(async () => { tree = Renderer.create(scene); });
-  expect(StyleSheet.flatten(image('incoming')!.props.style).opacity).toBe(1);
+  expect(tree!.root.findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
+  await act(async () => image('incoming')!.props.onLoadEnd!());
+  expect(tree!.root.findByProps({testID: 'obsidian-shimmer'})).toBeTruthy();
+  await load();
   expect(tree!.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
 });
 
 test('the five-second timer keeps the loaded base opaque until the staged image decodes and finishes its fade', async () => {
   await render(['a', 'b', 'c']);
-  expect(monograms()).toHaveLength(0);
+  expect(monograms()).toHaveLength(1);
   await load();
   const first = image('base')!;
   const second = image('incoming')!;
@@ -153,16 +162,16 @@ test('one surviving backdrop stays mounted with cycling stopped even after the l
   expect(monograms()).toHaveLength(0);
 });
 
-test('the monogram appears only with no candidates or after every still and backup has failed', async () => {
+test('the monogram remains throughout failed requests, retries and timeouts', async () => {
   await render(['', ' ']);
   expect(monograms()).toHaveLength(1);
   await render(['broken', 'broken', 'stalled'], 'backup');
-  expect(monograms()).toHaveLength(0);
+  expect(monograms()).toHaveLength(1);
   await fail();
   expect(image('incoming')?.props.source.uri).toBe('stalled');
   await tick(7000);
   expect(image('incoming')?.props.source.uri).toBe('backup');
-  expect(monograms()).toHaveLength(0);
+  expect(monograms()).toHaveLength(1);
   await fail();
   expect(tree!.root.findAllByType(Image)).toHaveLength(0);
   expect(monograms()).toHaveLength(1);

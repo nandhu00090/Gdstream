@@ -11,15 +11,19 @@ const root = path.resolve(__dirname, '..');
 const workflows = path.join(root, '.github/workflows');
 const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
-const trailerGate = "github.ref == 'refs/heads/feat/portrait-trailer'";
+const drafts = [
+  ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
+  ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.1'],
+];
 function lintWorkflow(source, file) {
   const doc = parseDocument(source);
   expect(doc.errors).toEqual([]);
   const workflow = doc.toJS();
   expect(workflow.permissions).toEqual({contents: 'read'});
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (file === 'build.yml' && name === 'trailer') {
-      expect(job.if).toBe(trailerGate);
+    const draft = drafts.find(([jobName]) => name === jobName);
+    if (file === 'build.yml' && draft) {
+      expect(job.if).toBe(`github.ref == 'refs/heads/${draft[1]}'`);
       expect(job.permissions).toEqual({contents: 'write'});
     } else if (job.permissions) expect(job.permissions).toEqual({contents: 'read'});
     for (const step of job.steps || []) {
@@ -47,10 +51,10 @@ test('floating action refs and reusable workflows fail the policy', () => {
 
 test('only main publishes production APKs to the public OTA channel', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer']);
+  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer', 'feat/open-ui-motion']);
   expect(workflow.on.push['paths-ignore']).toContain('workers/**');
   expect(workflow.on).toHaveProperty('workflow_dispatch');
-  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer']);
+  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer', 'motion']);
   const {steps} = workflow.jobs.build;
   const publish = steps.find(step => step.run?.includes('gh release create'));
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
@@ -68,17 +72,18 @@ test('only main publishes production APKs to the public OTA channel', () => {
   expect(artifact.with['retention-days']).toBe(1);
 });
 
-test('the trailer job is branch-scoped and uploads only verified APKs to drafts', () => {
+test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to drafts', (job, branch, tag) => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toContain('feat/portrait-trailer');
-  const {build, trailer} = workflow.jobs;
-  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer'");
+  expect(workflow.on.push.branches).toContain(branch);
+  const {build} = workflow.jobs;
+  const draft = workflow.jobs[job];
+  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'");
   const publisher = build.steps.find(step => step.run?.includes('gh release create'));
   expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
   expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
-  expect(trailer.if).toBe(trailerGate);
-  expect(JSON.stringify(trailer)).not.toMatch(/upload-artifact|onyx-releases|RELEASES_REPO_TOKEN|--draft=false|--prerelease=false|gh release (edit|delete)/);
-  const steps = trailer.steps;
+  expect(draft.if).toBe(`github.ref == 'refs/heads/${branch}'`);
+  expect(JSON.stringify(draft)).not.toMatch(/upload-artifact|onyx-releases|RELEASES_REPO_TOKEN|--draft=false|--prerelease=false|gh release (edit|delete)/);
+  const steps = draft.steps;
   const upload = steps.at(-1);
   const gate = steps.at(-2);
   expect(steps.at(-3).run).toContain('assembleRelease');
@@ -89,7 +94,7 @@ test('the trailer job is branch-scoped and uploads only verified APKs to drafts'
   expect(upload.if).toBe("success() && steps.verify.outcome == 'success'");
   expect(upload.env).toEqual({
     GH_REPO: '${{ github.repository }}', GH_TOKEN: '${{ github.token }}',
-    TAG: 'v2.0.18-trailer.13', APK: '${{ steps.release.outputs.apk }}',
+    TAG: tag, APK: '${{ steps.release.outputs.apk }}',
   });
   expect(steps.find(step => step.id === 'release').run).toContain('apk=Onyx-' + upload.env.TAG + '.apk');
   expect(upload.run).toContain('(.draft and .prerelease)');
@@ -103,7 +108,9 @@ test.each([
   ['ambiguous', 'true\ntrue', 1, []],
   ['API failure', 'error', 1, []],
 ])('Trailer delivery handles %s without publishing or touching other releases', (_, state, status, commands) => {
-  const step = parseDocument(read('build.yml')).toJS().jobs.trailer.steps.at(-1);
+  const jobs = parseDocument(read('build.yml')).toJS().jobs;
+  const step = jobs.trailer.steps.at(-1);
+  expect(jobs.motion.steps.at(-1).run).toBe(step.run);
   const tag = step.env.TAG;
   const apk = 'Onyx-' + tag + '.apk';
   // No network, credentials or external binaries. Exercise the actual workflow shell.

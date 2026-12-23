@@ -1,6 +1,8 @@
+import {PlayingEpisode} from './EpisodeCardFrame';
+import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, ScrollView, StatusBar, StyleSheet, Text, View} from 'react-native';
+import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
@@ -38,8 +40,8 @@ function EpisodeSkeleton({phase, index}: {phase: Animated.Value; index: number})
   </View>;
 }
 
-const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, recordFocus, phase, enter, visible, reduced}: {
-  row: SeriesEpisodeRow; index: number; Button: ButtonType;
+const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, details, recordFocus, phase, enter, visible, reduced}: {
+  playing?: 'paused' | 'playing'; row: SeriesEpisodeRow; index: number; Button: ButtonType;
   details: (file: any) => void; recordFocus: (folder: boolean, id: string) => void;
   phase: Animated.Value; enter: boolean; visible: boolean; reduced: boolean;
 }) {
@@ -70,7 +72,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
   return <View style={s.episode}>
     <Button catalog mediaCard activeScale={reduced ? 1 : .96} focusId={id} style={s.episodeButton} focusedStyle={s.focus}
       onFocus={() => recordFocus(true, id)} accessibilityRole="button"
-      accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title}
+      accessibilityLabel={'Episode details, S' + row.season + ' E' + row.episode + ', ' + row.title + (playing ? ', ' + playing : '')}
       onPress={() => { navigationHaptics.selection(); details(row.file); }}>
       <View testID="series-episode-card">
         <Animated.View style={[s.episodeContent, {opacity: reveal, transform: [{translateY: reveal.interpolate({
@@ -82,6 +84,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
               resizeMode="cover" fadeDuration={120} onError={() => setFailed(uri)}/>}
             {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
+            {playing && !row.pending && <PlayingEpisode animate={playing === 'playing' && !reduced && visible}/>}
             {row.progress > 0 && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, row.progress)}%`}]} /></View>}
           </View>
           <View style={s.copy}><Text style={s.name} numberOfLines={3} ellipsizeMode="tail">{row.episode}. {row.title}</Text></View>
@@ -96,7 +99,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, index, Button, details, 
 
 type Props = {
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
-  episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
+  playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
@@ -104,7 +107,7 @@ type Props = {
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
 export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
-  episodes, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
+  episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [longSynopsis, setLongSynopsis] = useState(false);
@@ -126,8 +129,8 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const [insets, measureInsets] = useCatalogInsets(visible, initialWindowMetrics?.insets ?? {
     top: Platform.isTV ? 0 : StatusBar.currentHeight || 0, bottom: 0, left: 0, right: 0,
   });
-  const collapse = Math.max(60, width * 9 / 16 - 50);
-  const sticky = scroll.interpolate({inputRange: [0, collapse * .55, collapse], outputRange: [0, 0, 1], extrapolate: 'clamp'});
+  const collapse = Math.max(60, width * 9 / 16);
+  const sticky = scroll.interpolate({inputRange: [collapse * .6, collapse * .9], outputRange: [0, 1], extrapolate: 'clamp'});
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
   const large = largeArtworkScreen(width, height, Platform.isTV);
   const english = displayArtwork(landscape?.english, 'hero', large);
@@ -157,8 +160,9 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     return () => wave.stop();
   }, [pending, visible, shimmer, reduced]);
   const renderRow = useCallback(({item, index}: {item: SeriesEpisodeRow; index: number}) =>
-    <EpisodeRow row={item} index={index} Button={Button} details={details} recordFocus={recordFocus}
-      phase={shimmer} enter={enter} visible={visible} reduced={reduced}/>, [Button, details, recordFocus, shimmer, enter, visible, reduced]);
+    <EpisodeRow row={item} playing={item.key === playingKey ? (paused ? 'paused' : 'playing') : undefined}
+      index={index} Button={Button} details={details} recordFocus={recordFocus}
+      phase={shimmer} enter={enter} visible={visible} reduced={reduced}/>, [playingKey, paused, Button, details, recordFocus, shimmer, enter, visible, reduced]);
   useEffect(() => {
     if (reduced) { reveal.setValue(expanded ? 1 : 0); return; }
     const motion = Animated.timing(reveal, {toValue: expanded ? 1 : 0, duration: 180,
@@ -174,6 +178,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const format = [rows[0]?.quality, ...(active?.specs || [])];
   const score = Number(rating);
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
+    ...format.filter(v => v && /^(4K|HD|UHD|2160p|1080p|720p|HDR|DV|Dolby Vision|HLG)/i.test(v)),
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
@@ -206,20 +211,18 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
         </>}
         <View style={[s.controls, gutters]}>
           {!inlineHeader && <>
-            <ScrollView testID="series-metadata" horizontal focusable={false} showsHorizontalScrollIndicator={false}
-              style={s.chipViewport} contentContainerStyle={s.chips}>
-              {chips.map(label => {
+            <MetadataBadges id="series-metadata" style={s.chipViewport} gap={6} Button={Button} labels={chips}
+              pending={emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
+              render={label => {
                 const gold = label.startsWith('★') || label === '4K';
                 return <View key={label} style={[s.chip, gold && s.goldChip]}>
                   <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
                 </View>;
-              })}
-              {emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
-            </ScrollView>
+              }}/>
             <View testID="series-actions" style={s.actions}>
               {action ? <View style={s.primary}>
                 <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
-                  accessibilityRole="button" onPress={() => { navigationHaptics.selection(); start(action); }}>
+                  accessibilityRole="button" onPress={() => { navigationHaptics.impactLight(); start(action); }}>
                   <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
                 </Button>
               </View> : emptyLoading && <View testID="series-play-skeleton" pointerEvents="none" style={[s.primary, s.placeholder, s.playSkeleton]}/>}
@@ -279,12 +282,12 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
           onPress={() => details(file)}><Text numberOfLines={2} style={s.body}>{file.name}</Text><Icon name="chevron-right" color="white" size={18}/></Button>)}</View> : undefined}
     />
     {!inlineHeader && <View pointerEvents="box-none" style={s.sticky}>
-      <DetailHeaderGlass scrollY={scroll} active={visible}/>
+      <DetailHeaderGlass scrollY={scroll}/>
       <View style={[s.nav, gutters, {marginTop: insets.top}]} pointerEvents="box-none">
         <Button catalog touchScaleOnly focusId="f_back" style={s.back} focusedStyle={s.focus}
           accessibilityRole="button" accessibilityLabel="Back" onPress={back}><Icon name="arrow-back" size={22} color="white"/></Button>
         <Animated.Text numberOfLines={1} style={[s.navTitle, {opacity: sticky, transform: [{translateY: sticky.interpolate({
-          inputRange: [0, 1], outputRange: [8, 0],
+          inputRange: [0, 1], outputRange: [reduced ? 0 : 5, 0],
         })}]}]}>{title}</Animated.Text>
       </View>
     </View>}
@@ -304,7 +307,6 @@ const s = StyleSheet.create({
   badgeSkeleton: {width: 90, height: 22, borderRadius: 6, backgroundColor: '#171A22'},
   synopsisSkeleton: {height: 82, paddingTop: 5, gap: 10},
   chipViewport: {flexGrow: 0, minHeight: 24},
-  chips: {flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6},
   chip: {paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.06)'},
   chipText: {fontFamily: bold, fontVariant: ['tabular-nums'], fontSize: 11, lineHeight: 16, color: '#E6E5EA'},
   goldChip: {backgroundColor: 'rgba(216,177,106,0.10)', borderColor: 'rgba(216,177,106,0.28)'}, goldText: {color: '#F1D299'},

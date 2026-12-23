@@ -4,6 +4,10 @@ import {OnyxWordmark, HomeLogoDestination, homeBrandHeight, homeHeaderInset, hom
 import {launchSize} from './OnyxLogo';
 import {nativeMotion} from './OnyxGlass';
 
+const flightMs = 500;
+// The shared clock is already eased. Map the last 170ms of the cubic flight.
+export const shellRevealStart = 1 - Math.pow(170 / flightMs, 3);
+
 export type LogoRect = {x: number; y: number; width: number; height: number};
 
 export function HomeLogoFlight({active, source, sourceRect, progress, finished, sourceMark, children}: {
@@ -53,7 +57,7 @@ export function HomeLogoFlight({active, source, sourceRect, progress, finished, 
   const prepared = frames !== null;
   useLayoutEffect(() => {
     if (!active || !prepared) return;
-    const run = Animated.timing(progress, {...nativeMotion, toValue: 1, duration: 500,
+    const run = Animated.timing(progress, {...nativeMotion, toValue: 1, duration: flightMs,
       easing: Easing.out(Easing.cubic)});
     let live = true;
     run.start(({finished: done}) => { if (live && done) finished(); });

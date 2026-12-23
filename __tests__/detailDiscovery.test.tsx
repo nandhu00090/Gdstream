@@ -1,7 +1,7 @@
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {FlatList, Pressable, Image, Text} from 'react-native';
+import {FlatList, Pressable, Image, Text, StyleSheet} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {catalogJson} from '../catalogRequests';
 import {DetailAbout, DetailDiscovery} from '../src/components/DetailDiscovery';
@@ -47,10 +47,15 @@ test('cast portraits, monograms, credits and About render; recommendations open 
     const portrait = tree.root.findByProps({testID: 'cast-avatar'});
     expect(portrait.props.pointerEvents).toBe('none');
     expect(portrait.props.source.cache).toBe('force-cache');
-    expect(tree.root.findByProps({testID: 'obsidian-shimmer'}).props.pointerEvents).toBe('none');
+    // Reserve the same circle and keep initials underneath the native bitmap.
+    expect(labels()).toContain('TB');
+    const initials = tree.root.findByProps({children: 'TB'});
+    const bitmap = () => tree.root.findByType(Image);
+    expect(StyleSheet.flatten(bitmap().props.style).opacity).toBe(0);
     await act(async () => { portrait.props.onLoad(); portrait.props.onLoadEnd(); });
     expect(tree.root.findAllByProps({testID: 'obsidian-shimmer'})).toHaveLength(0);
-    expect(labels()).not.toContain('TB');
+    expect(StyleSheet.flatten(bitmap().props.style).opacity).toBe(1);
+    expect(tree.root.findByProps({children: 'TB'})).toBe(initials);
     await act(async () => portrait.props.onError());
     expect(labels()).toContain('TB');
     const cards = tree.root.findAllByType(Button).filter(n => n.props.accessibilityRole === 'button');

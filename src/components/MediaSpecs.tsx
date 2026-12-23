@@ -1,42 +1,41 @@
 import {useCatalogWindow} from './CatalogWindow';
-import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, LayoutAnimation, Platform, StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, Easing, Platform, StyleSheet, Text, View} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {MetallicSweep, useIsAppActive} from '../../LoadingAnimations';
 
-const coldReveal = {tileStep: 60, duration: 220, trackStep: 35};
-const cachedReveal = {tileStep: 30, duration: 155, trackStep: 25};
-type Cadence = typeof coldReveal;
 type Status = 'lookup' | 'scanning' | 'ready' | 'unavailable';
 
-export function SpecReveal({tile = false, delayMs, durationMs = 180, style, children}: React.PropsWithChildren<{
-  tile?: boolean; delayMs: number; durationMs?: number; style?: StyleProp<ViewStyle>;
-}>) {
-  const phase = useRef(new Animated.Value(0)).current;
+export function SpecTile({children}: React.PropsWithChildren) {
+  return <View style={specStyles.tile}>
+    <View pointerEvents="none" style={styles.rim}/>
+    {children}
+  </View>;
+}
+
+export function SpecReveal({instant, children}: React.PropsWithChildren<{instant: boolean}>) {
+  const phase = useRef(new Animated.Value(instant ? 1 : 0)).current;
   useEffect(() => {
-    const motion = Animated.timing(phase, {toValue: 1, delay: delayMs, duration: durationMs,
+    if (instant) { phase.setValue(1); return; }
+    const motion = Animated.timing(phase, {toValue: 1, duration: 100,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
     motion.start();
     return () => motion.stop();
-  }, [phase, delayMs, durationMs]);
-  const translateY = phase.interpolate({inputRange: [0, 1], outputRange: [tile ? 12 : 8, 0]});
-  const transform = tile ? [{translateY}, {scale: phase.interpolate({inputRange: [0, 1], outputRange: [0.96, 1]})}] : [{translateY}];
-  return <Animated.View style={[tile && specStyles.tile, style, {opacity: phase, transform}]}>
-    {tile && <View pointerEvents="none" style={styles.rim} />}
-    {children}
-  </Animated.View>;
+  }, [phase, instant]);
+  return <Animated.View style={{opacity: phase, gap: 12}}>{children}</Animated.View>;
 }
 
-function ScanBadge({visible, pulse}: {visible: boolean; pulse: Animated.AnimatedInterpolation<number>}) {
+function ScanBadge({visible, pulse, instant}: {visible: boolean; instant?: boolean; pulse: Animated.AnimatedInterpolation<number>}) {
   const [mounted, setMounted] = useState(visible);
   const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   useEffect(() => {
+    if (instant) { setMounted(visible); opacity.setValue(visible ? 1 : 0); return; }
     if (visible) setMounted(true);
     const fade = Animated.timing(opacity, {toValue: visible ? 1 : 0, duration: 160, useNativeDriver: true, isInteraction: false});
     fade.start(({finished}) => { if (finished && !visible) setMounted(false); });
     return () => fade.stop();
-  }, [visible, opacity]);
+  }, [visible, opacity, instant]);
   if (!visible && !mounted) return null;
   return <Animated.View accessibilityLiveRegion="polite" importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
     style={[styles.badge, {opacity}]}>
@@ -64,14 +63,12 @@ function SpecsSkeleton({instant, pulse}: {instant?: boolean; pulse: Animated.Ani
 export function MediaSpecsCard({instant, control, closeButton, title, status, filename, children}: {
   instant?: boolean; control: React.ComponentProps<typeof ChoiceModal>['control']; closeButton: React.ReactElement;
   title: string; status: Status; filename: string;
-  children: (cadence: Cadence) => React.ReactNode;
+  children: (tracksReady: boolean) => React.ReactNode;
 }) {
   const {height} = useCatalogWindow();
   // Keep dense track groups off the native slide's critical path.
   const [presented, setPresented] = useState(!!instant);
   const entered = React.useCallback(() => setPresented(true), []);
-  const [cadence, setCadence] = useState<Cadence | null>(status === 'ready' ? cachedReveal : null);
-  const sawScan = useRef(false);
   const loading = status === 'scanning' || status === 'lookup';
   const pulse = useRef(new Animated.Value(0)).current;
   const active = useIsAppActive();
@@ -82,16 +79,6 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
     loop.start();
     return () => loop.stop();
   }, [active, loading, pulse, instant]);
-  // Schedule layout before swapping the placeholder for potentially taller track rows.
-  useLayoutEffect(() => {
-    if (status === 'scanning') sawScan.current = true;
-    if (status === 'ready' && !cadence) {
-      if (!instant) LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setCadence(sawScan.current ? coldReveal : cachedReveal);
-    } else if (status !== 'ready' && cadence) {
-      setCadence(null);
-    }
-  }, [status, cadence, instant]);
   const breath = pulse.interpolate({inputRange: [0, 0.5, 1], outputRange: [0.62, 1, 0.62]});
   // Keep the header stationary when the placeholder gives way to measured rows.
   return <ChoiceModal cardStyle={styles.surface} onLightweightEntry={entered} compactBottom instant={instant} control={control} sheet staticContent
@@ -101,12 +88,12 @@ export function MediaSpecsCard({instant, control, closeButton, title, status, fi
       <Icon name="tune" size={17} color="#BFC2CE" />
       <View style={styles.headerCopy}>
         <Text accessibilityRole="header" style={styles.headerTitle}>{title}</Text>
-        <ScanBadge visible={loading} pulse={breath} />
+        <ScanBadge visible={loading} pulse={breath} instant={instant}/>
       </View>
       {closeButton}
     </View>
   </>}>
-    {status === 'ready' && cadence && presented ? children(cadence) : status !== 'unavailable' &&
+    {status === 'ready' ? children(presented || !!instant) : status !== 'unavailable' &&
       <SpecsSkeleton instant={!presented || instant} pulse={breath} />}
     <View testID="spec-source-file" style={styles.source}>
       <Text style={specStyles.label}>SOURCE FILE</Text>

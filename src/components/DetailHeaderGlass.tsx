@@ -2,7 +2,7 @@ import React, {useMemo} from 'react';
 import {Animated, Platform, StyleSheet, View} from 'react-native';
 import {GlassSurface} from './GlassSurface';
 
-export function DetailHeaderGlass({scrollY, active}: {scrollY: Animated.Value; active: boolean}) {
+export function DetailHeaderGlass({scrollY, active = false}: {scrollY: Animated.Value; active?: boolean}) {
   const opacity = useMemo(() => scrollY.interpolate({
     inputRange: [16, 48], outputRange: [0, 1], extrapolate: 'clamp',
   }), [scrollY]);

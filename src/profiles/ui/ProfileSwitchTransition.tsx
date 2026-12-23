@@ -1,7 +1,7 @@
 import React, {useLayoutEffect, useRef, useState} from 'react';
 import {Animated, BackHandler, Easing, StyleSheet, View, useWindowDimensions} from 'react-native';
 import {nativeMotion} from '../../components/OnyxGlass';
-import {navigationHaptics} from '../../utils/navigationHaptics';
+import {onyxHaptics} from '../../utils/onyxHaptics';
 import {Portrait} from './ProfileControls';
 
 export type AvatarRef = React.RefObject<React.ComponentRef<typeof View> | null>;
@@ -87,7 +87,7 @@ export function ProfileSwitchTransition({avatarId, source, destination, dock, pr
       easing: Easing.inOut(Easing.cubic)});
     motion.start(() => {
       if (!live) return;
-      navigationHaptics.selection();
+      onyxHaptics.confirm();
       callbacks.current.finish();
     });
     return () => { live = false; motion.stop(); };

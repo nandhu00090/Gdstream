@@ -267,7 +267,15 @@ test.each(['profiles', 'home'] as const)('the logo docks over solid obsidian bef
   expect(header().props.style.opacity).toBe(0);
   expect(tree.root.findAllByProps({children: 'WELCOME BACK'})).toHaveLength(0);
   expect(tree.root.findAllByProps({children: "Who's Watching?"})).toHaveLength(0);
-  expect(StyleSheet.flatten(tree.root.findByProps({testID: 'launch-obsidian'}).props.style)).toMatchObject({backgroundColor: '#05060A', opacity: 1});
+  const splash = StyleSheet.flatten(tree.root.findByProps({testID: 'launch-obsidian'}).props.style);
+  expect(splash.backgroundColor).toBe('#05060A');
+  if (route === 'home') {
+    const clock = jest.mocked(Animated.timing).mock.calls.find(([, config]) => config.duration === 500)![0] as Animated.Value;
+    await act(async () => clock.setValue(1 - Math.pow(170 / 500, 3)));
+    expect(splash.opacity.__getValue()).toBeCloseTo(1);
+    await act(async () => clock.setValue(1 - Math.pow(85 / 500, 3)));
+    expect(splash.opacity.__getValue()).toBeCloseTo(.125);
+  } else expect(splash.opacity).toBe(1);
   await finishStage(500);
   expect(tree.root.findAllByProps({children: "Who's Watching?"}).length > 0).toBe(route === 'profiles');
   expect(header().props.style.opacity).toBe(1);

@@ -1,3 +1,5 @@
+import {SelectionCheck} from './SelectionCheck';
+import {navigationHaptics} from '../utils/navigationHaptics';
 import React from 'react';
 import {StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {ChoiceModal} from './ChoiceModal';
@@ -81,6 +83,7 @@ export function VersionSheet({playingIndex, instant, Button, options, selectedIn
   control: React.ComponentProps<typeof ChoiceModal>['control']; choose: (index: number) => void;
 }) {
   const {height} = useWindowDimensions();
+  const [picked, setPicked] = React.useState<number>();
   return <ChoiceModal instant={instant} control={control} sheet scrollProps={{style: {maxHeight: height * 0.68}, contentContainerStyle: s.rows}} dragHeader={<>
     <View style={s.handle} />
     <View style={s.sheetHeader}>
@@ -91,18 +94,19 @@ export function VersionSheet({playingIndex, instant, Button, options, selectedIn
     </View>
   </>}>
       {options.map((option, index) => {
-        const selected = index === selectedIndex;
+        const selected = index === (picked ?? selectedIndex);
         return <Button key={option.key} catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio"
           accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.quality, option.detail, playingIndex === index && 'Playing'].filter(Boolean).join(', ')}
           focusScale={1} activeScale={instant ? 1 : 0.96} glowBorderRadius={12}
           focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={() => {
             if (control.closing) return;
+            if (!selected) { navigationHaptics.selection(); setPicked(index); }
             control.close();
             if (!selected) choose(index);
           }}>
           <VersionText option={option} selected={selected} />
           {playingIndex === index && <PlayingBadge />}
-          <View style={[s.ring, selected && s.checked]}>{selected && <Icon name="check" size={13} color="#07080C" />}</View>
+          <View style={s.ring}><SelectionCheck selected={selected} instant={instant}/></View>
         </Button>;
       })}
   </ChoiceModal>;
@@ -133,5 +137,5 @@ const s = StyleSheet.create({
   detail: {fontFamily: 'PlusJakartaSans-Medium', fontVariant: ['tabular-nums'], fontSize: 12, lineHeight: 15,
     includeFontPadding: false, color: 'rgba(255,255,255,0.62)'},
   ring: {alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)'},
-  checked: {backgroundColor: '#FFFFFF'},
+
 });

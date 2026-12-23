@@ -41,3 +41,24 @@ const s = StyleSheet.create({
   title: {height: 8, width: '71%', borderRadius: 4, backgroundColor: '#282B34'},
   rating: {height: 6, width: '31%', borderRadius: 3, backgroundColor: '#1C1E25'},
 });
+
+// A single native clock for the playing row. Never subscribe the list to player time.
+export function PlayingEpisode({animate}: {animate: boolean}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    phase.setValue(0);
+    if (!animate) return;
+    const loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: 740, easing: Easing.linear,
+      useNativeDriver: true, isInteraction: false}));
+    loop.start();
+    return () => loop.stop();
+  }, [animate, phase]);
+  return <View pointerEvents="none" testID="playing-episode" style={{
+    position: 'absolute', bottom: 6, left: 5, backgroundColor: '#07080CE6', borderRadius: 5,
+    padding: 4, flexDirection: 'row', gap: 2,
+  }}>
+    {[[.5, 1, .3, .5], [1, .4, .7, 1], [.7, .3, 1, .7]].map((outputRange, i) =>
+      <Animated.View key={i} style={{height: 11, width: 2, backgroundColor: 'white', transformOrigin: 'bottom',
+        transform: [{scaleY: phase.interpolate({inputRange: [0, .33, .66, 1], outputRange})}]}}/>)}
+  </View>;
+}

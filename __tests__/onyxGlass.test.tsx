@@ -1,11 +1,12 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import {AccessibilityInfo, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
+import {AccessibilityInfo, Alert, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaInsetsContext} from 'react-native-safe-area-context';
 import {VersionSheet} from '../src/components/VersionCard';
 import {MediaSpecsCard} from '../src/components/MediaSpecs';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
-import {LiquidBottomBar} from '../src/components/LiquidBottomBar';
+import {fitBadges, MetadataBadges} from '../src/components/MetadataBadges';
+import {dockTransfer, LiquidBottomBar} from '../src/components/LiquidBottomBar';
 import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {BlurView} from '@nguyenduy1412/react-native-blur';
 import {StudioDiagnostics} from '../src/components/StudioDiagnostics';
@@ -332,3 +333,47 @@ test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(
     }
   },
 );
+
+test('222dp badges reserve a full overflow target and right gutter as fonts grow', () => {
+  const widths = [34, 42, 28, 48, 75];
+  expect(fitBadges(widths, 222, 5, 34)).toBe(4);
+  expect(fitBadges(widths.map(w => w * 1.3), 222, 5, 42)).toBe(3);
+  expect(fitBadges(widths, 259, 5, 34)).toBe(5);
+  expect(fitBadges(widths, 52, 5, 34)).toBe(0);
+});
+
+test.each([[0, 1], [3, 0]])('dock labels and icon follow the pill from %i to %i', (from, to) => {
+  const selection = new Animated.Value(from);
+  const transfer = dockTransfer(selection, from, to)!;
+  const values = () => [transfer.out, transfer.incoming, transfer.emphasis].map(v => (v as any).__getValue());
+  expect(values()).toEqual([1, 0, 1]);
+  selection.setValue(from + (to - from) * .76);
+  expect(values()[0]).toBe(0);
+  expect(values()[1]).toBeGreaterThan(0);
+  expect(values()[2]).toBeCloseTo(1.06);
+  selection.setValue(to);
+  expect(values()).toEqual([0, 1, 1]);
+});
+
+test('measured attributes expose a focusable +N and restore complete badges when space grows', async () => {
+  const labels = ['2026', '★ 7.1', '4K', 'HDR10', 'Multi Audio'];
+  await tap(() => { tree = Renderer.create(<MetadataBadges id="attributes" Button={View} style={{}} gap={5}
+    labels={labels} render={label => <Text>{label}</Text>}/>); });
+  const row = () => tree.root.findByProps({testID: 'attributes'});
+  const layout = (width: number) => ({nativeEvent: {layout: {width}}});
+  const cells = row().findAllByType(View).filter(v => v.props.onLayout && v.findAllByType(Text).length === 1);
+  expect(cells).toHaveLength(6);
+  await tap(() => {
+    row().props.onLayout(layout(222));
+    cells.forEach((v, i) => v.props.onLayout!(layout([34, 42, 28, 48, 75, 34][i]) as any));
+  });
+  const more = row().findByProps({focusId: 'attributes_more'});
+  expect(more.props.accessibilityLabel).toBe('Show all attributes, 1 more');
+  expect(row().findAllByProps({children: 'Multi Audio'})).toHaveLength(0);
+  const display = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await tap(more.props.onPress);
+  expect(display).toHaveBeenCalledWith('All attributes', labels.join('  •  '));
+  await tap(() => row().props.onLayout(layout(300)));
+  expect(row().findAllByProps({focusId: 'attributes_more'})).toHaveLength(0);
+  expect(row().findAllByType(Text).map(t => t.props.children)).toEqual(labels);
+});

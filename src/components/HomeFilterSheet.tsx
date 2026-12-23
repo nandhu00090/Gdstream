@@ -2,6 +2,7 @@ import React from 'react';
 import {Platform, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {ChoiceModal, useSheetInsets, type useChoiceModal} from './ChoiceModal';
+import {SelectionCheck} from './SelectionCheck';
 import {glass, type CatalogButton} from './OnyxGlass';
 import {dockHeight} from './LiquidBottomBar';
 import {onyxHaptics} from '../utils/onyxHaptics';
@@ -25,7 +26,7 @@ export function HomeFilterSheet({value, change, inset, Button, control, instant}
   function pill(id: string, label: string, selected: boolean, next: HomeFilters) {
     return <Button catalog android_disableSound focusId={'filter_' + id} accessibilityRole="button" accessibilityLabel={label}
       accessibilityState={{selected}} focusedStyle={glass.focus} style={[s.pill, selected && s.selected]}
-      onPress={() => apply(next)}><Text style={[s.option, selected && s.selectedText]}>{label}</Text></Button>;
+      onPress={() => apply(next)}><SelectionCheck selected={selected} instant={instant}/><Text style={[s.option, selected && s.selectedText]}>{label}</Text></Button>;
   }
   return <ChoiceModal instant={instant} control={control} floating staticContent cardStyle={[s.sheet, !Platform.isTV && {marginBottom: bottom,
     maxHeight: Math.max(112, height - bottom - Math.max(44, safe.top + 8))}]} dragHeader={<>
@@ -56,8 +57,8 @@ const s = StyleSheet.create({
   close: {alignItems: 'center', justifyContent: 'center', width: 42, height: 42, borderRadius: 21},
   reset: {paddingHorizontal: 12, minHeight: 40, borderRadius: 16, justifyContent: 'center'},
   section: {fontFamily: 'PlusJakartaSans-SemiBold', fontSize: 12, color: '#B8B9C8'},
-  row: {flexDirection: 'row', gap: 8, marginVertical: 5},
-  pill: {minHeight: 42, paddingHorizontal: 14, justifyContent: 'center', borderRadius: 22,
+  row: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 5},
+  pill: {minHeight: 42, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 4, justifyContent: 'center', borderRadius: 22,
     borderColor: '#FFFFFF24', borderWidth: 1, backgroundColor: '#FFFFFF09'},
   selected: {borderColor: '#FFFFFF88', backgroundColor: '#FFFFFF16'},
   option: {fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: '#B7B8C7'},

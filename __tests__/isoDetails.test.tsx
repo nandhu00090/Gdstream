@@ -21,7 +21,7 @@ import {DetailBackdrops} from '../src/components/DetailBackdrops';
 import {StreamLoadingCover} from '../src/player/StreamLoadingCover';
 import {episodeIdentity} from '../src/components/episodeMetadata';
 import {MicroPill} from '../src/components/CatalogArt';
-import {MediaSpecsCard, SpecReveal, specStyles} from '../src/components/MediaSpecs';
+import {MediaSpecsCard, SpecReveal, SpecTile, specStyles} from '../src/components/MediaSpecs';
 import {BitrateMeterBar, SeekBurstOverlay} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
@@ -337,15 +337,18 @@ test('Full Specs slides in before mounting dense tracks and expanding subtitles 
   expect(StyleSheet.flatten(sheet.props.style).backgroundColor).toBe('#12141B');
   expect(sheet.findAllByType(GlassSurface)).toHaveLength(0);
   expect(StyleSheet.flatten(card.findByProps({testID: 'sheet-scrim'}).props.style).backgroundColor).toBe('rgba(0,0,0,0.62)');
-  const rows = () => card.findAllByType(SpecReveal);
-  expect(rows()).toHaveLength(0);
+  const tiles = () => card.findAllByType(SpecTile);
+  expect(tiles()).toHaveLength(4);
+  expect(renderedText(card.findByProps({testID: 'spec-audio-summary'}))).toContain('Tamil');
+  expect(card.findAllByType(SpecReveal)).toHaveLength(0);
+  const contents = tiles().map(n => n.props.children);
   await finishSpecsEntrance();
-  expect(rows()).toHaveLength(4 + 1 + 6);
-  const contents = rows().slice(0, 5).map(n => n.props.children);
+  const tracks = card.findByType(SpecReveal);
+  expect(renderedText(tracks)).toContain('Track 5');
+  expect(renderedText(tracks)).not.toContain('Track 6');
   await pressControl('detail_subs_toggle');
-  expect(rows()).toHaveLength(4 + 1 + 32);
-  const expanded = rows();
-  contents.forEach((children, i) => expect(expanded[i].props.children).toBe(children));
+  expect(renderedText(tracks)).toContain('Track 31');
+  contents.forEach((children, i) => expect(tiles()[i].props.children).toBe(children));
 }, 20000);
 
 test('a direct stream scan reveals the bento before its tracks and cached Details use the fast cadence', async () => {
@@ -377,23 +380,19 @@ test('a direct stream scan reveals the bento before its tracks and cached Detail
   expect(card.findAllByProps({focusId: 'detail_source_btn'})).toHaveLength(0);
   expect(StyleSheet.flatten(card.findByType(ScrollView).props.style)).toMatchObject({flexGrow: 0, maxHeight: expect.any(Number)});
   expect(StyleSheet.flatten(card.findByType(ScrollView).props.style).height).toBeUndefined();
-  const layout = jest.spyOn(LayoutAnimation, 'configureNext');
-  try {
-    await Renderer.act(async () => finish(info));
-    expect(layout).toHaveBeenCalledWith(LayoutAnimation.Presets.easeInEaseOut);
-    expect(card.props.status).toBe('ready');
-    expect(card.findByProps({testID: 'spec-source-file'})).toBe(source);
-    expect(reveals().map(n => n.props.delayMs)).toEqual([0, 60, 120, 180, 400, 435, 470]);
-    expect(renderer.root.findByType(BitrateMeterBar).props).toMatchObject({bitrateMbps: 72.98, delayMs: 280});
-    await closeSpecs();
-    await press('detail_back_btn');
-    await press('card_0');
-    await pressControl('detail_specs_btn');
-    await finishSpecsEntrance();
-    expect(reveals().filter(n => n.props.tile).map(n => n.props.delayMs)).toEqual([0, 30, 60, 90]);
-    expect(renderedText(renderer.toJSON())).not.toContain('Scanning streams...');
-    expect(inspect).toHaveBeenCalledTimes(1);
-  } finally { layout.mockRestore(); }
+  await Renderer.act(async () => finish(info));
+  expect(card.props.status).toBe('ready');
+  expect(card.findByProps({testID: 'spec-source-file'})).toBe(source);
+  expect(card.findAllByType(SpecTile)).toHaveLength(4);
+  expect(reveals()).toHaveLength(1);
+  expect(renderer.root.findByType(BitrateMeterBar).props).toMatchObject({bitrateMbps: 72.98, delayMs: 0});
+  await closeSpecs();
+  await press('detail_back_btn');
+  await press('card_0');
+  await pressControl('detail_specs_btn');
+  expect(renderer.root.findAllByType(SpecTile)).toHaveLength(4);
+  expect(renderedText(renderer.toJSON())).not.toContain('Scanning streams...');
+  expect(inspect).toHaveBeenCalledTimes(1);
 }, 20000);
 
 test('reopening the same archive member while its native MediaInfo scan is pending joins that scan', async () => {
@@ -1235,6 +1234,7 @@ test('episode Details follows real download events and preserves active and comp
     expect(renderedText(tile())).toContain('99%');
     await update({status: 'paused', progress: 83, downloadedBytes: 830});
     expect(tile().props.accessibilityLabel).toBe('Paused');
+    expect(tile().findByProps({testID: 'download-orbit'})).toBeTruthy();
     await update({status: 'error', progress: 83, downloadedBytes: 830});
     expect(tile().props.accessibilityLabel).toBe('Failed');
     await pressControl('detail_dl_btn');
@@ -2519,7 +2519,7 @@ test('frosted Search dismisses the keyboard on a result tap', async () => {
   await Renderer.act(async () => input.props.onFocus());
   const row = renderer.root.findByProps({testID: 'search-glass'});
   expect(row.findByType(GlassSurface)).toBeDefined();
-  expect(StyleSheet.flatten(row.props.style).borderColor).toBe('#FFFFFF80');
+  expect(StyleSheet.flatten(row.findByProps({testID: 'search-focus-ring'}).props.style).borderColor).toBe('#FFFFFF80');
   const dismiss = jest.spyOn(Keyboard, 'dismiss');
   try {
     await tapPoster('card_0');
@@ -2984,13 +2984,14 @@ test('a cold Home keeps its catalog list and replaces only the reserved Hero slo
   await mount();
   const list = renderer.root.findByType(FlatList);
   expect(list.props.ListHeaderComponent).toBeDefined();
+  const heroHost = renderer.root.findByProps({testID: 'home-hero-viewport'});
   expect(renderer.root.findByProps({testID: 'hero-placeholder'})).toBeDefined();
   await Renderer.act(async () => reply(JSON.stringify({data: {files: [
     {name: 'Example.2009.iso', size: '50000000000', id: 'outer', mimeType: 'application/octet-stream'},
   ]}})));
   expect(renderer.root.findAllByType(FlatList)).toContain(list);
   expect(renderer.root.findAllByProps({testID: 'hero-placeholder'})).toHaveLength(0);
-  expect(renderer.root.findByProps({testID: 'home-hero-viewport'})).toBeDefined();
+  expect(renderer.root.findByProps({testID: 'home-hero-viewport'})).toBe(heroHost);
 });
 
 test('only an explicit refresh bypasses the library edge cache', async () => {

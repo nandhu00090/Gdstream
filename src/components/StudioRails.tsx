@@ -1,6 +1,7 @@
 import {useCatalogWindow} from './CatalogWindow';
 import {heroAmbientColor, heroImageLoaded, markHeroImageLoaded, prefetchHeroImage} from './heroAmbient';
 import {ObsidianShimmer} from './ObsidianShimmer';
+import {LiveBackdrop} from './GlassSurface';
 import {HeroAmbientSource} from './HeroAmbientFrame';
 import {useReducedMotion} from './OnyxGlass';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -34,12 +35,15 @@ const HeroSlide = React.memo(function HeroSlide(props: SlideProps) {
     if (logo) void prefetchHeroImage(logo);
     if (props.canonical && props.selected) ambient(image);
   }, [props.warm, props.canonical, props.selected, image, logo, ambient]);
-  return <SlideArtwork key={JSON.stringify([image, logo, art?.heroBackdropIsTextless, art?.unverifiedTextlessBackdrop, props.title])}
+  return <SlideArtwork key={image}
     {...props} art={art} image={image} logo={logo}/>;
 });
 
-function SlideArtwork({id, title, target, details, width, warm, selected, slot, offset: phase, mobileMotion, reveal, art, image, logo}:
-  SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string}) {
+type ArtworkProps = SlideProps & {art?: TitleArtwork | null; image?: string; logo?: string};
+
+// A late logo, OCR result or retry should never remount an already decoded backdrop.
+function SlideTitle({title, image, width, warm, selected, mobileMotion, art, logo, slot, backdropReady, style}:
+  ArtworkProps & {backdropReady: boolean; style: React.ComponentProps<typeof Animated.View>['style']}) {
   const backdrop = art?.heroBackdropIsTextless && distinctBackdrop(art.heroBackdropUrl, art.posterUrl);
   const [decision, setDecision] = useState(() => {
     if (!backdrop) return 'hide';
@@ -47,12 +51,7 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
     if (baked) return 'hide';
     return !logo || baked === false ? 'show' : 'pending';
   });
-  // A remembered load avoids replaying the entrance. Still wait for both native
-  // views to display their bitmaps: Fresco can evict a decoded image between visits.
-  const [seen] = useState(() => heroImageLoaded(image) && (!logo || decision === 'hide' || heroImageLoaded(logo)));
-  const [backdropReady, setBackdropReady] = useState(!image);
-  // SlideArtwork is keyed by the sized URL. Retry once per mount, leaving the
-  // text visible until the replacement bitmap actually reaches the view.
+  const [seen] = useState(() => heroImageLoaded(image) && (!logo || heroImageLoaded(logo)));
   const [logoState, setLogoState] = useState<'loading' | 'loaded' | 'failed' | 'retrying' | 'unavailable'>('loading');
   useEffect(() => {
     if (!warm || !logo || logoState !== 'failed') return;
@@ -71,17 +70,50 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
   }, [warm, backdrop, title, decision]);
 
   const [timedOut, setTimedOut] = useState(false);
-  const waitingForArtwork = !!(target && image && art === undefined);
-  const titleReady = !waitingForArtwork && decision !== 'pending' && !(decision === 'show' && logo && logoState === 'loading');
-  const ready = backdropReady && (titleReady || timedOut);
-  // A slow scan or PNG must not leave a decoded backdrop hidden indefinitely.
-  // Let a late clean scan reveal the logo on this visit without hiding the image again.
+  const titleReady = !logo || logoState !== 'loading';
+  const showTitle = decision === 'show' && backdropReady && (titleReady || timedOut);
+  const titleOpacity = useRef(new Animated.Value(0)).current;
+  React.useLayoutEffect(() => {
+    if (!showTitle || seen || !mobileMotion) {
+      titleOpacity.setValue(showTitle ? 1 : 0);
+      return;
+    }
+    const animation = Animated.timing(titleOpacity, {toValue: 1, duration: 140, isInteraction: false, useNativeDriver: true});
+    animation.start();
+    return () => animation.stop();
+  }, [showTitle, titleOpacity, seen, mobileMotion]);
+  // Text may stand in for a slow PNG only after the artwork passes the baked-title check.
   useEffect(() => {
     if (!selected) { setTimedOut(false); return; }
-    if (!warm || !backdropReady || ready) return;
+    if (!warm || !backdropReady || decision !== 'show' || titleReady || timedOut) return;
     const timeout = setTimeout(() => setTimedOut(true), 1250);
     return () => clearTimeout(timeout);
-  }, [warm, selected, backdropReady, ready]);
+  }, [warm, selected, decision, backdropReady, titleReady, timedOut]);
+  const aspect = art?.logoAspectRatio;
+  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
+  const logoWidth = Math.min(width * 0.70, 50 * ratio);
+  if (decision !== 'show') return null;
+  return <>
+    <View pointerEvents="none" style={s.vignette} />
+    <Animated.View testID={'hero-title-plane-' + slot} pointerEvents="none" style={[s.content, style]}>
+      <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
+        opacity: titleOpacity, transform: [{translateY: titleOpacity.interpolate({inputRange: [0,1], outputRange: [6,0]})}]}}>
+        {(!logo || (logoState !== 'loaded' && (logoState !== 'loading' || timedOut))) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
+        {!!logo && logoState !== 'failed' && logoState !== 'unavailable' && <Image resizeMethod={artworkResizeMethod(logo)} accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
+          onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }}
+          onError={() => setLogoState(logoState === 'retrying' ? 'unavailable' : 'failed')}
+          style={{position: 'absolute', left: 0, bottom: 0, opacity: logoState === 'loaded' ? 1 : 0, width: logoWidth, height: logoWidth / ratio,
+            filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}}/>}
+      </Animated.View>
+    </Animated.View>
+  </>;
+}
+
+function SlideArtwork(props: ArtworkProps) {
+  const {id, title, details, width, warm, slot, offset: phase, mobileMotion, reveal, art, image, logo} = props;
+  // History can suppress a repeated entrance but never proves a native decode.
+  const [seen] = useState(() => heroImageLoaded(image));
+  const [ready, setBackdropReady] = useState(!image);
   const wasReady = useRef(ready);
   React.useLayoutEffect(() => {
     const entering = ready && !wasReady.current;
@@ -90,23 +122,21 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
       reveal.setValue(ready ? 1 : 0);
       return;
     }
-    const entrance = Animated.timing(reveal, {toValue: 1, duration: 220, isInteraction: false, useNativeDriver: true});
+    const entrance = Animated.timing(reveal, {toValue: 1, duration: 180, isInteraction: false, useNativeDriver: true});
     entrance.start();
     return () => entrance.stop();
   }, [ready, seen, mobileMotion, reveal]);
   const open = useCallback(() => details(id), [details, id]);
+  const depth = React.useContext(LiveBackdrop);
   const motion = useMemo(() => {
     if (!mobileMotion || !phase) return;
     const offset = (outputRange: number[]) => phase.interpolate({inputRange: [0, width, width * 2], outputRange, extrapolate: 'clamp'});
-    return {back: {transform: [{translateX: offset([-32, 0, 32])}]},
+    return {back: {transform: [{translateX: offset([-32, 0, 32])}, ...(depth ? [{scale: offset([0.985, 1, 0.985])}] : [])]},
       front: {opacity: offset([0.35, 1, 0.35]), transform: [{translateX: offset([12, 0, -12])}]}};
-  }, [mobileMotion, phase, width]);
-  const aspect = art?.logoAspectRatio;
-  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 3;
-  const logoWidth = Math.min(width * 0.70, 50 * ratio);
+  }, [mobileMotion, phase, width, depth]);
   return <View style={{width, aspectRatio: 16/9, overflow: 'hidden'}}>
     <Pressable testID={'hero-slide-' + slot} accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={open}>
-      {warm && !seen && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+      {warm && (!seen || !ready) && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
         opacity: reveal.interpolate({inputRange: [0,1], outputRange: [1,0]}),
       }]}><ObsidianShimmer hero sweep={!ready}/></Animated.View>}
       <Animated.View testID={'hero-reveal-' + slot} style={[StyleSheet.absoluteFill, {opacity: reveal}]}>
@@ -114,20 +144,8 @@ function SlideArtwork({id, title, target, details, width, warm, selected, slot, 
           <Image resizeMethod={artworkResizeMethod(image)} accessible={false} source={{uri: image}} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}
             onLoad={() => { markHeroImageLoaded(image); setBackdropReady(true); }} onError={() => setBackdropReady(true)}/>
         </Animated.View>}
-        {decision === 'show' && <>
-          <View pointerEvents="none" style={s.vignette} />
-          <Animated.View testID={'hero-title-plane-' + slot} pointerEvents="none" style={[s.content, motion?.front]}>
-            <Animated.View style={{width: width * 0.70, height: 50, justifyContent: 'flex-end',
-              transform: [{translateY: reveal.interpolate({inputRange: [0,1], outputRange: [8,0]})}]}}>
-              {(!logo || (logoState !== 'loaded' && (logoState !== 'loading' || timedOut))) && <Text numberOfLines={2} adjustsFontSizeToFit style={s.title}>{title}</Text>}
-              {!!logo && logoState !== 'failed' && logoState !== 'unavailable' && <Image resizeMethod={artworkResizeMethod(logo)} accessible={false} source={{uri: logo}} resizeMode="contain" fadeDuration={0}
-                onLoad={() => { markHeroImageLoaded(logo); setLogoState('loaded'); }}
-                onError={() => setLogoState(logoState === 'retrying' ? 'unavailable' : 'failed')}
-                style={{position: 'absolute', left: 0, bottom: 0, opacity: logoState === 'loaded' ? 1 : 0, width: logoWidth, height: logoWidth / ratio,
-                  filter: [{dropShadow: {offsetX: 0, offsetY: 1, standardDeviation: 2, color: '#07080C'}}]}}/>}
-            </Animated.View>
-          </Animated.View>
-        </>}
+        <SlideTitle key={JSON.stringify([logo, art?.heroBackdropIsTextless, art?.unverifiedTextlessBackdrop, title])}
+          {...props} backdropReady={ready} style={motion?.front}/>
       </Animated.View>
     </Pressable>
   </View>;
@@ -183,11 +201,11 @@ function metadataHeight(fontScale: number) {
   return Math.max(30, Math.ceil(17 * fontScale) + 10);
 }
 
-export function HeroPlaceholder() {
+export function HeroPlaceholder({empty = false}: {empty?: boolean} = {}) {
   const {fontScale} = useCatalogWindow();
-  return <View testID="hero-placeholder" style={s.section} pointerEvents="none"
+  return <View testID={empty ? "hero-empty" : "hero-placeholder"} style={s.section} pointerEvents="none"
     importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-    <View testID="hero-placeholder-art" style={s.hero}><ObsidianShimmer hero/></View>
+    <View testID="hero-placeholder-art" style={s.hero}>{empty ? <View style={s.emptyHero}><Text style={s.title}>ONYX</Text></View> : <ObsidianShimmer hero/>}</View>
     <View testID="hero-placeholder-metadata" style={{height: metadataHeight(fontScale)}}/>
     <View testID="hero-placeholder-dots" style={s.dots}/>
   </View>;
@@ -306,7 +324,7 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
     return () => sub.remove();
   }, [active, tvFocus, loop, step, restoreFocus]);
   const openCurrent = useCallback(() => current?.details(current.key), [current?.details, current?.key]);
-  if (!current) return null;
+  if (!current) return <HeroPlaceholder empty/>;
   return <View style={s.section} onLayout={e => setMeasuredWidth(Math.max(0, e.nativeEvent.layout.width))}>
     <Button catalog mediaCard focusScale={1} activeScale={1} glowBorderRadius={18}
       focusId="featured_details" accessibilityRole="button" accessibilityLabel={'Details • ' + current.title}
@@ -359,6 +377,8 @@ export function HeroCarousel({cards, active, artworkActive = true, Button, focus
 }
 
 const s = StyleSheet.create({
+  emptyHero: {flex: 1, alignItems: 'center', justifyContent: 'center',
+    backgroundImage: 'linear-gradient(160deg, #1E2330, #07080C)'},
   section: {marginHorizontal: 5, marginBottom: 12},
   hero: {aspectRatio: 16 / 9, borderRadius: 18, overflow: 'hidden', backgroundColor: '#07080C'},
   content: {position: 'absolute', left: 16, bottom: 12},

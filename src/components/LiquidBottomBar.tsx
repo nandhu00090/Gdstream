@@ -39,7 +39,7 @@ export function useHomeDockInsets(active: boolean) {
 }
 
 type DockProps = {
-  backgroundColor?: string;
+  backgroundColor?: string; savePulse?: Animated.Value;
   category: string; select: (category: string) => void; insets: Insets; Button: CatalogButton;
   filtered: boolean; openFilters: () => void; sheetVisible?: boolean; blurActive?: boolean;
 };
@@ -119,19 +119,39 @@ function TvDock({category, select, insets, Button, filtered, openFilters}: DockP
 
 const mutedSlate = '#8A94A6';
 
-function MobileDockItem({icon, label, active, dot = false}: {icon: string; label?: string; active: boolean; dot?: boolean}) {
+// Normalize the existing pill spring, even for non-adjacent and reverse jumps.
+// Only the departing and arriving tabs participate, never a crossed tab.
+export function dockTransfer(selection: Animated.Value, from: number, to: number) {
+  if (from === to || from < 0 || to < 0) return;
+  const phase = selection.interpolate({
+    inputRange: [Math.min(from, to), Math.max(from, to)], outputRange: from < to ? [0, 1] : [1, 0], extrapolate: 'clamp',
+  });
+  return {
+    out: phase.interpolate({inputRange: [0, .58], outputRange: [1, 0], extrapolate: 'clamp'}),
+    incoming: phase.interpolate({inputRange: [.58, .985], outputRange: [0, 1], extrapolate: 'clamp'}),
+    emphasis: phase.interpolate({inputRange: [0, .76, 1], outputRange: [1, 1.06, 1]}),
+  };
+}
+
+function MobileDockItem({icon, label, active, dot = false, opacity, emphasis, pulse}: {
+  icon: string; label?: string; active: boolean; dot?: boolean;
+  opacity?: Animated.AnimatedInterpolation<number>; emphasis?: Animated.AnimatedInterpolation<number>; pulse?: Animated.Value;
+}) {
+  const offset = opacity?.interpolate({inputRange: [0, 1], outputRange: [0, -8]}) ?? (label ? -8 : 0);
   return <>
-    <View>
+    <Animated.View style={{transform: [{translateY: offset}, {scale: emphasis ?? 1}, {scale: pulse ?? 1}]}}>
       <Icon name={icon} size={22} color={active ? '#FFFFFF' : mutedSlate}/>
       {dot && <View pointerEvents="none" testID="filter-active-dot" style={s.activeDot}/>}
-    </View>
-    {label && <Text numberOfLines={1} style={[s.label, !active && s.mutedLabel]}>{label}</Text>}
+    </Animated.View>
+    {label && <Animated.View pointerEvents="none" style={{position: 'absolute', bottom: 9, opacity: opacity ?? 1}}>
+      <Text numberOfLines={1} style={[s.label, !active && !opacity && s.mutedLabel]}>{label}</Text>
+    </Animated.View>}
   </>;
 }
 
 const dockSpring = {...nativeMotion, stiffness: 320, damping: 28, mass: 0.82, overshootClamping: true};
 
-function MobileDock({category, select, insets, Button, filtered, openFilters, sheetVisible = false, blurActive = true, backgroundColor}: DockProps) {
+function MobileDock({savePulse, category, select, insets, Button, filtered, openFilters, sheetVisible = false, blurActive = true, backgroundColor}: DockProps) {
   const reduced = useReducedMotion();
   const index = tabs.findIndex(tab => tab.id === category);
   const [width, setWidth] = useState(0);
@@ -171,6 +191,9 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
 
   const [slide] = useState(() => new Animated.Value(shown ? 1 : 0));
   const [selection] = useState(() => new Animated.Value(Math.max(0, index)));
+  const [origin, setOrigin] = useState(index);
+  const transfer = useMemo(() => reduced ? undefined : dockTransfer(selection, origin, index),
+    [selection, origin, index, reduced]);
   useLayoutEffect(() => {
     const target = shown ? 1 : 0;
     if (reduced) { slide.setValue(target); return; }
@@ -180,9 +203,9 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
   }, [slide, shown, reduced]);
   useLayoutEffect(() => {
     if (index < 0) return;
-    if (reduced) { selection.setValue(index); return; }
+    if (reduced) { selection.setValue(index); setOrigin(index); return; }
     const animation = Animated.spring(selection, {...dockSpring, toValue: index});
-    animation.start();
+    animation.start(({finished}) => { if (finished) setOrigin(index); });
     return () => animation.stop();
   }, [index, reduced, selection]);
 
@@ -228,7 +251,9 @@ function MobileDock({category, select, insets, Button, filtered, openFilters, sh
               accessibilityState={{selected}} accessibilityActions={selected ? [{name: 'filters', label: 'Filter and sort'}] : undefined}
               onAccessibilityAction={(event: {nativeEvent: {actionName: string}}) => { if (event.nativeEvent.actionName === 'filters') open(); }}
               style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { navigationHaptics.selection(); select(id); } }}>
-              <MobileDockItem icon={icon} active={selected} label={selected ? label : undefined}/>
+              <MobileDockItem icon={icon} active={selected} label={selected || (transfer && i === origin) ? label : undefined}
+                opacity={selected ? transfer?.incoming : i === origin ? transfer?.out : undefined}
+                emphasis={selected ? transfer?.emphasis : undefined} pulse={id === 'watchlist' && !reduced ? savePulse : undefined}/>
             </Button>
           </Animated.View>;
         })}

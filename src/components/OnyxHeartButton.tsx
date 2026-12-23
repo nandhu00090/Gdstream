@@ -6,24 +6,12 @@ import {onyxHaptics} from '../utils/onyxHaptics';
 
 const ruby = 'linear-gradient(150deg, #9F1239, #E11D48)';
 
-const rays = Array.from({length: 6}, (_, i) => {
-  const angle = i * Math.PI / 3;
-  return {x: Math.cos(angle) * 26, y: Math.sin(angle) * 24};
-});
-
 function HeartBurst({phase}: {phase: Animated.Value}) {
   const opacity = phase.interpolate({inputRange: [0, .16, .55, 1], outputRange: [0, 1, .8, 0]});
   const radius = phase.interpolate({inputRange: [0, 1], outputRange: [.5, 2.25]});
   return <Animated.View pointerEvents="none" testID="heart-burst" style={[StyleSheet.absoluteFill, {opacity}]}>
     <Animated.View style={[s.ring, {transform: [{scale: radius}]}]}/>
-    {rays.map(({x, y}, i) => <Animated.View key={i} style={[s.spark, {
-      backgroundColor: i % 2 ? '#FB7185' : '#E11D48',
-      transform: [
-        {translateX: phase.interpolate({inputRange: [0, 1], outputRange: [x * .3, x]})},
-        {translateY: phase.interpolate({inputRange: [0, 1], outputRange: [y * .3, y]})},
-        {scale: phase.interpolate({inputRange: [0, .35, 1], outputRange: [.4, 1, .2]})},
-      ],
-    }]}/>)}
+    <View style={s.confirm}><Icon name="check" size={10} color="#07080C"/></View>
   </Animated.View>;
 }
 
@@ -76,6 +64,7 @@ export function OnyxHeartButton({saved, onToggle, Button, buttonId}: {
 const s = StyleSheet.create({
   heart: {width: 20, height: 20},
   ring: {...StyleSheet.absoluteFill, borderRadius: 10, borderWidth: 1, borderColor: '#FB4169'},
-  spark: {position: 'absolute', top: 8, left: 8, width: 4, height: 4, borderRadius: 2},
+  confirm: {position: 'absolute', top: -3, right: -7, width: 12, height: 12, borderRadius: 6,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: 'white'},
   fill: {flexGrow: 1},
 });

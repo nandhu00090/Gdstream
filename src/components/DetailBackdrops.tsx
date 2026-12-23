@@ -1,3 +1,4 @@
+import {ObsidianShimmer} from './ObsidianShimmer';
 import {useCatalogWindow} from './CatalogWindow';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Platform, StyleSheet, View} from 'react-native';
@@ -8,8 +9,8 @@ const displayMs = 5000;
 const dissolveMs = 900;
 const loadTimeoutMs = 7000;
 
-function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFailure}: {
-  uri: string; slot: number; base: boolean; hasBase: boolean; reveal: boolean; drift: boolean; active: boolean;
+function Scene({uri, slot, base, hasBase, reduced, reveal, drift, active, onPromote, onFailure}: {
+  uri: string; slot: number; base: boolean; hasBase: boolean; reduced: boolean; reveal: boolean; drift: boolean; active: boolean;
   onPromote: (uri: string, slot: number) => void; onFailure: (uri: string) => void;
 }) {
   const [decoded, setDecoded] = useState(false);
@@ -28,13 +29,13 @@ function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFa
   }, [base, fade, scale]);
   useEffect(() => {
     if (base || !decoded || !reveal) return;
-    if (!hasBase) { onPromote(uri, slot); return; }
+    if (reduced) { onPromote(uri, slot); return; }
     let live = true;
-    const animation = Animated.timing(fade, {toValue: 1, duration: dissolveMs,
+    const animation = Animated.timing(fade, {toValue: 1, duration: hasBase ? dissolveMs : 180,
       easing: Easing.inOut(Easing.ease), isInteraction: false, useNativeDriver: true});
     animation.start(({finished}) => { if (finished && live) onPromote(uri, slot); });
     return () => { live = false; animation.stop(); };
-  }, [base, decoded, fade, hasBase, onPromote, reveal, slot, uri]);
+  }, [base, decoded, fade, hasBase, reduced, onPromote, reveal, slot, uri]);
 
   useEffect(() => {
     if (!drift) return;
@@ -44,12 +45,11 @@ function Scene({uri, slot, base, hasBase, reveal, drift, active, onPromote, onFa
     return () => animation.stop();
   }, [drift, scale]);
 
-  // The first request owns its shimmer and fade. Keep preloaded scenes hidden
-  // until the existing two-slot dissolve is ready to reveal them.
+  // Only this native image’s decode can release the fallback or the previous slot.
   return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
-    zIndex: base ? 0 : 1, opacity: base || !hasBase ? 1 : fade, transform: [{scale}],
+    zIndex: base ? 0 : 1, opacity: base ? 1 : fade, transform: [{scale}],
   }]}>
-    <CachedPosterImage uri={uri} imageTestID={base ? 'backdrop-base' : 'backdrop-incoming'}
+    <CachedPosterImage uri={uri} revealMs={0} imageTestID={base ? 'backdrop-base' : 'backdrop-incoming'}
       onLoad={() => { clearTimeout(loadTimer.current); setDecoded(true); }}
       onError={() => { if (!decoded) onFailure(uri); }}/>
   </Animated.View>;
@@ -103,11 +103,11 @@ export function DetailBackdrops({stills, fallback, reduced = false, active, scro
   }, []);
 
   return <View style={StyleSheet.absoluteFill}>
-    {!front && !next && children}
+    {!front && (children ?? <ObsidianShimmer hero sweep={showing && !reduced}/>)}
     {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;
-      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front}
+      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front} reduced={reduced}
         reveal={advance || index < 0} active={showing} drift={base && cycling && !reduced} onPromote={promote} onFailure={reject} /> : null;
     })}
     {front && cycling && <Button catalog mediaCard focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"

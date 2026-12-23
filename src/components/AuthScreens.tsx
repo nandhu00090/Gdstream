@@ -3,7 +3,7 @@ import {playColdStartIntro} from '../startupSound';
 import {AccessibilityInfo, Animated, Easing, Platform, StatusBar, StyleSheet, View} from 'react-native';
 import LottieView from 'lottie-react-native';
 import {LaunchLockup} from './OnyxLogo';
-import {HomeLogoFlight} from './HomeLogoFlight';
+import {HomeLogoFlight, shellRevealStart} from './HomeLogoFlight';
 export {FallingPasswordLogin as LoginScreen} from './FallingPasswordLogin';
 
 export function CinemaSplash({verificationComplete, route, onIntroDone, progress}: {
@@ -65,7 +65,10 @@ export function CinemaSplash({verificationComplete, route, onIntroDone, progress
 
   return <HomeLogoFlight active={glide} progress={progress} source={source}
     sourceMark={<LaunchLockup/>} finished={onIntroDone}>
-    {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity: !fade ? 1 : progress.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
+    {flying => <Animated.View testID="launch-obsidian" style={[styles.center, {opacity:
+      fade || (flying && route === 'home') ? progress.interpolate({
+        inputRange: [fade ? 0 : shellRevealStart, 1], outputRange: [1, 0], extrapolate: 'clamp',
+      }) : 1}]} accessibilityLabel={verificationComplete ? undefined : 'Verifying session'}>
       <StatusBar barStyle="light-content"/>
       <View testID="launch-logo-source" ref={source} collapsable={false} style={{opacity: flying ? 0 : 1}}>
         <LaunchLockup clock={simple ? undefined : clock} burst={playing && !introComplete &&

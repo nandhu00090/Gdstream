@@ -274,9 +274,10 @@ test.each(['baked', 'clean', 'unverified', 'unavailable'])('Hero handles a %s ba
     if (kind !== 'baked') {
       expect(image(logo)).toBeDefined();
       await act(async () => { image(url)!.props.onLoad!({} as any); });
-      expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220}));
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 180, useNativeDriver: true}));
+      expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140}));
       await act(async () => { image(logo)!.props.onLoad!({} as any); });
-      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 220}));
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 1, useNativeDriver: true, duration: 140}));
     } else expect(image(logo)).toBeUndefined();
     expect(detect).toHaveBeenCalledWith(TMDB_IMAGES + '/w780/' + kind + '.jpg');
     const rows = JSON.parse((await AsyncStorage.getItem('onyx.hero.bakedTitles.v1'))!);
@@ -618,10 +619,11 @@ test('Home warms the adjacent loop pages and blends the selected backdrop under 
       .find(node => (node.props.source as any)?.uri === base + 'Amber' + ext)!;
     const opacity = () => numeric(StyleSheet.flatten(byId('hero-reveal-4').props.style).opacity);
     await act(async () => image('.jpg').props.onLoad!({} as any));
-    expect(opacity()).toBe(0);
+    expect(timing).toHaveBeenCalledWith(StyleSheet.flatten(byId('hero-reveal-4').props.style).opacity,
+      expect.objectContaining({duration: 180, toValue: 1, useNativeDriver: true}));
     expect(image('.png').props.fadeDuration).toBe(0);
     await act(async () => image('.png').props.onLoad!({} as any));
-    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220, useNativeDriver: true}));
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140, useNativeDriver: true}));
     const pager = tree.root.findByType(ScrollView);
     await act(async () => pager.props.onMomentumScrollEnd!({nativeEvent: {contentOffset: {x: 5 * pager.props.snapToInterval!}}} as any));
     expect(incoming()).toContain(cinemaTint('#0088FF'));
@@ -634,10 +636,10 @@ test('Home warms the adjacent loop pages and blends the selected backdrop under 
     expect(image('.png')).toBeDefined();
     timing.mockClear();
     await act(async () => image('.jpg').props.onLoad!({} as any));
-    expect(opacity()).toBe(0);
+    expect(opacity()).toBe(1);
     await act(async () => image('.png').props.onLoad!({} as any));
     expect(opacity()).toBe(1);
-    expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 220}));
+    expect(timing).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140}));
   } finally {
     await act(async () => tree?.unmount());
     hook.mockReset(); motion.mockRestore(); timing.mockRestore(); prefetch.mockRestore();
@@ -669,6 +671,7 @@ test.each([[false, false], [false, true], [true, false]])('swipe depth on TV=%s 
       expect(config?.useNativeDriver).toBe(true);
       (mapping[0] as any).nativeEvent.contentOffset.x.setValue(800);
       expect(numeric(back.transform[0].translateX)).toBe(16);
+      expect(numeric(back.transform[1].scale)).toBeCloseTo(.9925);
       expect(numeric(front.transform[0].translateX)).toBe(-6);
       expect(numeric(front.opacity)).toBeCloseTo(0.675);
     }
@@ -691,6 +694,9 @@ test('Hero retries a transient PNG once, keeps text visible and clears failure o
     await act(async () => { tree = Renderer.create(render()); });
     const logo = (name: string) => tree.root.findAllByType(Image).find(n => (n.props.source as any).uri === TMDB_IMAGES + '/w500/' + name + '.png');
     const text = () => tree.root.findAllByType(Text).some(n => n.props.children === 'Retry');
+    const scene = () => tree.root.findAllByType(Image).find(n => (n.props.source as any)?.uri === art.heroBackdropUrl)!;
+    const firstScene = scene();
+    await act(async () => firstScene.props.onLoad!({} as any));
     await act(async () => logo('first')!.props.onError!({} as any));
     expect(text()).toBe(true);
     await act(async () => { jest.advanceTimersByTime(1500); });
@@ -700,6 +706,7 @@ test('Hero retries a transient PNG once, keeps text visible and clears failure o
     expect(logo('first')).toBeUndefined();
     hook.mockReturnValue({...art, logoUrl: TMDB_IMAGES + '/original/updated.png'});
     await act(async () => tree.update(render()));
+    expect(scene()).toBe(firstScene);
     await act(async () => logo('updated')!.props.onLoad!({} as any));
     expect(text()).toBe(false);
   } finally {

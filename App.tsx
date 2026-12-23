@@ -3,7 +3,7 @@ import {listenForTrailerRequests} from './src/trailers/trailerBridge';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
 import {
   View, Text, FlatList, Pressable, TouchableOpacity, StyleSheet,
-  Alert, ToastAndroid, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
+  ActivityIndicator, Alert, ToastAndroid, NativeModules, Keyboard, ScrollView, BackHandler, Animated, I18nManager,
   Platform, DeviceEventEmitter, Dimensions, Image, PanResponder, useWindowDimensions,
   Easing, LayoutAnimation, StatusBar, RefreshControl, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, AppState, requireNativeComponent, type ViewProps,
 } from 'react-native';
@@ -27,7 +27,7 @@ import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/Prof
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
-import {CatalogSearchInput} from './src/components/CatalogSearchInput';
+import {CatalogSearchInput, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
@@ -74,7 +74,7 @@ import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
 import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
-import {MediaSpecsCard, SpecReveal, specStyles} from './src/components/MediaSpecs';
+import {MediaSpecsCard, SpecReveal, SpecTile, specStyles} from './src/components/MediaSpecs';
 import {useEpisodeSwitch} from './src/player/useEpisodeSwitch';
 import {editionIndex, playbackEditions} from './src/components/playbackEditions';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
@@ -82,6 +82,7 @@ import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDisco
 import {cachedTitleDetails, detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
 import {editionCacheKeys, incompleteTitle, mergeCatalogMetadata, mergeTitleMetadata, needsTitleDetails, realOverview, titleMeta, titleRating, type DiscoveryMeta as MediaMetadata} from './src/components/titleMetadata';
 import {videoMetrics} from './src/components/detailMedia';
+import {MetadataBadges} from './src/components/MetadataBadges';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
@@ -291,6 +292,7 @@ const getVersionTag = (name: string): string => {
 const ActiveLayerContext = createContext<string>('home');
 const FocusLayerContext = createContext<string>('home');
 const HeaderFocusableContext = createContext<boolean>(true);
+const ReduceCardMotion = createContext(false);
 
 // Keep the native lists and their offsets mounted. Publish the inactive state once
 // so descendants can stop their timers, then resume with the latest props on return.
@@ -539,6 +541,7 @@ const FocusableButton = ({
   // keep their press spring but must never mount the rim or acquire TV focus.
   const tv = Platform.isTV;
   const touchCard = mediaCard && !tv;
+  const reduceCards = useContext(ReduceCardMotion);
   const scaleOnly = touchCard || (touchScaleOnly && !tv);
   const showFocus = isFocused && isLayerActive && !scaleOnly;
   const BtnComp: React.ComponentType<any> = Component || TactileSpringPressable;
@@ -582,7 +585,8 @@ const FocusableButton = ({
         showFocus && (catalog ? styles.catalogFocused : styles.tvFocused),
         showFocus && focusedStyle,
       ]}
-      {...rest}>
+      {...rest}
+      {...(touchCard && reduceCards && {activeScale: 1})}>
       {children}
     </BtnComp>
   );
@@ -699,9 +703,9 @@ function describeSpecTracks(selectedProbe?: RealMediaInfo) {
     preferred: Math.max(0, selectedProbe.audioTracks?.findIndex(track => /tamil/i.test(track.language || track.summary || '')) ?? 0)};
 }
 
-const SpecTiles = React.memo(function SpecTiles({vMi, vRes, vItem, metrics, entryBytes, totalDur, duration, tileStep}: {
+const SpecTiles = React.memo(function SpecTiles({vMi, vRes, vItem, metrics, entryBytes, totalDur}: {
   vMi: RealMediaInfo; vRes?: string; vItem: {name: string; videoExtension?: string; archiveFormat?: string};
-  metrics: ReturnType<typeof videoMetrics>; entryBytes: number; totalDur: number; duration: number; tileStep: number;
+  metrics: ReturnType<typeof videoMetrics>; entryBytes: number; totalDur: number;
 }) {
   const resDisplay = vRes === '4K' || vRes === '2160p' ? '4K UHD' : vRes || 'HD';
   const hdrTag = hasHdr10Base(vMi) ? (vMi.hasHDR10Plus ? 'HDR10+' : 'HDR10') : vMi.hasHLG ? 'HLG' : '';
@@ -721,7 +725,7 @@ const SpecTiles = React.memo(function SpecTiles({vMi, vRes, vItem, metrics, entr
   const fpsClean = vMi.frameRate > 0 ? vMi.frameRate.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') : '';
   return (
     <View style={specStyles.grid}>
-      <SpecReveal tile delayMs={0} durationMs={duration}>
+      <SpecTile>
         <Text style={specStyles.label}>RESOLUTION & CODEC</Text>
         <View style={styles.miTileBadgesRow}>
           <MicroPill label={resDisplay} amber={resDisplay === '4K UHD'} />
@@ -731,24 +735,24 @@ const SpecTiles = React.memo(function SpecTiles({vMi, vRes, vItem, metrics, entr
         <Text style={specStyles.secondary}>
           {vMi.width > 0 ? `${vMi.width}×${vMi.height}` : containerLabel}
         </Text>
-      </SpecReveal>
+      </SpecTile>
 
-      <SpecReveal tile delayMs={tileStep} durationMs={duration}>
+      <SpecTile>
         <Text style={specStyles.label}>BITRATE & FPS</Text>
         <Text style={specStyles.value}>{metrics.label}</Text>
         {!!fpsClean && <Text style={specStyles.secondary}>{fpsClean} fps</Text>}
-        {metrics.mbps > 0 && <BitrateMeterBar bitrateMbps={metrics.mbps} maxMbps={120} delayMs={tileStep + duration} />}
-      </SpecReveal>
+        {metrics.mbps > 0 && <BitrateMeterBar bitrateMbps={metrics.mbps} maxMbps={120} delayMs={0} />}
+      </SpecTile>
 
-      <SpecReveal tile delayMs={2 * tileStep} durationMs={duration}>
+      <SpecTile>
         <Text style={specStyles.label}>FILE SIZE</Text>
         <Text style={specStyles.value}>
           {entryBytes > 0 ? formatBytes(entryBytes) : '—'}
         </Text>
         <Text style={specStyles.secondary}>Total stream size</Text>
-      </SpecReveal>
+      </SpecTile>
 
-      <SpecReveal tile delayMs={3 * tileStep} durationMs={duration}>
+      <SpecTile>
         <Text style={specStyles.label}>RUNTIME</Text>
         <Text style={specStyles.value}>
           {totalDur > 0 ? formatRuntime(totalDur) : '—'}
@@ -756,16 +760,16 @@ const SpecTiles = React.memo(function SpecTiles({vMi, vRes, vItem, metrics, entr
         <Text style={specStyles.secondary}>
           {fpsClean ? `${containerLabel} • ${fpsClean} fps` : containerLabel}
         </Text>
-      </SpecReveal>
+      </SpecTile>
     </View>
   );
 });
 
 type SpecRowsProps = {
-  vMi: RealMediaInfo; specTracks: ReturnType<typeof describeSpecTracks>; tracksStart: number; trackStep: number;
+  vMi: RealMediaInfo; specTracks: ReturnType<typeof describeSpecTracks>;
 };
 
-const AudioSpecRows = React.memo(function AudioSpecRows({vMi, specTracks, tracksStart, trackStep}: SpecRowsProps) {
+const AudioSpecRows = React.memo(function AudioSpecRows({vMi, specTracks}: SpecRowsProps) {
   if (!vMi.audioTracks?.length) return null;
   const preferredAudioIdx = specTracks?.preferred;
   return (
@@ -775,15 +779,14 @@ const AudioSpecRows = React.memo(function AudioSpecRows({vMi, specTracks, tracks
         {specTracks?.audio.map((label, idx) => {
           const isPreferred = idx === preferredAudioIdx;
           return (
-            <SpecReveal key={idx} delayMs={tracksStart + Math.min(idx, 12) * trackStep}
-              style={[styles.miAudioPill, isPreferred && styles.miAudioPillPreferred]}>
+            <View key={idx} style={[styles.miAudioPill, isPreferred && styles.miAudioPillPreferred]}>
               <View style={styles.miAudioRowInner}>
                 {isPreferred && <MiniEqualizerPulse active={true} color="#F5C518" />}
                 <Text style={[styles.miAudioPillText, isPreferred && { color: '#FFF', fontWeight: '800' }]}>
                   {label}
                 </Text>
               </View>
-            </SpecReveal>
+            </View>
           );
         })}
       </View>
@@ -791,7 +794,7 @@ const AudioSpecRows = React.memo(function AudioSpecRows({vMi, specTracks, tracks
   );
 });
 
-const SubtitleSpecRows = React.memo(function SubtitleSpecRows({vMi, specTracks, tracksStart, trackStep}: SpecRowsProps) {
+const SubtitleSpecRows = React.memo(function SubtitleSpecRows({vMi, specTracks}: SpecRowsProps) {
   const [subsExpanded, setSubsExpanded] = useState(false);
   if (!vMi.subtitleTracks?.length) return null;
   const groupedSubs = specTracks?.subtitles || [];
@@ -803,13 +806,11 @@ const SubtitleSpecRows = React.memo(function SubtitleSpecRows({vMi, specTracks, 
       <Text style={specStyles.label}>SUBTITLES ({vMi.subtitleTracks.length})</Text>
       <View style={styles.miTrackPillWrap}>
         {visibleSubs.map((gs, idx) => (
-          <SpecReveal key={gs.label} delayMs={idx >= INITIAL_SUB_LIMIT
-            ? Math.min(idx - INITIAL_SUB_LIMIT, 12) * trackStep
-            : tracksStart + Math.min((vMi.audioTracks?.length || 0) + idx, 12) * trackStep} style={[styles.miSubPill, idx === 0 && styles.miSubPrimary]}>
+          <View key={gs.label} style={[styles.miSubPill, idx === 0 && styles.miSubPrimary]}>
             <Text style={styles.miSubPillText}>
               {gs.count > 1 ? `${gs.label} ×${gs.count}` : gs.label}
             </Text>
-          </SpecReveal>
+          </View>
         ))}
         {groupedSubs.length > INITIAL_SUB_LIMIT && (
           <FocusableButton
@@ -2382,11 +2383,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const pendingSave = useRef<{scope: string; name: string} | null>(null);
+  const savePulse = useRef(new Animated.Value(1)).current;
   const toggleWatchlist = useCallback((fileName: string) => {
     const previous = myList.rows.find(row => row.mediaKey === fileName);
+    if (!previous || previous.deleted) pendingSave.current = {scope, name: fileName};
+    else if (pendingSave.current?.name === fileName) pendingSave.current = null;
     myList.update([{mediaKey: fileName, deleted: !!previous && !previous.deleted,
       updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1)}], true);
-  }, [myList]);
+  }, [myList, scope]);
 
   const inlinePlayback = portrait || !!activeTrailer;
   const lockedLandscape = useRef(false);
@@ -3797,10 +3802,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
     const effectiveHasHDR = hasHdr10Base(realMi ?? info);
     const chips: string[] = [];
-    if (realMi?.hasAtmos || info.badges.includes('Atmos')) chips.push('Atmos');
     if (effectiveHasDV) chips.push('Dolby Vision');
     if (effectiveHasHDR) chips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
     else if ((realMi ?? info).hasHLG) chips.push('HLG');
+    if (realMi?.hasAtmos || info.badges.includes('Atmos')) chips.push('Atmos');
     if (metrics.codec) chips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
     else if (info.badges.includes('HEVC')) chips.push('HEVC');
     info.badges.forEach(b => {
@@ -5613,8 +5618,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   React.useLayoutEffect(() => { chooseTrayRef.current = chooseTrayCard; });
   const onChooseTrayCard = useCallback((card: TrayCard) => chooseTrayRef.current(card), []);
 
-  const renderSettings = (canSwitchDvHdr: boolean, scroll?: React.ComponentProps<typeof ScrollView>) => {
+  const renderSettings = (canSwitchDvHdr: boolean, settingsScroll?: React.ComponentProps<typeof ScrollView>) => {
     if (activeMenu !== 'settings') return null;
+    const {onLayout: onListLayout, ...scroll} = settingsScroll || {};
     const rowStyle = (active: boolean, external = false) => portrait ? styles.compactTrack
       : [styles.menuItem, external && styles.externalOption, active && styles.trackActive];
     const rowLabel = (active: boolean) => [styles.menuItemText, active && styles.chosenText,
@@ -5712,7 +5718,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </View>
       </View>;
     return <FocusLayerContext.Provider value="playerMenu">
-      <StudioSettings portrait={portrait} Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
+      <StudioSettings onListLayout={onListLayout} portrait={portrait} Button={FocusableButton} tab={settingsTab} select={setSettingsTab} closing={closingPanel} closed={finishPanel} dismiss={dismissPanel}>
         {settingsTab === 'tracks' && <View style={{flex: 1, flexDirection: 'row'}}>{column(true)}{column(false)}</View>}
         {(settingsTab === 'audio' || settingsTab === 'subtitles') &&
           <ScrollView {...scroll} key={settingsTab} testID="portrait-tracks" contentContainerStyle={listStyle} showsVerticalScrollIndicator={false}>
@@ -6152,18 +6158,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const specStatus = vMi ? 'ready' : isoInspectionError ? 'unavailable'
       : openingIso || probePhase === 'scanning' ? 'scanning' : vItem.isoPending || probePhase === 'finished' ? 'unavailable' : 'lookup';
     const stickyTitleOpacity = detailScrollY.interpolate({
-      inputRange: [heroHeight - 80, heroHeight - 26],
+      inputRange: [heroHeight * 0.6, heroHeight * 0.9],
       outputRange: [0, 1],
       extrapolate: 'clamp',
     });
-    const stickyTitleTranslateY = detailScrollY.interpolate({
-      inputRange: [heroHeight - 80, heroHeight - 26],
-      outputRange: [6, 0],
+    const stickyTitleTranslateY = stickyTitleOpacity.interpolate({
+      inputRange: [0, 1],
+      outputRange: [reduceChromeMotion ? 0 : 5, 0],
       extrapolate: 'clamp',
     });
     const pendingMetadata = !resolved?.complete && !isoInspectionError && !!selectedFile.name;
     const detailHeaderTitle = catalogTitle(meta?.title, info.cleanTitle);
     const discKind = selectedFile.videoExtension === 'vob' || /\b(dvd|dvd5|dvd9|dvdrip|video_ts|vob)\b/i.test(selectedFile.name) ? 'dvd' : 'bluray';
+    const preparing = playMode === 'resuming' || preparingFile.current?.file === selectedFile;
     const playLabel = isoInspectionError ? 'Retry disc inspection' : resume ? 'Resume' : 'Play';
     const trailerDisabled = !!previewing || !!activeTrailer || trailerState.loading || !trailerState.available;
 
@@ -6196,15 +6203,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   {selectedEpisode?.code ? `${selectedEpisode?.code} • ` : ''}{selectedMeta.episodeTitle}
                 </Text>
               )}
-              <ScrollView testID="detail-meta-row" horizontal showsHorizontalScrollIndicator={false} focusable={false}
-                style={styles.detailMetaViewport} contentContainerStyle={styles.detailMetaRow}>
-                {!rating && pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}
-                {!!displayYear && <Text style={styles.detailYearText}>{displayYear}</Text>}
-                {!!info.seasonEpisode && <MicroPill label={info.seasonEpisode} />}
-                {rating > 0 && <MicroPill label={'★ ' + rating.toFixed(1)} amber />}
-                {!!effectiveResolution && <MicroPill label={effectiveResolution} />}
-                {topChips.map(label => <MicroPill key={label} label={label} />)}
-              </ScrollView>
+              <MetadataBadges id="detail-meta-row" style={styles.detailMetaViewport} Button={FocusableButton} gap={5}
+                labels={[...new Set([displayYear && String(displayYear), rating > 0 && '★ ' + rating.toFixed(1), effectiveResolution,
+                  ...topChips, info.seasonEpisode].filter((v): v is string => typeof v === 'string' && !!v))]}
+                render={label => label === displayYear ? <Text style={styles.detailYearText}>{label}</Text> :
+                  <MicroPill label={label} amber={label.startsWith('★')}/>}
+                pending={pendingMetadata && <View pointerEvents="none" testID="detail-badge-skeleton" style={styles.detailBadgeSkeleton}/>}/>
             </View>
           </StaggeredSection>}
 
@@ -6222,13 +6226,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               disabled={openingIso || (!isoInspectionError && hdrBlocked)}
               style={[styles.primaryPlayButton, openingIso && styles.inspectingButton, !isoInspectionError && hdrBlocked && styles.detailDisabled]}
               onPress={() => {
-                navigationHaptics.selection();
+                navigationHaptics.impactLight();
                 if (isoInspectionError) retryInspection.current?.();
                 else handlePlayInAppPress(selectedFile);
               }}>
               {openingIso ? (/\.(zip|rar)$/i.test(selectedFile.name) ? <StudioSpinner caption="Opening archive..." /> :
                 <DiscInspectLoader discType={discKind} />) : <>
-                <Icon name={isoInspectionError ? 'refresh' : 'play-arrow'} size={24} color="#151319" />
+                <View style={{width: 24, height: 24}}>
+                  {preparing ? <ActivityIndicator size="small" color="#151319"/> :
+                    <Icon name={isoInspectionError ? 'refresh' : 'play-arrow'} size={24} color="#151319" />}
+                </View>
                 <Text style={styles.primaryPlayButtonText}>{playLabel}</Text>
                 {resume && !isoInspectionError && <Text style={styles.playRemaining}>{formatRemainingLabel(savedSec, totalDur)}</Text>}
               </>}
@@ -6339,7 +6346,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {content}
         </Animated.ScrollView>
         {!inline && <View style={styles.detailStickyBar} pointerEvents="box-none">
-          <DetailHeaderGlass scrollY={detailScrollY} active={detailActive}/>
+          <DetailHeaderGlass scrollY={detailScrollY}/>
           <View style={styles.detailStickyRow} pointerEvents="box-none">
             <FocusableButton catalog accessibilityRole="button" accessibilityLabel="Back" focusId="detail_back_btn" style={styles.detailStickyBackBtn} onPress={closeDetails}>
               <Icon name="arrow-back" size={22} color="white" />
@@ -6362,14 +6369,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 onPress={specsPicker.close} style={styles.specClose}><Icon name="close" size={19} color="white" /></FocusableButton>}
               title={qualityVersions.length > 1 ? `MEDIAINFO • ${getVersionTag(vItem.name).toUpperCase()}` : 'MEDIAINFO TECHNICAL SPECS'}
               status={specStatus}>
-              {({tileStep, duration, trackStep}) => {
+              {tracksReady => {
                 if (!vMi) return null;
-                const tracksStart = 3 * tileStep + duration;
-                const rows = {vMi, specTracks, tracksStart, trackStep};
+                const summary = specTracks?.audio[specTracks.preferred];
                 return <View style={{gap: 12, marginTop: 10}}>
-                  <SpecTiles {...{vMi, vItem, vRes, metrics, entryBytes, totalDur, duration, tileStep}} />
-                  <AudioSpecRows {...rows} />
-                  <SubtitleSpecRows {...rows} />
+                  <SpecTiles {...{vMi, vItem, vRes, metrics, entryBytes, totalDur}} />
+                  {tracksReady ? <SpecReveal instant={reduceChromeMotion}>
+                    <AudioSpecRows vMi={vMi} specTracks={specTracks}/>
+                    <SubtitleSpecRows vMi={vMi} specTracks={specTracks}/>
+                  </SpecReveal> : <>
+                    {!!summary && <View testID="spec-audio-summary" style={styles.miSpecRow}>
+                      <Text style={specStyles.label}>AUDIO ({vMi.audioTracks?.length})</Text>
+                      <Text style={styles.miAudioPillText}>{summary}</Text>
+                    </View>}
+                    {!!vMi.subtitleTracks?.length && <View style={styles.miSpecRow}>
+                      <Text style={specStyles.label}>SUBTITLES ({vMi.subtitleTracks.length})</Text>
+                      <View style={styles.detailBadgeSkeleton}/>
+                    </View>}
+                  </>}
                 </View>;
               }}
             </MediaSpecsCard>
@@ -7104,18 +7121,19 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     homeFiles.some(file => file.mimeType?.includes('folder') && !checkedFolderPaths.current.has(rootPath(file)));
   const reserveHero = homeRails && !searchOpen && !searchQuery &&
     (loading || syncingCatalog || awaitingHeroFolders);
-  const ambientFrame = hasFeatured || (!IS_TV && homeRails && !!searchQuery);
+  const heroHost = homeRails && !searchQuery;
+  const ambientFrame = heroHost || (!IS_TV && homeRails && !!searchQuery);
   const homeHeader = useMemo(() => (
     <View collapsable={false} onLayout={measureHeader} style={!ambientFrame && scrollUnderHeader && {paddingTop: chromeHeight}}>
-      {ambientFrame ? <HeroAmbientFrame visible={hasFeatured} headerHeight={scrollUnderHeader ? chromeHeight : 0}>
-        {hasFeatured && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
-          <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
-            metadataEnabled={artworkEnabled} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} />
+      {ambientFrame ? <HeroAmbientFrame visible={heroHost} headerHeight={scrollUnderHeader ? chromeHeight : 0}>
+        {heroHost && <View testID="home-hero-viewport" collapsable={false} onLayout={homeViewport.measureHero}>
+          {hasFeatured ? <FeaturedHero deferBackground={visibleDone !== scanScope} reportFiles={reportHeroFiles} Button={FocusableButton} library={library} metadata={metadataMap} makeCard={makeHeroCard}
+            metadataEnabled={artworkEnabled} active={heroActive} inView={homeViewport.heroVisible} focused={rememberHeroFocus} restoreFocus={restoreHeroFocus} /> : <HeroPlaceholder empty={!reserveHero}/>}
         </View>}
-      </HeroAmbientFrame> : reserveHero ? <HeroPlaceholder/> : null}
+      </HeroAmbientFrame> : null}
       <View style={ambientFrame && {paddingHorizontal: 10}}><ContinueWatchingHeader render={renderContinueWatching}/></View>
     </View>
-  ), [ambientFrame, scrollUnderHeader, chromeHeight, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkEnabled, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
+  ), [ambientFrame, scrollUnderHeader, chromeHeight, heroHost, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkEnabled, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
@@ -7132,6 +7150,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const avatarSelect = useSelectHold(catalogActive && headerFocusUnlocked &&
     (currentActiveLayer === 'home' || currentActiveLayer === 'folder'), switchFromAvatar);
 
+  const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
+  const isCatalogCovered = !catalogActive || updateModalOpen || openingNotice;
+  // Keep the measured phone dock behind Details while its catalog surface is frozen.
+  const showHomeDock = (IS_TV ? onCatalogRoute : activeTab === 'catalog') && (homeVisible !== false || profileNavigation.covered) &&
+    !updateModalOpen && !isInsideFolder && !searchOpen;
+  useEffect(() => {
+    const save = pendingSave.current;
+    if (!save) return;
+    if (scope !== save.scope || IS_TV || reduceChromeMotion) { pendingSave.current = null; return; }
+    if (!showHomeDock || isCatalogCovered || profileNavigation.covered) return;
+    pendingSave.current = null;
+    if (!myList.rows.some(item => item.mediaKey === save.name && !item.deleted)) return;
+    const beat = (toValue: number) => Animated.timing(savePulse, {
+      toValue, duration: 60, isInteraction: false, useNativeDriver: true,
+    });
+    Animated.sequence([beat(1.12), beat(1)]).start();
+  }, [scope, myList, reduceChromeMotion, showHomeDock, isCatalogCovered, profileNavigation.covered, savePulse]);
+
   if (securityCompromised) {
     return (
       <View style={styles.securityAlertScreen}>
@@ -7146,12 +7182,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   if (!navigationReady) return <View style={styles.container}><ShimmerCardGrid columns={numColumns} count={6} /></View>;
 
-  const headerLoading = loading || syncingCatalog || refreshing || isEnrichingMetadata;
-  const isCatalogCovered = !catalogActive || updateModalOpen || openingNotice;
-  // Keep the measured phone dock behind Details even on the first covered
-  // render. CatalogSurface freezes that render until the player finishes docking.
-  const showHomeDock = (IS_TV ? onCatalogRoute : activeTab === 'catalog') && (homeVisible !== false || profileNavigation.covered) &&
-    !updateModalOpen && !isInsideFolder && !searchOpen;
   const seriesListKey = seriesPath.startsWith('episodes:') ? looseSeriesListKey.current : seriesFolderName;
 
   const actionFeedback = IS_TV ? {} : {activeScale: reduceChromeMotion ? 1 : 0.94, touchScaleOnly: true};
@@ -7160,8 +7190,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   // header (including the status inset) independently of the scroll opacity.
   const barBackground = !IS_TV && session ? '#0A0C12' : undefined;
   const dockGlass = IS_TV ? liveGlass : appInForeground && !profileNavigation.covered && !hubOpen && !diagnostics && !openingNotice;
-  const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}, searchFocused && styles.searchFocus]}>
+  const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}]}>
     <GlassSurface radius={14}/>
+    <SearchFocusRing focused={searchFocused} instant={IS_TV || reduceChromeMotion}/>
     <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
     <CatalogSearchInput onDebugCommand={debugMode.toggleFromSearch} key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus nativeID="catalog_search_input" accessibilityLabel="Catalog search"
       focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
@@ -7268,6 +7299,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   return (
     <SafeAreaInsetsContext.Provider value={dockInsets}>
     <LiveBackdrop.Provider value={!session}>
+    <ReduceCardMotion.Provider value={reduceChromeMotion}>
     <CatalogWindow.Provider value={feedSize}>
     <ArtworkEnabled.Provider value={catalogActive && !isInsideFolder && artworkEnabled}>
     <ActiveLayerContext.Provider value={currentActiveLayer}>
@@ -7316,7 +7348,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={styles.emptyDownloadsTitle}>Your List is Empty</Text>
             <Text style={styles.emptyDownloadsSub}>Tap the heart icon on any movie or series to save it here for quick access.</Text>
           </View>}
-          {showHomeDock && <LiquidBottomBar Button={FocusableButton} category={activeCategory} blurActive={dockGlass} backgroundColor={barBackground}
+          {showHomeDock && <LiquidBottomBar savePulse={savePulse} Button={FocusableButton} category={activeCategory} blurActive={dockGlass} backgroundColor={barBackground}
             select={selectCategory} insets={dockInsets} filtered={hasFilters(homeFilters)} sheetVisible={filterSheet.visible} openFilters={filterSheet.show}/>}
 
           {/* Series / Folder Overlay Layer */}
@@ -7372,7 +7404,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
           style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, seriesOpacity]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
+        <SeriesDetail key={seriesPath} {...seriesPage}
+          playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
+          inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
           episodeRevision={episodeRevision}
           bottomClearance={docked ? bounds.miniHeight + Math.max(0, bounds.dock - dockInsets.bottom) : 0}
@@ -7464,6 +7498,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </ActiveLayerContext.Provider>
     </ArtworkEnabled.Provider>
     </CatalogWindow.Provider>
+    </ReduceCardMotion.Provider>
     </LiveBackdrop.Provider>
     </SafeAreaInsetsContext.Provider>
   );
@@ -7494,7 +7529,6 @@ const styles = StyleSheet.create({
   avatarRim: {...StyleSheet.absoluteFill, borderRadius: 17, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)'},
   searchRow: {flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, borderRadius: 14,
     borderWidth: 1, borderColor: '#FFFFFF22', overflow: 'hidden'},
-  searchFocus: {borderColor: '#FFFFFF80'},
   searchBarInput: { flex: 1, color: 'white', paddingVertical: 11, paddingHorizontal: 10, fontSize: 15 },
   seriesNavRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 10, gap: 8 },
   backFolderBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#181C24', paddingVertical: 9, paddingHorizontal: 14, marginHorizontal: 14, borderRadius: 8, marginBottom: 10, gap: 8, borderWidth: 2, borderColor: 'transparent' },
@@ -7576,7 +7610,7 @@ const styles = StyleSheet.create({
   synopsisMeasure: {position: 'absolute', left: 0, right: 0, opacity: 0},
   synopsisToggle: {...(!IS_TV && {borderWidth: 0, borderColor: 'transparent'}), minHeight: 38, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center', borderRadius: 8},
   miSubPrimary: {backgroundColor: 'rgba(99,40,53,0.23)', borderColor: 'rgba(226,122,145,0.42)'},
-  primaryPlayButton: {minHeight: 51, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
+  primaryPlayButton: {minHeight: 52, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F8F5F8'},
   primaryPlayButtonText: {color: '#151319', fontSize: 16, fontWeight: '800'},
   secondaryPlayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1E2430', paddingVertical: 13, paddingHorizontal: 20, borderRadius: 10, gap: 8, borderWidth: 2, borderColor: '#2E3748' },
   specStrip: {marginTop: 8, paddingHorizontal: 14, paddingVertical: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)', backgroundColor: 'rgba(255,255,255,0.04)', flexDirection: 'row', alignItems: 'center', gap: 6},

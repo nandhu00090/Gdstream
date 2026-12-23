@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - feat/portrait-trailer
+      - feat/open-ui-motion
     paths-ignore:
       - "workers/**"
 
@@ -18,7 +19,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/feat/portrait-trailer'
+    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'
     runs-on: ubuntu-latest
     env: &gradle_env
       GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000"
@@ -183,7 +184,7 @@ jobs:
           name: GDStream-App
           path: ${{ steps.release.outputs.apk }}
 
-  # Keep the verified APK on this runner. Scope write access to the trailer branch.
+  # Keep the verified APK on this runner. Scope draft uploads to their named branches.
   trailer:
     if: github.ref == 'refs/heads/feat/portrait-trailer'
     runs-on: ubuntu-latest
@@ -211,7 +212,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: v2.0.18-trailer.13
           APK: ${{ steps.release.outputs.apk }}
-        run: |
+        run: &draft_upload |
           set -euo pipefail
           # List includes drafts. A lookup error or ambiguous tag must never authorize replacement.
           state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
@@ -219,10 +220,39 @@ jobs:
           case "$state" in
             "")
               gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
-                --title "Onyx $TAG" --notes "Private Trailer integration test APK."
+                --title "Onyx $TAG" --notes "Private integration test APK."
               ;;
             true) ;;
             *) echo "::error::Refusing to replace a non-draft, non-prerelease or ambiguous release."; exit 1 ;;
           esac
           gh release upload "$TAG" "$APK" --clobber
           echo "[Download $APK from private drafts]($GITHUB_SERVER_URL/$GH_REPO/releases) · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  motion:
+    if: github.ref == 'refs/heads/feat/open-ui-motion'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: *gradle_env
+    steps:
+      - *checkout
+      - *node
+      - *java
+      - *gradle
+      - *mirrors
+      - *install
+      - *security_tests
+      - *config
+      - name: Prepare Motion test APK
+        id: release
+        run: echo "apk=Onyx-v2.0.19-motion.1.apk" >> "$GITHUB_OUTPUT"
+      - *assemble
+      - *verify
+      - name: Upload verified Motion APK to private draft
+        if: success() && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v2.0.19-motion.1
+          APK: ${{ steps.release.outputs.apk }}
+        run: *draft_upload

@@ -21,14 +21,16 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
   const progress = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(0)).current;
   const simple = useReducedMotion() || Platform.isTV;
+  const [destination, setDestination] = useState<{uid: string; route: 'home' | 'profiles'} | null>(null);
+  const route = gate.status === 'login' ? 'login' : gate.status === 'authenticated' && destination?.uid === gate.session.uid
+    ? destination.route : undefined;
   useEffect(() => {
     if (coldIntro) return;
-    if (simple) { contentOpacity.setValue(1); return; }
+    if (simple || route === 'home') { contentOpacity.setValue(1); return; }
     const reveal = Animated.timing(contentOpacity, {...nativeMotion, toValue: 1, duration: 280});
     reveal.start();
     return () => reveal.stop();
-  }, [coldIntro, contentOpacity, simple]);
-  const [destination, setDestination] = useState<{uid: string; route: 'home' | 'profiles'} | null>(null);
+  }, [coldIntro, contentOpacity, simple, route]);
   const ready = useCallback((uid: string, route: 'home' | 'profiles' = 'home') =>
     setDestination(prev => prev?.uid === uid && prev.route === route ? prev : {uid, route}), []);
   const [busy, setBusy] = useState(false);
@@ -145,14 +147,13 @@ export function LoginGate({children}: {children: (session: Session, logout: () =
     setPassword={setPassword} busy={busy} attempt={operation.current} success={signedIn} onSuccessShown={finishSignInFeedback}
     error={gate.status === 'login' ? gate.error : undefined} onSignIn={() => { setShowSignInFeedback(true); return login(); }}
     onRetry={gate.status === 'login' && gate.retry ? verify : undefined} />;
-  const route = gate.status === 'login' ? 'login' : gate.status === 'authenticated' && destination?.uid === gate.session.uid
-    ? destination.route : undefined;
-  return <HomeLogoDestination.Provider value={{target, hidden: coldIntro, contentOpacity}}>
+  return <HomeLogoDestination.Provider value={{target, hidden: coldIntro, contentOpacity: route === 'home' ? 1 : contentOpacity}}>
     <View style={{flex: 1, backgroundColor: '#05060A'}}>
       {gate.status === 'authenticated' && <Animated.View pointerEvents={coldIntro ? 'none' : 'auto'}
         importantForAccessibility={coldIntro ? 'no-hide-descendants' : 'auto'}
-        style={{flex: 1, opacity: coldIntro ? 0 : 1}}>
-        {children(gate.session, logout, ready, !coldIntro)}
+        style={{flex: 1, opacity: coldIntro && route !== 'home' ? 0 : 1}}>
+        {/* Prepare the real catalog during flight. The splash still owns input until landing. */}
+        {children(gate.session, logout, ready, !coldIntro || route === 'home')}
       </Animated.View>}
       {!coldIntro && gate.status === 'checking' && <ActivityIndicator accessibilityLabel="Verifying session" color="#FFFFFF" style={{flex: 1}}/>}
       {coldIntro && <CinemaSplash verificationComplete={gate.status !== 'checking'} route={route}

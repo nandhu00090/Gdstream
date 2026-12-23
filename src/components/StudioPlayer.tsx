@@ -1,3 +1,5 @@
+import {navigationHaptics} from '../utils/navigationHaptics';
+import {useReducedMotion, nativeMotion} from './OnyxGlass';
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Platform, StyleSheet, Text, TextInput, View, requireNativeComponent, type ViewProps} from 'react-native';
 import Motion, {useAnimatedProps, useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
@@ -91,8 +93,8 @@ export const studioTabs = {tracks: 'Audio & Subtitles', sound: 'Sound & Sync', s
 const compactTabs = {audio: 'Audio', subtitles: 'Subtitles', sound: 'Sound & Sync', speed: 'Speed'} as const;
 export type StudioTab = keyof typeof studioTabs | keyof typeof compactTabs;
 
-export function StudioSettings({portrait, tab, select, closing, dismiss, closed, Button, children}: React.PropsWithChildren<{
-  portrait?: boolean; tab: StudioTab; select: (tab: StudioTab) => void; closing: boolean; dismiss: () => void; closed: () => void;
+export function StudioSettings({onListLayout, portrait, tab, select, closing, dismiss, closed, Button, children}: React.PropsWithChildren<{
+  onListLayout?: ViewProps['onLayout']; portrait?: boolean; tab: StudioTab; select: (tab: StudioTab) => void; closing: boolean; dismiss: () => void; closed: () => void;
   Button: React.ComponentType<any>;
 }>) {
   const phase = useRef(new Animated.Value(0)).current;
@@ -105,16 +107,30 @@ export function StudioSettings({portrait, tab, select, closing, dismiss, closed,
     return () => motion.stop();
   }, [closing, closed, phase]);
   const tabWidth = width / tabs.length;
-  const tabOffset = tabs.findIndex(([key]) => key === tab) * tabWidth;
+  const tabIndex = tabs.findIndex(([key]) => key === tab);
+  const tabOffset = tabIndex * tabWidth;
+  const reduced = useReducedMotion();
+  const previousTab = useRef(tabIndex);
+  const entry = useRef(new Animated.Value(0)).current;
+  React.useLayoutEffect(() => {
+    const direction = Math.sign(tabIndex - previousTab.current);
+    previousTab.current = tabIndex;
+    if (!portrait || reduced || !direction) { entry.setValue(0); return; }
+    entry.setValue(direction * 8);
+    const slide = Animated.timing(entry, {...nativeMotion, toValue: 0, duration: 160});
+    slide.start();
+    return () => slide.stop();
+  }, [portrait, reduced, entry, tabIndex]);
   useEffect(() => {
+    if (portrait && reduced) { indicator.setValue(tabOffset); return; }
     const motion = Animated.timing(indicator, {toValue: tabOffset, duration: 160, useNativeDriver: true});
     motion.start();
     return () => motion.stop();
-  }, [indicator, tabOffset]);
+  }, [indicator, tabOffset, portrait, reduced]);
   const tabBar = <View accessibilityRole="tablist" style={portrait ? styles.portraitTabs : styles.tabs}
     onLayout={e => setWidth(e.nativeEvent.layout.width)}>
     {tabs.map(([key, label]) => <Button catalog touchScaleOnly key={key} focusId={'studio_tab_' + key} accessibilityRole="tab"
-      accessibilityState={{selected: tab === key}} onPress={() => select(key)} style={styles.tab}>
+      accessibilityState={{selected: tab === key}} onPress={() => { if (portrait && key !== tab) navigationHaptics.selection(); select(key); }} style={styles.tab}>
       <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tabText, portrait && {fontSize: 13}, tab === key && {color: '#FFFFFF'}]}>{label}</Text>
     </Button>)}
     <Animated.View testID="settings-tab-indicator" pointerEvents="none" style={[styles.underline, {width: tabWidth, transform: [{translateX: indicator}]}]} />
@@ -131,7 +147,10 @@ export function StudioSettings({portrait, tab, select, closing, dismiss, closed,
       </View>
       {tabBar}
     </> : <View style={styles.heading}>{tabBar}{close}</View>}
-    {children}
+    {portrait ? <Animated.View onLayout={onListLayout} style={{flex: 1, transform: [{translateX: entry}],
+      opacity: entry.interpolate({inputRange: [-8, 0, 8], outputRange: [0, 1, 0]})}}>
+      {children}
+    </Animated.View> : children}
   </Animated.View>;
 }
 const styles = StyleSheet.create({
