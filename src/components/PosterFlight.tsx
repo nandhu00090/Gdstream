@@ -21,14 +21,16 @@ export function usePosterBinding(key: string, uri?: string) {
       node, opacity,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
       onLoad: () => { decoded = true; },
-      capture(event?: GestureResponderEvent): CardAnchor | undefined {
-        return uri && decoded ? {node, uri, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined} : undefined;
+      capture(event?: GestureResponderEvent, geometryOnly = false): CardAnchor | undefined {
+        // A Series container needs the card bounds even before its poster decodes.
+        if (!geometryOnly && !(uri && decoded)) return undefined;
+        return {node, uri: geometryOnly ? '' : uri!, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
       },
     };
   }, [key, uri]);
 }
 type Source = CardAnchor & {keys: string[]};
-type Path = {uri: string; landing?: Animated.Value; from: Rect; to: Rect; returning: boolean; series: boolean | 'episode'; phase: SharedValue<number>};
+type Path = {uri: string; landing?: Animated.Value; from: Rect; to: Rect; returning: boolean; series: false | 'episode'; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
@@ -49,7 +51,7 @@ type Bridge = ReturnType<typeof createPosterBridge>;
 
 // A different episode can be selected without remounting its Details hero.
 // Resolve the current row on Back, then validate both live native views.
-export function returnHero(bridge: Bridge, episode: boolean, current: () => boolean,
+export function returnHero(bridge: Bridge, current: () => boolean,
   pop: () => void, fallback: () => void) {
   const hero = bridge.hero;
   const source = hero?.target();
@@ -75,7 +77,7 @@ export function returnHero(bridge: Bridge, episode: boolean, current: () => bool
     }
     hero.returning = true;
     bridge.paint({from, to, uri: source.uri, returning: true, phase: hero.phase,
-      series: episode ? 'episode' : true, landing: source.opacity});
+      series: 'episode', landing: source.opacity});
     pop();
   }
   card.measureInWindow((x, y, width, height) => { from = {x, y, width, height}; if (to) finish(); });
@@ -85,7 +87,7 @@ export function returnHero(bridge: Bridge, episode: boolean, current: () => bool
 // Forward geometry is available in the navigation commit. Only Back
 // remeasures the two nodes, since either list may have moved by then.
 export function PosterAnchor({bridge, identity, lightweight, destination, series = false, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: boolean | 'episode';
+  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: false | 'episode';
 }>) {
   const anchor = useRef<Node>(null);
   const skipFlight = useRef(lightweight);
@@ -93,7 +95,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
     if (lightweight) skipFlight.current = true;
   }, [lightweight]);
   const [entry] = useState(() => {
-    const source = bridge.source?.keys.includes(identity) ? bridge.source : null;
+    const source = bridge.source?.uri && bridge.source.keys.includes(identity) ? bridge.source : null;
     return {source, destination};
   });
   const {source} = entry;
@@ -102,7 +104,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
   useLayoutEffect(() => {
     if (!series) return;
     const hero = {node: anchor, phase, returning: false,
-      target: () => series === 'episode' ? bridge.rows.get(identity)?.capture() : source || undefined};
+      target: () => bridge.rows.get(identity)?.capture()};
     bridge.hero = hero;
     return () => {
       heroReturning.current = hero.returning;
@@ -200,7 +202,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
-    const duration = series === 'episode' ? (returning ? 210 : 200) : series && !returning ? 220 : 230;
+    const duration = series === 'episode' ? (returning ? 210 : 200) : 230;
     phase.value = withTiming(returning ? 0 : 1, {duration, easing: Easing.out(Easing.cubic)},
       finished => { if (finished) scheduleOnRN(done); });
   }, [path, complete, phase, returning, series]);

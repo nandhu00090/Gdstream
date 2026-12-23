@@ -27,6 +27,7 @@ import {ProfileProvider, useProfiles, useProfileStore} from './src/profiles/Prof
 import {OnyxHeartButton} from './src/components/OnyxHeartButton';
 import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
+import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useBrowseMotion, useEpisodeTextMotion} from './src/components/useBrowseMotion';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
@@ -978,14 +979,14 @@ interface CatalogCardItemProps {
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
-  seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
+  seriesFolder: boolean; seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
   onSelect: (item: any, folder: boolean, play: boolean, anchor?: CardAnchor) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
 }
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
   item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
-  progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesCard, episodePending,
+  progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesFolder, seriesCard, episodePending,
   footerHeight, listHeight, onSelect, onRecordFocus,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget, false); // The viewport schedules artwork requests for these cells.
@@ -997,9 +998,9 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const binding = usePosterBinding(catalogItemKey(item), imageUri);
   const handlePressCard = useCallback((event?: import('react-native').GestureResponderEvent) => {
     handleFocus();
-    const anchor = !IS_TV && !collection && !seriesCard ? binding.capture(event) : undefined;
+    const anchor = !IS_TV && !collection && !seriesCard ? binding.capture(event, seriesFolder) : undefined;
     onSelect(item, isFolderCard, false, anchor);
-  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesCard, binding]);
+  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding]);
   const handlePlay = useCallback(() => {
     handleFocus();
     onSelect(item, isFolderCard, canPlay);
@@ -6856,9 +6857,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       poster: detailArt?.posterUrl || known.poster || details?.summary?.poster || previous?.poster,
       cast: mergeCast(previous?.cast, mergeCast(known.cast, details?.cast))};
   }, [episodeGroup, selectedFile, inspectedArt, detailArt, openDetails]);
-  const episodeMotion = useBrowseMotion('episode', episodeRoute, docked || reduceChromeMotion, episodeBridge);
-  const seriesMotion = useBrowseMotion('series', catalogBehindSeries ? seriesPath : null,
-    docked || reduceChromeMotion, posterBridge, watchingSeries || !!selectedFile);
+  const episodeMotion = useBrowseMotion(episodeRoute, docked || reduceChromeMotion, episodeBridge);
+  const seriesMotion = useSeriesMotion(catalogBehindSeries ? seriesPath : null,
+    docked || reduceChromeMotion, posterBridge, watchingSeries || !!selectedFile, width, height);
   backFromFolder.current = () => seriesMotion.dismiss(goBack);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
@@ -6940,7 +6941,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       listDetail={remaining || versions}
       artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
       canPlay={canPlayFromCatalog(item)} imageUri={collection ? undefined : imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
-      seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
+      seriesFolder={isFolder || !!item.mimeType?.includes('folder')} seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
       episodePending={!!ep && isFolderCard && !seasonData && folderPending}
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
   }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
@@ -7526,9 +7527,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <ActiveLayerContext.Provider value={watchingSeries && currentActiveLayer === 'player' ? 'series' : isCatalogCovered ? 'covered' : currentActiveLayer}>
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
-          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : [styles.browseRoot, seriesMotion.root]]}>
+          style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : [styles.browseRoot, {overflow: 'hidden'}, seriesMotion.root]]}>
         <Motion.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, !watchingSeries && seriesMotion.style]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} bridge={posterBridge} episodeBridge={episodeBridge} identity={seriesPath} lightweight={docked}
+        <SeriesDetail key={seriesPath} {...seriesPage} heroStyle={seriesMotion.hero} episodeBridge={episodeBridge}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}

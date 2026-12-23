@@ -28,6 +28,7 @@ module.exports = {
   Easing: require('react-native').Easing,
   Gesture: {Pan, Race: (...gestures) => ({config: gestures[0].config, gestures})},
   GestureDetector: ({children}) => children,
+  useDerivedValue: fn => ({get value() { return fn(); }}),
   useSharedValue: value => React.useRef({value}).current,
   useAnimatedStyle: fn => Object.defineProperties({}, Object.fromEntries(
     Object.keys(fn()).map(key => [key, {enumerable: true, get: () => fn()[key]}]))),

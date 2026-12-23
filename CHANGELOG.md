@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.19-motion.6]
+
+- Open series in a dark expanding panel and collapse it back to the original card without stretching the poster. Use a short fade for PiP, reduced motion or unavailable cards.
+
 ## [2.0.19-motion.5]
 
 - Fly the episode thumbnail or series poster back to its visible card on Back.

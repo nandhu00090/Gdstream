@@ -5706,7 +5706,7 @@ describe('Series episode navigation', () => {
     });
     try {
       const list = await openEpisodeList();
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 220}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
       const rows = list.findByType(FlatList);
       const button = list.findByProps({focusId: 'fcard_0'});
       const still = button.findByProps({testID: 'episode-still'});
@@ -5734,7 +5734,7 @@ describe('Series episode navigation', () => {
     } finally { timing.mockImplementation(previous); }
   });
 
-  test.each(['header', 'hardware'])('both visible heroes fly back to their bound slots via %s Back', async mode => {
+  test.each(['header', 'hardware'])('episode thumbnail flies and Series dark container collapses via %s Back', async mode => {
     const back = jest.spyOn(BackHandler, 'addEventListener');
     const timing = require('react-native-reanimated').withTiming;
     const previous = timing.getMockImplementation();
@@ -5756,13 +5756,14 @@ describe('Series episode navigation', () => {
       await mount();
       const card = renderer.root.findByProps({focusId: 'card_0'});
       const poster = card.findByProps({testID: 'catalog-artwork'});
-      const image = poster.find(node => !!node.props.source?.uri && !!node.props.onLoad);
       await Renderer.act(async () => {
-        image.props.onLoad();
         poster.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
         card.props.onPress(press);
       });
       const list = renderer.root.findByProps({testID: 'series-detail'});
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}));
+      expect(list.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
+      expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
       expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style)).toMatchObject({
         opacity: 1, backgroundColor: '#08090D',
       });
@@ -5773,7 +5774,8 @@ describe('Series episode navigation', () => {
       measure(renderer.root.findByProps({testID: 'watch-details'}), 'poster-anchor', [0, 0, 320, 180]);
       measure(list.findByProps({focusId: 'fcard_1'}), 'episode-thumbnail', [16, 260, 112, 63]);
       timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-        if (done && to === 0 && [210, 230].includes(options?.duration)) { land = done; return .6; }
+        if (done && to === 0 && options?.duration === 210) { land = done; return .6; }
+        if (done && to === 1 && options?.duration === 200) { land = done; return .5; }
         return previous(to, options, done);
       });
       await dismiss('detail_back_btn');
@@ -5783,12 +5785,15 @@ describe('Series episode navigation', () => {
       await Renderer.act(async () => land(true));
       expect(slotOpacity(thumb)).toBe(1);
       measure(card, 'catalog-artwork', [12, 220, 100, 150]);
-      measure(list, 'poster-anchor', [0, 24, 320, 180]);
       await dismiss('f_back');
-      expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
-      expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain('crest.jpg');
-      expect(slotOpacity(poster)).toBe(0);
+      expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
+      expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+      const panel = StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style);
+      expect(panel.opacity).toBe(1);
+      expect(panel.borderRadius).toBeGreaterThan(0);
+      expect(panel.transform[2].scaleX).toBeLessThan(1);
       await Renderer.act(async () => land(true));
+      expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
       expect(slotOpacity(poster)).toBe(1);
     } finally { timing.mockImplementation(previous); back.mockRestore(); }
   });

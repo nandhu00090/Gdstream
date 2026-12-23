@@ -3,6 +3,7 @@ import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
+import {seriesFrame, useSeriesMotion} from '../src/components/useSeriesMotion';
 import {browseFrame, useBrowseMotion} from '../src/components/useBrowseMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
@@ -85,7 +86,7 @@ test('volume crosses boost once on the rising edge, never when already boosted',
   expect(enteredBoost(1.2, 1)).toBe(false);
 });
 
-test('catalog and related bindings snapshot poster geometry synchronously before a Series hero replaces the rail', async () => {
+test('Series expands a dark container synchronously without measuring or flying a portrait bitmap', async () => {
   const bridge = createPosterBridge();
   const layout = {x: 3, y: 5, width: 104, height: 156};
   const touch = {nativeEvent: {pageX: 85, pageY: 126, locationX: 48, locationY: 31}};
@@ -99,36 +100,39 @@ test('catalog and related bindings snapshot poster geometry synchronously before
   try {
     await act(async () => { root = Renderer.create(<><PosterOverlay bridge={bridge}/><Card/></>); });
     binding.onLayout({nativeEvent: {layout}} as any);
-    binding.onLoad();
-    const source = binding.capture(touch as any)!;
+    const source = binding.capture(touch as any, true)!;
     expect(source.rect).toEqual({...layout, x: 40, y: 100});
-    expect(source.node.current?.measureInWindow).not.toHaveBeenCalled();
+    expect(source.uri).toBe('');
     bridge.source = {...source, keys: ['series']};
-    await act(async () => root.update(<><PosterOverlay bridge={bridge}/><PosterAnchor bridge={bridge}
-      destination={{x: 0, y: 24, width: 320, height: 180}} series identity="series" lightweight={false}/></>));
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 220}), expect.any(Function));
-    expect(root.root.findByProps({testID: 'poster-flight'}).props.source.uri).toBe('series.jpg');
-    expect(root.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity).toBe(.4);
+    let panel!: ReturnType<typeof useSeriesMotion>;
+    function Series() {
+      panel = useSeriesMotion('series', false, bridge, false, 320, 640);
+      return <View/>;
+    }
+    await act(async () => root.update(<><PosterOverlay bridge={bridge}/><Card/><Series/></>));
+    expect(source.node.current?.measureInWindow).not.toHaveBeenCalled();
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}));
+    expect(root.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    expect(panel.root).toMatchObject({opacity: 1});
+    expect(panel.style).toMatchObject({opacity: 0});
+    expect(panel.hero).toMatchObject({transform: [{scale: 1.03}]});
   } finally {
     await act(async () => root?.unmount());
   }
 });
 
-test.each([
-  ['series', 24, 1, 18, .94],
-  ['episode', 18, .96, 18, .94],
-] as const)('%s glides in and reverses with a transform-free PiP / reduced motion fallback', (page, up, initial, down, end) => {
+test('episode glides in and reverses with a transform-free PiP / reduced motion fallback', () => {
   const frame = (opacity: number, translateY: number, scale: number) => ({opacity, transform: [{translateY}, {scale}]});
-  expect(browseFrame(page, 0, 0, false)).toEqual(frame(0, up, initial));
-  expect(browseFrame(page, 1, 0, false)).toEqual(frame(1, 0, 1));
-  expect(browseFrame(page, 1, 1, false)).toEqual(frame(0, down, end));
-  expect(browseFrame(page, .25, 0, true)).toEqual(frame(.25, 0, 1));
-  expect(browseFrame(page, 1, .25, true)).toEqual(frame(.75, 0, 1));
+  expect(browseFrame(0, 0, false)).toEqual(frame(0, 18, .96));
+  expect(browseFrame(1, 0, false)).toEqual(frame(1, 0, 1));
+  expect(browseFrame(1, 1, false)).toEqual(frame(0, 18, .94));
+  expect(browseFrame(.25, 0, true)).toEqual(frame(.25, 0, 1));
+  expect(browseFrame(1, .25, true)).toEqual(frame(.75, 0, 1));
 });
 
 test.each([
-  ['episode', false, 160], ['episode', true, 140], ['series', false, 140], ['series', true, 140],
-] as const)('%s offscreen Back with lightweight mode %s never launches a stale overlay', async (page, lightweight, duration) => {
+  [false, 160], [true, 140],
+] as const)('episode offscreen Back with lightweight mode %s never launches a stale overlay', async (lightweight, duration) => {
   const bridge = createPosterBridge();
   const close = jest.fn();
   const paint = jest.fn();
@@ -139,7 +143,7 @@ test.each([
     returning: false, target: () => target, phase: {value: 1} as any};
   let back!: () => void;
   function Screen() {
-    const motion = useBrowseMotion(page, 'show', lightweight, bridge);
+    const motion = useBrowseMotion('show', lightweight, bridge);
     back = () => motion.dismiss(close);
     return <View/>;
   }
@@ -151,5 +155,48 @@ test.each([
     expect(paint).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
     expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration}), expect.any(Function));
+  } finally { await act(async () => root?.unmount()); }
+});
+
+test('Series clip exactly retraces the card and reveals undistorted landscape content only in the last 110ms', () => {
+  const rect = {x: 12, y: 220, width: 90, height: 135};
+  const at = (open: number, back = 0) => seriesFrame(rect, 360, 720, open / 230, back / 200);
+  expect(at(0).root.transform).toEqual([{translateX: -123}, {translateY: -72.5}, {scaleX: .25}, {scaleY: .1875}]);
+  expect(at(230, 200).root).toEqual(at(0).root);
+  expect(at(110).style.opacity).toBe(0);
+  expect(at(175).style.opacity).toBeCloseTo(.875);
+  expect(at(230).root.borderRadius).toBe(0);
+  expect(at(230).hero.transform).toEqual([{scale: 1}]);
+  expect(at(230, 35).style.opacity).toBeCloseTo(.5);
+  expect(at(230, 70).style.opacity).toBe(0);
+  expect(at(230, 100).root.opacity).toBe(1);
+  const {root, style} = at(175);
+  expect(root.transform[2].scaleX! * style.transform[0].scaleX!).toBeCloseTo(1);
+  expect(root.transform[3].scaleY! * style.transform[1].scaleY!).toBeCloseTo(1);
+});
+
+test.each(['PiP', 'reduced motion', 'recycled', 'offscreen'])('Series %s fallback uses a 140ms fade without a poster overlay', async reason => {
+  const bridge = createPosterBridge();
+  const close = jest.fn();
+  const measure = jest.fn(cb => cb(12, 9000, 112, 168));
+  const node = {current: {measureInWindow: measure} as any};
+  const lightweight = reason === 'PiP' || reason === 'reduced motion';
+  bridge.source = {uri: 'series.jpg', node, keys: ['show'], rect: {x: 12, y: 20, width: 100, height: 150}};
+  bridge.paint = jest.fn();
+  let panel!: ReturnType<typeof useSeriesMotion>;
+  function Screen() {
+    panel = useSeriesMotion('show', lightweight, bridge, false, 320, 640);
+    return <View/>;
+  }
+  let root!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { root = Renderer.create(<Screen/>); });
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: lightweight ? 140 : 230}));
+    if (reason === 'recycled') node.current = null;
+    await act(async () => panel.dismiss(close));
+    expect(measure).toHaveBeenCalledTimes(reason === 'offscreen' ? 1 : 0);
+    expect(bridge.paint).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}), expect.any(Function));
   } finally { await act(async () => root?.unmount()); }
 });

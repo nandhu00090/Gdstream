@@ -1,5 +1,6 @@
-import {PosterAnchor, createPosterBridge, usePosterBinding, type CardAnchor} from './PosterFlight';
-import {PosterUnderlay} from './DetailBackdrops';
+import {createPosterBridge, usePosterBinding, type CardAnchor} from './PosterFlight';
+import Motion from 'react-native-reanimated';
+import type {useSeriesMotion} from './useSeriesMotion';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
@@ -97,8 +98,8 @@ const EpisodeRow = React.memo(function EpisodeRow({row, episodeBridge, playing, 
   </View>;
 });
 
-function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
-  image?: string; poster?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
+function SeriesArtwork({image, titled, title, reduced, reject}: {
+  image?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const opacity = useRef(new Animated.Value(0)).current;
@@ -109,7 +110,7 @@ function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
       .start(({finished}) => { if (finished) setLoaded(true); });
   };
   return <>
-    {!loaded && <><ObsidianShimmer/><PosterUnderlay uri={poster}/></>}
+    {!loaded && <ObsidianShimmer/>}
     {!!image && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity}]}>
       <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
         accessible={titled} accessibilityLabel={titled ? title : undefined}
@@ -121,7 +122,7 @@ function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
 
 type Props = {
   episodeBridge?: ReturnType<typeof createPosterBridge>;
-  bridge?: ReturnType<typeof createPosterBridge>; identity?: string; lightweight?: boolean; poster?: string;
+  heroStyle?: ReturnType<typeof useSeriesMotion>['hero'];
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
@@ -130,7 +131,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, poster, bridge, episodeBridge, identity, lightweight, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, heroStyle, episodeBridge, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -161,7 +162,6 @@ export function SeriesDetail({title, poster, bridge, episodeBridge, identity, li
   const [failed, setFailed] = useState<string[]>([]);
   const image = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)]
     .find(uri => uri && !failed.includes(uri));
-  const [sourcePoster] = useState(() => identity && bridge?.source?.keys.includes(identity) ? bridge.source.uri : undefined);
   const titled = !!image && image === english;
   const rejectImage = () => {
     if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);
@@ -206,7 +206,7 @@ export function SeriesDetail({title, poster, bridge, episodeBridge, identity, li
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const heroArt = <CatalogArtMotion active={visible}>
-    <SeriesArtwork key={image} image={image} poster={sourcePoster || poster}
+    <SeriesArtwork key={image} image={image}
       title={title} titled={titled} reduced={reduced} reject={rejectImage}/>
     <View style={s.gradient} pointerEvents="none"/>
   </CatalogArtMotion>;
@@ -225,9 +225,7 @@ export function SeriesDetail({title, poster, bridge, episodeBridge, identity, li
             {!!image && insets.top > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
-            {bridge && identity ? <PosterAnchor series bridge={bridge} identity={identity}
-              destination={{x: 0, y: insets.top, width, height: width * 9 / 16}}
-              lightweight={!!lightweight || reduced}>{heroArt}</PosterAnchor> : heroArt}
+            <Motion.View style={[StyleSheet.absoluteFill, heroStyle]}>{heroArt}</Motion.View>
             {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
           </View>
         </>}
@@ -321,7 +319,7 @@ const s = StyleSheet.create({
   page: {...StyleSheet.absoluteFill, backgroundColor: '#08080B'},
   ambient: {width: '100%', overflow: 'hidden', backgroundColor: '#08080B'},
   reflection: {width: '100%', aspectRatio: 16 / 9, position: 'absolute', bottom: 0, opacity: 0.30, transform: [{scaleY: -1}]},
-  hero: {width: '100%', aspectRatio: 16 / 9, backgroundColor: '#08080B', justifyContent: 'flex-end'},
+  hero: {width: '100%', aspectRatio: 16 / 9, overflow: 'hidden', backgroundColor: '#08090D', justifyContent: 'flex-end'},
   cover: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
   gradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, transparent 65%, rgba(8,8,11,0.2) 85%, #08080B 100%)'},
   heading: {fontFamily: bold, fontSize: 29, color: '#FFF', paddingBottom: 8},
