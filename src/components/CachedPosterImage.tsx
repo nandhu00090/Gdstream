@@ -15,15 +15,16 @@ interface Props {
   imageTestID?: string;
   /** Caller supplies the underlay. Zero delegates the dissolve to the parent. */
   revealMs?: number;
+  reuseDecoded?: boolean;
   onLoad?: () => void;
   onError?: () => void;
   onLoadEnd?: () => void;
 }
 
-function PosterRequest({uri, imageTestID, revealMs, onLoad, onError, onLoadEnd}: Props & {uri: string}) {
+function PosterRequest({uri, reuseDecoded, imageTestID, revealMs, onLoad, onError, onLoadEnd}: Props & {uri: string}) {
   const source = useMemo(() => ({uri, cache: 'force-cache' as const}), [uri]);
   const motion = useCatalogMotion();
-  const [warm] = useState(() => revealMs === undefined && loaded.has(uri));
+  const [warm] = useState(() => (reuseDecoded || revealMs === undefined) && loaded.has(uri));
   const [visible, setVisible] = useState(warm);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const opacity = useRef(new Animated.Value(warm ? 1 : 0)).current;
@@ -57,5 +58,5 @@ function PosterRequest({uri, imageTestID, revealMs, onLoad, onError, onLoadEnd}:
 // callbacks or fade cannot reveal the next poster.
 export const CachedPosterImage = React.memo(function CachedPosterImage(props: Props) {
   return props.uri ? <PosterRequest key={props.uri} {...props} uri={props.uri}/> : <ObsidianShimmer/>;
-}, (a, b) => a.uri === b.uri && a.revealMs === b.revealMs && a.imageTestID === b.imageTestID &&
+}, (a, b) => a.uri === b.uri && a.reuseDecoded === b.reuseDecoded && a.revealMs === b.revealMs && a.imageTestID === b.imageTestID &&
   a.onLoad === b.onLoad && a.onError === b.onError && a.onLoadEnd === b.onLoadEnd);

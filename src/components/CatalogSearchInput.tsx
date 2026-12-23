@@ -6,6 +6,11 @@ export const CatalogSearchInput = React.memo(function CatalogSearchInput({initia
   onDebugCommand: () => void; initial: string; apply: (text: string) => void; inputRef: React.RefObject<React.ComponentRef<typeof TextInput> | null>;
 }) {
   const [text, setText] = useState(initial);
+  React.useLayoutEffect(() => {
+    if (props.autoFocus) return;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus?.());
+    return () => cancelAnimationFrame(frame);
+  }, [inputRef, props.autoFocus]);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(pending.current), []);
   return <TextInput {...props} ref={inputRef} value={text} onChangeText={next => {
@@ -46,12 +51,12 @@ export function SearchBackdrop({instant, children}: React.PropsWithChildren<{ins
   const scale = useRef(new Animated.Value(instant ? 1 : .12)).current;
   useEffect(() => {
     if (instant) { scale.setValue(1); return; }
-    const expand = Animated.timing(scale, {toValue: 1, duration: 180, useNativeDriver: true, isInteraction: false});
+    const expand = Animated.timing(scale, {toValue: 1, duration: 110, useNativeDriver: true, isInteraction: false});
     expand.start();
     return () => expand.stop();
   }, [instant, scale]);
   return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {borderRadius: 14,
-    borderWidth: 1, borderColor: '#FFFFFF22', transformOrigin: 'left center', transform: [{scaleX: scale}]}]}>
+    borderWidth: 1, borderColor: '#FFFFFF22', opacity: scale, transformOrigin: 'left center', transform: [{scaleX: scale}]}]}>
     {children}
   </Animated.View>;
 }

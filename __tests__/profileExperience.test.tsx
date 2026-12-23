@@ -77,7 +77,7 @@ function Home({ navigation }: { navigation: ProfileNavigation }) {
     </View>
   );
 }
-function Gate() {
+function Gate({visible = true}: {visible?: boolean}) {
   const state = useProfiles();
   store = state.store;
   const [ready, set] = React.useState(false);
@@ -85,7 +85,7 @@ function Gate() {
     void store.hydrateLocal().then(() => set(true));
   }, []);
   return ready ? (
-    <ProfileExperience visible onReady={onReady}>
+    <ProfileExperience visible={visible} onReady={onReady}>
       {navigation => <Home navigation={navigation} />}
     </ProfileExperience>
   ) : null;
@@ -214,6 +214,22 @@ async function seed(count: number, locked = false) {
   disk.close();
   return ids;
 }
+test('the launch canvas primes picker-sized bundled avatars without exposing selectable profiles', async () => {
+  await seed(2);
+  const scene = (visible: boolean) => <ProfileProvider uid="viewer"><Gate visible={visible}/></ProfileProvider>;
+  await act(async () => { tree = Renderer.create(scene(false)); });
+  const warm = tree.root.findByProps({testID: 'picker-prewarm'});
+  expect(warm.props.pointerEvents).toBe('none');
+  expect(warm.findAllByType(Image)).toHaveLength(2);
+  const sizes = warm.findAllByType(Image).map(image => StyleSheet.flatten(image.props.style).width);
+  expect(labels()).not.toContain("Who's Watching?");
+  await act(async () => tree.update(scene(true)));
+  expect(tree.root.findAllByProps({testID: 'picker-prewarm'})).toHaveLength(0);
+  expect(labels()).toContain("Who's Watching?");
+  const images = tree.root.findByProps({testID: 'profile-picker-overlay'}).findAllByType(Image);
+  expect(images.map(image => StyleSheet.flatten(image.props.style).width)).toEqual(expect.arrayContaining(sizes));
+});
+
 test.each([1, 2])('local launch with %i profile(s) skips avatar placeholders and opens the unlocked selection before cloud sync', async count => {
   const ids = await seed(count);
   if (count > 1) {

@@ -1,3 +1,5 @@
+import {PosterAnchor, createPosterBridge} from './PosterFlight';
+import {PosterUnderlay} from './DetailBackdrops';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
@@ -7,7 +9,6 @@ import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-con
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
 import {CatalogArtMotion, ObsidianShimmer, useShimmerClock} from './ObsidianShimmer';
-import {CachedPosterImage} from './CachedPosterImage';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {catalogWindow} from './catalogLayout';
 import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
@@ -73,7 +74,30 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
   </View>;
 });
 
+function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
+  image?: string; poster?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const opacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => () => opacity.stopAnimation(), [opacity]);
+  const reveal = () => {
+    if (reduced || Platform.isTV) { opacity.setValue(1); setLoaded(true); return; }
+    Animated.timing(opacity, {toValue: 1, duration: 180, useNativeDriver: true, isInteraction: false})
+      .start(({finished}) => { if (finished) setLoaded(true); });
+  };
+  return <>
+    {!loaded && <><ObsidianShimmer/><PosterUnderlay uri={poster}/></>}
+    {!!image && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity}]}>
+      <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
+        accessible={titled} accessibilityLabel={titled ? title : undefined}
+        source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode={titled ? 'contain' : 'cover'}
+        fadeDuration={0} onLoad={reveal} onError={reject}/>
+    </Animated.View>}
+  </>;
+}
+
 type Props = {
+  bridge?: ReturnType<typeof createPosterBridge>; identity?: string; lightweight?: boolean; poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: (file: any) => void;
@@ -82,7 +106,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, poster, bridge, identity, lightweight, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -113,7 +137,7 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
   const [failed, setFailed] = useState<string[]>([]);
   const image = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)]
     .find(uri => uri && !failed.includes(uri));
-  const [loadedImage, setLoadedImage] = useState<string>();
+  const [sourcePoster] = useState(() => identity && bridge?.source?.keys.includes(identity) ? bridge.source.uri : undefined);
   const titled = !!image && image === english;
   const rejectImage = () => {
     if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);
@@ -157,6 +181,11 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
     ...format.filter(v => v && /^(4K|HD|UHD|2160p|1080p|720p|HDR|DV|Dolby Vision|HLG)/i.test(v)),
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
+  const heroArt = <CatalogArtMotion active={visible}>
+    <SeriesArtwork key={image} image={image} poster={sourcePoster || poster}
+      title={title} titled={titled} reduced={reduced} reject={rejectImage}/>
+    <View style={s.gradient} pointerEvents="none"/>
+  </CatalogArtMotion>;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={measureInsets}
@@ -172,16 +201,9 @@ export function SeriesDetail({title, overview, backdrop, landscape, rating, year
             {!!image && insets.top > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
-            <CatalogArtMotion active={visible}>
-              {/* Keep embedded lettering uncropped. Fresco skips the native fade on memory hits. */}
-              {titled ? <>
-                {loadedImage !== image && <ObsidianShimmer/>}
-                <Image resizeMethod={artworkResizeMethod(image)} pointerEvents="none" key={image} testID="series-hero-image" accessible accessibilityLabel={title}
-                  source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode="contain"
-                  fadeDuration={reduced || Platform.isTV ? 0 : 200} onLoad={() => setLoadedImage(image)} onError={rejectImage}/>
-              </> : image ? <CachedPosterImage uri={image} imageTestID="series-hero-image" onError={rejectImage}/> : null}
-            </CatalogArtMotion>
-            <View style={s.gradient} pointerEvents="none"/>
+            {bridge && identity ? <PosterAnchor series bridge={bridge} identity={identity}
+              destination={{x: 0, y: insets.top, width, height: width * 9 / 16}}
+              lightweight={!!lightweight || reduced}>{heroArt}</PosterAnchor> : heroArt}
             {!titled && <Text testID="series-hero-title" accessibilityRole="header" style={[s.heading, gutters]} numberOfLines={2}>{title}</Text>}
           </View>
         </>}

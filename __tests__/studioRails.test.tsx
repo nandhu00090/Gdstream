@@ -716,3 +716,25 @@ test('Hero retries a transient PNG once, keeps text visible and clears failure o
     jest.useRealTimers();
   }
 });
+
+test('Home return after PiP restores the same ranked Hero artwork, metadata and native offset', async () => {
+  const cards = ['One', 'Two', 'Three'].map((title, i) => ({key: title, title, year: String(2020+i),
+    image: 'https://art.example/' + title + '.jpg', details: jest.fn()}));
+  const render = (active: boolean, docked: boolean, rows = cards) =>
+    <HeroCarousel active={active} docked={docked} cards={rows} Button={Pressable} focused={jest.fn()} restoreFocus={jest.fn()}/>;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = Renderer.create(render(true, false)); });
+    await measureHero(tree, 320);
+    const list = tree.root.findByType(FlatList);
+    const go = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
+    await act(async () => list.props.onMomentumScrollEnd({nativeEvent: {contentOffset: {x: 4 * 320}}}));
+    await act(async () => tree.update(render(false, false)));
+    go.mockClear();
+    await act(async () => tree.update(render(true, true, [cards[1], cards[0], cards[2]])));
+    expect(go).toHaveBeenLastCalledWith({offset: 3 * 320, animated: false});
+    expect(tree.root.findByProps({testID: 'hero-slide-3'}).findByType(Image).props.source).toMatchObject({uri: cards[1].image});
+    expect(tree.root.findByProps({testID: 'hero-metadata'}).findByType(Text).props.children).toBe('2021');
+    expect(tree.root.findByProps({focusId: 'featured_details'}).props.accessibilityLabel).toBe('Details • Two');
+  } finally { await act(async () => tree?.unmount()); }
+});

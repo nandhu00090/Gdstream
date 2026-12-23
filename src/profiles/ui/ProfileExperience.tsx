@@ -17,13 +17,13 @@ import { nativeMotion, useReducedMotion } from '../../components/OnyxGlass';
 import { onyxHaptics } from '../../utils/onyxHaptics';
 import { useProfiles } from '../ProfileContext';
 import type { Profile } from '../profileModel';
-import { ProfilePicker } from './ProfilePicker';
+import { ProfilePicker, pickerAvatarSize } from './ProfilePicker';
 import { ProfileEditor, type ProfileInput } from './ProfileEditor';
 import { ProfilePinPad } from './ProfilePinPad';
 import { ProfileOverlay } from './ProfileOverlay';
 import {ProfileSwitchTransition, type AvatarRef} from './ProfileSwitchTransition';
 import {homeHeaderInset, homeHeaderTop, HomeLogoDestination, OnyxHeaderBrand} from '../../components/OnyxHeaderBrand';
-import { Action, s } from './ProfileControls';
+import { Action, Portrait, s } from './ProfileControls';
 
 type Page = 'home' | 'first' | 'picker' | 'manage' | 'add' | 'edit';
 export type ProfileNavigation = {
@@ -42,13 +42,23 @@ type LaunchProps = {
   onReady?: () => void;
 };
 export function ProfileExperience(props: LaunchProps) {
-  const { isHydratingProfiles, activeProfile, store } = useProfiles();
+  const { isHydratingProfiles, activeProfile, activeProfileId, profiles, store } = useProfiles();
   // AccountBootstrap has read the account-scoped profile list and preference.
   // Only a locally unlocked launch selection can enter Home during cloud sync.
-  if (isHydratingProfiles && !activeProfile) {
-    return props.visible ? <ProfileSkeleton picker={store.getLaunchProfileRoute() === 'picker'}/> : null;
-  }
-  return <ProfileRoutes {...props} />;
+  const pending = isHydratingProfiles && !activeProfile;
+  const selected = profiles.find(profile => profile.id === activeProfileId);
+  return <>
+    {/* Packaged WebP resources have no network URI for Image.prefetch.
+        Prime Fresco with the exact picker size behind the launch canvas. */}
+    {!props.visible && profiles.length > 0 && <View testID="picker-prewarm" collapsable={false}
+      pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden
+      style={{position: 'absolute', opacity: 0}}>
+      {Array.from(new Set([selected?.avatarId, ...profiles.map(profile => profile.avatarId)]))
+        .filter(Boolean).map(id => <Portrait key={id} id={id} size={pickerAvatarSize(Dimensions.get('window').width)}/>)}
+    </View>}
+    {pending ? props.visible && <ProfileSkeleton picker={store.getLaunchProfileRoute() === 'picker'}/> :
+      <ProfileRoutes {...props} />}
+  </>;
 }
 function ProfileRoutes({ children, visible, onReady }: LaunchProps) {
   const { store, profiles, activeProfile, syncError } = useProfiles();

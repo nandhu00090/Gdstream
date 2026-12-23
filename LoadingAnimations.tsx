@@ -269,6 +269,17 @@ export const TopSyncProgressBar: React.FC<{ visible: boolean; style?: StyleProp<
 // ---------------------------------------------------------------------------
 // 4. TactileSpringPressable — Spring Press (0.96 -> 1.0) + GPU Rim & Sheen
 // ---------------------------------------------------------------------------
+// Read coordinates before Pressability releases the event. Poster children
+// ignore pointer events, so locationX/Y are in the pressable's coordinate space.
+export function pressedArtworkRect(event: import('react-native').GestureResponderEvent | undefined,
+  layout?: import('react-native').LayoutRectangle) {
+  const touch = event?.nativeEvent;
+  if (!touch || !layout) return;
+  const x = touch.pageX - touch.locationX + layout.x;
+  const y = touch.pageY - touch.locationY + layout.y;
+  if (Number.isFinite(x) && Number.isFinite(y)) return {...layout, x, y};
+}
+
 export interface TactileSpringPressableProps extends Omit<PressableProps, 'style'> {
   style?: StyleProp<ViewStyle> | ((state: { pressed: boolean }) => StyleProp<ViewStyle>);
   innerRef?: React.Ref<any>;

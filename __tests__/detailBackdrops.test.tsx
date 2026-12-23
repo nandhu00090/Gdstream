@@ -220,3 +220,18 @@ test('scrolling offscreen, blurring and unmounting cancel timers and in-progress
   await tick(12000);
   expect(Animated.timing).toHaveBeenCalledTimes(count);
 });
+
+test('cached poster and scrim cover a cold backdrop until its decode and dissolve finish', async () => {
+  await act(async () => { tree = Renderer.create(<DetailBackdrops poster="cached.jpg" stills={['cold.jpg']}
+    active scrollY={scroll} height={225} Button={NextButton}/>); });
+  await tick(1250);
+  expect(tree!.root.findByProps({testID: 'backdrop-poster'}).props).toMatchObject({
+    resizeMode: 'cover', fadeDuration: 0, source: {uri: 'cached.jpg', cache: 'force-cache'},
+  });
+  await decode();
+  await tick(179);
+  expect(tree!.root.findByProps({testID: 'backdrop-scrim'})).toBeTruthy();
+  await tick(1);
+  expect(tree!.root.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+  expect(image('base')?.props.source.uri).toBe('cold.jpg');
+});

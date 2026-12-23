@@ -2540,7 +2540,7 @@ test('header Search opens a focused field and either close control clears the ca
     NativeModules.OnyxHaptics.tick.mockClear();
     await press('hdr_search');
     expect(NativeModules.OnyxHaptics.tick).toHaveBeenCalledTimes(1);
-    expect(input().props.autoFocus).toBe(true);
+    expect(input().props.autoFocus).toBeFalsy();
     expect(input().props.value).toBe('');
     await Renderer.act(async () => input().props.onChangeText('no such'));
     await Renderer.act(async () => { jest.advanceTimersByTime(100); });
@@ -5728,7 +5728,7 @@ describe('Series episode navigation', () => {
     expect(renderer.root.findAllByProps({testID: 'stream-loading-cover'})).toHaveLength(0);
   });
 
-  test('a mini body tap interrupts a pending spring and a late completion cannot pop Details', async () => {
+  test.each(['tap', 'swipe'])('immediate mini %s interrupts a pending dock and ignores late completion', async action => {
     await openEpisodeList();
     await tapPoster('fcard_0');
     await tapPoster('detail_play_btn');
@@ -5753,6 +5753,29 @@ describe('Series episode navigation', () => {
       expect(complete).toBeDefined();
       expect(mini.findByProps({focusId: 'mini_pause'})).toBeTruthy();
       expect(mini.findByProps({focusId: 'mini_close'})).toBeTruthy();
+      if (action === 'swipe') {
+        const gesture = watchGesture('mini-pan');
+        expect(gesture.enabled).not.toBe(false);
+        expect(gesture.activeOffsetX).toEqual([-10, 10]);
+        expect(gesture.failOffsetY).toEqual([-18, 18]);
+        const body = mini.findByProps({testID: 'mini-body'}).props;
+        await Renderer.act(async () => {
+          gesture.onTouchesDown({allTouches: [{absoluteX: 100, absoluteY: 100}]});
+          gesture.onBegin({absoluteX: 100, absoluteY: 100});
+          gesture.onTouchesMove({allTouches: [{absoluteX: 109, absoluteY: 100}]});
+          body.onPress({nativeEvent: {}});
+        });
+        expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+        await Renderer.act(async () => {
+          gesture.onStart();
+          gesture.onEnd({absoluteX: 340, translationX: 240, velocityX: 1400, velocityY: 0}, true);
+          body.onPress({nativeEvent: {}});
+        });
+        await Renderer.act(async () => complete(true));
+        expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+        expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
+        return;
+      }
       await Renderer.act(async () => mini.findByProps({testID: 'mini-body'}).props.onPress());
       await Renderer.act(async () => complete(true));
       expect(renderer.root.findAllByProps({testID: 'miniplayer'})).toHaveLength(0);
@@ -6020,6 +6043,29 @@ describe('Series episode navigation', () => {
     await tapPoster('f_back');
     expect(renderer.root.findByProps({testID: 'dock-tabs'})).toBeTruthy();
   }, 20000);
+});
+
+test('Home and More Like This start the same poster flight in the press commit', async () => {
+  const files = ['Alpha', 'Beacon', 'Cedar'].map((title, i) => ({
+    id: 'flight-' + i, name: title + '.2024.mkv', mimeType: 'video/x-matroska',
+    modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    metadata: {title, poster: TMDB_IMAGES + '/w342/' + title + '.jpg', originalLanguage: 'en', genreIds: [18]},
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const timing = require('react-native-reanimated').withTiming;
+  await mount();
+  for (const focusId of ['card_0', 'detail_related_0']) {
+    const card = renderer.root.findByProps({focusId});
+    const art = card.findAllByType(View).find(v => v.props.onLayout && v.props.collapsable === false && v.props.pointerEvents === 'none')!;
+    art.props.onLayout!({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}} as any);
+    const image = art.findByType(Image);
+    await Renderer.act(async () => image.props.onLoad!({} as any));
+    timing.mockClear();
+    await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}), expect.any(Function));
+    await settleDock();
+  }
+  expect(renderedText(renderer.root.findByProps({testID: 'detail-content'}))).toContain('Beacon');
 });
 
 test.each(['From', 'Beacon'])('More Like This opens %s at the correct level and keeps playback in PiP', async name => {

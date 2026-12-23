@@ -1,9 +1,9 @@
 import {ObsidianShimmer} from './ObsidianShimmer';
 import {useCatalogWindow} from './CatalogWindow';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, Easing, Platform, StyleSheet, View} from 'react-native';
+import {Animated, Easing, Image, Platform, StyleSheet, View} from 'react-native';
 import {CachedPosterImage} from './CachedPosterImage';
-import {displayArtwork, largeArtworkScreen} from './imageSizing';
+import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 
 const displayMs = 5000;
 const dissolveMs = 900;
@@ -55,8 +55,17 @@ function Scene({uri, slot, base, hasBase, reduced, reveal, drift, active, onProm
   </Animated.View>;
 }
 
-export function DetailBackdrops({stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
-  stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
+export function PosterUnderlay({uri}: {uri?: string}) {
+  if (!uri) return null;
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Image testID="backdrop-poster" source={{uri, cache: 'force-cache'}} accessible={false}
+      resizeMode="cover" resizeMethod={artworkResizeMethod(uri)} fadeDuration={0} style={StyleSheet.absoluteFill}/>
+    <View testID="backdrop-scrim" style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(7,8,12,0.55)'}]}/>
+  </View>;
+}
+
+export function DetailBackdrops({poster, stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
+  poster?: string; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
   const [front, setFront] = useState<{uri: string; slot: number}>();
@@ -104,6 +113,7 @@ export function DetailBackdrops({stills, fallback, reduced = false, active, scro
 
   return <View style={StyleSheet.absoluteFill}>
     {!front && (children ?? <ObsidianShimmer hero sweep={showing && !reduced}/>)}
+    {!front && <PosterUnderlay uri={poster}/>}
     {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;

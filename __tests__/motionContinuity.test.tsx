@@ -1,11 +1,16 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
-import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
+import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
 jest.mock('react-native-vector-icons/Feather', () => 'Icon');
+
+const timing = require('react-native-reanimated').withTiming;
+const originalTiming = timing.getMockImplementation();
+beforeEach(() => { jest.clearAllMocks(); });
+afterEach(() => { timing.mockClear().mockImplementation(originalTiming); });
 
 test('flight requires a still-bound, fully visible source outside PiP and reduced motion', () => {
   const rect = {x: 8, y: 52, width: 104, height: 156};
@@ -23,7 +28,10 @@ test.each([true, false])('the cached overlay reverses only to a visible bound ce
   const node = React.createRef<React.ComponentRef<typeof View>>();
   const card = {measureInWindow: jest.fn(cb => cb(10, 12, 70, 105))};
   const target = {measureInWindow: jest.fn(cb => cb(32, 50, 80, 120))};
-  bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node};
+  const rect = {x: 10, y: 12, width: 70, height: 105};
+  const destination = {x: 32, y: 50, width: 80, height: 120};
+  bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node, rect};
+  timing.mockImplementation((...args: any[]) => args[0] === 1 ? .6 : .4);
   const close = jest.fn();
   let root!: Renderer.ReactTestRenderer;
   try {
@@ -31,19 +39,17 @@ test.each([true, false])('the cached overlay reverses only to a visible bound ce
       root = Renderer.create(<>
         <View testID="cell" ref={node}/>
         <PosterOverlay bridge={bridge}/>
-        <PosterAnchor bridge={bridge} identity="movie" lightweight={false}><View/></PosterAnchor>
+        <PosterAnchor bridge={bridge} identity="movie" destination={destination} lightweight={false}><View/></PosterAnchor>
       </>);
     });
     const measure = (id: string) => root.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
-    measure('cell').mockImplementationOnce(card.measureInWindow);
-    measure('poster-anchor').mockImplementationOnce(target.measureInWindow);
-    await act(async () => { jest.advanceTimersByTime(32); });
+    expect(measure('cell')).not.toHaveBeenCalled();
+    expect(measure('poster-anchor')).not.toHaveBeenCalled();
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}), expect.any(Function));
+    expect(root.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity).toBe(0);
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
     expect(plane.props.source.cache).toBe('only-if-cached');
-    expect(card.measureInWindow).toHaveBeenCalledTimes(1);
-    expect(target.measureInWindow).toHaveBeenCalledTimes(1);
-    await act(async () => { jest.advanceTimersByTime(400); });
     if (recycled) node.current = null;
     else {
       measure('cell').mockImplementationOnce(card.measureInWindow);
@@ -51,7 +57,8 @@ test.each([true, false])('the cached overlay reverses only to a visible bound ce
     }
     const anim = jest.spyOn(Animated, 'timing');
     await act(async () => bridge.dismiss?.(close));
-    expect(anim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: recycled ? 140 : 260, toValue: 0}));
+    if (recycled) expect(anim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140, toValue: 0}));
+    else expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 230}), expect.any(Function));
     expect(root.root.findAllByProps({testID: 'poster-flight'}).length > 0).toBe(!recycled);
     await act(async () => { jest.advanceTimersByTime(300); });
     expect(close).toHaveBeenCalledTimes(1);
@@ -75,4 +82,33 @@ test('volume crosses boost once on the rising edge, never when already boosted',
   expect(enteredBoost(1, 1.001)).toBe(true);
   expect(enteredBoost(1.1, 2)).toBe(false);
   expect(enteredBoost(1.2, 1)).toBe(false);
+});
+
+test('catalog and related bindings snapshot poster geometry synchronously before a Series hero replaces the rail', async () => {
+  const bridge = createPosterBridge();
+  const layout = {x: 3, y: 5, width: 104, height: 156};
+  const touch = {nativeEvent: {pageX: 85, pageY: 126, locationX: 48, locationY: 31}};
+  let binding!: ReturnType<typeof usePosterBinding>;
+  function Card() {
+    binding = usePosterBinding('series', 'series.jpg');
+    return <View ref={binding.node}/>;
+  }
+  timing.mockReturnValue(.4);
+  let root!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { root = Renderer.create(<><PosterOverlay bridge={bridge}/><Card/></>); });
+    binding.onLayout({nativeEvent: {layout}} as any);
+    binding.onLoad();
+    const source = binding.capture(touch as any)!;
+    expect(source.rect).toEqual({...layout, x: 40, y: 100});
+    expect(source.node.current?.measureInWindow).not.toHaveBeenCalled();
+    bridge.source = {...source, keys: ['series']};
+    await act(async () => root.update(<><PosterOverlay bridge={bridge}/><PosterAnchor bridge={bridge}
+      destination={{x: 0, y: 24, width: 320, height: 180}} series identity="series" lightweight={false}/></>));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 220}), expect.any(Function));
+    expect(root.root.findByProps({testID: 'poster-flight'}).props.source.uri).toBe('series.jpg');
+    expect(root.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity).toBe(.4);
+  } finally {
+    await act(async () => root?.unmount());
+  }
 });

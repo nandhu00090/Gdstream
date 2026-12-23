@@ -63,5 +63,5 @@ export function FeaturedHero({deferBackground, reportFiles, inView, library, met
     return () => { cancelled = true; };
   }, [artwork, carousel.active, metadataEnabled, deferBackground]);
   const visible = carousel.active && inView;
-  return <HeroCarousel {...carousel} active={visible} artworkActive={visible} cards={cards} />;
+  return <HeroCarousel {...carousel} active={visible} focusedHome={carousel.active} artworkActive={visible} cards={cards} />;
 }

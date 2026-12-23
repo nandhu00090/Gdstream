@@ -17,6 +17,10 @@ import { nativeMotion } from '../../components/OnyxGlass';
 import type {AvatarRef} from './ProfileSwitchTransition';
 import { Action, Portrait, s, theme } from './ProfileControls';
 
+export function pickerAvatarSize(width: number) {
+  return Math.max(68, Math.min(104, (width - 60) / 3 - 20)) - 8;
+}
+
 function Tile({
   profile,
   index,
@@ -94,7 +98,10 @@ function Tile({
         >
           {profile ? (
             <View ref={source} collapsable={false} testID={'picker-avatar-' + profile.id}>
-              <Portrait id={profile.avatarId} size={size - 8} />
+              <View pointerEvents="none" style={[StyleSheet.absoluteFill, {alignItems: 'center', justifyContent: 'center'}]}>
+                <Icon name="person" size={size * .45} color={profileAvatar(profile.avatarId).accentColor}/>
+              </View>
+              <Portrait id={profile.avatarId} size={size - 8} transparent />
             </View>
           ) : (
             <Icon name="add" size={34} color="#DCD8E1" />
@@ -154,7 +161,7 @@ export function ProfilePicker({
   cancel?: () => void;
 }) {
   const { width } = useWindowDimensions();
-  const size = Math.max(68, Math.min(104, (width - 60) / 3 - 20));
+  const size = pickerAvatarSize(width) + 8;
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.top}>

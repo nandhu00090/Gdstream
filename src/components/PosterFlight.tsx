@@ -1,12 +1,33 @@
 import React, {useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Dimensions, Easing, StyleSheet, View} from 'react-native';
+import {Animated, Dimensions, Image, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent} from 'react-native';
+import Motion, {Easing, useSharedValue, useAnimatedStyle, withTiming, type SharedValue} from 'react-native-reanimated';
+import {scheduleOnRN} from 'react-native-worklets';
+import {pressedArtworkRect} from '../../LoadingAnimations';
 import {artworkResizeMethod} from './imageSizing';
 
 type Node = React.ComponentRef<typeof View>;
 type Rect = {x: number; y: number; width: number; height: number};
-export type CardAnchor = {node: React.RefObject<Node | null>; uri: string};
+export type CardAnchor = {node: React.RefObject<Node | null>; uri: string; rect?: Rect};
+
+export function usePosterBinding(key: string, uri?: string) {
+  const layout = useRef<Rect | undefined>(undefined);
+  // FlashList can recycle a cell without firing another same-size onLayout.
+  // Retain only the geometry. Old cells lose their ref and decoded flag.
+  return React.useMemo(() => {
+    const node = React.createRef<Node>();
+    let decoded = false;
+    return {
+      node,
+      onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
+      onLoad: () => { decoded = true; },
+      capture(event?: GestureResponderEvent): CardAnchor | undefined {
+        return uri && decoded ? {node, uri, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined} : undefined;
+      },
+    };
+  }, [key, uri]);
+}
 type Source = CardAnchor & {keys: string[]};
-type Path = {uri: string; from: Rect; to: Rect; returning: boolean};
+type Path = {uri: string; from: Rect; to: Rect; returning: boolean; series: boolean; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
@@ -22,49 +43,63 @@ export function createPosterBridge() {
 }
 type Bridge = ReturnType<typeof createPosterBridge>;
 
-// One native measurement per endpoint per direction. The source ref belongs
-// to the binding, not the recycled cell. A missing callback cannot hold Back.
-export function PosterAnchor({bridge, identity, lightweight, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean;
+// Forward geometry is available in the navigation commit. Only Back
+// remeasures the two nodes, since either list may have moved by then.
+export function PosterAnchor({bridge, identity, lightweight, destination, series = false, children}: React.PropsWithChildren<{
+  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: boolean;
 }>) {
   const anchor = useRef<Node>(null);
-  // A PiP dismissal while reading Details cannot replay the entry.
   const skipFlight = useRef(lightweight);
   useLayoutEffect(() => {
     if (lightweight) skipFlight.current = true;
   }, [lightweight]);
-  const [source] = useState(() => bridge.source?.keys.includes(identity) ? bridge.source : null);
-  const alpha = useRef(new Animated.Value(source ? 0 : 1)).current;
+  const [entry] = useState(() => {
+    const source = bridge.source?.keys.includes(identity) ? bridge.source : null;
+    return {source, destination};
+  });
+  const {source} = entry;
+  const phase = useSharedValue(source ? 0 : 1);
+  const reveal = useAnimatedStyle(() => ({opacity: series ? phase.value : Number(phase.value >= 1)}));
+  const alpha = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
     if (!source) return;
     const binding = source;
-    bridge.source = null;
+    if (bridge.source === binding) bridge.source = null;
+    const from = binding.rect;
+    const to = entry.destination;
+    const window = Dimensions.get('window');
+    // The outgoing recommendation can already be unmounted here. Its rect
+    // was validated at press time. Require a live binding again only on Back.
+    if (from && bridge.paint && canFlyPoster(from, window, true, skipFlight.current, false)
+        && canFlyPoster(to, window, true, false, false)) {
+      bridge.paint({from, to, uri: binding.uri, returning: false, phase, series});
+    } else {
+      phase.value = 1;
+      alpha.setValue(0);
+      Animated.timing(alpha, {toValue: 1, duration: 140, useNativeDriver: true, isInteraction: false}).start();
+    }
+    if (series) return () => { alpha.stopAnimation(); bridge.paint?.(null); };
     let live = true;
-    let request = 0;
     let deadline: ReturnType<typeof setTimeout>;
     let returning = false;
-    function measure(close?: () => void) {
+    function measure(close: () => void) {
       if (returning) return;
-      returning = !!close;
-      const id = ++request;
+      returning = true;
       const card = binding.node.current;
       const target = anchor.current;
       const window = Dimensions.get('window');
       let from: Rect | undefined, to: Rect | undefined;
       const finish = (flight: boolean) => {
-        if (!live || request !== id) return;
-        request++;
+        if (!live) return;
+        live = false;
         clearTimeout(deadline);
         if (flight && from && to) {
-          bridge.paint?.({from, to, uri: binding.uri, returning});
-        } else bridge.paint?.(null);
-        if (close) {
-          if (flight) close();
-          else Animated.timing(alpha, {toValue: 0, duration: 140, useNativeDriver: true, isInteraction: false})
-            .start(({finished}) => { if (live && finished) close(); });
+          bridge.paint?.({from, to, uri: binding.uri, returning: true, phase, series: false});
+          close();
         } else {
-          Animated.timing(alpha, {toValue: 1, duration: flight ? 80 : 140, delay: flight ? 180 : 0,
-            useNativeDriver: true, isInteraction: false}).start();
+          bridge.paint?.(null);
+          Animated.timing(alpha, {toValue: 0, duration: 140, useNativeDriver: true, isInteraction: false})
+            .start(({finished}) => { if (finished) close(); });
         }
       };
       clearTimeout(deadline);
@@ -79,47 +114,64 @@ export function PosterAnchor({bridge, identity, lightweight, children}: React.Pr
       target.measureInWindow((x, y, width, height) => { to = {x, y, width, height}; ready(); });
     }
     bridge.dismiss = measure;
-    // Wait one layout frame so Fabric has committed both native anchors.
-    const frame = skipFlight.current ? undefined : requestAnimationFrame(() => measure());
-    if (skipFlight.current) measure();
     return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
       live = false;
       clearTimeout(deadline);
       alpha.stopAnimation();
       bridge.dismiss = null;
       if (!returning) bridge.paint?.(null);
     };
-  }, [bridge, source, alpha]);
-  return <Animated.View testID="poster-anchor" ref={anchor} collapsable={false} style={[StyleSheet.absoluteFill, {opacity: alpha}]}>{children}</Animated.View>;
+  }, [bridge, source, alpha, entry, phase, series]);
+  return <Animated.View testID="poster-anchor" ref={anchor} collapsable={false} style={[StyleSheet.absoluteFill, {opacity: alpha}]}>
+    <Motion.View testID="poster-destination" style={[StyleSheet.absoluteFill, reveal]}>{children}</Motion.View>
+  </Animated.View>;
 }
 
 // Outside the frozen catalog and below every player surface. Only this tiny
 // sibling renders when the path becomes available or the flight finishes.
 export const PosterOverlay = React.memo(function PosterOverlay({bridge}: {bridge: Bridge}) {
   const [path, setPath] = useState<Path | null>(null);
-  const phase = useRef(new Animated.Value(0)).current;
   useLayoutEffect(() => {
     bridge.paint = setPath;
     return () => { bridge.paint = null; };
   }, [bridge]);
-  useLayoutEffect(() => {
-    if (!path) return;
-    phase.setValue(path.returning ? 1 : 0);
-    const flight = Animated.timing(phase, {toValue: path.returning ? 0 : 1, duration: 260,
-      easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false});
-    flight.start(({finished}) => { if (finished) setPath(current => current === path ? null : current); });
-    return () => flight.stop();
-  }, [path, phase]);
-  if (!path) return null;
-  const {from, to, uri} = path;
-  const tween = (a: number, b: number) => phase.interpolate({inputRange: [0, 1], outputRange: [a, b]});
-  return <Animated.Image pointerEvents="none" accessible={false} testID="poster-flight" fadeDuration={0}
-    resizeMethod={artworkResizeMethod(uri)} source={{uri, cache: 'only-if-cached'}} resizeMode="cover"
-    style={{position: 'absolute', zIndex: 52, borderRadius: 10, top: 0, left: 0, width: from.width, height: from.height,
-      transform: [
-        {translateX: tween(from.x, to.x + (to.width - from.width) / 2)},
-        {translateY: tween(from.y, to.y + (to.height - from.height) / 2)},
-        {scale: tween(1, to.width / from.width)},
-      ]}}/>;
+  return path ? <Flight path={path} complete={setPath}/> : null;
 });
+
+function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
+  const {from, to, uri, series, returning} = path;
+  const reverse = useSharedValue(1);
+  const phase = returning ? reverse : path.phase;
+  useLayoutEffect(() => {
+    const done = () => complete(current => current === path ? null : current);
+    phase.value = withTiming(returning ? 0 : 1, {duration: series ? 220 : 230, easing: Easing.out(Easing.cubic)},
+      finished => { if (finished) scheduleOnRN(done); });
+  }, [path, complete, phase, returning, series]);
+  const style = useAnimatedStyle(() => {
+    const p = phase.value;
+    const scale = 1 + (to.width / from.width - 1) * p;
+    return {
+      opacity: series ? Math.min(1, (1 - p) * 2) : Number(returning || p < 1),
+      borderRadius: (10 + (series ? -10 : 2) * p) / scale,
+      transform: [
+        {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},
+        {translateY: from.y + p * (to.y - from.y + (to.height - from.height) / 2)},
+        {scaleX: scale},
+        {scaleY: 1 + (to.height / from.height - 1) * p},
+      ],
+    };
+  });
+  // Crop a portrait poster into the landscape frame without stretching faces.
+  const crop = useAnimatedStyle(() => {
+    const w = 1 + (to.width / from.width - 1) * phase.value;
+    const h = 1 + (to.height / from.height - 1) * phase.value;
+    return {transform: [{scaleY: w / h}]};
+  });
+  return <Motion.View pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
+    overflow: 'hidden', width: from.width, height: from.height}, style]}>
+    <Motion.View pointerEvents="none" style={[StyleSheet.absoluteFill, crop]}>
+      <Image pointerEvents="none" accessible={false} testID="poster-flight" fadeDuration={0}
+        resizeMethod={artworkResizeMethod(uri)} source={{uri, cache: 'only-if-cached'}} resizeMode="cover" style={StyleSheet.absoluteFill}/>
+    </Motion.View>
+  </Motion.View>;
+}

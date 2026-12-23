@@ -11,7 +11,7 @@ function animate(to, _options, finished) {
 function Pan() {
   const gesture = {};
   for (const key of ['enabled', 'withTestId', 'maxPointers', 'minDistance', 'activeOffsetY',
-    'failOffsetX', 'failOffsetY', 'hitSlop', 'onTouchesDown', 'onBegin', 'onStart', 'onUpdate', 'onEnd']) {
+    'failOffsetX', 'failOffsetY', 'hitSlop', 'activeOffsetX', 'onTouchesDown', 'onTouchesMove', 'onBegin', 'onStart', 'onUpdate', 'onEnd']) {
     gesture[key] = value => {
       gesture.config[key] = value;
       return gesture;
@@ -25,14 +25,15 @@ module.exports = {
   View, Text,
   createAnimatedComponent: component => component,
   useAnimatedProps: fn => fn(),
-  Gesture: {Pan},
+  Easing: require('react-native').Easing,
+  Gesture: {Pan, Race: (...gestures) => ({config: gestures[0].config, gestures})},
   GestureDetector: ({children}) => children,
   useSharedValue: value => React.useRef({value}).current,
   useAnimatedStyle: fn => Object.defineProperties({}, Object.fromEntries(
     Object.keys(fn()).map(key => [key, {enumerable: true, get: () => fn()[key]}]))),
   cancelAnimation: () => {},
   withSpring: jest.fn(animate),
-  withTiming: animate,
+  withTiming: jest.fn(animate),
   scheduleOnRN: (fn, ...args) => fn(...args),
   scheduleOnUI: (fn, ...args) => fn(...args),
 };

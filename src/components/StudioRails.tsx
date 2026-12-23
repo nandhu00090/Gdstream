@@ -211,7 +211,7 @@ export function HeroPlaceholder({empty = false}: {empty?: boolean} = {}) {
   </View>;
 }
 
-export function HeroCarousel({cards, active, hidden, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; hidden?: boolean; artworkActive?: boolean; Button: ButtonType;
+export function HeroCarousel({cards, active, focusedHome = active, docked, hidden, artworkActive = true, Button, focused, restoreFocus}: {cards: HeroCard[]; active: boolean; focusedHome?: boolean; docked?: boolean; hidden?: boolean; artworkActive?: boolean; Button: ButtonType;
   focused: () => void; restoreFocus: () => void}) {
   const {width: windowWidth, height, fontScale} = useCatalogWindow();
   const large = largeArtworkScreen(windowWidth, height, Platform.isTV);
@@ -239,9 +239,23 @@ export function HeroCarousel({cards, active, hidden, artworkActive = true, Butto
     [loop, mobileMotion, count, scrollX, width]);
   const motion = useMemo(() => footerMotion(scrollX, measuredWidth, count, mobileMotion), [scrollX, measuredWidth, count, mobileMotion]);
   const real = useRef(0);
+  const keys = useMemo(() => cards.map(card => card.key), [cards]);
+  const order = JSON.stringify(keys);
+  const previousKeys = useRef(keys);
+  const wasFocused = useRef(focusedHome);
   const dragStart = useRef<number | null>(null);
   const movingTo = useRef<number | null>(null);
   const selected = Math.min(page, count - 1);
+  // React Native can reapply contentOffset after a hidden host regains width.
+  // Refresh the seed only on re-entry, never during an interactive swipe.
+  const contentOffset = useMemo(() => {
+    // Let fresh release metadata update the leading title on first load.
+    // Preserve the visible title across tabs, player handoffs and later pages.
+    const preserve = !wasFocused.current || !focusedHome || real.current > 0;
+    const index = preserve ? keys.indexOf(previousKeys.current[real.current]) : 0;
+    const slot = index < 0 ? Math.max(0, Math.min(real.current, count - 1)) : index;
+    return {x: (firstSlot + slot) * width, y: 0};
+  }, [width, count, firstSlot, order, focusedHome, docked]);
   const current = cards[selected];
   const settle = useCallback((landed: number) => {
     const start = dragStart.current;
@@ -278,29 +292,22 @@ export function HeroCarousel({cards, active, hidden, artworkActive = true, Butto
     },
   }), [scrollX, count, width]);
   React.useLayoutEffect(() => {
-    real.current = Math.max(0, Math.min(real.current, count - 1));
+    // A hidden Android list can restore an older native offset, even when
+    // momentum already ended. Rebind artwork, accessibility and footer together.
+    wasFocused.current = focusedHome;
+    previousKeys.current = keys;
+    real.current = Math.round(contentOffset.x / width) - firstSlot;
     setPage(real.current);
     dragStart.current = null;
     setDragging(false);
     movingTo.current = null;
-    const x = (firstSlot + real.current) * width;
+    const x = contentOffset.x;
     scrollX.setValue(x);
     scroll.current?.scrollToOffset({offset: x, animated: false});
-  }, [width, count, firstSlot, scrollX]);
+  }, [width, firstSlot, scrollX, contentOffset]);
   useEffect(() => {
-    if (active) return;
-    setTouching(false);
-    setDragging(false);
-    // A covered ScrollView can miss momentum-end. Anchor the selected card so
-    // the first timer after returning can advance without a pending native event.
-    if (movingTo.current !== null || dragStart.current !== null) {
-      dragStart.current = null;
-      movingTo.current = null;
-      const x = (real.current + firstSlot) * width;
-      scrollX.setValue(x);
-      scroll.current?.scrollToOffset({offset: x, animated: false});
-    }
-  }, [active, firstSlot, scrollX, width]);
+    if (!active) setTouching(false);
+  }, [active]);
   const step = useCallback((direction: number) => {
     if (count < 2 || movingTo.current !== null || dragStart.current !== null) return;
     const slot = real.current + count + direction;
@@ -335,7 +342,7 @@ export function HeroCarousel({cards, active, hidden, artworkActive = true, Butto
         disableIntervalMomentum snapToAlignment="start" bounces={false} decelerationRate="fast" ref={scroll}
         data={slots} getItemLayout={getItemLayout} keyExtractor={(card, i) => Math.floor(i / count) + ':' + card.key}
         removeClippedSubviews={false} initialNumToRender={slots.length} maxToRenderPerBatch={slots.length} windowSize={slots.length * 2 + 1}
-        contentOffset={{x: firstSlot * width, y: 0}} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
+        contentOffset={contentOffset} scrollEnabled={loop} showsHorizontalScrollIndicator={false}
         onTouchStart={() => setTouching(true)} onTouchEnd={() => setTouching(false)} onTouchCancel={() => setTouching(false)}
         onScrollBeginDrag={() => {
           dragStart.current = firstSlot + real.current;
@@ -357,7 +364,8 @@ export function HeroCarousel({cards, active, hidden, artworkActive = true, Butto
         }}/>
     </Button>
     <View pointerEvents="none" testID="hero-metadata-strip" style={[s.stripWindow, {height: metadataHeight(fontScale)}]}>
-      {(motion ? slots : [current]).map((card, slot) => {
+      {(motion ? slots : [current]).map((_, slot) => {
+        const card = cards[motion ? heroPosition(slot, count).real : selected];
         const isSelected = !motion || slot === selected + firstSlot;
         return <Animated.View testID="hero-metadata-layer" key={slot + ':' + card.key} pointerEvents="none" accessibilityElementsHidden={!isSelected}
           importantForAccessibility={isSelected ? 'auto' : 'no-hide-descendants'}

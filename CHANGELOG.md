@@ -1,5 +1,12 @@
 # Onyx release notes
 
+## [2.0.19-motion.3]
+
+- Start movie and series artwork transitions directly from Home and More Like This taps.
+- Keep Hero metadata aligned on return and show cached artwork while Details loads.
+- Accept immediate mini-player dismiss swipes and start expansion before rebuilding Details.
+- Open Search promptly and warm profile images during launch.
+
 ## [2.0.19-motion.2]
 
 - Keep Home artwork and title information ready across tab changes.

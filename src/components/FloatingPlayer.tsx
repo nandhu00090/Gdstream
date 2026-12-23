@@ -43,6 +43,8 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   const phase = useSharedValue(0);
   const [settling, setSettling] = useState(false);
   const revision = useRef(0);
+  const committed = useSharedValue(mode === 'mini');
+  const expanding = useRef<object | null>(null);
   const dockingOverDestination = useRef(false);
   const x = useSharedValue(bounds.maxX);
   const y = useSharedValue(bounds.maxY);
@@ -70,18 +72,20 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
   useLayoutEffect(() => {
     ++revision.current;
     setSettling(false);
+    committed.value = mode === 'mini';
     // Keep the actual dock coordinates throughout reverse expansion.
     if (mode === 'portrait' && session) {
       cancelAnimation(x);
       cancelAnimation(y);
-      phase.value = withSpring(0, dockSpring);
+      if (expanding.current !== session) phase.value = withSpring(0, dockSpring);
     } else if (mode === 'mini' && dockingOverDestination.current) {
       if (phase.value <= 0) y.value = bounds.maxY;
       phase.value = withSpring(1, dockSpring);
     } else phase.value = mode === 'mini' ? 1 : 0;
+    expanding.current = null;
     dockingOverDestination.current = false;
     return () => { ++revision.current; };
-  }, [mode, session, phase]);
+  }, [mode, session, phase, committed]);
 
   // Recommendations replace the page immediately. Animate only the video
   // over that destination instead of fading the outgoing page over Home.
@@ -91,10 +95,15 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
     // Invalidate even a completion already queued on the JS thread.
     ++revision.current;
     setSettling(false);
+    committed.value = false;
+    cancelAnimation(x);
+    cancelAnimation(y);
+    if (mode === 'mini') expanding.current = session;
     phase.value = withSpring(0, dockSpring);
-  }, [phase]);
+  }, [phase, committed, mode, session, x, y]);
 
   const collapse = (finish: () => void, immediate: boolean, velocity = 0) => {
+    committed.value = true;
     const id = ++revision.current;
     if (immediate) {
       phase.value = 1;
@@ -115,9 +124,9 @@ export function useFloatingPlayer(mode: WatchMode, session: object | null, windo
 
   const detailStyle = useWatchDetailOpacity(phase, true);
   const scrimStyle = useAnimatedStyle(() => ({opacity: 0.5 * (1 - clamp(phase.value, 0, 1))}));
-  const controls = useMemo(() => ({bounds, phase, x, y, limitY, settling}),
-    [bounds, phase, x, y, limitY, settling]);
-  return {controls, bounds, phase, x, y, limitY, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
+  const controls = useMemo(() => ({bounds, phase, x, y, limitY, committed}),
+    [bounds, phase, x, y, limitY, committed]);
+  return {controls, bounds, committed, phase, x, y, limitY, detailStyle, scrimStyle, collapse, settling, reverseDock, dockOverDestination};
 }
 
 type MotionState = ReturnType<typeof useFloatingPlayer>;
@@ -137,7 +146,7 @@ export function useWatchFrameStyle({bounds, phase, x, y, limitY}: MotionState,
   });
 }
 
-export function usePortraitPan({bounds, phase, y, limitY}: MotionState, enabled: boolean, dock: (velocity: number) => void, expand: () => void) {
+export function usePortraitPan({bounds, phase, y, limitY, committed}: MotionState, enabled: boolean, dock: (velocity: number) => void, expand: () => void) {
   const distance = useSharedValue(1);
   const origin = useSharedValue(0);
   const startPixels = useSharedValue(0);
@@ -178,9 +187,12 @@ export function usePortraitPan({bounds, phase, y, limitY}: MotionState, enabled:
         return;
       }
       const commit = success && delta >= 0 && shouldDock(phase.value, velocity);
-      if (commit) scheduleOnRN(dock, velocity / distance.value);
+      if (commit) {
+        committed.value = true;
+        scheduleOnRN(dock, velocity / distance.value);
+      }
       else phase.value = withSpring(0, {...dockSpring, velocity: delta < 0 ? 0 : velocity / distance.value});
-    }), [bounds, enabled, distance, origin, startPixels, phase, y, limitY, dock, expand]);
+    }), [bounds, committed, enabled, distance, origin, startPixels, phase, y, limitY, dock, expand]);
 }
 
 export function timelineMix(phase: number) {
@@ -213,39 +225,70 @@ export const FloatingControls = React.memo(function FloatingControls({motion, cl
   motion: MotionState['controls']; clock: PlayerValue<number>; duration: PlayerValue<number>; paused: boolean;
   toggle: () => void; close: () => void; expand: () => void; Button: React.ComponentType<any>;
 }) {
-  const {x, y, bounds, phase, settling, limitY} = motion;
+  const {x, y, bounds, phase, committed, limitY} = motion;
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
-  const pan = useMemo(() => Gesture.Pan().withTestId('mini-pan').enabled(!settling).maxPointers(1).minDistance(5)
-    .onBegin(event => {
-      'worklet';
-      startX.value = x.value - event.absoluteX;
-      startY.value = y.value - event.absoluteY;
-    })
-    .onStart(() => {
-      'worklet';
-      cancelAnimation(x);
-      cancelAnimation(y);
-    })
-    .onUpdate(event => {
-      'worklet';
-      x.value = clamp(startX.value + event.absoluteX, bounds.minX, bounds.width);
-      y.value = clamp(startY.value + event.absoluteY, bounds.minY, bounds.maxY);
-    })
-    .onEnd((event, success) => {
-      'worklet';
-      const vx = success ? event.velocityX : 0;
-      const vy = success ? event.velocityY : 0;
-      const target = miniDestination(bounds, x.value, y.value, success ? event.translationX : 0, vx, vy);
-      if (target.dismiss) {
-        x.value = withTiming(bounds.width, {duration: 160}, finished => {
-          if (finished) scheduleOnRN(close);
+  const moved = useSharedValue(false);
+  const touchX = useSharedValue(0);
+  const touchY = useSharedValue(0);
+  // Keep the same recognizers alive when the dock spring finishes mid-swipe.
+  const pan = useMemo(() => {
+    const drag = (horizontal: boolean) => {
+      const gesture = Gesture.Pan().maxPointers(1);
+      if (horizontal) gesture.withTestId('mini-pan').activeOffsetX([-10, 10]).failOffsetY([-18, 18]);
+      else gesture.withTestId('mini-vertical').activeOffsetY([-10, 10]).failOffsetX([-10, 10]);
+      return gesture
+        .onTouchesDown(event => {
+          'worklet';
+          const finger = event.allTouches[0];
+          if (!finger) return;
+          moved.value = false;
+          touchX.value = finger.absoluteX;
+          touchY.value = finger.absoluteY;
+        })
+        .onTouchesMove(event => {
+          'worklet';
+          const finger = event.allTouches[0];
+          if (finger && (Math.abs(finger.absoluteX - touchX.value) > 8 ||
+            Math.abs(finger.absoluteY - touchY.value) > 8)) moved.value = true;
+        })
+        .onBegin(event => {
+          'worklet';
+          startX.value = x.value - event.absoluteX;
+          startY.value = y.value - event.absoluteY;
+        })
+        .onStart(() => {
+          'worklet';
+          moved.value = true;
+          cancelAnimation(x);
+          cancelAnimation(y);
+        })
+        .onUpdate(event => {
+          'worklet';
+          x.value = clamp(startX.value + event.absoluteX, bounds.minX, bounds.width);
+          y.value = clamp(startY.value + event.absoluteY, bounds.minY, bounds.maxY);
+        })
+        .onEnd((event, success) => {
+          'worklet';
+          const vx = success ? event.velocityX : 0;
+          const vy = success ? event.velocityY : 0;
+          if (!committed.value) return;
+          // Fast flicks may end before Android delivers the first update.
+          if (success && event.absoluteX != null) x.value = clamp(startX.value + event.absoluteX, bounds.minX, bounds.width);
+          const dx = Math.max(event.translationX, event.absoluteX == null ? 0 : event.absoluteX - touchX.value);
+          const target = miniDestination(bounds, x.value, y.value, success ? dx : 0, vx, vy);
+          if (target.dismiss) {
+            x.value = withTiming(bounds.width, {duration: 160}, finished => {
+              if (finished) scheduleOnRN(close);
+            });
+            return;
+          }
+          x.value = withSpring(target.left ? bounds.minX : bounds.maxX, {...spring, velocity: vx});
+          y.value = withSpring(target.y, {...spring, velocity: vy});
         });
-        return;
-      }
-      x.value = withSpring(target.left ? bounds.minX : bounds.maxX, {...spring, velocity: vx});
-      y.value = withSpring(target.y, {...spring, velocity: vy});
-    }), [bounds, close, settling, startX, startY, x, y]);
+    };
+    return Gesture.Race(drag(true), drag(false));
+  }, [bounds, close, committed, moved, startX, startY, touchX, touchY, x, y]);
 
   // The controls have the final mini size. Match the moving picture's
   // center and scale so taps land on the visible frame throughout docking.
@@ -263,7 +306,9 @@ export const FloatingControls = React.memo(function FloatingControls({motion, cl
   return <GestureDetector gesture={pan}>
     <Motion.View testID="miniplayer" collapsable={false} style={[styles.card, {width: bounds.picture}, cardStyle]}>
       <Pressable testID="mini-body" accessibilityLabel="Expand player" accessibilityRole="button"
-        style={StyleSheet.absoluteFill} onPress={expand}/>
+        style={StyleSheet.absoluteFill} onPress={event => {
+          if (committed.value && (!event || !moved.value)) expand();
+        }}/>
       <Button catalog touchScaleOnly focusId="mini_pause" accessibilityRole="button" accessibilityLabel={paused ? 'Play' : 'Pause'}
         style={[styles.button, {left: 3}]} onPress={toggle}>
         <Icon name={paused ? 'play' : 'pause'} size={20} color="#FFFFFF"/>

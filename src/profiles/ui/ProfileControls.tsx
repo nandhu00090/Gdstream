@@ -14,7 +14,7 @@ export const theme = {
   bold: 'PlusJakartaSans-Bold',
 };
 
-export function Portrait({ id, size }: { id?: string; size: number }) {
+export function Portrait({ id, size, transparent }: { id?: string; size: number; transparent?: boolean }) {
   return (
     <Image
       source={profileAvatar(id).source}
@@ -22,7 +22,7 @@ export function Portrait({ id, size }: { id?: string; size: number }) {
       resizeMethod="resize"
       accessible={false}
       fadeDuration={0}
-      style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: '#17171F' }}
+      style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: transparent ? 'transparent' : '#17171F' }}
     />
   );
 }
