@@ -1377,6 +1377,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const lastFocusedScreenKeyRef = useRef<string>('');
   const [activeCategory, setActiveCategory] = useState('all');
   const looseSeriesListKey = useRef('');
+  const [seriesBadges, setSeriesBadges] = useState<{path: string; year?: string; rating: number; quality?: string}>();
+  function captureSeriesBadges(path: string, item: any) {
+    const meta = titleMeta(item, metadataMap);
+    setSeriesBadges({path, rating: titleRating(meta), quality: fileTrayQuality(item, mediaInfoMap),
+      year: meta.year || parseMediaFilename(item.name, true).year || item._folderYear || folderClassifications[path]?.year});
+  }
   const [homeFilters, setHomeFilters] = useState(defaultFilters);
   const sortBy = homeFilters.sort;
   const filterSheet = useChoiceModal();
@@ -3464,6 +3470,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         setActiveSeason(null);
         setSeriesParentTitle(info.cleanTitle || zipItem.name.replace(/\.(zip|rar|iso)$/i, ''));
         if (posterBridge.source?.keys.includes(catalogItemKey(zipItem))) posterBridge.source.keys.push(virtualZipPath);
+        captureSeriesBadges(virtualZipPath, zipItem);
         setCurrentPath(virtualZipPath);
         // CRITICAL FIX: Push onto pathStack so isInsideFolder (pathStack.length > 1) becomes true IMMEDIATELY!
         setPathStack(prev => [...prev, virtualZipPath]);
@@ -4952,6 +4959,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const openCatalogFolder = (item: any, parents = pathStack) => {
     zipParentBackupRef.current = null;
     const folderPath = (item._parentPath || currentPath) + encodeLibraryName(item.name) + '/';
+    captureSeriesBadges(folderPath, item);
     posterBridge.source?.keys.push(folderPath);
     const kind = folderClassifications[folderPath]?.kind;
     if (kind !== 'series' && knownTvRef.current(item.name, item))
@@ -4997,6 +5005,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setSeriesParentTitle(title);
     setCurrentPath(parent);
     const path = 'episodes:' + encodeLibraryName(title);
+    captureSeriesBadges(path, item);
     posterBridge.source?.keys.push(path);
     setPathStack(['/0:/', path]);
     setFolderFiles(entry.episodes.map(ep => ({...ep, _parentPath: ep._parentPath || parent})));
@@ -6753,6 +6762,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [inSeries, activeSeason, currentPath, folderLoading, folderFiles, browsedSeasons]);
   const seriesPage = useMemo(() => {
     if (!inSeries) return null;
+    const badges = seriesBadges?.path === seriesPath ? seriesBadges : undefined;
     const rootFile = homeFiles.find(f => f.name === seriesFolderName);
     const parentMeta = titleMeta(rootFile || {name: seriesFolderName}, metadataMap);
     const hint = folderHint;
@@ -6844,9 +6854,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
         (partial && remaining > 0 ? ' • ' + remaining + 'm left' : '')};
     }
-    return {title, seriesId, parentMeta, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, poster: displayArtwork(show?.poster_path || parentMeta.poster, 'poster'), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop, rating: String(show?.vote_average || titleRating(parentMeta) || ''),
-      year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year, seasons, episodes, otherFiles, action};
-  }, [inSeries, seriesPath, seriesFolderName, seriesIndex, homeFiles, folderFiles, seasonFolders, activeSeason,
+    return {title, seriesId, parentMeta, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, poster: displayArtwork(show?.poster_path || parentMeta.poster, 'poster'), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop,
+      rating: String(show?.vote_average || titleRating(parentMeta) || badges?.rating || ''), quality: badges?.quality,
+      year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year || badges?.year, seasons, episodes, otherFiles, action};
+  }, [inSeries, seriesPath, seriesFolderName, seriesIndex, seriesBadges, homeFiles, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
     folderEpisodes, folderHint, folderPending, seriesViews, browsedSeasons]);
 
@@ -7566,7 +7577,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {watchingSeries && <Motion.View pointerEvents="none" style={[styles.watchScrim, floating.scrimStyle]}/>}
         <Motion.View testID="series-viewport" pointerEvents={!launchingInline && (watchingSeries || !isCatalogCovered) ? 'box-none' : 'none'}
           style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity : !IS_TV && seriesMotion.screen]}>
-        <SeriesDetail key={seriesPath} {...seriesPage} poster={seriesPreview || seriesPage.poster} episodeBridge={episodeBridge}
+        <SeriesDetail key={seriesPath} {...seriesPage} rootTop={dockInsets.top} poster={seriesPreview || seriesPage.poster} episodeBridge={episodeBridge}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}

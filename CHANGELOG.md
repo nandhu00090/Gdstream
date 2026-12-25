@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.9]
+
+- Keep the Series Back button and Hero aligned with the status bar from the first frame.
+- Show available Series badges immediately and reserve their row while episode details load.
+
 ## [2.0.19-motion.8]
 
 - Show movie and episode controls, badges and cached cast as soon as Details opens.

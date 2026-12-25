@@ -25,6 +25,7 @@ import {MediaSpecsCard, SpecReveal, SpecTile, specStyles} from '../src/component
 import {BitrateMeterBar, SeekBurstOverlay} from '../LoadingAnimations';
 import DvdSubtitleOverlay from '../DvdSubtitleOverlay';
 
+jest.mock('react-native-safe-area-context', () => ({...jest.requireActual('react-native-safe-area-context')}));
 jest.mock('react-native', () => {
   const rn = jest.requireActual('react-native');
   rn.Platform.OS = 'android';
@@ -1014,9 +1015,90 @@ function nextDiskCheck(status: 'missing' | 'completed', item = savedMovie) {
   });
 }
 
+test.each([
+  {root: 38, status: 24},
+  {root: 0, status: 38},
+])('Series keeps the opening inset through depth motion and reopen (root $root, status $status)', async ({root, status}) => {
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  const event = (top: number) => ({insets: {top, bottom: 0, left: 0, right: 0}});
+  const metrics = jest.replaceProperty(require('react-native-safe-area-context'), 'initialWindowMetrics', event(0));
+  const bar = jest.replaceProperty(StatusBar, 'currentHeight', status);
+  listing.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/'
+    ? [{name: 'Summit.S01', mimeType: 'folder'}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
+  try {
+    await mount();
+    const catalog = renderer.root.findByType(SafeAreaListener);
+    await Renderer.act(async () => catalog.props.onChange(event(root)));
+    for (const pass of ['cold', 'warm']) {
+      await tapPoster('card_0');
+      const page = renderer.root.findByProps({testID: 'series-detail'});
+      const style = (testID: string) => StyleSheet.flatten(page.findByProps({testID}).props.style);
+      const checkLayout = () => {
+        expect(style('series-nav').marginTop).toBe(38);
+        expect(style('series-status-ambient').height).toBe(38);
+        expect(style('series-hero')).toMatchObject({width: '100%', aspectRatio: 16 / 9});
+        expect(StyleSheet.flatten(page.findByType(FlatList).props.contentContainerStyle).paddingTop).toBeUndefined();
+      };
+      checkLayout();
+      for (const top of [0, 14, 38]) {
+        await Renderer.act(async () => {
+          catalog.props.onChange(event(top));
+          page.props.onChange(event(top));
+        });
+        checkLayout();
+      }
+      if (pass === 'cold') await pressControl('f_back');
+    }
+  } finally {
+    metrics.restore();
+    bar.restore();
+    listing.mockImplementation(original);
+  }
+}, 30000);
+
+test('Series shows tapped badges before measurement and keeps their space as episode specs arrive', async () => {
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  const show = {name: 'VisionQuest.S01.2026.2160p', mimeType: 'folder', metadata: {mediaType: 'tv', rating: '8.1'}};
+  let finish!: () => void;
+  const episodes = new Promise<void>(resolve => { finish = resolve; });
+  listing.mockImplementation(async (path: string) => {
+    if (path !== '/0:/') await episodes;
+    return JSON.stringify({data: {files: path === '/0:/' ? [show] :
+      [{name: 'VisionQuest.S01E01.2160p.WEB-DL.DDP5.1.Atmos.mkv', mimeType: 'video/x-matroska'}]}});
+  });
+  try {
+    await mount();
+    await tapPoster('card_0');
+    const find = (testID: string) => renderer.root.findByProps({testID});
+    const slot = find('series-metadata-slot');
+    const actions = find('series-actions');
+    const reserved = StyleSheet.flatten(slot.props.style).minHeight;
+    expect(reserved).toBeGreaterThanOrEqual(24);
+    const checkBadges = () => {
+      expect(find('series-metadata-slot')).toBe(slot);
+      expect(StyleSheet.flatten(slot.props.style).minHeight).toBe(reserved);
+      expect(find('series-actions')).toBe(actions);
+      const row = find('series-metadata');
+      expect(StyleSheet.flatten(row.props.contentContainerStyle)).toMatchObject({opacity: 1, flexWrap: 'nowrap'});
+      expect(row.findAllByType(Text).map(text => text.props.children)).toEqual(expect.arrayContaining(['2026', '★ 8.1', '4K']));
+    };
+    checkBadges();
+    expect(find('series-play-skeleton')).toBeTruthy();
+    await Renderer.act(async () => finish());
+    checkBadges();
+    expect(renderedText(find('series-metadata'))).toContain('1 Season');
+    expect(renderedText(actions)).toContain('Start S1 E1');
+  } finally {
+    finish();
+    listing.mockImplementation(original);
+  }
+}, 30000);
+
 test('a cold series notification covers Home through sync and reserves controls during episode inspection', async () => {
   const old = NativeModules.AppUpdater;
-  const show = {name: 'VisionQuest.S01.2026', id: 'vision', mimeType: 'application/vnd.google-apps.folder'};
+  const show = {name: 'VisionQuest.S01', id: 'vision', mimeType: 'application/vnd.google-apps.folder'};
   const target = require('../src/libraryNotifications').titleKeys({item: show, episodes: []})[0];
   const consume = jest.fn().mockResolvedValue(null).mockResolvedValueOnce({kind: 'details', target});
   NativeModules.AppUpdater = {consumeLibraryIntent: consume, hasPendingTitleIntent: async () => true};
@@ -4042,6 +4124,7 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
   vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
     [{name: 'Summit', mimeType: 'application/vnd.google-apps.folder', metadata: {title: 'Summit', mediaType: 'tv', poster: '/summit-grid.jpg'}}] : [{name: 'Summit.S01E01.mkv', mimeType: 'video/x-matroska'}]}}));
   let release!: () => void;
+  const statusBar = jest.replaceProperty(StatusBar, 'currentHeight', 0);
   const api = episodeTmdb('Summit', 413, () => new Promise<void>(resolve => { release = resolve; }));
   const sources = () => renderer.root.findByProps({testID: 'series-episode-card'}).findAll(n => n.props.source?.uri).map(n => n.props.source.uri);
   try {
@@ -4118,7 +4201,7 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     expect(decoded.opacity.__getValue()).toBe(1);
     expect(sources()).toContain(TMDB_IMAGES + '/w342/season-1.jpg');
     expect(api.mock.calls.filter(([url]) => String(url).includes('/season/'))).toHaveLength(1);
-  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+  } finally { statusBar.restore(); api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
 }, 20000);
 
 test('a long single-season series windows vertical rows and resumes its partially watched episode', async () => {

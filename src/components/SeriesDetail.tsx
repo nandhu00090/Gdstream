@@ -138,6 +138,7 @@ function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
 }
 
 type Props = {
+  rootTop: number; quality?: string;
   episodeBridge?: ReturnType<typeof createPosterBridge>;
   poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
@@ -148,7 +149,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, rootTop, quality, poster, episodeBridge, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -167,10 +168,14 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
     if (inlineEpisode) list.current?.scrollToOffset({offset: 0, animated: false});
   }, [inlineEpisode]);
   const reveal = useRef(new Animated.Value(0)).current;
-  const {width, height} = useCatalogWindow();
+  const {width, height, fontScale} = useCatalogWindow();
   const [insets, measureInsets] = useCatalogInsets(visible, initialWindowMetrics?.insets ?? {
-    top: Platform.isTV ? 0 : StatusBar.currentHeight || 0, bottom: 0, left: 0, right: 0,
+    top: 0, bottom: 0, left: 0, right: 0,
   });
+  // Android measures both listeners relative to their animated views. Capture the
+  // untransformed inset once per Series route, before the depth push starts.
+  const [openingTop] = useState(() => Math.max(rootTop || insets.top, StatusBar.currentHeight ?? 0));
+  const topInset = Platform.isTV ? insets.top : openingTop || rootTop || insets.top;
   const collapse = Math.max(60, width * 9 / 16);
   const sticky = scroll.interpolate({inputRange: [collapse * .6, collapse * .9], outputRange: [0, 1], extrapolate: 'clamp'});
   const onScroll = useMemo(() => Animated.event([{nativeEvent: {contentOffset: {y: scroll}}}], {useNativeDriver: true}), [scroll]);
@@ -221,6 +226,7 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
     return () => selected.stop();
   }, [active?.key, reduced, seasonTitle]);
   const format = [rows[0]?.quality, ...(active?.specs || [])];
+  if (quality && !format.some(tag => tag && /^(?:[48]K|UHD|HD|\d+[pi])$/i.test(tag))) format.unshift(quality);
   const score = Number(rating);
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
     ...format.filter(v => v && /^(4K|HD|UHD|2160p|1080p|720p|HDR|DV|Dolby Vision|HLG)/i.test(v)),
@@ -232,6 +238,8 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
     <View style={s.gradient} pointerEvents="none"/>
   </CatalogArtMotion>;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
+  const badgeWidth = width - gutters.paddingLeft - gutters.paddingRight;
+  const badgeHeight = Math.max(24, Math.ceil(s.chipText.lineHeight * fontScale) + 8);
 
   return <SafeAreaListener testID="series-detail" style={s.page} onChange={measureInsets}
     pointerEvents={visible ? 'auto' : 'none'} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
@@ -242,8 +250,8 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
       ListHeaderComponent={<>
         {inlineHeader || <>
           <View testID="series-status-ambient" pointerEvents="none" accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: insets.top}]}>
-            {!!image && insets.top > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
+            importantForAccessibility="no-hide-descendants" style={[s.ambient, {height: topInset}]}>
+            {!!image && topInset > 0 && <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} resizeMode="contain" style={s.reflection} />}
           </View>
           <View testID="series-hero" style={s.hero}>
             {heroArt}
@@ -252,14 +260,16 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
         </>}
         <View style={[s.controls, gutters]}>
           {!inlineHeader && <>
-            <MetadataBadges id="series-metadata" style={s.chipViewport} gap={6} Button={Button} labels={chips}
-              pending={emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
-              render={label => {
-                const gold = label.startsWith('★') || label === '4K';
-                return <View key={label} style={[s.chip, gold && s.goldChip]}>
-                  <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
-                </View>;
-              }}/>
+            <View testID="series-metadata-slot" style={{minHeight: badgeHeight}}>
+              <MetadataBadges id="series-metadata" initialWidth={badgeWidth} style={s.chipViewport} gap={6} Button={Button} labels={chips}
+                pending={emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
+                render={label => {
+                  const gold = label.startsWith('★') || label === '4K';
+                  return <View key={label} style={[s.chip, gold && s.goldChip]}>
+                    <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
+                  </View>;
+                }}/>
+            </View>
             <View testID="series-actions" style={s.actions}>
               {action ? <View style={s.primary}>
                 <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
@@ -324,7 +334,7 @@ export function SeriesDetail({title, poster, episodeBridge, overview, backdrop, 
     />
     {!inlineHeader && <View pointerEvents="box-none" style={s.sticky}>
       <DetailHeaderGlass scrollY={scroll}/>
-      <View style={[s.nav, gutters, {marginTop: insets.top}]} pointerEvents="box-none">
+      <View testID="series-nav" style={[s.nav, gutters, {marginTop: topInset}]} pointerEvents="box-none">
         <Button catalog touchScaleOnly focusId="f_back" style={s.back} focusedStyle={s.focus}
           accessibilityRole="button" accessibilityLabel="Back" onPress={back}><Icon name="arrow-back" size={22} color="white"/></Button>
         <Animated.Text numberOfLines={1} style={[s.navTitle, {opacity: sticky, transform: [{translateY: sticky.interpolate({
