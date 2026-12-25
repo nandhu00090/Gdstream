@@ -66,8 +66,8 @@ export function PosterUnderlay({uri, series = false}: {uri?: string; series?: bo
   </View>;
 }
 
-export function DetailBackdrops({poster, episode, stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
-  poster?: string; episode?: boolean; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
+export function DetailBackdrops({poster, episode, episodePreview, stills, fallback, reduced = false, active, scrollY, height, Button, children}: {
+  poster?: string; episode?: boolean; episodePreview?: string; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
   const [front, setFront] = useState<{uri: string; slot: number}>();
@@ -117,7 +117,10 @@ export function DetailBackdrops({poster, episode, stills, fallback, reduced = fa
 
   return <View style={StyleSheet.absoluteFill}>
     {!front && (children ?? <ObsidianShimmer hero sweep={showing && !reduced}/>)}
-    {!front && <PosterUnderlay uri={poster}/>}
+    {!front && (episodePreview
+      ? <Image testID="episode-preview" source={{uri: episodePreview, cache: 'force-cache'}} accessible={false}
+          resizeMethod={artworkResizeMethod(episodePreview)} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}/>
+      : <PosterUnderlay uri={poster}/>)}
     {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;

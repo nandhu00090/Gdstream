@@ -1,10 +1,9 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {Animated, View} from 'react-native';
-import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster, returnHero} from '../src/components/PosterFlight';
+import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
 import {useSeriesMotion} from '../src/components/useSeriesMotion';
-import {browseFrame, useBrowseMotion} from '../src/components/useBrowseMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
 
 jest.mock('react-native-vector-icons/Feather', () => 'Icon');
@@ -24,7 +23,7 @@ test('flight requires a still-bound, fully visible source outside PiP and reduce
   expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false)).toBe(false);
 });
 
-test.each([true, false])('the cached overlay reverses only to a visible bound cell (recycled %s)', async recycled => {
+test.each([true, false])('the movie poster overlay reverses only to a visible bound cell (recycled %s)', async recycled => {
   jest.useFakeTimers();
   const bridge = createPosterBridge();
   const node = React.createRef<React.ComponentRef<typeof View>>();
@@ -71,47 +70,6 @@ test.each([true, false])('the cached overlay reverses only to a visible bound ce
   }
 });
 
-test('episode still belongs to the plane until landing, then leaves the hero on reverse flight', async () => {
-  const bridge = createPosterBridge();
-  const node = React.createRef<React.ComponentRef<typeof View>>();
-  const opacity = new Animated.Value(1);
-  const rect = {x: 10, y: 250, width: 112, height: 63};
-  const destination = {x: 0, y: 0, width: 320, height: 180};
-  const card = {keys: ['episode'], node, opacity, rect, uri: 'https://art.example/episode.jpg'};
-  bridge.source = card;
-  bridge.rows.set('episode', {node, opacity, capture: () => card, onLayout: jest.fn(), onLoad: jest.fn()});
-  timing.mockImplementation(() => .92);
-  let tree!: Renderer.ReactTestRenderer;
-  try {
-    await act(async () => {
-      tree = Renderer.create(<>
-        <View ref={node}/>
-        <PosterOverlay bridge={bridge}/>
-        <PosterAnchor series="episode" bridge={bridge} identity="episode" destination={destination} lightweight={false}>
-          <View testID="episode-backdrop"/>
-        </PosterAnchor>
-      </>);
-    });
-    const hero = bridge.hero!;
-    const plane = () => tree.root.findByProps({testID: 'poster-plane'}).props.style[1].opacity;
-    const backdrop = () => tree.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity;
-    expect(tree.root.findByProps({testID: 'episode-backdrop'})).toBeTruthy();
-    expect([plane(), backdrop()]).toEqual([1, 0]);
-    hero.phase.value = 1;
-    expect([plane(), backdrop()]).toEqual([0, 1]);
-
-    jest.mocked(node.current!.measureInWindow).mockImplementationOnce(cb => cb(10, 250, 112, 63));
-    jest.mocked(hero.node.current!.measureInWindow).mockImplementationOnce(cb => cb(0, 0, 320, 180));
-    const pop = jest.fn();
-    await act(async () => returnHero(bridge, () => true, pop, jest.fn()));
-    expect(pop).toHaveBeenCalledTimes(1);
-    expect([plane(), backdrop()]).toEqual([1, 0]);
-    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 210}), expect.any(Function));
-  } finally {
-    await act(async () => tree?.unmount());
-  }
-});
-
 test('the full and mini timelines hand off one playback fraction in both directions', () => {
   expect(playbackFraction(9, 0)).toBe(0);
   expect(playbackFraction(102, 100)).toBe(1);
@@ -155,43 +113,6 @@ test.each([
     expect(close).not.toHaveBeenCalled();
     await act(async () => timing.mock.calls[1][2](true));
     expect(close).toHaveBeenCalledTimes(1);
-  } finally { await act(async () => root?.unmount()); }
-});
-
-test('episode glides in and reverses with a transform-free PiP / reduced motion fallback', () => {
-  const frame = (opacity: number, translateY: number, scale: number) => ({opacity, transform: [{translateY}, {scale}]});
-  expect(browseFrame(0, 0, false)).toEqual(frame(0, 18, .96));
-  expect(browseFrame(1, 0, false)).toEqual(frame(1, 0, 1));
-  expect(browseFrame(1, 1, false)).toEqual(frame(0, 18, .94));
-  expect(browseFrame(.25, 0, true)).toEqual(frame(.25, 0, 1));
-  expect(browseFrame(1, .25, true)).toEqual(frame(.75, 0, 1));
-});
-
-test.each([
-  [false, 160], [true, 140],
-] as const)('episode offscreen Back with lightweight mode %s never launches a stale overlay', async (lightweight, duration) => {
-  const bridge = createPosterBridge();
-  const close = jest.fn();
-  const paint = jest.fn();
-  const measure = jest.fn(cb => cb(12, 9000, 112, 63));
-  const target = {uri: 'card.jpg', node: {current: {measureInWindow: measure} as any}};
-  bridge.paint = paint;
-  bridge.hero = {node: {current: {measureInWindow: (cb: Function) => cb(0, 0, 320, 180)} as any},
-    returning: false, target: () => target, phase: {value: 1} as any};
-  let back!: () => void;
-  function Screen() {
-    const motion = useBrowseMotion('show', lightweight, bridge);
-    back = () => motion.dismiss(close);
-    return <View/>;
-  }
-  let root!: Renderer.ReactTestRenderer;
-  try {
-    await act(async () => { root = Renderer.create(<Screen/>); });
-    await act(async () => back());
-    expect(measure).toHaveBeenCalledTimes(lightweight ? 0 : 1);
-    expect(paint).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration}), expect.any(Function));
   } finally { await act(async () => root?.unmount()); }
 });
 

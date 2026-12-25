@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.10]
+
+- Open Episode Details with the same depth transition as Series and return to the same spot in the episode list.
+- Show the episode backdrop immediately and keep the thumbnail in place. Only movie posters fly into Details.
+
 ## [2.0.19-motion.9]
 
 - Keep the Series Back button and Hero aligned with the status bar from the first frame.

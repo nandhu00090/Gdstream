@@ -6,7 +6,7 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Image, Alert, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
+import { Image, Alert, AccessibilityInfo, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -5851,7 +5851,7 @@ describe('Series episode navigation', () => {
     const previous = timing.getMockImplementation();
     const pending: Array<(finished: boolean) => void> = [];
     timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-      if (done && ((to === 1 && options?.duration === 160) || (to === 0 && options?.duration === 180))) {
+      if (done && to === 0 && options?.duration === 180) {
         pending.push(done);
         return .5;
       }
@@ -5861,19 +5861,14 @@ describe('Series episode navigation', () => {
       const list = await openEpisodeList();
       expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
       const rows = list.findByType(FlatList);
-      const button = list.findByProps({focusId: 'fcard_0'});
-      const still = button.findByProps({testID: 'episode-still'});
-      await Renderer.act(async () => {
-        still.props.onLoad();
-        still.parent!.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 112, height: 63}}});
-        button.props.onPress({nativeEvent: {pageX: 72, pageY: 256, locationX: 60, locationY: 26}});
-      });
+      timing.mockClear();
+      await tapPoster('fcard_0');
       expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}), expect.any(Function));
+      expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style))
+        .toMatchObject({opacity: .72, transform: [{scale: .97}]});
       await pressControl('detail_back_btn');
       await pressControl('detail_back_btn');
-      await Renderer.act(async () => { jest.advanceTimersByTime(50); }); // native measurement missed its deadline
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 160}), expect.any(Function));
+      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
       expect(pending).toHaveLength(1);
       expect(renderer.root.findByProps({testID: 'watch-details'})).toBeTruthy();
       await Renderer.act(async () => pending.shift()!(true));
@@ -5885,9 +5880,9 @@ describe('Series episode navigation', () => {
       await Renderer.act(async () => pending.shift()!(true));
       expect(renderer.root.findAllByProps({testID: 'series-detail'})).toHaveLength(0);
     } finally { timing.mockImplementation(previous); }
-  });
+  }, 20000);
 
-  test.each(['header', 'hardware'])('episode thumbnail flies and Series depth reverses with an intact grid via %s Back', async mode => {
+  test.each(['header', 'hardware'])('Episode Details and Series reverse their depth pushes with intact artwork via %s Back', async mode => {
     const back = jest.spyOn(BackHandler, 'addEventListener');
     const timing = require('react-native-reanimated').withTiming;
     const previous = timing.getMockImplementation();
@@ -5898,10 +5893,6 @@ describe('Series episode navigation', () => {
       await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
     };
     const press = {nativeEvent: {pageX: 72, pageY: 256, locationX: 60, locationY: 26}};
-    const measure = (root: Renderer.ReactTestInstance, testID: string, bounds: number[]) => {
-      const node = root.findAllByType(View).find(view => view.props.testID === testID)!;
-      node.instance.measureInWindow.mockImplementation((cb: Function) => cb(...bounds));
-    };
     const slotOpacity = (slot: Renderer.ReactTestInstance) => StyleSheet.flatten(slot.props.style).opacity.__getValue();
     try {
       vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
@@ -5925,27 +5916,40 @@ describe('Series episode navigation', () => {
       expect(screen().borderRadius).toBeUndefined();
       expect(slotOpacity(poster)).toBe(1);
       expect(list.findByProps({testID: 'backdrop-poster'}).props.source.uri).toContain('/crest.jpg');
-      const thumb = list.findByProps({focusId: 'fcard_1'}).findByProps({testID: 'episode-thumbnail'});
-      await Renderer.act(async () => thumb.findByProps({testID: 'episode-still'}).props.onLoad());
-      await pressControl('fcard_0');
-      await pressControl('detail_next_ep_btn');
-      measure(renderer.root.findByProps({testID: 'watch-details'}), 'poster-anchor', [0, 0, 320, 180]);
-      measure(list.findByProps({focusId: 'fcard_1'}), 'episode-thumbnail', [16, 260, 112, 63]);
+      const thumb = list.findByProps({focusId: 'fcard_0'}).findByProps({testID: 'episode-thumbnail'});
+      const still = thumb.findByProps({testID: 'episode-still'});
+      const artwork = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!;
+      artwork.instance.measureInWindow.mockClear();
+      timing.mockClear();
       timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-        if (done && to === 0 && options?.duration === 210) { land = done; return .6; }
+        if (to === 1 && options?.duration === 200) return .5;
         if (done && to === 0 && options?.duration === 180) { land = done; return .5; }
         return previous(to, options, done);
       });
+      // Open without reporting any thumbnail layout, image load or flight completion.
+      await pressControl('fcard_0');
+      const details = renderer.root.findByProps({testID: 'watch-details'});
+      const preview = details.findByProps({testID: 'episode-preview'});
+      expect(preview.props).toMatchObject({source: {uri: still.props.source.uri, cache: 'force-cache'}, fadeDuration: 0});
+      expect(StyleSheet.flatten(preview.props.style).opacity ?? 1).toBe(1);
+      expect(details.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
+      const checkDepth = () => {
+        expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+        expect(thumb.findByProps({testID: 'episode-still'})).toBe(still);
+        expect(StyleSheet.flatten(thumb.props.style).opacity ?? 1).toBe(1);
+        expect(StyleSheet.flatten(details.props.style)).toMatchObject({opacity: .5, transform: [{translateY: 11}, {scale: .97}]});
+        expect(screen()).toMatchObject({opacity: .86, transform: [{scale: .985}]});
+      };
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      checkDepth();
       await dismiss('detail_back_btn');
-      expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
-      expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain('S01E02.jpg');
-      expect(slotOpacity(thumb)).toBe(0);
+      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
+      checkDepth();
+      expect(artwork.instance.measureInWindow).not.toHaveBeenCalled();
       await Renderer.act(async () => land(true));
-      expect(slotOpacity(thumb)).toBe(1);
-      const artwork = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!;
-      // RN's Jest views share their measure mock. Isolate the Series dismissal
-      // from the two expected measurements made by the episode thumbnail flight.
-      artwork.instance.measureInWindow.mockClear();
+      expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+      expect(thumb.findByProps({testID: 'episode-still'})).toBe(still);
+      expect(screen()).toMatchObject({opacity: 1, transform: [{translateY: 0}, {scale: 1}]});
       await dismiss('f_back');
       expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
       expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
@@ -5960,6 +5964,25 @@ describe('Series episode navigation', () => {
       expect(card.findByProps({testID: 'catalog-artwork'})).toBe(poster);
       expect(slotOpacity(poster)).toBe(1);
     } finally { timing.mockImplementation(previous); back.mockRestore(); }
+  });
+
+  test('reduced motion fades Episode Details for 140ms without scaling the Series list', async () => {
+    const reduced = jest.mocked(AccessibilityInfo.isReduceMotionEnabled);
+    const previous = reduced.getMockImplementation()!;
+    reduced.mockResolvedValue(true);
+    const timing = require('react-native-reanimated').withTiming;
+    try {
+      await openEpisodeList();
+      timing.mockClear();
+      await pressControl('fcard_0');
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+      const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
+      expect(style('watch-details').transform).toEqual([]);
+      expect(style('series-viewport')).toMatchObject({opacity: 1, transform: []});
+      await pressControl('detail_back_btn');
+      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 140}), expect.any(Function));
+      expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    } finally { reduced.mockImplementation(previous); }
   });
 
   test('Episode Details uses the parent show credits and renders controls and badges before the first frame', async () => {
@@ -5985,19 +6008,20 @@ describe('Series episode navigation', () => {
     const get = (testID: string) => renderer.root.findByProps({testID});
     const control = (focusId: string) => renderer.root.findByProps({focusId});
     const stable = () => [get('watch-details'), get('detail-scroll'), get('cast-avatar'), control('detail_play_btn'),
-      control('detail_next_ep_btn'), control('detail_ext_btn'), get('watch-details').findAllByProps({testID: 'poster-anchor'}).at(-1)];
+      control('detail_next_ep_btn'), control('detail_ext_btn'), get('detail-action-row'), get('detail-poster')];
     const before = stable();
     const timing = require('react-native-reanimated').withTiming;
     timing.mockClear();
     await pressControl('detail_next_ep_btn');
     stable().forEach((node, i) => expect(node === before[i]).toBe(true));
     expect(StyleSheet.flatten(get('watch-details').props.style)).toMatchObject({opacity: 1, backgroundColor: '#08090D'});
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(get('backdrop-incoming').props.source.uri).toContain('S01E02.jpg');
     expect(renderedText(control('detail_next_ep_btn'))).toContain('Return');
     expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
   });
 
-  test('series focus and episode replacement clear the sticky glass before scrolling', async () => {
+  test('episode replacement resets its own header and Back preserves the Series scroll position', async () => {
     const list = await openEpisodeList();
     const seriesScroll = list.findByType(DetailHeaderGlass).props.scrollY;
     expect(seriesScroll.__getValue()).toBe(0);
@@ -6013,7 +6037,8 @@ describe('Series episode navigation', () => {
     const glass = header().findByProps({testID: 'detail-header-glass'});
     expect(StyleSheet.flatten(glass.props.style).opacity.__getValue()).toBe(0);
     await tapPoster('detail_back_btn');
-    expect(list.findByType(DetailHeaderGlass).props.scrollY.__getValue()).toBe(0);
+    expect(list.findByType(DetailHeaderGlass).props.scrollY).toBe(seriesScroll);
+    expect(seriesScroll.__getValue()).toBe(78);
   });
 
   test('Play reserves the inline slot before stream resolution and reveals the picture in place', async () => {
@@ -6361,9 +6386,14 @@ describe('Series episode navigation', () => {
     expect(vault.stopArchivePlayback).toHaveBeenCalledWith(stale);
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E01');
     expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+    const timing = require('react-native-reanimated').withTiming;
+    timing.mockClear();
     await tapPoster('fcard_1');
-    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-details'}).props.style).opacity).toBe(1);
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-details'}).props.style))
+      .toMatchObject({opacity: 1, transform: []});
     await tapPoster('detail_back_btn');
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 140}), expect.any(Function));
     await tapPoster('f_back');
     expect(renderer.root.findByProps({testID: 'dock-tabs'})).toBeTruthy();
   }, 20000);

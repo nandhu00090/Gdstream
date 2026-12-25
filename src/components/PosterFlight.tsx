@@ -31,7 +31,7 @@ export function usePosterBinding(key: string, uri?: string) {
 // A Series preview carries just the displayed cache key, never a flight target.
 export type CatalogSelection = CardAnchor | {seriesPoster: string; uri?: never};
 type Source = CatalogSelection & {keys: string[]};
-type Path = {uri: string; landing?: Animated.Value; from: Rect; to: Rect; returning: boolean; series: false | 'episode'; phase: SharedValue<number>};
+type Path = {uri: string; from: Rect; to: Rect; returning: boolean; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
@@ -41,57 +41,16 @@ export function canFlyPoster(rect: Rect, window: {width: number; height: number}
 export function createPosterBridge() {
   return {
     source: null as Source | null,
-    rows: new Map<string, ReturnType<typeof usePosterBinding>>(),
-    hero: null as null | {node: React.RefObject<Node | null>; target: () => CardAnchor | undefined;
-      phase: SharedValue<number>; returning: boolean},
     dismiss: null as null | ((close: () => void) => void),
     paint: null as null | ((path: Path | null) => void),
   };
 }
 type Bridge = ReturnType<typeof createPosterBridge>;
 
-// A different episode can be selected without remounting its Details hero.
-// Resolve the current row on Back, then validate both live native views.
-export function returnHero(bridge: Bridge, current: () => boolean,
-  pop: () => void, fallback: () => void) {
-  const hero = bridge.hero;
-  const source = hero?.target();
-  const card = source?.node.current;
-  const banner = hero?.node.current;
-  if (!hero || !source || !card?.measureInWindow || !banner?.measureInWindow || !bridge.paint) {
-    fallback();
-    return;
-  }
-  let from: Rect | undefined, to: Rect | undefined, settled = false;
-  const deadline = setTimeout(finish, 48);
-  function finish() {
-    if (settled) return;
-    settled = true;
-    clearTimeout(deadline);
-    if (!current()) return;
-    const window = Dimensions.get('window');
-    if (!from || !to || !source || !hero || bridge.hero !== hero || !bridge.paint ||
-        !canFlyPoster(from, window, hero.target()?.node.current === card, false, false) ||
-        !canFlyPoster(to, window, hero.node.current === banner, false, false)) {
-      fallback();
-      return;
-    }
-    hero.returning = true;
-    // Only take the hero away once both live endpoints have passed validation.
-    // The returning plane runs on its own phase and survives the route pop.
-    hero.phase.value = 0;
-    bridge.paint({from, to, uri: source.uri, returning: true, phase: hero.phase,
-      series: 'episode', landing: source.opacity});
-    pop();
-  }
-  card.measureInWindow((x, y, width, height) => { from = {x, y, width, height}; if (to) finish(); });
-  banner.measureInWindow((x, y, width, height) => { to = {x, y, width, height}; if (from) finish(); });
-}
-
 // Forward geometry is available in the navigation commit. Only Back
 // remeasures the two nodes, since either list may have moved by then.
-export function PosterAnchor({bridge, identity, lightweight, destination, series = false, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect; series?: false | 'episode';
+export function PosterAnchor({bridge, identity, lightweight, destination, children}: React.PropsWithChildren<{
+  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect;
 }>) {
   const anchor = useRef<Node>(null);
   const skipFlight = useRef(lightweight);
@@ -104,17 +63,6 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
   });
   const {source} = entry;
   const phase = useSharedValue(source ? 0 : 1);
-  const heroReturning = useRef(false);
-  useLayoutEffect(() => {
-    if (!series) return;
-    const hero = {node: anchor, phase, returning: false,
-      target: () => bridge.rows.get(identity)?.capture()};
-    bridge.hero = hero;
-    return () => {
-      heroReturning.current = hero.returning;
-      if (bridge.hero === hero) bridge.hero = null;
-    };
-  }, [bridge, series, identity, phase, source]);
   // The destination decodes behind the flight. Swap ownership in a single
   // UI frame, so a still is never drawn at two different scales at once.
   const reveal = useAnimatedStyle(() => ({opacity: Number(phase.value >= 1)}));
@@ -130,13 +78,12 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
     // was validated at press time. Require a live binding again only on Back.
     if (from && bridge.paint && canFlyPoster(from, window, true, skipFlight.current, false)
         && canFlyPoster(to, window, true, false, false)) {
-      bridge.paint({from, to, uri: binding.uri, returning: false, phase, series});
+      bridge.paint({from, to, uri: binding.uri, returning: false, phase});
     } else {
       phase.value = 1;
       alpha.setValue(0);
       Animated.timing(alpha, {toValue: 1, duration: 140, useNativeDriver: true, isInteraction: false}).start();
     }
-    if (series) return () => { alpha.stopAnimation(); if (!heroReturning.current) bridge.paint?.(null); };
     let live = true;
     let deadline: ReturnType<typeof setTimeout>;
     let returning = false;
@@ -152,7 +99,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
         live = false;
         clearTimeout(deadline);
         if (flight && from && to) {
-          bridge.paint?.({from, to, uri: binding.uri, returning: true, phase, series: false});
+          bridge.paint?.({from, to, uri: binding.uri, returning: true, phase});
           close();
         } else {
           bridge.paint?.(null);
@@ -179,7 +126,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, series
       bridge.dismiss = null;
       if (!returning) bridge.paint?.(null);
     };
-  }, [bridge, source, alpha, entry, phase, series]);
+  }, [bridge, source, alpha, entry, phase]);
   return <Animated.View testID="poster-anchor" ref={anchor} collapsable={false} style={[StyleSheet.absoluteFill, {opacity: alpha}]}>
     <Motion.View testID="poster-destination" style={[StyleSheet.absoluteFill, reveal]}>{children}</Motion.View>
   </Animated.View>;
@@ -197,27 +144,20 @@ export const PosterOverlay = React.memo(function PosterOverlay({bridge}: {bridge
 });
 
 function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
-  const {from, to, uri, series, returning} = path;
-  // The overlay survives the pop. Restore the exact bound slot on landing
-  // or interruption, without affecting a recycled cell's new binding.
-  useLayoutEffect(() => {
-    path.landing?.setValue(0);
-    return () => path.landing?.setValue(1);
-  }, [path.landing]);
+  const {from, to, uri, returning} = path;
   const reverse = useSharedValue(1);
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
-    const duration = series === 'episode' ? (returning ? 210 : 200) : 230;
-    phase.value = withTiming(returning ? 0 : 1, {duration, easing: Easing.out(Easing.cubic)},
+    phase.value = withTiming(returning ? 0 : 1, {duration: 230, easing: Easing.out(Easing.cubic)},
       finished => { if (finished) scheduleOnRN(done); });
-  }, [path, complete, phase, returning, series]);
+  }, [path, complete, phase, returning]);
   const style = useAnimatedStyle(() => {
     const p = phase.value;
     const scale = 1 + (to.width / from.width - 1) * p;
     return {
       opacity: Number(returning || p < 1),
-      borderRadius: (10 + (series ? -10 : 2) * p) / scale,
+      borderRadius: (10 + 2 * p) / scale,
       transform: [
         {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},
         {translateY: from.y + p * (to.y - from.y + (to.height - from.height) / 2)},
@@ -226,7 +166,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
       ],
     };
   });
-  // Crop a portrait poster into the landscape frame without stretching faces.
+  // Preserve the image aspect ratio as the poster changes size.
   const crop = useAnimatedStyle(() => {
     const w = 1 + (to.width / from.width - 1) * phase.value;
     const h = 1 + (to.height / from.height - 1) * phase.value;
