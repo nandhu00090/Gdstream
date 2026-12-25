@@ -29,7 +29,7 @@ import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
 import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useEpisodeTextMotion} from './src/components/useBrowseMotion';
-import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
+import {usePosterMotion, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {ArtworkPrefetch, loadedBackdrops} from './src/components/artworkPrefetch';
@@ -116,7 +116,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { inspectRegisteredMember, MediaInfoProbes } from './mediaInfoProbe';
 import { isArchiveProxyUrl, resumePositionReached, usePlaybackSource } from './playbackSession';
 import {PortraitSettingsSheet} from './src/components/PortraitSettingsSheet';
-import Motion, {type SharedValue} from 'react-native-reanimated';
+import Motion, {useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
 import {GestureDetector} from 'react-native-gesture-handler';
 import {useLandscapePan, useWatchMotion} from './src/player/verticalSwipes';
 import {MiniProgress, playbackFraction, FloatingControls, useFloatingPlayer, usePortraitPan, useWatchDetailOpacity, useWatchFrameStyle} from './src/components/FloatingPlayer';
@@ -983,6 +983,7 @@ function CatalogCardFrame({episode, pending, list, style, children}: React.Compo
 
 // Keep the displayed source attached to its press handler across cell recycling.
 interface CatalogCardItemProps {
+  activeMovieId: SharedValue<string>;
   item: any; index: number; isFolderCard: boolean; numColumns: number;
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
@@ -996,7 +997,7 @@ interface CatalogCardItemProps {
 const CatalogCardItem = React.memo(function CatalogCardItem({
   item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
   progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesFolder, seriesCard, episodePending,
-  footerHeight, listHeight, onSelect, onRecordFocus,
+  footerHeight, listHeight, onSelect, onRecordFocus, activeMovieId,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget, false); // The viewport schedules artwork requests for these cells.
   const imageUri = displayArtwork(artwork?.posterUrl || fallbackImage, seriesCard ? 'thumbnail' : 'poster');
@@ -1004,7 +1005,10 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const cardFocusId = (isFolderCard ? 'fcard_' : 'card_') + index;
   const handleFocus = useCallback(() => onRecordFocus(isFolderCard, cardFocusId),
     [onRecordFocus, isFolderCard, cardFocusId]);
-  const binding = usePosterBinding(catalogItemKey(item), imageUri);
+  const itemId = catalogItemKey(item);
+  const binding = usePosterBinding(itemId, imageUri);
+  // A recycled cell follows its new key without waiting for a list render on Back.
+  const posterVisibility = useAnimatedStyle(() => ({opacity: activeMovieId.value === itemId ? 0 : 1}));
   const handlePressCard = useCallback((event?: import('react-native').GestureResponderEvent) => {
     handleFocus();
     const anchor = !IS_TV && !collection && !seriesCard && !seriesFolder ? binding.capture(event) : undefined;
@@ -1035,9 +1039,9 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
       {!!tint && <View pointerEvents="none" style={styles.listTint}><Image resizeMethod={artworkResizeMethod(tint)} fadeDuration={fadeDuration} source={{uri: tint}} style={styles.fillArt} /></View>}
       <FocusableButton catalog mediaCard focusId={cardFocusId} activeScale={collection ? 0.97 : undefined} style={styles.listAction} onFocus={handleFocus} onPress={handlePressCard}>
-        <Animated.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.listPosterFallback, {opacity: binding.opacity}]}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
+        <Motion.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.listPosterFallback, posterVisibility]}>{collection && <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/>}
           {!collection && poster}
-        </Animated.View>
+        </Motion.View>
         <View pointerEvents="none" style={styles.listCardBody}>
           <Text style={styles.listCardTitle} numberOfLines={2}>{title}</Text>
           <View style={styles.listCardMetaRow}>{!!year && <Text style={styles.cardSubText}>{year}</Text>}{badges}</View>
@@ -1060,7 +1064,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
       : {alignSelf: 'stretch', marginHorizontal: `${1.2 * numColumns}%`}]}>
     {collection && <CollectionEdges/>}
     <FocusableButton catalog mediaCard activeScale={collection ? 0.97 : undefined} focusId={cardFocusId} style={styles.posterCard} onFocus={handleFocus} onPress={handlePressCard}>
-      <Animated.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.posterImageContainer, {opacity: binding.opacity}, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
+      <Motion.View testID="catalog-artwork" ref={binding.node} onLayout={binding.onLayout} collapsable={false} pointerEvents="none" style={[styles.posterImageContainer, posterVisibility, seriesCard && {aspectRatio: 16 / 9}, collection && {backgroundColor: 'transparent'}]}>
         {collection && <View style={[StyleSheet.absoluteFill, {top: 6, borderRadius: 10, overflow: 'hidden'}]}>
           <CollectionPoster cached name={title} poster={collection.art?.poster} tiles={collection.tiles}/></View>}
         {!collection && poster}
@@ -1072,7 +1076,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
         </View>
         {progress > 0 && <View style={styles.resumeBarBg}>
           <View style={[styles.resumeBarFill, {width: `${progress}%`}]} /></View>}
-      </Animated.View>
+      </Motion.View>
       <View pointerEvents="none" style={[styles.posterCardFooter, {height: footerHeight}]}>
         <Text style={[styles.posterTitle, numColumns === 2 && styles.spaciousPosterTitle]} numberOfLines={2}>{title}</Text>
         <Text style={styles.posterYear} numberOfLines={1}>{footer}</Text>
@@ -1606,7 +1610,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
   const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const reduceChromeMotion = useReducedMotion();
-  const [posterBridge] = useState(createPosterBridge);
+  const {bridge: posterBridge, screen: movieExit} = usePosterMotion();
+  const cancelPosterReturn = useCallback(() => posterBridge.cancelReturn?.(), [posterBridge]);
   // Only pass the row's cached artwork to Details. Its native view stays in the list.
   const episodePreview = useRef<{keys: string[]; uri: string} | null>(null);
   React.useLayoutEffect(() => {
@@ -6497,7 +6502,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           slot. Only the content fades, so a late surface cannot expose Home. */}
       <Motion.View testID="watch-details" collapsable={false}
         style={[styles.detailScreen, activeTrailer ? {top: bounds.below} :
-          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, detailRoute ? [styles.browseRoot, detailMotion.screen] : detailsOpacity]}
+          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, detailRoute ? [styles.browseRoot, detailMotion.screen] : inlineSession ? detailsOpacity : movieExit]}
         pointerEvents={downloadsOverDetail || launchingInline ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
         <Motion.View pointerEvents="box-none" style={styles.catalogViewport}>
@@ -7038,7 +7043,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const remaining = progress ? formatRemainingLabel(savedSec, totalDur) : '';
     const versions = versionCount > 1 ? versionCount + ' versions' : '';
     const language = realMi?.languages?.[0] || rawInfo.badges[0] || item._folderLangName || classified?.langName;
-    return <CatalogCardItem item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
+    return <CatalogCardItem activeMovieId={posterBridge.activeMovieId} item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
       collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
@@ -7050,7 +7055,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
   }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, folderPending,
-    selectCard, onRecordCatalogFocus]);
+    selectCard, onRecordCatalogFocus, posterBridge]);
   const homeItemType = useCallback((item: any) => {
     if (!item.mimeType?.includes('folder')) return 'title';
     return collectionCards.has((item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/') ? 'collection' : 'folder';
@@ -7362,6 +7367,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     </View>
   ), [ambientFrame, scrollUnderHeader, chromeHeight, docked, heroHost, reserveHero, hasFeatured, library, metadataMap, makeHeroCard, artworkEnabled, heroActive, visibleDone, scanScope, rememberHeroFocus, restoreHeroFocus, renderContinueWatching, measureHeader, homeViewport.measureHero, homeViewport.heroVisible]);
 
+  const beginHomeDrag = useCallback(() => {
+    cancelPosterReturn();
+    homeViewport.hold();
+  }, [cancelPosterReturn, homeViewport.hold]);
+  const beginFolderDrag = useCallback(() => {
+    cancelPosterReturn();
+    folderViewport.hold();
+  }, [cancelPosterReturn, folderViewport.hold]);
   const homeRefresh = useMemo(() => !IS_TV ? <RefreshControl refreshing={refreshing && !isInsideFolder}
     onRefresh={handleRefresh} progressViewOffset={-140} tintColor="transparent" colors={['transparent']}
     progressBackgroundColor="transparent" /> : undefined, [refreshing, isInsideFolder, handleRefresh]);
@@ -7513,7 +7526,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const homeListProps = {
     ref: attachHome, focusable: false, data: homeDisplayedFiles, numColumns,
     keyExtractor: catalogItemKey, renderItem: renderHomeItem, onViewableItemsChanged: onHomePosterView,
-    onLayout: measureList, onScrollBeginDrag: homeViewport.hold, onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
+    onLayout: measureList, onTouchStart: cancelPosterReturn,
+    onScrollBeginDrag: beginHomeDrag,
+    onScroll: catalogScroll, onScrollEndDrag: homeViewport.onScroll,
     scrollEventThrottle: 16, keyboardShouldPersistTaps: 'handled' as const, refreshControl: homeRefresh,
     ListHeaderComponent: homeHeader, ListHeaderComponentStyle: ambientFrame ? {marginHorizontal: -10} : undefined,
     ListEmptyComponent: emptyMyList ? undefined : loading && !home.files.length && !continueWatchingItems.length
@@ -7608,7 +7623,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                   {...catalogWindow}
                   getItemLayout={listWidth > 0 && (numColumns === 1 || episodeGrid) ? folderRowLayout : undefined}
                   ref={folderViewport.attachList}
-                  onScrollBeginDrag={folderViewport.hold}
+                  onTouchStart={cancelPosterReturn}
+                  onScrollBeginDrag={beginFolderDrag}
                   onScroll={folderViewport.onScroll}
                   onScrollEndDrag={folderViewport.onScroll}
                   scrollEventThrottle={16}

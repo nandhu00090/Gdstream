@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.14]
+
+- Hide the catalog poster until its return flight lands. Touching or dragging the grid cancels the flight immediately.
+- Fade Movie Details back to the catalog when the original poster is offscreen or its cell has been recycled.
+
 ## [2.0.19-motion.13]
 
 - Keep trailer Settings and Back tappable as fullscreen opens.

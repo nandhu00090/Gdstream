@@ -1,13 +1,13 @@
 import React, {useLayoutEffect, useRef, useState} from 'react';
 import {Animated, Dimensions, Image, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent} from 'react-native';
-import Motion, {Easing, useSharedValue, useAnimatedStyle, withTiming, type SharedValue} from 'react-native-reanimated';
-import {scheduleOnRN} from 'react-native-worklets';
+import Motion, {cancelAnimation, Easing, useSharedValue, useAnimatedStyle, withTiming, type SharedValue} from 'react-native-reanimated';
+import {runOnUISync, scheduleOnRN} from 'react-native-worklets';
 import {pressedArtworkRect} from '../../LoadingAnimations';
 import {artworkResizeMethod} from './imageSizing';
 
 type Node = React.ComponentRef<typeof View>;
 type Rect = {x: number; y: number; width: number; height: number};
-export type CardAnchor = {node: React.RefObject<Node | null>; uri: string; rect?: Rect; opacity?: Animated.Value};
+export type CardAnchor = {node: React.RefObject<Node | null>; uri: string; rect?: Rect};
 
 export function usePosterBinding(key: string, uri?: string) {
   const layout = useRef<Rect | undefined>(undefined);
@@ -15,35 +15,43 @@ export function usePosterBinding(key: string, uri?: string) {
   // Retain only the geometry. Old cells lose their ref and decoded flag.
   return React.useMemo(() => {
     const node = React.createRef<Node>();
-    const opacity = new Animated.Value(1);
     let decoded = false;
     return {
-      node, opacity,
+      node,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
       onLoad: () => { decoded = true; },
       capture(event?: GestureResponderEvent): CardAnchor | undefined {
         if (!uri || !decoded) return undefined;
-        return {node, uri, opacity, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
+        return {node, uri, rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
       },
     };
   }, [key, uri]);
 }
 type Source = CardAnchor & {keys: string[]};
-type Path = {uri: string; from: Rect; to: Rect; returning: boolean; phase: SharedValue<number>};
+type Path = {movieId: string; uri: string; from: Rect; to: Rect; returning: boolean; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
   return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
     rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1;
 }
 
-export function createPosterBridge() {
-  return {
+export function usePosterMotion() {
+  const activeMovieId = useSharedValue('');
+  const exit = useSharedValue(1);
+  const screen = useAnimatedStyle(() => {
+    const p = exit.value;
+    return {opacity: p, transform: p === 1 ? [] : [{translateY: 12 * (1 - p)}, {scale: .97 + .03 * p}]};
+  });
+  const [bridge] = useState(() => ({
+    activeMovieId, exit,
+    cancelReturn: null as null | (() => void),
     source: null as Source | null,
     dismiss: null as null | ((close: () => void) => void),
     paint: null as null | ((path: Path | null) => void),
-  };
+  }));
+  return {bridge, screen};
 }
-type Bridge = ReturnType<typeof createPosterBridge>;
+type Bridge = ReturnType<typeof usePosterMotion>['bridge'];
 
 // Forward geometry is available in the navigation commit. Only Back
 // remeasures the two nodes, since either list may have moved by then.
@@ -68,6 +76,8 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
   useLayoutEffect(() => {
     if (!source) return;
     const binding = source;
+    // The rendered card may represent several editions. Its key owns the flight.
+    const movieId = binding.keys[0];
     if (bridge.source === binding) bridge.source = null;
     const from = binding.rect;
     const to = entry.destination;
@@ -75,7 +85,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
     // Use press-time geometry on entry and revalidate both live nodes on Back.
     if (from && bridge.paint && canFlyPoster(from, window, true, skipFlight.current, false)
         && canFlyPoster(to, window, true, false, false)) {
-      bridge.paint({from, to, uri: binding.uri, returning: false, phase});
+      bridge.paint({movieId, from, to, uri: binding.uri, returning: false, phase});
     } else {
       phase.value = 1;
       alpha.setValue(0);
@@ -96,12 +106,20 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
         live = false;
         clearTimeout(deadline);
         if (flight && from && to) {
-          bridge.paint?.({from, to, uri: binding.uri, returning: true, phase});
+          bridge.paint?.({movieId, from, to, uri: binding.uri, returning: true, phase});
           close();
         } else {
           bridge.paint?.(null);
-          Animated.timing(alpha, {toValue: 0, duration: 140, useNativeDriver: true, isInteraction: false})
-            .start(({finished}) => { if (finished) close(); });
+          phase.value = 1;
+          if (skipFlight.current) {
+            Animated.timing(alpha, {toValue: 0, duration: 140, useNativeDriver: true, isInteraction: false})
+              .start(({finished}) => { if (finished) close(); });
+          } else {
+            // Fade the whole route when a recycled or clipped cell cannot receive the poster.
+            const finishExit = () => { if (bridge.dismiss === measure) close(); };
+            bridge.exit.value = withTiming(0, {duration: 125, easing: Easing.inOut(Easing.cubic)},
+              finished => { if (finished) scheduleOnRN(finishExit); });
+          }
         }
       };
       clearTimeout(deadline);
@@ -109,19 +127,24 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
       deadline = setTimeout(() => finish(false), 64);
       function ready() {
         if (!from || !to) return;
-        finish(canFlyPoster(from, window, binding.node.current === card, false, false) &&
-          canFlyPoster(to, window, target === anchor.current, false, false));
+        const current = Dimensions.get('window');
+        finish(!skipFlight.current && current.width === window.width && current.height === window.height &&
+          canFlyPoster(from, current, binding.node.current === card, false, false) &&
+          canFlyPoster(to, current, target === anchor.current, false, false));
       }
       card.measureInWindow((x, y, width, height) => { from = {x, y, width, height}; ready(); });
       target.measureInWindow((x, y, width, height) => { to = {x, y, width, height}; ready(); });
     }
     bridge.dismiss = measure;
     return () => {
+      // A completed measurement already handed the plane to the overlay
+      // or cleared it for the fallback. An interrupted one still owns the mask.
+      if (live) bridge.paint?.(null);
       live = false;
       clearTimeout(deadline);
       alpha.stopAnimation();
       bridge.dismiss = null;
-      if (!returning) bridge.paint?.(null);
+      bridge.exit.value = 1;
     };
   }, [bridge, source, alpha, entry, phase]);
   return <Animated.View testID="poster-anchor" ref={anchor} collapsable={false} style={[StyleSheet.absoluteFill, {opacity: alpha}]}>
@@ -134,26 +157,54 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
 export const PosterOverlay = React.memo(function PosterOverlay({bridge}: {bridge: Bridge}) {
   const [path, setPath] = useState<Path | null>(null);
   useLayoutEffect(() => {
-    bridge.paint = setPath;
+    const {activeMovieId} = bridge;
+    bridge.paint = next => {
+      bridge.cancelReturn?.();
+      // Commit the mask before closing Details exposes the underlying list.
+      runOnUISync((id: string) => {
+        'worklet';
+        activeMovieId.value = id;
+      }, next?.movieId ?? '');
+      setPath(next);
+    };
     return () => { bridge.paint = null; };
   }, [bridge]);
-  return path ? <Flight path={path} complete={setPath}/> : null;
+  return path ? <Flight bridge={bridge} path={path} complete={setPath}/> : null;
 });
 
-function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
-  const {from, to, uri, returning} = path;
+function Flight({bridge, path, complete}: {bridge: Bridge; path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
+  const {from, to, uri, returning, movieId} = path;
+  const {activeMovieId} = bridge;
   const reverse = useSharedValue(1);
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
+    // This sibling outlives Details. Touch and landing both transfer the
+    // pixels back to the cell on the UI thread before React removes the plane.
+    const cancel = () => {
+      runOnUISync(() => {
+        'worklet';
+        cancelAnimation(phase);
+        activeMovieId.value = '';
+      });
+      done();
+    };
+    if (returning) bridge.cancelReturn = cancel;
     phase.value = withTiming(returning ? 0 : 1, {duration: 190, easing: Easing.out(Easing.cubic)},
-      finished => { if (finished) scheduleOnRN(done); });
-  }, [path, complete, phase, returning]);
+      finished => {
+        if (!finished) return;
+        if (returning && activeMovieId.value === movieId) activeMovieId.value = '';
+        scheduleOnRN(done);
+      });
+    return () => {
+      if (bridge.cancelReturn === cancel) bridge.cancelReturn = null;
+    };
+  }, [bridge, activeMovieId, movieId, path, complete, phase, returning]);
   const style = useAnimatedStyle(() => {
     const p = phase.value;
     const scale = 1 + (to.width / from.width - 1) * p;
     return {
-      opacity: Number(returning || p < 1),
+      opacity: Number(activeMovieId.value === movieId && (returning || p < 1)),
       borderRadius: (10 + 2 * p) / scale,
       transform: [
         {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},

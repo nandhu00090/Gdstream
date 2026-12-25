@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
-import {Animated, View} from 'react-native';
-import {createPosterBridge, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
+import {View} from 'react-native';
+import {usePosterMotion, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
 import {useSeriesMotion} from '../src/components/useSeriesMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
@@ -23,26 +23,34 @@ test('flight requires a still-bound, fully visible source outside PiP and reduce
   expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false)).toBe(false);
 });
 
-test.each([true, false])('the movie poster overlay reverses only to a visible bound cell (recycled %s)', async recycled => {
+test.each(['visible', 'recycled', 'offscreen'])('movie Back validates the live card before flying (%s)', async state => {
+  const fallback = state !== 'visible';
   jest.useFakeTimers();
-  const bridge = createPosterBridge();
+  let motion!: ReturnType<typeof usePosterMotion>;
   const node = React.createRef<React.ComponentRef<typeof View>>();
-  const card = {measureInWindow: jest.fn(cb => cb(10, 12, 70, 105))};
+  const card = {measureInWindow: jest.fn(cb => cb(10, state === 'offscreen' ? -14 : 12, 70, 105))};
   const target = {measureInWindow: jest.fn(cb => cb(32, 50, 80, 120))};
   const rect = {x: 10, y: 12, width: 70, height: 105};
   const destination = {x: 32, y: 50, width: 80, height: 120};
-  bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node, rect};
+  function Scene() {
+    motion = usePosterMotion();
+    const {bridge} = motion;
+    bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node, rect};
+    return <>
+      <View testID="cell" ref={node}/>
+      <PosterOverlay bridge={bridge}/>
+      <PosterAnchor bridge={bridge} identity="movie" destination={destination} lightweight={false}><View/></PosterAnchor>
+    </>;
+  }
   timing.mockImplementation((...args: any[]) => args[0] === 1 ? .6 : .4);
   const close = jest.fn();
   let root!: Renderer.ReactTestRenderer;
   try {
     await act(async () => {
-      root = Renderer.create(<>
-        <View testID="cell" ref={node}/>
-        <PosterOverlay bridge={bridge}/>
-        <PosterAnchor bridge={bridge} identity="movie" destination={destination} lightweight={false}><View/></PosterAnchor>
-      </>);
+      root = Renderer.create(<Scene/>);
     });
+    const {bridge} = motion;
+    expect(bridge.activeMovieId.value).toBe('movie');
     const measure = (id: string) => root.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
     expect(measure('cell')).not.toHaveBeenCalled();
     expect(measure('poster-anchor')).not.toHaveBeenCalled();
@@ -51,17 +59,22 @@ test.each([true, false])('the movie poster overlay reverses only to a visible bo
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
     expect(plane.props.source.cache).toBe('only-if-cached');
-    if (recycled) node.current = null;
+    if (state === 'recycled') node.current = null;
     else {
       measure('cell').mockImplementationOnce(card.measureInWindow);
       measure('poster-anchor').mockImplementationOnce(target.measureInWindow);
     }
-    const anim = jest.spyOn(Animated, 'timing');
     await act(async () => bridge.dismiss?.(close));
-    if (recycled) expect(anim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140, toValue: 0}));
-    else expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 190}), expect.any(Function));
-    expect(root.root.findAllByProps({testID: 'poster-flight'}).length > 0).toBe(!recycled);
-    await act(async () => { jest.advanceTimersByTime(300); });
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: fallback ? 125 : 190}), expect.any(Function));
+    expect(bridge.activeMovieId.value).toBe(fallback ? '' : 'movie');
+    if (fallback) {
+      expect(motion.screen).toEqual({opacity: .4, transform: [{translateY: 12 * .6}, {scale: .97 + .03 * .4}]});
+      expect(close).not.toHaveBeenCalled();
+    }
+    expect(root.root.findAllByProps({testID: 'poster-flight'}).length > 0).toBe(!fallback);
+    await act(async () => timing.mock.calls[timing.mock.calls.length - 1][2](true));
+    expect(bridge.activeMovieId.value).toBe('');
+    expect(root.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(close).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root?.unmount());

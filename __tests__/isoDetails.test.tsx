@@ -4158,6 +4158,59 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
   }
 }, 30000);
 
+test.each(['landing', 'onScrollBeginDrag', 'onTouchStart'])('Home and the movie plane exchange visibility on %s', async end => {
+  const files = ['Cosmic Samson', 'Neighbour'].map((title, i) => ({
+    name: title + '.2025.mkv', mimeType: 'video/x-matroska', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    metadata: {title, mediaType: 'movie', poster: '/return-' + i + '.jpg'},
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  const finish: ((finished: boolean) => void)[] = [];
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    const card = renderer.root.findByProps({focusId: 'card_0'});
+    const art = card.findByProps({testID: 'catalog-artwork'});
+    const neighbour = renderer.root.findByProps({focusId: 'card_1'}).findByProps({testID: 'catalog-artwork'});
+    art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
+    await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
+    // Keep the original styles to exercise the UI-thread getters independently of cell renders.
+    const source = art.props.style;
+    const other = neighbour.props.style;
+    const opacity = (style: any) => StyleSheet.flatten(style).opacity;
+    const plane = () => renderer.root.findByProps({testID: 'poster-plane'}).props.style;
+    timing.mockImplementation((to: number, options: any, done: (finished: boolean) => void) => {
+      if (options?.duration !== 190) return previous(to, options, done);
+      finish.push(done);
+      return .5;
+    });
+    expect(opacity(source)).toBe(1);
+    await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
+    expect([opacity(source), opacity(other), opacity(plane())]).toEqual([0, 1, 1]);
+    await Renderer.act(async () => finish[0](true));
+    expect(opacity(source)).toBe(0);
+    const measure = (id: string) => renderer.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
+    const live = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!.instance.measureInWindow;
+    live.mockImplementationOnce((cb: Function) => cb(50, 180, 100, 150));
+    measure('poster-anchor').mockImplementationOnce((cb: Function) => cb(18, 200, 88, 132));
+    await pressControl('detail_back_btn');
+    expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+    const reverse = plane();
+    expect([opacity(source), opacity(other), opacity(reverse)]).toEqual([0, 1, 1]);
+    // Mid-flight position uses the live grid y=180, not the tap-time y=80.
+    expect(StyleSheet.flatten(reverse).transform[1].translateY).toBe(185.5);
+    await Renderer.act(async () => {
+      if (end === 'landing') finish[1](true);
+      else grid.props[end]();
+      expect([opacity(source), opacity(reverse)]).toEqual([1, 0]);
+    });
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    expect(opacity(art.props.style)).toBe(1);
+    if (end !== 'landing') await Renderer.act(async () => finish[1](false));
+  } finally { timing.mockImplementation(previous); }
+}, 20000);
+
 test.each([true, false])('a movie flight opens on the visible landscape or gradient, never the grid poster (prefetched %s)', async success => {
   const id = success ? 'Ready' : 'Cold';
   const files = ['Cosmic Samson', 'Offscreen'].map((title, i) => ({
@@ -6014,7 +6067,7 @@ describe('Series episode navigation', () => {
       await Renderer.act(async () => { expect(handler({type: 'hardwareBackPress', timeStamp: Date.now()})).toBe(true); });
     };
     const press = {nativeEvent: {pageX: 72, pageY: 256, locationX: 60, locationY: 26}};
-    const slotOpacity = (slot: Renderer.ReactTestInstance) => StyleSheet.flatten(slot.props.style).opacity.__getValue();
+    const slotOpacity = (slot: Renderer.ReactTestInstance) => StyleSheet.flatten(slot.props.style).opacity;
     try {
       vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
         [{name: 'Crest', mimeType: 'folder', metadata: {title: 'Crest', poster: '/crest.jpg', mediaType: 'tv'}}] : files}}));

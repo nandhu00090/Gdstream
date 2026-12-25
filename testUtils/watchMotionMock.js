@@ -36,5 +36,6 @@ module.exports = {
   withSpring: jest.fn(animate),
   withTiming: jest.fn(animate),
   scheduleOnRN: (fn, ...args) => fn(...args),
+  runOnUISync: (fn, ...args) => fn(...args),
   scheduleOnUI: (fn, ...args) => fn(...args),
 };
