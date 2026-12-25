@@ -4135,6 +4135,48 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
   }
 }, 30000);
 
+test.each([true, false])('a movie flight opens on the visible landscape or gradient, never the grid poster (prefetched %s)', async success => {
+  const id = success ? 'Ready' : 'Cold';
+  const files = ['Cosmic Samson', 'Offscreen'].map((title, i) => ({
+    name: title + id + '.2025.mkv', mimeType: 'video/x-matroska', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    backdropUrl: '/movie-' + id + i + '-wide.jpg',
+    metadata: {title, mediaType: 'movie', poster: '/movie-' + id + i + '-portrait.jpg',
+      backdrop: TMDB_IMAGES + '/original/movie-' + id + i + '-portrait.jpg'},
+  }));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const warm = jest.spyOn(Image, 'prefetch').mockResolvedValue(success);
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    const visible = grid.props.data[0];
+    const warmed = () => warm.mock.calls.map(([url]) => url).filter(uri => uri.endsWith('-wide.jpg'));
+    warm.mockClear();
+    await Renderer.act(async () => grid.props.onViewableItemsChanged({viewableItems: [{index: 1}]}));
+    await Renderer.act(async () => grid.props.onViewableItemsChanged({viewableItems: [{index: 0}]}));
+    expect(warmed()).toEqual([]);
+    await Renderer.act(async () => { jest.advanceTimersByTime(80); });
+    expect(warmed()).toEqual([expect.stringContaining(visible.backdropUrl)]);
+    const card = renderer.root.findByProps({focusId: 'card_0'});
+    const art = card.findByProps({testID: 'catalog-artwork'});
+    art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
+    await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
+    timing.mockImplementation((to: number, options: any, done?: Function) =>
+      options?.duration === 190 ? .5 : previous(to, options, done));
+    await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
+    expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain(visible.metadata.poster);
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'poster-destination'}).props.style).opacity).toBe(0);
+    const hero = renderer.root.findByType(DetailBackdrops);
+    expect(hero.findByProps({testID: 'movie-hero-gradient'})).toBeTruthy();
+    expect(hero.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+    const images = hero.findAllByType(Image);
+    expect(images.map(node => node.props.source.uri)).toEqual(warmed());
+    expect(images[0].props.testID).toBe(success ? 'backdrop-base' : 'backdrop-incoming');
+    expect(StyleSheet.flatten(images[0].props.style).opacity).toBe(success ? 1 : 0);
+  } finally { timing.mockImplementation(previous); warm.mockRestore(); }
+}, 20000);
+
 test.each([true, false])('visible Series warm only the landscape Hero and use a successful prefetch on frame zero (%s)', async success => {
   const id = success ? 'Warm' : 'Cold';
   const files = ['Ironheart', 'Unseen'].map((title, i) => ({

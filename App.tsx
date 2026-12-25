@@ -31,7 +31,8 @@ import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useEpisodeTextMotion} from './src/components/useBrowseMotion';
 import {createPosterBridge, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
-import {ArtworkPrefetch, CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
+import {CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
+import {ArtworkPrefetch, loadedBackdrops} from './src/components/artworkPrefetch';
 import {catalogBatch, useVisibleCatalogUpdates} from './src/components/catalogBatch';
 import {useCatalogViewport} from './src/components/useCatalogViewport';
 import {EpisodeCardFrame} from './src/components/EpisodeCardFrame';
@@ -45,7 +46,7 @@ import {currentTitle, followingEpisode, indexCatalogFolder, isCollectionMovie, o
 import {tmdbImagePath} from './tmdbEndpoints';
 import {distinctBackdrop, metadataBackdrop} from './src/components/tmdbBackdrops';
 import {ArtworkEnabled, artworkTarget, titleArtwork, useTitleArtwork, type BackdropRepair} from './src/components/tmdbArtwork';
-import {SeriesDetail, seriesBackdrops, type SeriesEpisodeRow, type SeriesAction, type SeriesSeason} from './src/components/SeriesDetail';
+import {SeriesDetail, type SeriesEpisodeRow, type SeriesAction, type SeriesSeason} from './src/components/SeriesDetail';
 import {MovieCollection, CollectionPoster, CollectionEdges} from './src/components/MovieCollection';
 import {useCollectionMetadata, type CollectionArt} from './src/components/collectionMetadata';
 import {collectionMovies, collectionPosters, collectionProgressLookup, type CollectionMovie} from './src/components/collectionMovies';
@@ -1258,6 +1259,18 @@ function seriesHeaderArtwork(meta: MediaMetadata, show: ReturnType<typeof episod
   };
 }
 
+// Details prefers its rotating stills to the Home Hero. Use that same order
+// for prefetch and reject portrait aliases even at a different CDN size.
+function detailLandscapes(meta: MediaMetadata, art: ReturnType<typeof titleArtwork.snapshot>, movie?: any, tappedPoster?: string) {
+  const clean = (uri?: string | null) => distinctBackdrop(uri, art?.posterUrl, meta.poster, tappedPoster,
+    movie?.posterUrl, movie?.metadata?.poster, movie?.metadata?.posterUrl);
+  const artworkStills = art?.detailBackdrops.filter(clean);
+  return {
+    stills: artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(clean),
+    fallback: clean(art?.heroBackdropUrl) || clean(metadataBackdrop(meta)) || clean(movie?.backdropUrl) || clean(movie?.metadata?.backdropUrl),
+  };
+}
+
 // Scrolling updates the prefetch window independently of the catalog and live player.
 type PosterPosition = {scope: object; first: number; visible: number[]};
 const CatalogPosterPrefetch = React.memo(function CatalogPosterPrefetch({
@@ -1272,22 +1285,30 @@ const CatalogPosterPrefetch = React.memo(function CatalogPosterPrefetch({
   const large = largeArtworkScreen(width, height, IS_TV);
   React.useSyncExternalStore(titleArtwork.subscribe, titleArtwork.getHeroBackdrops);
   React.useSyncExternalStore(episodeMetadata.subscribe, episodeMetadata.snapshot);
-  // Only warm landscape assets for visible shows. A short scroll burst replaces
+  // Only warm landscape assets for visible titles. A short scroll burst replaces
   // the pending set without changing list rendering or the poster lookahead.
   const heroes = JSON.stringify(catalogActive && posterWindow.scope === scanScope ? posterWindow.visible.map(index => {
     const item = displayedFiles[index];
     if (!item) return;
     const meta = titleMeta(item, metadataMap);
     const info = item._studioInfo || folderClassifications[(item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/'];
-    if (!isSeriesContainerItem(item, info) && meta.mediaType !== 'tv' && item.type !== 'series') return;
+    if (!isSeriesContainerItem(item, info) && meta.mediaType !== 'tv' && item.type !== 'series') {
+      if (item.mimeType?.includes('folder') && !item._movieFolder) return;
+      const parsed = parseMediaFilename(item.outerName || item.name);
+      if (parsed.episodeNum > 0) return;
+      const art = titleArtwork.snapshot(artworkTarget(meta, false, parsed.searchTitle, parsed.year));
+      const known = mergeTitleMetadata(cachedTitleDetails(meta)?.summary, meta);
+      const {stills, fallback} = detailLandscapes(known, art, item);
+      return displayArtwork(stills?.[0] || fallback, 'hero', large);
+    }
     const show = episodeMetadata.series({tmdbId: meta.tmdbId, title: meta.title || parseMediaFilename(item.name, true).searchTitle, year: meta.year});
     const {landscape, backdrop} = seriesHeaderArtwork(meta, show, show?.id || meta.tmdbId, item);
     return displayArtwork(landscape.english || landscape.neutral || backdrop, 'hero', large);
   }).filter(Boolean) : []);
   useEffect(() => {
     if (heroes === '[]') return;
-    const timer = setTimeout(() => seriesBackdrops.update(JSON.parse(heroes)), 64);
-    return () => { clearTimeout(timer); seriesBackdrops.update([]); };
+    const timer = setTimeout(() => loadedBackdrops.update(JSON.parse(heroes)), 64);
+    return () => { clearTimeout(timer); loadedBackdrops.update([]); };
   }, [heroes]);
   const posterStart = posterWindow.scope === scanScope ? posterWindow.first : 0;
   const [prefetch] = useState(() => new ArtworkPrefetch());
@@ -6274,12 +6295,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const resume = savedSec > 3 && (totalDur <= 0 || savedSec / totalDur < 0.95);
     const itemKey = catalogItemKey(selectedFile);
     const poster = displayArtwork(detailArt?.posterUrl || meta?.poster || shared?.poster, 'poster') || tapPoster || (episodeGroup ? seriesPage?.poster : undefined);
-    const landscape = (uri?: string | null) => distinctBackdrop(uri, detailArt?.posterUrl, meta.poster);
-    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || landscape(detailArt?.heroBackdropUrl)
-      || landscape(metadataBackdrop(meta));
+    const {stills, fallback} = detailLandscapes(meta, detailArt, episodeGroup ? undefined : selectedFile, episodeGroup ? undefined : tapPoster);
+    const bannerImage = (info.episodeNum > 0 && selectedMeta?.stillUrl) || fallback;
     const episodeStill = episodeGroup && (selectedMeta?.stillUrl || selectedFile.stillUrl);
-    const artworkStills = detailArt?.detailBackdrops.filter(landscape);
-    const stills = artworkStills?.length ? artworkStills : meta.detailBackdrops?.filter(landscape);
     const synopsis = realOverview(selectedMeta?.overview) || realOverview(meta.overview) || realOverview(data?.summary?.overview) || (watchingSeries ? seriesPage?.overview : undefined);
     const rating = Number(selectedMeta?.rating) || titleRating(meta);
     const heroHeight = detailHeroHeight(width, height);
@@ -6464,9 +6482,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         </View>;
 
     const backdrop = <DetailBackdrops key={episodeGroup || selectedFile._detailEntryKey || selectedFile.outerName || selectedFile.name}
-      episodePreview={episodeThumb} poster={tapPoster || poster} stills={episodeStill ? [episodeStill] : stills} episode={!!episodeGroup} fallback={bannerImage || undefined} active={detailActive}
+      episodePreview={episodeThumb} poster={episodeGroup ? tapPoster || poster : undefined}
+      stills={episodeStill ? [episodeStill] : stills} episode={!!episodeGroup} fallback={bannerImage || undefined} active={detailActive}
       height={heroHeight} scrollY={detailScrollY} reduced={reduceChromeMotion} Button={FocusableButton}>
-      <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>
+      {episodeGroup && <ObsidianShimmer hero sweep={detailActive && trailerState.loading}/>}
     </DetailBackdrops>;
 
     // Series uses this same content as its FlatList header, keeping one vertical scroller.

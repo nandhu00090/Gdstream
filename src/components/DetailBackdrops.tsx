@@ -1,3 +1,5 @@
+import {loadedBackdrops} from './artworkPrefetch';
+import {distinctBackdrop} from './tmdbBackdrops';
 import {ObsidianShimmer} from './ObsidianShimmer';
 import {useCatalogWindow} from './CatalogWindow';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
@@ -5,12 +7,16 @@ import {Animated, Easing, Image, Platform, StyleSheet, View} from 'react-native'
 import {CachedPosterImage} from './CachedPosterImage';
 import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
 
+const styles = StyleSheet.create({
+  movieGradient: {...StyleSheet.absoluteFill, backgroundColor: '#08090D', backgroundImage: 'linear-gradient(180deg, #08090D 0%, #12151E 100%)'},
+});
+
 const displayMs = 5000;
 const dissolveMs = 900;
 const loadTimeoutMs = 7000;
 
-function Scene({uri, slot, base, hasBase, replacingEpisode, reduced, reveal, drift, active, onPromote, onFailure}: {
-  uri: string; slot: number; base: boolean; hasBase: boolean; replacingEpisode: boolean; reduced: boolean; reveal: boolean; drift: boolean; active: boolean;
+function Scene({uri, slot, base, hasBase, episode, replacingEpisode, reduced, reveal, drift, active, onPromote, onFailure}: {
+  uri: string; slot: number; base: boolean; hasBase: boolean; episode: boolean; replacingEpisode: boolean; reduced: boolean; reveal: boolean; drift: boolean; active: boolean;
   onPromote: (uri: string, slot: number) => void; onFailure: (uri: string) => void;
 }) {
   const [decoded, setDecoded] = useState(false);
@@ -31,11 +37,11 @@ function Scene({uri, slot, base, hasBase, replacingEpisode, reduced, reveal, dri
     if (base || !decoded || !reveal) return;
     if (reduced) { onPromote(uri, slot); return; }
     let live = true;
-    const animation = Animated.timing(fade, {toValue: 1, duration: replacingEpisode ? 120 : hasBase ? dissolveMs : 180,
+    const animation = Animated.timing(fade, {toValue: 1, duration: replacingEpisode ? 120 : hasBase ? dissolveMs : episode ? 180 : 150,
       easing: Easing.inOut(Easing.ease), isInteraction: false, useNativeDriver: true});
     animation.start(({finished}) => { if (finished && live) onPromote(uri, slot); });
     return () => { live = false; animation.stop(); };
-  }, [base, decoded, fade, hasBase, reduced, onPromote, reveal, replacingEpisode, slot, uri]);
+  }, [base, decoded, fade, hasBase, episode, reduced, onPromote, reveal, replacingEpisode, slot, uri]);
 
   useEffect(() => {
     if (!drift) return;
@@ -45,12 +51,17 @@ function Scene({uri, slot, base, hasBase, replacingEpisode, reduced, reveal, dri
     return () => animation.stop();
   }, [drift, scale]);
 
-  // Only this native image’s decode can release the fallback or the previous slot.
+  // A prefetched movie starts in the base slot. Keep the native image visible
+  // too, while still listening for a failed or evicted Fresco request.
   return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
     zIndex: base ? 0 : 1, opacity: base ? 1 : fade, transform: [{scale}],
   }]}>
-    <CachedPosterImage uri={uri} revealMs={0} imageTestID={base ? 'backdrop-base' : 'backdrop-incoming'}
-      onLoad={() => { clearTimeout(loadTimer.current); setDecoded(true); }}
+    <CachedPosterImage uri={uri} initiallyVisible={base && !episode} revealMs={0} imageTestID={base ? 'backdrop-base' : 'backdrop-incoming'}
+      onLoad={() => {
+        clearTimeout(loadTimer.current);
+        if (!episode) loadedBackdrops.remember(uri);
+        setDecoded(true);
+      }}
       onError={() => { if (!decoded) onFailure(uri); }}/>
   </Animated.View>;
 }
@@ -68,17 +79,21 @@ export function DetailBackdrops({poster, episode, episodePreview, stills, fallba
   poster?: string; episode?: boolean; episodePreview?: string; stills?: readonly string[]; fallback?: string; reduced?: boolean; active: boolean; scrollY: Animated.Value; height: number;
   Button: React.ComponentType<any>; children?: React.ReactNode;
 }) {
-  const [front, setFront] = useState<{uri: string; slot: number}>();
   const [failed, setFailed] = useState<readonly string[]>([]);
   const [advance, setAdvance] = useState(false);
   const [visible, setVisible] = useState(true);
   const onScreen = useRef(true);
   const window = useCatalogWindow();
   const large = largeArtworkScreen(window.width, window.height, Platform.isTV);
-  const options = [...new Set(stills?.map(uri => displayArtwork(uri, 'hero', large)))].filter(
+  const landscape = (uri?: string) => displayArtwork(episode ? uri : distinctBackdrop(uri, poster), 'hero', large);
+  const options = [...new Set(stills?.map(landscape))].filter(
     (uri): uri is string => !!uri && !failed.includes(uri));
-  const backup = displayArtwork(fallback, 'hero', large);
+  const backup = landscape(fallback);
   if (!options.length && backup && !failed.includes(backup)) options.push(backup);
+  const [front, setFront] = useState(() => {
+    const uri = !episode && options.find(candidate => loadedBackdrops.has(candidate));
+    return uri ? {uri, slot: 0} : undefined;
+  });
   const index = front ? options.indexOf(front.uri) : -1;
   const next = options[index + 1] || options[0];
   const showing = active && visible;
@@ -109,20 +124,25 @@ export function DetailBackdrops({poster, episode, episodePreview, stills, fallba
 
   const promote = useCallback((uri: string, slot: number) => { setFront({uri, slot}); setAdvance(false); }, []);
   const reject = useCallback((uri: string) => {
+    if (!episode) {
+      loadedBackdrops.forget(uri);
+      setFront(current => current?.uri === uri ? undefined : current);
+    }
     setFailed(old => old.includes(uri) ? old : [...old, uri]);
     setAdvance(true);
-  }, []);
+  }, [episode]);
 
   return <View style={StyleSheet.absoluteFill}>
-    {!front && (children ?? <ObsidianShimmer hero sweep={showing && !reduced}/>)}
-    {!front && (episodePreview
+    {!episode && <View testID="movie-hero-gradient" pointerEvents="none" style={styles.movieGradient}/>}
+    {!front && (children ?? (episode && <ObsidianShimmer hero sweep={showing && !reduced}/>))}
+    {!front && episode && (episodePreview
       ? <Image testID="episode-preview" source={{uri: episodePreview, cache: 'force-cache'}} accessible={false}
           resizeMethod={artworkResizeMethod(episodePreview)} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill}/>
       : <PosterUnderlay uri={poster}/>)}
     {/* Promote in place. Each native image keeps its own decode and opacity as the two slots trade roles. */}
     {slots.map((uri, slot) => {
       const base = front?.slot === slot;
-      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front} replacingEpisode={!!episode && !!front && index < 0} reduced={reduced}
+      return uri ? <Scene key={uri} uri={uri} slot={slot} base={base} hasBase={!!front} episode={!!episode} replacingEpisode={!!episode && !!front && index < 0} reduced={reduced}
         reveal={advance || index < 0} active={showing} drift={base && cycling && !reduced} onPromote={promote} onFailure={reject} /> : null;
     })}
     {front && cycling && <Button catalog mediaCard focusScale={1} focusId="detail_next_backdrop" accessibilityRole="button"

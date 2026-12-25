@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.12]
+
+- Keep the flying movie poster in its own slot while the Details Hero shows a landscape or a dark gradient.
+- Prefetch visible movie landscapes alongside Series artwork. Show cached backdrops immediately and fade in cold images over 150 ms.
+
 ## [2.0.19-motion.11]
 
 - Open More Like This recommendations directly on an opaque surface. Movie posters fly only from the catalog.

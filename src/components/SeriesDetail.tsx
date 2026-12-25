@@ -1,4 +1,4 @@
-import {ArtworkPrefetch} from './catalogHydration';
+import {loadedBackdrops} from './artworkPrefetch';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
@@ -79,20 +79,17 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
   </View>;
 });
 
-// Share only successful, size-specific requests. Fresco owns the bitmaps.
-export const seriesBackdrops = new ArtworkPrefetch(2, 128);
-
 function SeriesArtwork({image, titled, title, reduced, loaded, reject}: {
   image?: string; titled: boolean; title: string; reduced: boolean; loaded: (uri: string) => void; reject: () => void;
 }) {
   const {warm, opacity} = useMemo(() => {
-    const warm = !!image && seriesBackdrops.has(image);
+    const warm = !!image && loadedBackdrops.has(image);
     return {warm, opacity: new Animated.Value(warm ? 1 : 0)};
   }, [image]);
   useEffect(() => () => opacity.stopAnimation(), [opacity]);
   const reveal = () => {
     if (!image) return;
-    seriesBackdrops.remember(image);
+    loadedBackdrops.remember(image);
     loaded(image);
     if (warm) return;
     if (reduced || Platform.isTV) { opacity.setValue(1); return; }
@@ -104,7 +101,7 @@ function SeriesArtwork({image, titled, title, reduced, loaded, reject}: {
       <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
         accessible={titled} accessibilityLabel={titled ? title : undefined}
         source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode={titled ? 'contain' : 'cover'}
-        fadeDuration={0} onLoad={reveal} onError={() => { seriesBackdrops.forget(image); reject(); }}/>
+        fadeDuration={0} onLoad={reveal} onError={() => { loadedBackdrops.forget(image); reject(); }}/>
     </Animated.View>}
   </>;
 }
@@ -152,7 +149,7 @@ export function SeriesDetail({title, rootTop, quality, overview, backdrop, lands
   const candidates = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)];
   // The route is keyed by show. Once a landscape is ready, keep it through
   // late metadata upgrades so a second landscape cannot replace it mid-fade.
-  const [ready, setReady] = useState(() => candidates.find(uri => uri && seriesBackdrops.has(uri)));
+  const [ready, setReady] = useState(() => candidates.find(uri => uri && loadedBackdrops.has(uri)));
   const image = ready && !failed.includes(ready) ? ready : candidates.find(uri => uri && !failed.includes(uri));
   const titled = !!image && image === english;
   const rejectImage = () => {
