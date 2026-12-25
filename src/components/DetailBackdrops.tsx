@@ -55,14 +55,12 @@ function Scene({uri, slot, base, hasBase, replacingEpisode, reduced, reveal, dri
   </Animated.View>;
 }
 
-const seriesScrim = {backgroundImage: 'linear-gradient(180deg, rgba(7,8,12,0.35) 0%, rgba(7,8,12,0.58) 65%, #08080B 100%)'};
-
-export function PosterUnderlay({uri, series = false}: {uri?: string; series?: boolean}) {
+function PosterUnderlay({uri}: {uri?: string}) {
   if (!uri) return null;
   return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
     <Image testID="backdrop-poster" source={{uri, cache: 'force-cache'}} accessible={false}
       resizeMode="cover" resizeMethod={artworkResizeMethod(uri)} fadeDuration={0} style={StyleSheet.absoluteFill}/>
-    <View testID="backdrop-scrim" style={[StyleSheet.absoluteFill, series ? seriesScrim : {backgroundColor: 'rgba(7,8,12,0.55)'}]}/>
+    <View testID="backdrop-scrim" style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(7,8,12,0.55)'}]}/>
   </View>;
 }
 

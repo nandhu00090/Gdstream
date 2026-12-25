@@ -46,7 +46,7 @@ test.each([true, false])('the movie poster overlay reverses only to a visible bo
     const measure = (id: string) => root.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
     expect(measure('cell')).not.toHaveBeenCalled();
     expect(measure('poster-anchor')).not.toHaveBeenCalled();
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}), expect.any(Function));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
     expect(root.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity).toBe(0);
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
@@ -59,7 +59,7 @@ test.each([true, false])('the movie poster overlay reverses only to a visible bo
     const anim = jest.spyOn(Animated, 'timing');
     await act(async () => bridge.dismiss?.(close));
     if (recycled) expect(anim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 140, toValue: 0}));
-    else expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 230}), expect.any(Function));
+    else expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 190}), expect.any(Function));
     expect(root.root.findAllByProps({testID: 'poster-flight'}).length > 0).toBe(!recycled);
     await act(async () => { jest.advanceTimersByTime(300); });
     expect(close).toHaveBeenCalledTimes(1);
@@ -86,7 +86,7 @@ test('volume crosses boost once on the rising edge, never when already boosted',
 });
 
 test.each([
-  [0, .94, 22, 1, 1], [.5, .97, 11, .985, .86], [1, 1, 0, .97, .72],
+  [0, .97, 12, 1, 1], [.5, .985, 6, .985, .86], [1, 1, 0, .97, .72],
 ])('Series depth push and Back share a single screen and grid phase at %s', async (phase, scale, y, gridScale, gridOpacity) => {
   let motion!: ReturnType<typeof useSeriesMotion>;
   function Screen() {
@@ -94,22 +94,24 @@ test.each([
     return <View/>;
   }
   const checkPlanes = () => {
-    expect(motion.screen).toEqual({opacity: phase, transform: [{translateY: y}, {scale}]});
+    expect(motion.screen).toEqual({opacity: phase === .5 ? .75 : phase, transform: [{translateY: y}, {scale}]});
     expect(motion.grid).toEqual({opacity: gridOpacity, transform: [{scale: gridScale}]});
   };
   timing.mockReturnValue(phase);
   let root!: Renderer.ReactTestRenderer;
   try {
     await act(async () => { root = Renderer.create(<Screen/>); });
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
     expect(timing.mock.calls[0][1].easing(.5)).toBeCloseTo(.875);
     checkPlanes();
+    expect(motion.backing).toEqual({opacity: 1});
     const close = jest.fn();
     await act(async () => { motion.dismiss(close); motion.dismiss(close); });
     expect(timing).toHaveBeenCalledTimes(2);
-    expect(timing).toHaveBeenLastCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
+    expect(timing).toHaveBeenLastCalledWith(0, expect.objectContaining({duration: 130}), expect.any(Function));
     expect(timing.mock.calls[1][1].easing(.25)).toBeCloseTo(.0625);
     checkPlanes();
+    expect(motion.backing).toEqual({opacity: phase});
     expect(close).not.toHaveBeenCalled();
     await act(async () => timing.mock.calls[1][2](true));
     expect(close).toHaveBeenCalledTimes(1);

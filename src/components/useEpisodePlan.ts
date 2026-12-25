@@ -22,7 +22,7 @@ export function episodePlan(episodes: (Episode | undefined)[]) {
 // The player and the browsed folder have independent lifetimes. The cache
 // coalesces shared requests. A slow lookup may still populate a visible row
 // after its placeholder has given way to the filename.
-export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0) {
+export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0, defer = false) {
   const [settled, setSettled] = useState('');
   const completed = useRef(new Set<string>()).current;
   const requests = useMemo<Request[]>(() => key ? JSON.parse(key) : [], [key]);
@@ -50,11 +50,14 @@ export function useEpisodePlan(key: string, enabled: boolean, placeholderMs = 0)
         await episodeMetadata.load(show, seasons, enabled, () => cancelled);
       }
     };
-    void load().then(finish, finish).finally(() => clearTimeout(timer));
+    const start = () => { void load().then(finish, finish).finally(() => clearTimeout(timer)); };
+    const frame = defer ? requestAnimationFrame(start) : undefined;
+    if (!defer) start();
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [key, requests, completed, enabled, placeholderMs]);
+  }, [key, requests, completed, enabled, placeholderMs, defer]);
   return pending;
 }

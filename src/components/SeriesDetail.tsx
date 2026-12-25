@@ -1,4 +1,4 @@
-import {PosterUnderlay} from './DetailBackdrops';
+import {ArtworkPrefetch} from './catalogHydration';
 import {PlayingEpisode} from './EpisodeCardFrame';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
@@ -7,7 +7,7 @@ import {Animated, Easing, type FlatList, Image, LayoutAnimation, Platform, Statu
 import {initialWindowMetrics, SafeAreaListener} from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {DetailHeaderGlass} from './DetailHeaderGlass';
-import {CatalogArtMotion, ObsidianShimmer, useShimmerClock} from './ObsidianShimmer';
+import {CatalogArtMotion, useShimmerClock} from './ObsidianShimmer';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {catalogWindow} from './catalogLayout';
 import {artworkResizeMethod, displayArtwork, largeArtworkScreen} from './imageSizing';
@@ -79,49 +79,38 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
   </View>;
 });
 
-// Remember successful, size-specific decodes only. Fresco owns the bitmaps.
-const loadedSeriesBackdrops = new Set<string>();
-const seriesBackdropLimit = 128;
+// Share only successful, size-specific requests. Fresco owns the bitmaps.
+export const seriesBackdrops = new ArtworkPrefetch(2, 128);
 
-function SeriesArtwork({image, poster, titled, title, reduced, reject}: {
-  image?: string; poster?: string; titled: boolean; title: string; reduced: boolean; reject: () => void;
+function SeriesArtwork({image, titled, title, reduced, loaded, reject}: {
+  image?: string; titled: boolean; title: string; reduced: boolean; loaded: (uri: string) => void; reject: () => void;
 }) {
-  // Snapshot per request so re-renders during the first 160ms dissolve
-  // cannot remove its underlay early when onLoad populates the cache.
   const {warm, opacity} = useMemo(() => {
-    const warm = !!image && loadedSeriesBackdrops.has(image);
+    const warm = !!image && seriesBackdrops.has(image);
     return {warm, opacity: new Animated.Value(warm ? 1 : 0)};
   }, [image]);
-  const [shown, setShown] = useState<Animated.Value>();
   useEffect(() => () => opacity.stopAnimation(), [opacity]);
   const reveal = () => {
     if (!image) return;
-    loadedSeriesBackdrops.delete(image);
-    loadedSeriesBackdrops.add(image);
-    if (loadedSeriesBackdrops.size > seriesBackdropLimit) {
-      loadedSeriesBackdrops.delete(loadedSeriesBackdrops.values().next().value!);
-    }
+    seriesBackdrops.remember(image);
+    loaded(image);
     if (warm) return;
-    if (reduced || Platform.isTV) { opacity.setValue(1); setShown(opacity); return; }
-    Animated.timing(opacity, {toValue: 1, duration: 160, useNativeDriver: true, isInteraction: false})
-      .start(({finished}) => { if (finished) setShown(opacity); });
+    if (reduced || Platform.isTV) { opacity.setValue(1); return; }
+    Animated.timing(opacity, {toValue: 1, duration: 160, useNativeDriver: true, isInteraction: false}).start();
   };
-  // Only the landscape request changes on a failed or upgraded URL. Keep the
-  // cache-backed preview mounted through decoding and the entire dissolve.
   return <>
-    {!warm && shown !== opacity && (poster ? <PosterUnderlay uri={poster} series/> : <ObsidianShimmer/>)}
+    <View testID="series-hero-gradient" pointerEvents="none" style={s.heroGradient}/>
     {!!image && <Animated.View key={image} testID="series-landscape" pointerEvents="none" style={[StyleSheet.absoluteFill, {opacity, backgroundColor: '#08080B'}]}>
       <Image resizeMethod={artworkResizeMethod(image)} testID="series-hero-image"
         accessible={titled} accessibilityLabel={titled ? title : undefined}
         source={{uri: image, cache: 'force-cache'}} style={s.cover} resizeMode={titled ? 'contain' : 'cover'}
-        fadeDuration={0} onLoad={reveal} onError={() => { loadedSeriesBackdrops.delete(image); reject(); }}/>
+        fadeDuration={0} onLoad={reveal} onError={() => { seriesBackdrops.forget(image); reject(); }}/>
     </Animated.View>}
   </>;
 }
 
 type Props = {
   rootTop: number; quality?: string;
-  poster?: string;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
@@ -130,7 +119,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, rootTop, quality, poster, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, rootTop, quality, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -161,11 +150,10 @@ export function SeriesDetail({title, rootTop, quality, poster, overview, backdro
   const english = displayArtwork(landscape?.english, 'hero', large);
   const [failed, setFailed] = useState<string[]>([]);
   const candidates = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)];
-  // The preferred titled asset may have failed last time. Reopen directly
-  // on a decoded alternative if it still belongs to this season's artwork.
-  const [preview] = useState(() => candidates.find(uri => uri && loadedSeriesBackdrops.has(uri)));
-  const image = preview && candidates.includes(preview) && !failed.includes(preview)
-    ? preview : candidates.find(uri => uri && !failed.includes(uri));
+  // The route is keyed by show. Once a landscape is ready, keep it through
+  // late metadata upgrades so a second landscape cannot replace it mid-fade.
+  const [ready, setReady] = useState(() => candidates.find(uri => uri && seriesBackdrops.has(uri)));
+  const image = ready && !failed.includes(ready) ? ready : candidates.find(uri => uri && !failed.includes(uri));
   const titled = !!image && image === english;
   const rejectImage = () => {
     if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);
@@ -211,8 +199,8 @@ export function SeriesDetail({title, rootTop, quality, poster, overview, backdro
     seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const heroArt = <CatalogArtMotion active={visible}>
-    <SeriesArtwork image={image} poster={poster}
-      title={title} titled={titled} reduced={reduced} reject={rejectImage}/>
+    <SeriesArtwork image={image}
+      title={title} titled={titled} reduced={reduced} loaded={setReady} reject={rejectImage}/>
     <View style={s.gradient} pointerEvents="none"/>
   </CatalogArtMotion>;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};
@@ -249,12 +237,13 @@ export function SeriesDetail({title, rootTop, quality, poster, overview, backdro
                 }}/>
             </View>
             <View testID="series-actions" style={s.actions}>
-              {action ? <View style={s.primary}>
+              <View style={s.primary}>
                 <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
-                  accessibilityRole="button" onPress={() => { navigationHaptics.impactLight(); start(action); }}>
-                  <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action.label}</Text>
+                  accessibilityRole="button" disabled={!action} accessibilityState={{disabled: !action, busy: !action && busy}}
+                  onPress={() => { if (action) { navigationHaptics.impactLight(); start(action); } }}>
+                  <Icon name="play-arrow" size={22} color="#08080B"/><Text style={s.playText}>{action?.label || 'Play'}</Text>
                 </Button>
-              </View> : emptyLoading && <View testID="series-play-skeleton" pointerEvents="none" style={[s.primary, s.placeholder, s.playSkeleton]}/>}
+              </View>
               {listAction && <View style={s.listAction}>{listAction}</View>}
             </View>
             {!!overview && <View>
@@ -325,7 +314,8 @@ export function SeriesDetail({title, rootTop, quality, poster, overview, backdro
 
 const bold = 'PlusJakartaSans-Bold', medium = 'PlusJakartaSans-Medium', hair = StyleSheet.hairlineWidth;
 const s = StyleSheet.create({
-  page: {...StyleSheet.absoluteFill, backgroundColor: '#08080B'},
+  page: {...StyleSheet.absoluteFill, backgroundColor: '#08090D'},
+  heroGradient: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(180deg, #08090D 0%, #12151E 100%)'},
   ambient: {width: '100%', overflow: 'hidden', backgroundColor: '#08080B'},
   reflection: {width: '100%', aspectRatio: 16 / 9, position: 'absolute', bottom: 0, opacity: 0.30, transform: [{scaleY: -1}]},
   hero: {width: '100%', aspectRatio: 16 / 9, overflow: 'hidden', backgroundColor: '#08090D', justifyContent: 'flex-end'},
@@ -346,7 +336,6 @@ const s = StyleSheet.create({
   moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
   controls: {paddingVertical: 8, gap: 12},
   actions: {minHeight: 55, flexDirection: 'row', alignItems: 'center', gap: 8},
-  playSkeleton: {height: 46, borderRadius: 26},
   primary: {flex: 1}, listAction: {width: 84, minHeight: 55},
   play: {width: '100%', borderRadius: 26, backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 6, minHeight: 46, alignItems: 'center', justifyContent: 'center'},
   playFocus: {outlineWidth: 2, outlineColor: '#FFFFFF', outlineOffset: 2},

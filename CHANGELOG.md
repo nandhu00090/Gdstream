@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.19-motion.11]
+
+- Open More Like This recommendations directly on an opaque surface. Movie posters fly only from the catalog.
+- Prefetch landscape artwork for visible Series cards and fade cold artwork over a dark gradient. Show Play while episodes load.
+- Shorten Details transitions and give the opening frame priority over uncached requests.
+
 ## [2.0.19-motion.10]
 
 - Open Episode Details with the same depth transition as Series and return to the same spot in the episode list.

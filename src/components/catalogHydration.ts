@@ -99,7 +99,15 @@ export async function hydrateInWaves<T>(visible: T[], background: T[], load: (it
 
 // Replace queued work when the viewport moves. Multiple cells can share one poster or Hero image.
 export class ArtworkPrefetch {
+  constructor(private readonly concurrency = 4, private readonly limit = 256) {}
   private done = new Set<string>();
+  has(uri: string) { return this.done.has(uri); }
+  forget(uri: string) { this.done.delete(uri); }
+  remember(uri: string) {
+    this.done.delete(uri);
+    this.done.add(uri);
+    if (this.done.size > this.limit) this.done.delete(this.done.values().next().value!);
+  }
   private pending = new Set<string>();
   private visible: string[] = [];
   update(uris: (string | undefined)[]) {
@@ -107,15 +115,12 @@ export class ArtworkPrefetch {
     this.drain();
   }
   private drain() {
-    while (this.pending.size < 4 && this.visible.length) {
+    while (this.pending.size < this.concurrency && this.visible.length) {
       const uri = this.visible.shift()!;
       if (this.pending.has(uri) || this.done.has(uri)) continue;
       this.pending.add(uri);
       void Promise.resolve().then(() => Image.prefetch(uri)).then(ok => {
-        if (ok) {
-          this.done.add(uri);
-          if (this.done.size > 256) this.done.delete(this.done.values().next().value!);
-        }
+        if (ok) this.remember(uri);
       }).catch(() => {}).finally(() => { this.pending.delete(uri); this.drain(); });
     }
   }

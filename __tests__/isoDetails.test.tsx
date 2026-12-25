@@ -140,8 +140,12 @@ function watchGesture(id: string) {
 async function firstFrame() {
   await Renderer.act(async () => renderer.root.findByType('Video' as any).props.onReadyForDisplay());
 }
+async function navigationFrame() {
+  await Renderer.act(async () => { jest.advanceTimersByTime(17); });
+}
 async function pressControl(focusId: string) {
   await Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
+  if (/^(?:f?card_|featured_details)/.test(focusId)) await navigationFrame();
 }
 async function landscapeLayout() {
   await Renderer.act(async () => {
@@ -154,7 +158,7 @@ async function enterLandscape() {
   await landscapeLayout();
 }
 // Exercise Pressability's actual enabled state and responder dispatch on the mounted cell.
-async function tapPoster(id: string, root = renderer.root) {
+async function tapPosterNow(id: string, root = renderer.root) {
   const button = root.findByProps({focusId: id});
   const host = button.find(node => typeof node.type === 'string' && !!node.props.onResponderGrant);
   const event = {persist: () => {}, currentTarget: {measure: jest.fn()}, nativeEvent: {pageX: 12, pageY: 25}};
@@ -163,6 +167,10 @@ async function tapPoster(id: string, root = renderer.root) {
     host.props.onResponderGrant(event);
     host.props.onResponderRelease(event);
   });
+}
+async function tapPoster(id: string, root = renderer.root) {
+  await tapPosterNow(id, root);
+  if (/^(?:f?card_|featured_details)/.test(id)) await navigationFrame();
 }
 
 async function openDockFilters() {
@@ -260,7 +268,7 @@ test('Movie Details opens with visible controls, metadata and cached cast before
     metadata: {title: 'Voyager', mediaType: 'movie', ...cachedCredits}};
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   await mount();
-  await pressControl('card_0');
+  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
   const initial = openingDetails();
   await Renderer.act(async () => { jest.advanceTimersByTime(400); });
   openingDetails().forEach((node, i) => expect(node === initial[i]).toBe(true));
@@ -294,7 +302,7 @@ test('the Details action row preserves My List, expandable synopsis and selectab
   NativeModules.SecurityVault.listZipMediaEntries.mockImplementationOnce(() => new Promise(() => {}));
   await mount();
   const control = (focusId: string) => renderer.root.findByProps({focusId});
-  await Renderer.act(async () => control('card_0').props.onPress());
+  await pressControl('card_0');
   const row = control('detail_trailer_btn').parent!;
   expect(row.children.map(child => typeof child !== 'string' && (child.props.focusId || child.props.buttonId)))
     .toEqual(['detail_trailer_btn', 'detail_dl_btn', 'detail_fav_btn', 'detail_ext_btn']);
@@ -343,7 +351,7 @@ test('inspection completion enables playback and failures keep details with retr
   ]));
   await mount();
   await enableDebugMode();
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  await pressControl('card_0');
   const screen = renderedText(renderer.toJSON());
   expect(screen).toContain('Retry disc inspection');
   expect(renderer.root.findByProps({testID: 'disc-error-message'}).props.children).toBe(
@@ -354,6 +362,7 @@ test('inspection completion enables playback and failures keep details with retr
   expect(renderer.root.findByType(MediaSpecsCard).props.status).toBe('unavailable');
   await closeSpecs();
   await Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
+  await navigationFrame();
   expect(renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.disabled).toBe(false);
   expect(renderedText(renderer.toJSON())).not.toContain('Retry disc inspection');
   expect(renderedText(renderer.toJSON())).toContain('4K');
@@ -561,7 +570,7 @@ test('X removes outer and persisted inner progress and remains removed after rem
   expect(renderer.root.findAllByProps({ accessibilityLabel: 'Remove TMDB Movie Title from Continue Watching' })).toHaveLength(0);
   // Resolving the ISO after removal must not migrate the stale inner position back to the outer name.
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: inner, link: 'http://127.0.0.1:99/zip/inner/movie.m2ts' }]));
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  await pressControl('card_0');
   expect(renderedText(renderer.root.findByProps({focusId: 'detail_play_btn'}).findAllByType(Text).map(n => n.props.children))).toBe('Play');
 });
 
@@ -681,7 +690,7 @@ test('opening a Blu-ray title once keeps the same native player and source throu
   vault.prepareArchivePlayback.mockResolvedValueOnce(authorized);
   vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.m2ts', link: url, durationSec: 7200 }]));
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  await pressControl('card_0');
   expect(vault.registerFolderSubtitles).toHaveBeenCalled();
   expect(renderedText(renderer.toJSON())).not.toContain('Blu-ray PGS subtitles are supported');
   await Renderer.act(async () => {
@@ -715,7 +724,7 @@ test('selecting SAF audio mutes the primary and forwards URI, offset and volume 
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'movie.m2ts', link: url }]));
   NativeModules.SubtitleFileModule.pickAudioFile.mockResolvedValue({ name: 'English.m4a', uri });
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await pressControl('card_0');
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
   const primary = renderer.root.findByType('Video' as any);
   await firstFrame();
@@ -743,7 +752,7 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   }]));
   await mount();
   expect(manager.getDeviceHdrCapabilities).toHaveBeenCalledTimes(1);
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  await pressControl('card_0');
   const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
   expect(renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.disabled).toBe(false);
   expect(play.props.disabled).toBe(support === 'neither');
@@ -1031,7 +1040,7 @@ test.each([
     const catalog = renderer.root.findByType(SafeAreaListener);
     await Renderer.act(async () => catalog.props.onChange(event(root)));
     for (const pass of ['cold', 'warm']) {
-      await tapPoster('card_0');
+      await tapPosterNow('card_0');
       const page = renderer.root.findByProps({testID: 'series-detail'});
       const style = (testID: string) => StyleSheet.flatten(page.findByProps({testID}).props.style);
       const checkLayout = () => {
@@ -1041,6 +1050,7 @@ test.each([
         expect(StyleSheet.flatten(page.findByType(FlatList).props.contentContainerStyle).paddingTop).toBeUndefined();
       };
       checkLayout();
+      await navigationFrame();
       for (const top of [0, 14, 38]) {
         await Renderer.act(async () => {
           catalog.props.onChange(event(top));
@@ -1070,7 +1080,7 @@ test('Series shows tapped badges before measurement and keeps their space as epi
   });
   try {
     await mount();
-    await tapPoster('card_0');
+    await tapPosterNow('card_0');
     const find = (testID: string) => renderer.root.findByProps({testID});
     const slot = find('series-metadata-slot');
     const actions = find('series-actions');
@@ -1085,9 +1095,14 @@ test('Series shows tapped badges before measurement and keeps their space as epi
       expect(row.findAllByType(Text).map(text => text.props.children)).toEqual(expect.arrayContaining(['2026', '★ 8.1', '4K']));
     };
     checkBadges();
-    expect(find('series-play-skeleton')).toBeTruthy();
+    const play = actions.findByProps({focusId: 'series_start'});
+    expect(play.props.disabled).toBe(true);
+    expect(renderedText(play)).toContain('Play');
+    await navigationFrame();
     await Renderer.act(async () => finish());
     checkBadges();
+    expect(actions.findByProps({focusId: 'series_start'})).toBe(play);
+    expect(play.props.disabled).toBe(false);
     expect(renderedText(find('series-metadata'))).toContain('1 Season');
     expect(renderedText(actions)).toContain('Start S1 E1');
   } finally {
@@ -1133,9 +1148,11 @@ test('a cold series notification covers Home through sync and reserves controls 
     expect(renderer.root.findAllByProps({testID: 'opening-notification'})).toHaveLength(0);
     const reserved = heights();
     expect(reserved).toEqual([expect.any(Number), 55, 44]);
-    for (const slot of ['play', 'badge', 'season']) {
+    expect(find('series-actions').findByProps({focusId: 'series_start'}).props.disabled).toBe(true);
+    for (const slot of ['badge', 'season']) {
       expect(find('series-' + slot + '-skeleton').props.pointerEvents).toBe('none');
     }
+    await navigationFrame();
     await Renderer.act(async () => finishEpisodes());
     expect(heights()).toEqual(reserved);
     expect(renderedText(find('series-actions'))).toContain('Start S1 E1');
@@ -1441,7 +1458,7 @@ test.each(['dv', 'hdr'])('compact format tiles dismiss without playback, then st
   const press = (focusId: string) => Renderer.act(async () => renderer.root.findByProps({focusId}).props.onPress());
   try {
     await mount();
-    await press('card_0');
+    await pressControl('card_0');
     await press('detail_play_btn');
     const modal = renderer.root.findByType(ChoiceModal);
     expect(StyleSheet.flatten(modal.props.cardStyle).backgroundColor).toBe('#12141B');
@@ -2564,7 +2581,7 @@ test('Android fit and fill keep the subtitle viewport, font and normal bottom ma
   const url = 'http://127.0.0.1/zip/id/feature.m2ts';
   vault.listZipMediaEntries.mockResolvedValue(JSON.stringify([{ name: 'feature.m2ts', link: url }]));
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await pressControl('card_0');
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
   await firstFrame();
   await enterLandscape();
@@ -2637,7 +2654,7 @@ test('external DVD chooser gets the virtual VOB after ISO resolution', async () 
     { name: 'Example [DVD Main].vob', link: direct, durationSec: 7200 },
   ]));
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+  await pressControl('card_0');
   await Renderer.act(async () => {
     const launch = renderer.root.findByProps({ focusId: 'detail_ext_btn' }).props.onPress();
     jest.advanceTimersByTime(32);
@@ -3186,7 +3203,7 @@ test('Back from internal playback and unmount during playback both release the b
   vault.dvdPlaybackUrl.mockResolvedValue('http://127.0.0.1/hls/id/dvd.m3u8');
   try {
     await mount();
-    await Renderer.act(async () => renderer.root.findByProps({ focusId: 'card_0' }).props.onPress());
+    await pressControl('card_0');
     const play = async () => Renderer.act(async () => renderer.root.findByProps({ focusId: 'detail_play_btn' }).props.onPress());
     await play();
     await firstFrame();
@@ -3209,7 +3226,7 @@ test('only the selected English DVD track uses the native subtitle view and Off 
   vault.dvdPlaybackUrl.mockResolvedValue(url);
   vault.dvdSubtitleTracks.mockResolvedValueOnce(['English', 'Tamil']);
   await mount();
-  await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+  await pressControl('card_0');
   await Renderer.act(async () => renderer.root.findByProps({focusId: 'detail_play_btn'}).props.onPress());
 
   const select = NativeModules.VideoPlayerManager.setDvdDialogue;
@@ -4070,6 +4087,7 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
     const response = new Promise<void>(done => { finish = done; });
     api = episodeTmdb(show, kind === 'movie' ? 85401 : 85402, () => response);
     await pressControl(card('browse'));
+    await navigationFrame();
     const page = renderer.root.findByProps({testID: 'series-detail'});
     const requests = () => api!.mock.calls.filter(([url]) => String(url).includes('/season/1'));
     expect(page.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
@@ -4117,6 +4135,42 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
   }
 }, 30000);
 
+test.each([true, false])('visible Series warm only the landscape Hero and use a successful prefetch on frame zero (%s)', async success => {
+  const id = success ? 'Warm' : 'Cold';
+  const files = ['Ironheart', 'Unseen'].map((title, i) => ({
+    name: title + id + '.S01', mimeType: 'folder', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    backdropUrl: '/' + title + id + '-wide.jpg',
+    metadata: {title: title + id, mediaType: 'tv', poster: '/' + title + id + '-poster.jpg', backdrop: '/' + title + id + '-poster.jpg'},
+  }));
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  listing.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const warm = jest.spyOn(Image, 'prefetch').mockResolvedValue(success);
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    const visible = grid.props.data[0];
+    const hidden = grid.props.data[1];
+    warm.mockClear();
+    await Renderer.act(async () => grid.props.onViewableItemsChanged({viewableItems: [{index: 0}]}));
+    await Renderer.act(async () => { jest.advanceTimersByTime(80); });
+    const warmed = warm.mock.calls.map(([url]) => url).filter(uri => uri.endsWith('-wide.jpg'));
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]).toContain(visible.backdropUrl);
+    expect(warmed[0]).not.toContain(hidden.backdropUrl);
+    listing.mockClear();
+    await Renderer.act(async () => renderer.root.findByProps({focusId: 'card_0'}).props.onPress());
+    const hero = renderer.root.findByProps({testID: 'series-hero'});
+    expect(hero.findByProps({testID: 'series-hero-image'}).props.source.uri).toBe(warmed[0]);
+    expect(StyleSheet.flatten(hero.findByProps({testID: 'series-landscape'}).props.style).opacity.__getValue()).toBe(success ? 1 : 0);
+    expect(hero.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+    expect(hero.findByProps({testID: 'series-hero-gradient'})).toBeTruthy();
+    expect(renderedText(renderer.root.findByProps({focusId: 'series_start'}))).toContain('Play');
+    expect(listing).not.toHaveBeenCalled();
+    await navigationFrame();
+    expect(listing).toHaveBeenCalled();
+  } finally { warm.mockRestore(); }
+}, 20000);
+
 test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();
@@ -4133,10 +4187,11 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     const gridPoster = slot.find(node => !!node.props.source?.uri && !!node.props.onLoad).props.source.uri;
     expect(gridPoster).toContain('/w342/');
     await pressControl('card_0');
-    const preview = renderer.root.findByProps({testID: 'series-hero'}).findByProps({testID: 'backdrop-poster'});
-    expect(preview.props).toMatchObject({resizeMode: 'cover', fadeDuration: 0,
-      source: {uri: gridPoster, cache: 'force-cache'}});
-    expect(preview.props.blurRadius).toBeUndefined();
+    const initialHero = renderer.root.findByProps({testID: 'series-hero'});
+    const preview = initialHero.findByProps({testID: 'series-hero-gradient'});
+    expect(StyleSheet.flatten(preview.props.style).backgroundImage).toBe('linear-gradient(180deg, #08090D 0%, #12151E 100%)');
+    expect(initialHero.findAll(node => node.props.source?.uri === gridPoster)).toHaveLength(0);
+    await navigationFrame();
     expect(renderer.root.findByProps({testID: 'episode-skeleton'})).toBeTruthy();
     expect(sources()).toEqual([]);
     await Renderer.act(async () => release());
@@ -4169,8 +4224,8 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
       expect(heroStyle[padding] || 0).toBe(0);
     }
     expect(screen.findByType(DetailHeaderGlass).findByType(GlassSurface)).toBeTruthy();
-    expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
-    expect(StyleSheet.flatten(hero.findByProps({testID: 'backdrop-scrim'}).props.style).backgroundImage).toContain('linear-gradient');
+    expect(hero.findByProps({testID: 'series-hero-gradient'})).toBe(preview);
+    expect(hero.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
     expect(StyleSheet.flatten(imageNode().props.style)).toMatchObject({width: '100%', height: '100%', left: 0, right: 0});
     expect(imageNode().props.resizeMode).toBe('contain');
     expect(imageNode().props.source.uri).toMatch(/\/w(?:780|1280)\/series-title\.jpg$/);
@@ -4178,7 +4233,7 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
     await Renderer.act(async () => imageNode().props.onError());
     expect(imageNode().props.source.uri).toContain('/neutral.jpg');
     expect(renderedText(hero.findByProps({testID: 'series-hero-title'}))).toContain('Summit');
-    expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
+    expect(hero.findByProps({testID: 'series-hero-gradient'})).toBe(preview);
     const timing = jest.spyOn(Animated, 'timing').mockImplementationOnce((_value, config) => ({
       start: done => { setTimeout(() => done?.({finished: true}), config.duration); },
       stop: jest.fn(), reset: jest.fn(),
@@ -4187,12 +4242,12 @@ test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and 
       await Renderer.act(async () => imageNode().props.onLoad());
       expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({duration: 160, toValue: 1, useNativeDriver: true}));
       await Renderer.act(async () => { jest.advanceTimersByTime(80); });
-      expect(hero.findByProps({testID: 'backdrop-poster'})).toBe(preview);
+      expect(hero.findByProps({testID: 'series-hero-gradient'})).toBe(preview);
       await Renderer.act(async () => { jest.advanceTimersByTime(160); });
       expect(hero.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
     } finally { timing.mockRestore(); }
     await pressControl('f_back');
-    await pressControl('card_0');
+    await tapPosterNow('card_0');
     expect(renderer.root.findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
     const reopened = renderer.root.findByProps({testID: 'series-hero'});
     expect(reopened.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
@@ -4562,7 +4617,8 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
   const vault = NativeModules.SecurityVault;
   vault.getVaultConfig.mockResolvedValueOnce({baseUrl: 'https://library'});
   const listing = JSON.stringify({data: {files}});
-  vault.securePostDirectory.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing);
+  vault.securePostDirectory.mockResolvedValueOnce(listing);
+  if (action === 'Home Refresh') vault.securePostDirectory.mockResolvedValueOnce(listing);
   const foreground = jest.spyOn(require('../LoadingAnimations'), 'useIsAppActive').mockReturnValue(true);
   let live = false;
   const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
@@ -4580,7 +4636,7 @@ test.each(['Details', 'Home Refresh'])('%s repairs a sparse TMDB record even wit
     await mount();
     expect(cards()[0]).toMatchObject({title, rating: 0});
     const card = () => renderer.root.findByProps({focusId: 'card_' + renderer.root.findAllByType(FlatList)[0].props.data.findIndex((f: any) => f.id === 'film')});
-    const open = async () => { await Renderer.act(async () => card().props.onPress()); };
+    const open = () => pressControl(card().props.focusId);
     live = true;
     api.mockClear();
     if (action === 'Details') await open();
@@ -5851,7 +5907,7 @@ describe('Series episode navigation', () => {
     const previous = timing.getMockImplementation();
     const pending: Array<(finished: boolean) => void> = [];
     timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-      if (done && to === 0 && options?.duration === 180) {
+      if (done && to === 0 && options?.duration === 130) {
         pending.push(done);
         return .5;
       }
@@ -5859,16 +5915,16 @@ describe('Series episode navigation', () => {
     });
     try {
       const list = await openEpisodeList();
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
       const rows = list.findByType(FlatList);
       timing.mockClear();
       await tapPoster('fcard_0');
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
       expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'series-viewport'}).props.style))
         .toMatchObject({opacity: .72, transform: [{scale: .97}]});
       await pressControl('detail_back_btn');
       await pressControl('detail_back_btn');
-      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
+      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 130}), expect.any(Function));
       expect(pending).toHaveLength(1);
       expect(renderer.root.findByProps({testID: 'watch-details'})).toBeTruthy();
       await Renderer.act(async () => pending.shift()!(true));
@@ -5906,7 +5962,7 @@ describe('Series episode navigation', () => {
         card.props.onPress(press);
       });
       const list = renderer.root.findByProps({testID: 'series-detail'});
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
       expect(list.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
       expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
       const depth = () => StyleSheet.flatten(renderer.root.findByProps({testID: 'catalog-depth'}).props.style);
@@ -5915,15 +5971,17 @@ describe('Series episode navigation', () => {
       expect(screen()).toMatchObject({opacity: 1, transform: [{translateY: 0}, {scale: 1}]});
       expect(screen().borderRadius).toBeUndefined();
       expect(slotOpacity(poster)).toBe(1);
-      expect(list.findByProps({testID: 'backdrop-poster'}).props.source.uri).toContain('/crest.jpg');
+      expect(list.findAllByProps({testID: 'backdrop-poster'})).toHaveLength(0);
+      expect(list.findByProps({testID: 'series-hero-gradient'})).toBeTruthy();
+      await navigationFrame();
       const thumb = list.findByProps({focusId: 'fcard_0'}).findByProps({testID: 'episode-thumbnail'});
       const still = thumb.findByProps({testID: 'episode-still'});
       const artwork = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!;
       artwork.instance.measureInWindow.mockClear();
       timing.mockClear();
       timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-        if (to === 1 && options?.duration === 200) return .5;
-        if (done && to === 0 && options?.duration === 180) { land = done; return .5; }
+        if (to === 1 && options?.duration === 140) return .5;
+        if (done && to === 0 && options?.duration === 130) { land = done; return .5; }
         return previous(to, options, done);
       });
       // Open without reporting any thumbnail layout, image load or flight completion.
@@ -5937,13 +5995,13 @@ describe('Series episode navigation', () => {
         expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
         expect(thumb.findByProps({testID: 'episode-still'})).toBe(still);
         expect(StyleSheet.flatten(thumb.props.style).opacity ?? 1).toBe(1);
-        expect(StyleSheet.flatten(details.props.style)).toMatchObject({opacity: .5, transform: [{translateY: 11}, {scale: .97}]});
+        expect(StyleSheet.flatten(details.props.style)).toMatchObject({opacity: .75, transform: [{translateY: 6}, {scale: .985}]});
         expect(screen()).toMatchObject({opacity: .86, transform: [{scale: .985}]});
       };
-      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+      expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
       checkDepth();
       await dismiss('detail_back_btn');
-      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 180}), expect.any(Function));
+      expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 130}), expect.any(Function));
       checkDepth();
       expect(artwork.instance.measureInWindow).not.toHaveBeenCalled();
       await Renderer.act(async () => land(true));
@@ -5953,7 +6011,7 @@ describe('Series episode navigation', () => {
       await dismiss('f_back');
       expect(renderer.root.findByProps({testID: 'series-detail'})).toBe(list);
       expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
-      expect(screen()).toMatchObject({opacity: .5, transform: [{translateY: 11}, {scale: .97}]});
+      expect(screen()).toMatchObject({opacity: .75, transform: [{translateY: 6}, {scale: .985}]});
       expect(depth()).toMatchObject({opacity: .86, transform: [{scale: .985}]});
       expect(artwork.instance.measureInWindow).not.toHaveBeenCalled();
       expect(slotOpacity(poster)).toBe(1);
@@ -5991,7 +6049,7 @@ describe('Series episode navigation', () => {
     vault.securePostDirectory.mockImplementation(async (path: string) =>
       JSON.stringify({data: {files: path === '/0:/' ? [folder] : files}}));
     await openEpisodeList();
-    await pressControl('fcard_0');
+    await tapPosterNow('fcard_0');
     const initial = openingDetails();
     await Renderer.act(async () => { jest.advanceTimersByTime(400); });
     openingDetails().forEach((node, i) => expect(node === initial[i]).toBe(true));
@@ -6018,7 +6076,7 @@ describe('Series episode navigation', () => {
     expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(get('backdrop-incoming').props.source.uri).toContain('S01E02.jpg');
     expect(renderedText(control('detail_next_ep_btn'))).toContain('Return');
-    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 200}));
+    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
   });
 
   test('episode replacement resets its own header and Back preserves the Series scroll position', async () => {
@@ -6399,28 +6457,79 @@ describe('Series episode navigation', () => {
   }, 20000);
 });
 
-test('Home and More Like This start the same poster flight in the press commit', async () => {
-  const files = ['Alpha', 'Beacon', 'Cedar'].map((title, i) => ({
-    id: 'flight-' + i, name: title + '.2024.mkv', mimeType: 'video/x-matroska',
+test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s over an opaque surface on press', async name => {
+  const files = ['Alpha.2024.mkv', 'Beacon.2024.mkv', 'From.S01E02.mkv', 'From.S01E01.mkv'].map((filename, i) => ({
+    id: 'flight-' + i, name: filename, mimeType: 'video/x-matroska',
     modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
-    metadata: {title, poster: TMDB_IMAGES + '/w342/' + title + '.jpg', originalLanguage: 'en', genreIds: [18]},
+    metadata: {title: filename.split('.')[0], poster: TMDB_IMAGES + '/w342/' + filename + '.jpg', originalLanguage: 'en', genreIds: [18]},
   }));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
   await mount();
-  for (const focusId of ['card_0', 'detail_related_0']) {
-    const card = renderer.root.findByProps({focusId});
-    const art = card.findAllByType(View).find(v => v.props.onLayout && v.props.collapsable === false && v.props.pointerEvents === 'none')!;
-    art.props.onLayout!({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}} as any);
-    const image = art.findByType(Image);
-    await Renderer.act(async () => image.props.onLoad!({} as any));
-    timing.mockClear();
-    await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 230}), expect.any(Function));
+  const card = renderer.root.findByProps({focusId: 'card_0'});
+  const art = card.findByProps({testID: 'catalog-artwork'});
+  art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
+  await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
+  const press = {nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}};
+  await Renderer.act(async () => card.props.onPress(press));
+  expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
+  await settleDock();
+  const related = renderer.root.find(node => node.props.focusId?.startsWith('detail_related_') &&
+    node.props.accessibilityLabel === 'Details • ' + name);
+  timing.mockClear();
+  timing.mockImplementation((to: number, options: any, done?: Function) =>
+    to === 1 && options?.duration === 140 ? .5 : previous(to, options, done));
+  try {
+    await Renderer.act(async () => related.props.onPress(press));
+    const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
+    expect(style('related-backing')).toMatchObject({...StyleSheet.absoluteFill, backgroundColor: '#08090D', opacity: 1});
+    expect(style(name === 'From' ? 'series-viewport' : 'watch-details')).toMatchObject({
+      opacity: .75, transform: [{translateY: 6}, {scale: .985}],
+    });
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
+    expect(renderedText(renderer.root.findByProps({testID: name === 'From' ? 'series-detail' : 'detail-content'}))).toContain(name);
+  } finally { timing.mockImplementation(previous); }
+}, 20000);
+
+test('Episode Details directly replaces its Series with a recommended show before any new request', async () => {
+  const listing = NativeModules.SecurityVault.securePostDirectory;
+  const original = listing.getMockImplementation();
+  const metadata = {genreIds: [18], originalLanguage: 'en'};
+  const files = ['Tantara.S01', 'Vishakha.S01E01.mkv', 'Beacon.2024.mkv'].map((name, i) => ({
+    name, mimeType: i ? 'video/x-matroska' : 'folder', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    metadata: {...metadata, title: name.split('.')[0], mediaType: i === 2 ? 'movie' : 'tv'},
+  }));
+  listing.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ? files :
+    [{name: 'Tantara.S01E01.mkv', mimeType: 'video/x-matroska', metadata: files[0].metadata}]}}));
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  try {
+    await mount();
+    await tapPoster('card_0');
+    await tapPoster('fcard_0');
     await settleDock();
-  }
-  expect(renderedText(renderer.root.findByProps({testID: 'detail-content'}))).toContain('Beacon');
-});
+    const related = renderer.root.find(node => node.props.focusId?.startsWith('detail_related_') &&
+      node.props.accessibilityLabel === 'Details • Vishakha');
+    const catalog = renderer.root.findByProps({testID: 'catalog-frame'});
+    timing.mockClear();
+    timing.mockImplementation((to: number, options: any, done?: Function) =>
+      to === 1 && options?.duration === 140 ? 0 : previous(to, options, done));
+    await Renderer.act(async () => related.props.onPress());
+    expect(renderer.root.findByProps({testID: 'catalog-frame'})).toBe(catalog);
+    expect(StyleSheet.flatten(catalog.findByProps({testID: 'related-backing'}).props.style))
+      .toMatchObject({backgroundColor: '#08090D', opacity: 1});
+    const incoming = catalog.findByProps({testID: 'series-viewport'});
+    expect(StyleSheet.flatten(incoming.props.style)).toMatchObject({opacity: 0, transform: [{translateY: 12}, {scale: .97}]});
+    expect(renderedText(incoming)).toContain('Vishakha');
+    expect(renderer.root.findAllByProps({testID: 'watch-details'})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    expect(timing).not.toHaveBeenCalledWith(0, expect.objectContaining({duration: 130}), expect.any(Function));
+  } finally { timing.mockImplementation(previous); listing.mockImplementation(original); }
+}, 20000);
 
 test.each(['From', 'Beacon'])('More Like This opens %s at the correct level and keeps playback in PiP', async name => {
   const files = ['Alpha.2024.mkv', 'Beacon.2024.mkv', 'From.S01E02.1080p.mkv', 'From.S01E01.1080p.mkv']

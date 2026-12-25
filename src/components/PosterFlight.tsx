@@ -28,9 +28,7 @@ export function usePosterBinding(key: string, uri?: string) {
     };
   }, [key, uri]);
 }
-// A Series preview carries just the displayed cache key, never a flight target.
-export type CatalogSelection = CardAnchor | {seriesPoster: string; uri?: never};
-type Source = CatalogSelection & {keys: string[]};
+type Source = CardAnchor & {keys: string[]};
 type Path = {uri: string; from: Rect; to: Rect; returning: boolean; phase: SharedValue<number>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
@@ -74,8 +72,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
     const from = binding.rect;
     const to = entry.destination;
     const window = Dimensions.get('window');
-    // The outgoing recommendation can already be unmounted here. Its rect
-    // was validated at press time. Require a live binding again only on Back.
+    // Use press-time geometry on entry and revalidate both live nodes on Back.
     if (from && bridge.paint && canFlyPoster(from, window, true, skipFlight.current, false)
         && canFlyPoster(to, window, true, false, false)) {
       bridge.paint({from, to, uri: binding.uri, returning: false, phase});
@@ -149,7 +146,7 @@ function Flight({path, complete}: {path: Path; complete: React.Dispatch<React.Se
   const phase = returning ? reverse : path.phase;
   useLayoutEffect(() => {
     const done = () => complete(current => current === path ? null : current);
-    phase.value = withTiming(returning ? 0 : 1, {duration: 230, easing: Easing.out(Easing.cubic)},
+    phase.value = withTiming(returning ? 0 : 1, {duration: 190, easing: Easing.out(Easing.cubic)},
       finished => { if (finished) scheduleOnRN(done); });
   }, [path, complete, phase, returning]);
   const style = useAnimatedStyle(() => {

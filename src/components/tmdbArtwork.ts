@@ -370,13 +370,17 @@ export class TitleArtworkCache {
 export const titleArtwork = new TitleArtworkCache();
 export const ArtworkEnabled = createContext(false);
 export const inactiveSubscription = () => () => {};
-export function useTitleArtwork(target: string, explicitEnabled?: boolean, forWatchNext = false, active = true, forHero = false) {
+export function useTitleArtwork(target: string, explicitEnabled?: boolean, forWatchNext = false, active = true, forHero = false, defer = false) {
   const contextEnabled = useContext(ArtworkEnabled);
   const metadataEnabled = active && (explicitEnabled ?? contextEnabled);
   const snapshot = useCallback(() => titleArtwork.snapshot(target), [target]);
   const art = useSyncExternalStore(active && target ? titleArtwork.subscribe : inactiveSubscription, snapshot);
   useEffect(() => {
-    if (target && metadataEnabled) void titleArtwork.load(target, metadataEnabled, forWatchNext, undefined, forHero);
-  }, [metadataEnabled, target, forWatchNext, forHero]);
+    if (!target || !metadataEnabled) return;
+    const load = () => { void titleArtwork.load(target, metadataEnabled, forWatchNext, undefined, forHero); };
+    if (!defer) return load();
+    const frame = requestAnimationFrame(load);
+    return () => cancelAnimationFrame(frame);
+  }, [metadataEnabled, target, forWatchNext, forHero, defer]);
   return art;
 }

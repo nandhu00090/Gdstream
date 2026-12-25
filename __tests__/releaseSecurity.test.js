@@ -13,7 +13,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
-  ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.10'],
+  ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.11'],
 ];
 function lintWorkflow(source, file) {
   const doc = parseDocument(source);

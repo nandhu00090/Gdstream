@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {FlatList, Image, StyleSheet, Text, View} from 'react-native';
 import {ShimmerBlock, useCatalogMotion} from './ObsidianShimmer';
-import {type CardAnchor, usePosterBinding} from './PosterFlight';
 import {CachedPosterImage} from './CachedPosterImage';
 import {StaggeredSection} from '../../LoadingAnimations';
 import {parseMediaFilename} from '../../mediaClassification';
@@ -15,7 +14,7 @@ import {playerTrackLanguage} from './playerTrackLabel';
 type DiscoveryProps = {
   children?: React.ReactNode;
   inline?: boolean; loading?: boolean; file: any; meta: DiscoveryMeta; data?: TitleDetails; library: StudioEntry[]; metadata: Record<string, DiscoveryMeta>;
-  open: (entry: StudioEntry, anchor?: CardAnchor) => void; Button: React.ComponentType<any>;
+  open: (entry: StudioEntry) => void; Button: React.ComponentType<any>;
 };
 const railWindow = {initialNumToRender: 5, maxToRenderPerBatch: 4, windowSize: 5, removeClippedSubviews: false} as const;
 const gap = () => <View style={{width: 10}} />;
@@ -44,16 +43,11 @@ const CastCard = React.memo(function CastCard({person, index, Button, immediate}
 const RelatedCard = React.memo(function RelatedCard({entry, index, name, image, Button, open}: {
   entry: StudioEntry; index: number; name: string; image?: string; Button: DiscoveryProps['Button']; open: DiscoveryProps['open'];
 }) {
-  const binding = usePosterBinding(entry.key, image);
-  const select = useCallback((event?: import('react-native').GestureResponderEvent) => {
-    const anchor = binding.capture(event);
-    if (anchor) open(entry, anchor);
-    else open(entry);
-  }, [open, entry, binding]);
+  const select = useCallback(() => open(entry), [open, entry]);
   return <Button catalog mediaCard focusId={'detail_related_' + index} accessibilityRole="button"
     accessibilityLabel={'Details • ' + name} activeScale={0.96} onPress={select} style={s.recommendation}>
-    <View style={s.art} ref={binding.node} collapsable={false} pointerEvents="none" onLayout={binding.onLayout}>
-      {image ? <Image onLoad={binding.onLoad} resizeMethod={artworkResizeMethod(image)} source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
+    <View style={s.art} pointerEvents="none">
+      {image ? <Image resizeMethod={artworkResizeMethod(image)} source={{uri: image}} style={StyleSheet.absoluteFill} fadeDuration={150} /> :
       <Text style={s.initials}>{name[0]}</Text>}</View>
     <Text pointerEvents="none" numberOfLines={2} style={s.name}>{name}</Text>
   </Button>;
