@@ -71,10 +71,15 @@
     if (id === videoId || (!id && current && current === observedPlayer)) return current;
     return null;
   }
+  // The same embed can briefly report no levels while its surface resizes.
+  // Retain only renditions actually reported by this player for this video.
+  const knownLevels = new WeakMap();
   function levels(current) {
     if (typeof current?.setPlaybackQualityRange !== 'function') return [];
     const options = current.getAvailableQualityLevels?.();
-    return Array.isArray(options) ? [...new Set(options.filter(q => typeof q === 'string'))] : [];
+    const available = Array.isArray(options) ? [...new Set(options.filter(q => typeof q === 'string' && q))] : [];
+    if (available.length) knownLevels.set(current, available);
+    return knownLevels.get(current) || [];
   }
 
   // A preference saved by YouTube can turn CC on again after the first frame, a

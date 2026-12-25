@@ -288,9 +288,45 @@ describe('native trailer studio controls', () => {
   test('the wide inline trailer cannot reveal its landscape HUD before the window rotates', () => {
     const host = fs.readFileSync(path.join(dir, 'InlineTrailerHost.kt'), 'utf8');
     expect(host).toContain('rootView.width > rootView.height && width > height');
-    expect(host).toContain('if (current.awaitingLandscape && landscapeReady) current.updateMode()');
+    expect(host).toContain('current.awaitingLandscape && landscapeReady) current.updateMode()');
+    expect(host.indexOf('current.updateMode()')).toBeLessThan(host.indexOf('super.onLayout('));
+    expect(host).toContain('rootView.addOnLayoutChangeListener(windowLayout)');
     expect(hud).toMatch(/it\.fullscreen && !it\.landscapeReady[\s\S]*?controls\.visibility = View\.INVISIBLE\s+return/);
     expect(hud).toMatch(/fun showControls\(show: Boolean\) \{\s+if \(awaitingLandscape\) return/);
+  });
+
+  test('the first fullscreen gear press belongs to the native header above picture gestures', () => {
+    const host = fs.readFileSync(path.join(dir, 'InlineTrailerHost.kt'), 'utf8');
+    expect(dialog).toContain('root.addView(touchOverlay, 1)');
+    expect(dialog.indexOf('root.addView(hud.controls)')).toBeGreaterThan(dialog.indexOf('root.addView(playerStage)'));
+    expect(hud).toMatch(/for \(control in listOf\(back, gear, fit\)\)[^]*?ACTION_DOWN[^]*?requestDisallowInterceptTouchEvent\(true\)/);
+    expect(hud).toContain('gear.setOnClickListener {openSettings(!restricted, gear)}');
+    expect(host).toMatch(/resetSettingsForRotation\(\)[^]*?view.fullscreen = fullscreen[^]*?view.requestStageLayout\(\)/);
+    expect(hud.split('fun resetSettingsForRotation()')[1].split('fun closeSettings()')[0])
+      .toMatch(/settings.animate\(\).cancel\(\)[^]*?settings.visibility = View.GONE/);
+  });
+
+  test('landscape re-entry retains active video levels during resize and remeasures both scrollable tabs', () => {
+    const choices = ['hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'auto'];
+    const {api, player, window} = embed(english, choices);
+    expect(api.qualities().levels).toEqual(choices);
+    expect(api.choose(english, 'hd1440')).toBe(true);
+    player.getAvailableQualityLevels = () => [];
+    for (const [width, height] of [[390, 844], [844, 390]]) {
+      window.innerWidth = width;
+      window.innerHeight = height;
+      api.status();
+      expect(api.qualities()).toMatchObject({videoId: english, levels: choices, requested: 'hd1440'});
+    }
+    player.getAvailableQualityLevels = () => ['hd720', 'auto'];
+    expect(api.qualities().levels).toEqual(['hd720', 'auto']);
+    expect(embed(tamil, []).api.qualities().levels).toEqual([]);
+    expect(hud).toContain('optionsScroll.layoutParams.height = trailerOptionsHeight(height, chrome, dp(48), options.childCount)');
+    expect(hud).toMatch(/clearRows\(\)\s+if \(forQuality\) onQuality\(\) else onLanguage\(\)/);
+    expect(hud).toMatch(/options.addView\(row\)\s+requestOptionsLayout\(\)/);
+    expect(dialog).toContain('info.languages.forEach { opt ->');
+    expect(hud.split('fun resetSettingsForRotation()')[1].split('fun closeSettings()')[0])
+      .not.toMatch(/onQuality|onLanguage|clearRows|removeAllViews/);
   });
 
   test('inline portrait uses close and fullscreen, with a solid bottom sheet sharing the live track actions', () => {
@@ -361,7 +397,7 @@ describe('native trailer studio controls', () => {
   test('inset glass settings keep the selected row, close control and both track callbacks', () => {
     expect(hud).toContain('settings.setPadding(dp(20) + left, dp(12) + topInset, dp(20) + right, dp(12) + bottom)');
     expect(hud).toContain('background = glassSurface(24, panel = true)');
-    expect(hud).toContain('panel.addView(ScrollView(context)');
+    expect(hud).toContain('panel.addView(optionsScroll, LinearLayout.LayoutParams(-1, dp(48)))');
     expect(hud).toContain('close.setOnClickListener { closeSettings() }');
     expect(hud).toContain('row.isSelected = selected');
     expect(hud).toMatch(/if \(selected\) \{\s+val accent = box\(ruby,[^}]+}[\s\S]*?row.text = "✓/);

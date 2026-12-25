@@ -10,6 +10,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +24,11 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import kotlin.math.roundToInt
+
+// The native panel receives the current viewport minus system insets and
+// outer margins. Keep the list bounded even during a short rotation frame.
+internal fun trailerOptionsHeight(panelHeight: Int, chromeHeight: Int, rowHeight: Int, rows: Int): Int =
+    minOf((panelHeight - chromeHeight).coerceAtLeast(1), rowHeight * rows.coerceAtLeast(1))
 
 /** Native dialog chrome shared by the direct-stream and embed trailer engines. */
 internal class TrailerStudioHud(private val context: Context, title: String) {
@@ -102,13 +108,14 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     private fun weighted() = LinearLayout.LayoutParams(0, -2, 1f)
     private fun frame(width: Int, height: Int, gravity: Int) = FrameLayout.LayoutParams(width, height, gravity)
     val controls = FrameLayout(context).apply {
+        translationZ = dp(1).toFloat()
         // A background drawable cannot intercept picture taps. Leave the center completely clear.
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(
             0xC007080C.toInt(), 0x7307080C, 0x2407080C, 0x0007080C,
             0x0007080C, 0x0007080C, 0x3007080C, 0x8407080C.toInt(), 0xD607080C.toInt()
         ))
     }
-    private val top = row()
+    private val top = row().apply { elevation = dp(2).toFloat() }
     private val timeline = row()
     val back = icon('\ue5c4', "Back")
     val gear = icon('\ue8b8', "Settings")
@@ -196,6 +203,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         includeFontPadding = false
     }
     val loading = FrameLayout(context).apply {
+        translationZ = dp(1).toFloat()
         addView(arc, frame(dp(30), dp(30), Gravity.CENTER))
         addView(caption, frame(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         caption.translationY = dp(48).toFloat()
@@ -208,6 +216,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
     private val hideToast = Runnable { toast.animate().alpha(0f).setDuration(140).withEndAction { toast.visibility = View.GONE }.start() }
     val settings = FrameLayout(context).apply {
+        translationZ = dp(3).toFloat()
         visibility = View.GONE
         setBackgroundColor(0x4207080C)
         setOnClickListener { closeSettings() }
@@ -218,15 +227,26 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     var awaitingLandscape = false
         private set
     private var sheet: Dialog? = null
+    private val safeInsets = Rect()
+    private val options = column()
+    private val optionsScroll = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        addView(options, FrameLayout.LayoutParams(-1, -2))
+    }
     private var availableHeight = 0
     private val panel = object : LinearLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val available = MeasureSpec.getSize(widthMeasureSpec)
             val width = if (portrait) available else minOf(available, dp(408))
-            val height = if (portrait) MeasureSpec.makeMeasureSpec(
-                minOf(availableHeight, MeasureSpec.getSize(heightMeasureSpec)), MeasureSpec.AT_MOST
-            ) else heightMeasureSpec
-            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), height)
+            val limit = MeasureSpec.getSize(heightMeasureSpec)
+            val height = if (portrait) minOf(availableHeight, limit) else limit
+            // The tab strip, divider and margins are fixed. Give ScrollView
+            // a fresh, positive viewport instead of inheriting a wrap-content
+            // measurement from the previous orientation or an empty tab.
+            val chrome = paddingTop + paddingBottom + dp(44) + dp(10) + dp(1) + dp(6)
+            optionsScroll.layoutParams.height = trailerOptionsHeight(height, chrome, dp(48), options.childCount)
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
         }
     }.apply {
         orientation = LinearLayout.VERTICAL
@@ -237,7 +257,6 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
     private val qualityTab = button(text("Quality", 14, semibold))
     private val languageTab = button(text("Language", 14, semibold))
-    private val options = column()
     var controlsShown = true
         private set
     var settingsOpen = false
@@ -252,6 +271,14 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
 
     init {
         applySafeInsets(0, 0, 0, 0)
+        // A press originating on chrome belongs to its native button, even
+        // if a finger drifts into the parent swipe recognizer after rotation.
+        for (control in listOf(back, gear, fit)) {
+            control.setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) view.parent.requestDisallowInterceptTouchEvent(true)
+                false
+            }
+        }
         top.addView(back)
         val titles = column().apply {
             background = glassSurface(18)
@@ -299,10 +326,7 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         })
         panel.addView(View(context).apply { setBackgroundColor(0x18FFFFFF) },
             LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(10), 0, dp(6)) })
-        panel.addView(ScrollView(context).apply {
-            isVerticalScrollBarEnabled = false
-            addView(options)
-        })
+        panel.addView(optionsScroll, LinearLayout.LayoutParams(-1, dp(48)))
         settings.addView(panel, frame(-2, -2, Gravity.CENTER))
         gear.setOnClickListener {openSettings(!restricted, gear)}
         qualityTab.setOnClickListener {openSettings(true, opener)}
@@ -373,7 +397,11 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         val size = dp(if (portrait) 56 else 72)
         val gap = dp(if (portrait) 28 else 54)
         play.layoutParams = LinearLayout.LayoutParams(size, size).apply { setMargins(gap, 0, gap, 0) }
-        applySafeInsets(0, 0, 0, 0)
+        val hitSize = dp(if (portrait) 44 else 48)
+        for (control in listOf(back, gear, fit)) {
+            control.layoutParams = control.layoutParams.apply { width = hitSize; height = hitSize }
+        }
+        applySafeInsets(safeInsets.left, safeInsets.top, safeInsets.right, safeInsets.bottom)
         showControls(true)
         onInteraction()
     }
@@ -424,9 +452,11 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
     }
 
     fun applySafeInsets(left: Int, topInset: Int, right: Int, bottom: Int) {
+        safeInsets.set(left, topInset, right, bottom)
         top.setPadding(if (portrait) dp(6) else dp(22) + left, if (portrait) dp(4) else dp(12) + topInset, if (portrait) dp(6) else dp(22) + right, 0)
         timeline.setPadding(if (portrait) dp(12) else dp(22) + left, dp(8), if (portrait) dp(12) else dp(22) + right, if (portrait) 0 else dp(18) + bottom)
         settings.setPadding(dp(20) + left, dp(12) + topInset, dp(20) + right, dp(12) + bottom)
+        host?.requestStageLayout()
     }
 
     fun metadata(resolution: String, lang: String) {
@@ -507,11 +537,23 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
         qualityTab.setTextColor(if (forQuality) Color.WHITE else 0x85FFFFFF.toInt())
         languageTab.setTextColor(if (forQuality) 0x85FFFFFF.toInt() else Color.WHITE)
         (if (forQuality) qualityTab else languageTab).requestFocus()
-        options.removeAllViews()
+        clearRows()
         if (forQuality) onQuality() else onLanguage()
     }
     fun showingQuality() = settingsOpen && qualityActive
-    fun clearRows() = options.removeAllViews()
+    private fun requestOptionsLayout() {
+        optionsScroll.requestLayout()
+        panel.requestLayout()
+        if (sheet == null) {
+            settings.requestLayout()
+            host?.requestStageLayout()
+        }
+    }
+    fun clearRows() {
+        options.removeAllViews()
+        optionsScroll.scrollTo(0, 0)
+        requestOptionsLayout()
+    }
     fun option(label: String, selected: Boolean = false, action: (() -> Unit)? = null) {
         val row = text(label, 14, if (selected) semibold else medium)
         row.isSelected = selected
@@ -529,7 +571,22 @@ internal class TrailerStudioHud(private val context: Context, title: String) {
             row.setOnClickListener { action() }
         }
         options.addView(row)
+        requestOptionsLayout()
     }
+
+    // A fading full-screen scrim still consumes touches until it is GONE.
+    // Settle it synchronously before moving the same HUD to its next mode.
+    fun resetSettingsForRotation() {
+        if (settingsOpen) host?.signal("dismissed")
+        settingsOpen = false
+        settings.animate().cancel()
+        settings.visibility = View.GONE
+        settings.alpha = 1f
+        settings.translationY = 0f
+        controls.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        dismissSheet()
+    }
+
     fun closeSettings() {
         if (!settingsOpen) return
         settingsOpen = false

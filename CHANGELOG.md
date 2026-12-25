@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.13]
+
+- Keep trailer Settings and Back tappable as fullscreen opens.
+- Resize the Quality and Language lists with the trailer window and retain available tracks through repeated rotations.
+
 ## [2.0.19-motion.12]
 
 - Keep the flying movie poster in its own slot while the Details Hero shows a landscape or a dark gradient.

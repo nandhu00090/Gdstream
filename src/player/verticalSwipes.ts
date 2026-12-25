@@ -63,8 +63,13 @@ export function useTrailerPan(fullscreen: boolean, enabled: boolean, change: () 
     const lift = liftTransform(dy.value);
     return {transform: [{translateY: lift.translateY}, {scale: lift.scale}]};
   });
+  // Keep an interrupted inline swipe from moving the fullscreen hit targets.
+  useLayoutEffect(() => {
+    cancelAnimation(dy);
+    dy.value = 0;
+  }, [dy, fullscreen]);
   const pan = useMemo(() => Gesture.Pan().withTestId('trailer-pan').enabled(enabled)
-    .maxPointers(1).hitSlop({bottom: fullscreen ? -76 : -52})
+    .maxPointers(1).hitSlop(fullscreen ? {top: -88, bottom: -76} : {bottom: -52})
     .activeOffsetY(fullscreen ? 9 : -9).failOffsetY(fullscreen ? -8 : 8).failOffsetX([-14, 14])
     .onBegin(event => {
       'worklet';

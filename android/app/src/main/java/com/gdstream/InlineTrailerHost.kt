@@ -1,5 +1,6 @@
 package com.gdstream
 
+import android.view.View
 import android.widget.FrameLayout
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
@@ -22,12 +23,25 @@ internal class InlineTrailerHost(private val react: ThemedReactContext) : FrameL
 
     // The inline 16:9 slot is already wide in portrait. Check the activity
     // window as well as the stage before revealing the fullscreen controls.
-    val landscapeReady get() = rootView.width > rootView.height && width > height && height > 0
+    val landscapeReady get() = rootView.width > rootView.height && width > height && height > 0 &&
+        width > rootView.height // Exclude the old portrait slot when the decor rotates first.
+
+    // The decor and the React stage can finish rotation in either order.
+    private val windowLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        if (hud?.awaitingLandscape == true && landscapeReady) requestStageLayout()
+    }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val current = hud
+        if (current != null && current.awaitingLandscape && landscapeReady) current.updateMode()
+        // React owns our bounds. Commit mode changes to the native subtree
+        // before this frame's layout, including the header's touch rectangles.
+        val stage = getChildAt(0)
+        if (stage != null && (stage.isLayoutRequested || stage.measuredWidth != width || stage.measuredHeight != height)) {
+            stage.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        }
         super.onLayout(changed, left, top, right, bottom)
-        val current = hud ?: return
-        if (current.awaitingLandscape && landscapeReady) current.updateMode()
     }
 
     fun signal(action: String) {
@@ -45,6 +59,7 @@ internal class InlineTrailerHost(private val react: ThemedReactContext) : FrameL
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        rootView.addOnLayoutChangeListener(windowLayout)
         react.addLifecycleEventListener(this)
         keepScreenOn = true
         start()
@@ -61,11 +76,19 @@ internal class InlineTrailerHost(private val react: ThemedReactContext) : FrameL
     // changes also need native child layout passes between React commits.
     override fun requestLayout() {
         super.requestLayout()
+        requestStageLayout()
+    }
+
+    // A descendant can already be marked layout-requested when another row
+    // arrives. Coalesce explicit HUD updates with the normal Android pass.
+    fun requestStageLayout() {
         if (layoutPending || !isAttachedToWindow) return
         layoutPending = true
         postOnAnimation {
             layoutPending = false
-            if (started && width > 0 && height > 0) {
+            if (started && isAttachedToWindow && width > 0 && height > 0) {
+                forceLayout()
+                getChildAt(0)?.forceLayout()
                 measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
                 layout(left, top, right, bottom)
@@ -74,6 +97,7 @@ internal class InlineTrailerHost(private val react: ThemedReactContext) : FrameL
     }
 
     fun release() {
+        rootView.removeOnLayoutChangeListener(windowLayout)
         react.removeLifecycleEventListener(this)
         started = false
         keepScreenOn = false
@@ -114,9 +138,10 @@ internal class InlineTrailerManager : SimpleViewManager<InlineTrailerHost>() {
     }
     @ReactProp(name = "fullscreen") fun fullscreen(view: InlineTrailerHost, fullscreen: Boolean) {
         if (view.fullscreen == fullscreen) return
-        view.hud?.closeSettings()
+        view.hud?.resetSettingsForRotation()
         view.fullscreen = fullscreen
         view.hud?.updateMode()
+        view.requestStageLayout()
         view.requestApplyInsets()
     }
     override fun onAfterUpdateTransaction(view: InlineTrailerHost) {

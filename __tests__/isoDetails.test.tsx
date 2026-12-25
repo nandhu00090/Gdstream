@@ -1764,6 +1764,29 @@ describe('inline trailer', () => {
     expect(renderer.root.findAllByProps({testID: 'inline-video-backing'})).toHaveLength(0);
   });
 
+  test('the first native Settings tap after each fullscreen entry owns the header and disables the pan', async () => {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_trailer_btn');
+    await signal('ready');
+    const original = stage();
+    const key = original.props.cacheKey;
+    for (let entry = 0; entry < 2; entry++) {
+      await signal('fullscreen');
+      expect(stage()).toBe(original);
+      expect(stage().props).toMatchObject({cacheKey: key, fullscreen: true});
+      expect(renderer.root.findAllByProps({testID: 'trailer-loading-back'})).toHaveLength(0);
+      // No timer advance, volume key or HUD visibility cycle before the native tap.
+      expect(watchGesture('trailer-pan')).toMatchObject({enabled: true, hitSlop: {top: -88, bottom: -76}});
+      await signal('settings');
+      expect(watchGesture('trailer-pan').enabled).toBe(false);
+      await signal('dismissed');
+      await signal('back');
+      expect(stage().props.fullscreen).toBe(false);
+      expect(stage()).toBe(original);
+    }
+  }, 20000);
+
   test('starts in portrait with cancel and scrollable Details, keeps the same stage through fullscreen and Back', async () => {
     const back = jest.spyOn(BackHandler, 'addEventListener');
     const hardwareBack = async () => {

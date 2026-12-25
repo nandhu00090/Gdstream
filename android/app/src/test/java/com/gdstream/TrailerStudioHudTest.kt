@@ -1,11 +1,20 @@
 package com.gdstream
 
+import android.app.Activity
+import android.graphics.Rect
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.view.ViewGroup
 import android.widget.TextView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -59,6 +68,80 @@ class TrailerStudioHudTest {
         hud.closeSettings()
         assertFalse(hud.settingsOpen)
         assertFalse(texts(hud.controls).any { it.text == "Language" || it.text == "Quality" })
+    }
+
+    @Test fun firstGearTapAndBothScrollingTabsSurviveWindowResizes() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val hud = TrailerStudioHud(activity, "Cosmic Samson")
+        val qualities = listOf("2160p 4K", "1440p QHD", "1080p FHD", "720p", "480p", "360p")
+        val languages = listOf("Malayalam", "Hindi", "Kannada", "Tamil", "Telugu")
+        hud.onQuality = { qualities.forEach { hud.option(it) {} } }
+        hud.onLanguage = { languages.forEach { hud.option(it) {} } }
+        var intercepted = false
+        val root = FrameLayout(activity).apply {
+            addView(View(activity).apply { setOnTouchListener { _, _ -> intercepted = true; true } })
+            addView(hud.controls)
+            addView(hud.loading)
+            addView(hud.settings)
+        }
+        val react = com.facebook.react.bridge.BridgeReactContext(activity)
+        val host = InlineTrailerHost(com.facebook.react.uimanager.ThemedReactContext(react, activity, "Test", 1))
+        val manager = InlineTrailerManager()
+        host.hud = hud
+        hud.host = host
+        host.addView(root, -1, -1)
+        activity.setContentView(host)
+        hud.applySafeInsets(24, 8, 16, 10)
+        fun layout(width: Int, height: Int) {
+            fun exact(value: Int) = View.MeasureSpec.makeMeasureSpec(value, View.MeasureSpec.EXACTLY)
+            val decor = activity.window.decorView
+            val windowHeight = if (width == 390) 844 else height
+            decor.measure(exact(width), exact(windowHeight))
+            decor.layout(0, 0, width, windowHeight)
+            host.measure(exact(width), exact(height))
+            host.layout(0, 0, width, height)
+        }
+        fun tap(view: View) {
+            val rect = Rect(0, 0, view.width, view.height)
+            root.offsetDescendantRectToMyCoords(view, rect)
+            assertTrue(Rect(0, 0, root.width, root.height).contains(rect))
+            val now = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(now, now, action, rect.exactCenterX(), rect.exactCenterY(), 0)
+                try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(intercepted)
+        }
+        for (height in listOf(320, 268)) {
+            manager.fullscreen(host, false)
+            layout(390, 220)
+            assertTrue(hud.portrait)
+            manager.fullscreen(host, true)
+            assertTrue(hud.awaitingLandscape)
+            layout(844, height)
+            assertFalse(hud.awaitingLandscape)
+            tap(hud.gear)
+            assertTrue(hud.showingQuality())
+            fun checkRows(labels: List<String>) {
+                layout(844, height)
+                val panel = hud.settings.getChildAt(0) as ViewGroup
+                val list = panel.getChildAt(panel.childCount - 1) as ScrollView
+                assertTrue(list.height in 1 until height)
+                assertTrue(list.width > 0)
+                val rows = texts(list)
+                assertEquals(labels, rows.map { it.text.toString() })
+                assertTrue(rows.all { it.height > 0 && it.width > 0 && it.isShown })
+                assertTrue(list.canScrollVertically(1))
+                list.fullScroll(View.FOCUS_DOWN)
+            }
+            checkRows(qualities)
+            texts(hud.settings).single { it.text == "Language" }.performClick()
+            checkRows(languages)
+            hud.closeSettings()
+            manager.fullscreen(host, false)
+            assertEquals(View.GONE, hud.settings.visibility)
+        }
     }
 
     @Test fun timelineStaysBelowTransportInLandscape() {
