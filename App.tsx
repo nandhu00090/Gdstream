@@ -983,6 +983,7 @@ function CatalogCardFrame({episode, pending, list, style, children}: React.Compo
 
 // Keep the displayed source attached to its press handler across cell recycling.
 interface CatalogCardItemProps {
+  posterBridge: ReturnType<typeof usePosterMotion>['bridge'];
   item: any; index: number; isFolderCard: boolean; numColumns: number;
   title: string; year: string; season: string; cardRes: string; hasDV: boolean;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
@@ -996,7 +997,7 @@ interface CatalogCardItemProps {
 const CatalogCardItem = React.memo(function CatalogCardItem({
   item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
   progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesFolder, seriesCard, episodePending,
-  footerHeight, listHeight, onSelect, onRecordFocus,
+  footerHeight, listHeight, onSelect, onRecordFocus, posterBridge,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget, false); // The viewport schedules artwork requests for these cells.
   const imageUri = displayArtwork(artwork?.posterUrl || fallbackImage, seriesCard ? 'thumbnail' : 'poster');
@@ -1012,12 +1013,34 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const handlePressCard = useCallback((event?: import('react-native').GestureResponderEvent) => {
     handleFocus();
     const anchor = !IS_TV && !collection && !seriesCard && !seriesFolder ? binding.capture(event) : undefined;
-    onSelect(item, isFolderCard, false, anchor);
-  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding]);
+    const press = ++posterBridge.press;
+    const card = anchor?.node.current;
+    // An interrupted return must hand off immediately, without another measure.
+    if (!event || !anchor?.uri || !card?.measureInWindow || posterBridge.returning || posterBridge.dismiss) {
+      onSelect(item, isFolderCard, false, anchor);
+      return;
+    }
+    let opened = false;
+    const open = (rect = anchor.rect) => {
+      if (opened || press !== posterBridge.press) return;
+      opened = true;
+      cancelAnimationFrame(deadline);
+      onSelect(item, isFolderCard, false, anchor.node.current === card ? {...anchor, rect} : undefined);
+    };
+    // Fabric can detach a recycled cell without delivering its callback.
+    const deadline = requestAnimationFrame(() => open());
+    try {
+      card.measureInWindow((x, y, width, height) => {
+        if (width > 0 && height > 0) open({x, y, width, height});
+        else open();
+      });
+    } catch { open(); }
+  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding, posterBridge]);
   const handlePlay = useCallback(() => {
     handleFocus();
+    ++posterBridge.press;
     onSelect(item, isFolderCard, canPlay);
-  }, [handleFocus, item, isFolderCard, canPlay, onSelect]);
+  }, [handleFocus, item, isFolderCard, canPlay, onSelect, posterBridge]);
 
   const [awaitImage, setAwaitImage] = useState(episodePending);
   React.useLayoutEffect(() => {
@@ -1033,7 +1056,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
     {hasDV && <MicroPill label="Dolby Vision" />}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
-  const poster = <CachedPosterImage uri={imageUri} onLoad={binding.onLoad} onLoadEnd={awaitImage ? imageReady : undefined}/>;
+  const poster = <CachedPosterImage uri={imageUri} onLoad={binding.onLoad} onError={binding.onError} onLoadEnd={awaitImage ? imageReady : undefined}/>;
   const fadeDuration = seriesCard ? 0 : 120;
   if (numColumns === 1) {
     return <CatalogCardFrame {...frameProps} style={[styles.listCard, {height: listHeight}]}>
@@ -2157,10 +2180,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const {feedback: seekOverlay, show: showSeek, clear: clearSeek} = useSeekFeedback(playbackIdentity);
   // Keep the route and its rails mounted during Play. Only the header's
   // scroll binding resets when the same title changes presentation.
-  const detailPageKey = selectedFile?._historyKey || JSON.stringify([selectedFile?._detailEntryKey,
+  // Disc inspection replaces the file ID with a generated inner entry.
+  // The outer source still owns this Details visit and its flying poster.
+  const discKey = selectedFile?.isoPending || selectedFile?.archiveFormat === 'ISO'
+    ? historyKey(selectedFile, currentPath) : undefined;
+  const detailPageKey = selectedFile?._historyKey || discKey || JSON.stringify([selectedFile?._detailEntryKey,
     selectedFile?.id, selectedFile?._parentPath, selectedFile?.name]);
-  const tapPoster = useMemo(() => selectedFile && posterBridge.source?.keys.includes(catalogItemKey(selectedFile))
-    ? posterBridge.source.uri : undefined, [detailPageKey, posterBridge]);
+  const tappedCard = useMemo(() => selectedFile && posterBridge.source?.keys.includes(catalogItemKey(selectedFile))
+    ? posterBridge.source : undefined, [detailPageKey, posterBridge]);
+  const tapPoster = tappedCard?.uri;
   const episodeThumb = useMemo(() => selectedFile && episodePreview.current?.keys.includes(catalogItemKey(selectedFile))
     ? episodePreview.current.uri : undefined, [detailPageKey]);
   const detailScrollY = useMemo(() => new Animated.Value(0), [detailPageKey, inlineLayout]);
@@ -4668,6 +4696,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!owner.current) resetPlayback(file);
     requestedResume.current = null;
     selectedFileRef.current = file;
+    if (posterBridge.source && !file._fromRelated && !parseMediaFilename(file.name).episodeNum) {
+      posterBridge.launch(catalogItemKey(file), {x: Math.max(0, (width - 980) / 2) + 18,
+        y: detailHeroHeight(width, height) - 65, width: 88, height: 132}, docked || reduceChromeMotion);
+    }
     setSelectedFile(file);
   };
 
@@ -6364,7 +6396,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {!inline && <View testID="detail-header" style={styles.detailHeaderRow}>
             {showPoster && <View style={styles.detailPosterSlot}>
               {episodeGroup || relatedMovieRoute ? posterContent : <PosterAnchor key={detailMountKey} identity={itemKey} bridge={posterBridge}
-                destination={{x: Math.max(0, (width - 980) / 2) + 18, y: heroHeight - 65, width: 88, height: 132}}
                 lightweight={docked || reduceChromeMotion}>
                 {posterContent}
               </PosterAnchor>}
@@ -6479,7 +6510,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             ].filter(Boolean).join(' • ') || (specStatus === 'scanning' ? 'Scanning streams...' : 'Technical information')}</Text>
             <Text style={styles.specLink}>Full Specs</Text><Icon name="chevron-right" size={18} color="white" />
           </FocusableButton>
-          <DeferredDetailDiscovery key={detailMountKey} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
+          <DeferredDetailDiscovery key={detailMountKey} afterFlight={tappedCard?.launch?.ready} staged={docked} inline={launchingInline || !!inlineSession} loading={pendingMetadata} file={selectedFile} meta={meta} library={library} metadata={metadataMap}
             data={data} Button={FocusableButton} open={selectRelated}>
             {!watchingSeries && <DetailAbout meta={meta} data={data} />}
           </DeferredDetailDiscovery>
@@ -6805,8 +6836,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       item = resolveCatalogCard(rendered, current, currentPath);
     }
     const handoff = posterBridge.interrupt();
-    posterBridge.source = !play && anchor && (anchor.uri || handoff) && item && catalogItemKey(rendered) === catalogItemKey(item)
-      ? {...anchor, handoff, keys: [item, ...(item._versions || [])].map(catalogItemKey)} : null;
+    // Without a measured source there is no return flight to own Back.
+    posterBridge.source = !play && anchor && ((anchor.uri && anchor.rect) || handoff) && item
+      ? {...anchor, handoff, keys: [rendered, item, ...(item._versions || [])].map(catalogItemKey)} : null;
     (play ? onPlayCatalogCard : onCatalogCardPress)(item);
   };
   const currentSelection = useRef(selectCurrentCard);
@@ -7043,7 +7075,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const remaining = progress ? formatRemainingLabel(savedSec, totalDur) : '';
     const versions = versionCount > 1 ? versionCount + ' versions' : '';
     const language = realMi?.languages?.[0] || rawInfo.badges[0] || item._folderLangName || classified?.langName;
-    return <CatalogCardItem item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
+    return <CatalogCardItem posterBridge={posterBridge} item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
       collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
       hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
@@ -7055,7 +7087,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
   }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, folderPending,
-    selectCard, onRecordCatalogFocus]);
+    selectCard, onRecordCatalogFocus, posterBridge]);
   const homeItemType = useCallback((item: any) => {
     if (!item.mimeType?.includes('folder')) return 'title';
     return collectionCards.has((item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/') ? 'collection' : 'folder';

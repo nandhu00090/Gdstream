@@ -73,18 +73,20 @@ export function DetailAbout({meta, data}: Pick<DiscoveryProps, 'meta' | 'data'>)
 
 // Credits already in memory own their space on the first render. Only
 // library ranking and the content following it can wait for the next frame.
-export function DeferredDetailDiscovery({staged, ...props}: DiscoveryProps & {staged?: boolean}) {
+export function DeferredDetailDiscovery({staged, afterFlight, ...props}: DiscoveryProps & {staged?: boolean; afterFlight?: Promise<void>}) {
   const [ready, setReady] = useState(!!props.inline);
   useEffect(() => {
     if (ready || props.inline) return;
     // Keep the extra frame before ranking under PiP. Playback cannot starve a RAF.
-    const reveal = () => setReady(true);
+    let active = true;
+    const reveal = () => { if (active) setReady(true); };
     let frame = requestAnimationFrame(() => {
       if (staged) frame = requestAnimationFrame(reveal);
+      else if (afterFlight) void afterFlight.then(reveal);
       else reveal();
     });
-    return () => cancelAnimationFrame(frame);
-  }, [ready, staged, props.inline]);
+    return () => { active = false; cancelAnimationFrame(frame); };
+  }, [ready, staged, afterFlight, props.inline]);
   return <DetailDiscovery {...props} deferRelated={!ready && !props.inline}/>;
 }
 

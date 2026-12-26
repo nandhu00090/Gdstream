@@ -1,6 +1,6 @@
 import React, {useLayoutEffect, useRef, useState} from 'react';
 import {Animated, Dimensions, Image, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent} from 'react-native';
-import Motion, {Easing, useSharedValue, useAnimatedStyle, withTiming, type SharedValue} from 'react-native-reanimated';
+import Motion, {Easing, makeMutable, useSharedValue, useAnimatedStyle, withTiming, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
 import {pressedArtworkRect} from '../../LoadingAnimations';
 import {artworkResizeMethod} from './imageSizing';
@@ -14,27 +14,32 @@ export function usePosterBinding(key: string, uri?: string) {
   // notifies every mounted FlashList cell or reads a shared value from JS.
   const activeMovieId = useSharedValue('');
   const layout = useRef<Rect | undefined>(undefined);
+  const failed = useRef<string | undefined>(undefined);
   // FlashList can recycle a cell without firing another same-size onLayout.
-  // Retain only the geometry. Old cells lose their ref and decoded flag.
+  // Keep geometry, but give each binding its own ref for the return flight.
   return React.useMemo(() => {
     const node = React.createRef<Node>();
-    let decoded = false;
     return {
       node, activeMovieId,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
-      onLoad: () => { decoded = true; },
+      onLoad: () => { failed.current = undefined; },
+      onError: () => { failed.current = uri; },
       capture(event?: GestureResponderEvent): CardAnchor {
-        return {node, activeMovieId, uri: decoded && uri ? uri : '', rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
+        return {node, activeMovieId, uri: uri && failed.current !== uri ? uri : '', rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
       },
     };
   }, [key, uri, activeMovieId]);
 }
-type Source = CardAnchor & {keys: string[]; handoff?: boolean};
-type Path = {token: number; activeMovieId: SharedValue<string>; uri: string; from: Rect; to: Rect; returning: boolean; phase: SharedValue<number>};
+type Launch = {token: number; landed: SharedValue<boolean>; ready: Promise<void>};
+type Source = CardAnchor & {keys: string[]; handoff?: boolean; launch?: Launch};
+type Path = {token: number; movieId: string; activeMovieId: SharedValue<string>; uri: string; from: Rect; to: Rect; returning: boolean; landed?: SharedValue<boolean>};
 
-export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean) {
-  return !pip && !reduced && sameCard && rect.width > 0 && rect.height > 0 &&
-    rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1;
+export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean, opening = false) {
+  if (pip || reduced || !sameCard || !(rect.width > 0 && rect.height > 0)) return false;
+  // A tap can originate in a partially visible row. Back still requires a
+  // fully visible target so the landing never points beyond the viewport.
+  if (opening) return rect.x < window.width && rect.y < window.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+  return rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1;
 }
 
 export function usePosterMotion() {
@@ -61,14 +66,36 @@ export function usePosterMotion() {
       owner: null as SharedValue<string> | null,
       planeVisible: null as SharedValue<boolean> | null,
       returning: false,
+      release: null as (() => void) | null,
+      press: 0,
+      // Queue the plane in the same commit as the screen. Waiting for the
+      // destination's layout effect would require another mount after Details.
+      launch(identity: string, destination: Rect, lightweight: boolean) {
+        const binding = state.source;
+        const window = Dimensions.get('window');
+        if (!binding?.keys.includes(identity) || binding.handoff || binding.launch || !binding.uri ||
+            !binding.rect || !state.paint || !canFlyPoster(binding.rect, window, !!binding.node.current, lightweight, false, true) ||
+            !canFlyPoster(destination, window, true, false, false)) return;
+        const token = state.begin(binding.activeMovieId);
+        const landed = makeMutable(false);
+        const ready = new Promise<void>(resolve => { state.release = resolve; });
+        binding.launch = {token, landed, ready};
+        state.paint({token, movieId: binding.keys[0], activeMovieId: binding.activeMovieId, from: binding.rect, to: destination,
+          uri: binding.uri, returning: false, landed});
+      },
       begin(mask: SharedValue<string>) {
+        state.release?.();
+        state.release = null;
         state.owner = mask;
         return nextToken();
       },
       interrupt() {
         const mask = state.owner;
         if (!mask) return false;
+        const handoff = state.returning || state.dismiss !== null;
         nextToken();
+        state.release?.();
+        state.release = null;
         state.owner = null;
         state.returning = false;
         state.dismiss = null;
@@ -77,9 +104,10 @@ export function usePosterMotion() {
         mask.value = '';
         exit.value = 1;
         state.paint?.(null);
-        return true;
+        return handoff;
       },
       cancelReturn() {
+        ++state.press;
         if (state.returning) state.interrupt();
       },
     };
@@ -89,50 +117,35 @@ export function usePosterMotion() {
 }
 type Bridge = ReturnType<typeof usePosterMotion>['bridge'];
 
-// Forward geometry is available in the navigation commit. Only Back
-// remeasures the two nodes, since either list may have moved by then.
-export function PosterAnchor({bridge, identity, lightweight, destination, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean; destination: Rect;
+// Back remeasures both nodes since either list may have moved by then.
+export function PosterAnchor({bridge, identity, lightweight, children}: React.PropsWithChildren<{
+  bridge: Bridge; identity: string; lightweight: boolean;
 }>) {
   const anchor = useRef<Node>(null);
   const skipFlight = useRef(lightweight);
   useLayoutEffect(() => {
     if (lightweight) skipFlight.current = true;
   }, [lightweight]);
-  const [entry] = useState(() => {
-    const source = bridge.source?.keys.includes(identity) ? bridge.source : null;
-    return {source, destination};
-  });
-  const {source} = entry;
-  const phase = useSharedValue(source && !source.handoff ? 0 : 1);
-  // The destination decodes behind the flight. Swap ownership in a single
-  // UI frame, so a still is never drawn at two different scales at once.
-  const reveal = useAnimatedStyle(() => ({opacity: Number(phase.value >= 1)}));
+  const [source] = useState(() => bridge.source?.keys.includes(identity) ? bridge.source : null);
+  const landed = source?.launch?.landed;
+  // No geometry, timeout or progress threshold can expose this slot early.
+  const reveal = useAnimatedStyle(() => ({opacity: Number(!landed || landed.value)}));
   const alpha = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
     if (!source) return;
     const binding = source;
     const {activeMovieId} = binding;
     const {flightTokenRef, uiToken} = bridge;
-    const forwardToken = bridge.begin(activeMovieId);
+    const forwardToken = binding.launch?.token ?? bridge.begin(activeMovieId);
     // The rendered card may represent several editions. Its key owns the flight.
     const movieId = binding.keys[0];
     if (bridge.source === binding) bridge.source = null;
-    const from = binding.rect;
-    const to = entry.destination;
-    const window = Dimensions.get('window');
-    // Use press-time geometry on entry and revalidate both live nodes on Back.
     if (binding.handoff && !skipFlight.current) {
       // A new selection interrupted a previous flight. Keep the new poster in
       // its slot and animate only the screen, even if the image is still cold.
       bridge.exit.value = 0;
       bridge.exit.value = withTiming(1, {duration: 125, easing: Easing.out(Easing.cubic)});
-    } else if (from && bridge.paint && canFlyPoster(from, window, true, skipFlight.current, false)
-        && canFlyPoster(to, window, true, false, false)) {
-      activeMovieId.value = movieId;
-      bridge.paint({token: forwardToken, activeMovieId, from, to, uri: binding.uri, returning: false, phase});
-    } else {
-      phase.value = 1;
+    } else if (!binding.launch) {
       alpha.setValue(0);
       Animated.timing(alpha, {toValue: 1, duration: 140, useNativeDriver: true, isInteraction: false}).start();
     }
@@ -160,12 +173,12 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
           bridge.returning = true;
           bridge.exit.value = 1;
           activeMovieId.value = movieId;
-          bridge.paint({token, activeMovieId, from, to, uri: binding.uri, returning: true, phase});
+          bridge.paint({token, movieId, activeMovieId, from, to, uri: binding.uri, returning: true});
           finishExit();
         } else {
           activeMovieId.value = '';
           bridge.paint?.(null);
-          phase.value = 1;
+          if (landed) landed.value = true;
           if (skipFlight.current) {
             Animated.timing(alpha, {toValue: 0, duration: 140, useNativeDriver: true, isInteraction: false})
               .start(({finished}) => { if (finished) finishExit(); });
@@ -210,7 +223,7 @@ export function PosterAnchor({bridge, identity, lightweight, destination, childr
       alpha.stopAnimation();
       if ((reverseToken ?? forwardToken) === flightTokenRef.current && !bridge.returning) bridge.interrupt();
     };
-  }, [bridge, source, alpha, entry, phase]);
+  }, [bridge, source, alpha, landed]);
   return <Animated.View testID="poster-anchor" ref={anchor} collapsable={false} style={[StyleSheet.absoluteFill, {opacity: alpha}]}>
     <Motion.View testID="poster-destination" style={[StyleSheet.absoluteFill, reveal]}>{children}</Motion.View>
   </Animated.View>;
@@ -228,16 +241,17 @@ export const PosterOverlay = React.memo(function PosterOverlay({bridge}: {bridge
 });
 
 function Flight({bridge, path, complete}: {bridge: Bridge; path: Path; complete: React.Dispatch<React.SetStateAction<Path | null>>}) {
-  const {from, to, uri, returning, activeMovieId, token} = path;
+  const {from, to, uri, returning, activeMovieId, token, landed} = path;
   const {flightTokenRef, uiToken} = bridge;
   // Reanimated also evaluates initial styles on JS. Start with a fresh
   // value so mounting the plane never reads the card's just-written mask.
   const visible = useSharedValue(true);
-  const reverse = useSharedValue(1);
-  const phase = returning ? reverse : path.phase;
+  const phase = useSharedValue(returning ? 1 : 0);
   useLayoutEffect(() => {
     if (token !== flightTokenRef.current) return;
     bridge.planeVisible = visible;
+    // The source stays visible until the plane actually mounts.
+    if (!returning) activeMovieId.value = path.movieId;
     const done = () => {
       if (token !== flightTokenRef.current || bridge.planeVisible !== visible) return;
       bridge.planeVisible = null;
@@ -245,23 +259,30 @@ function Flight({bridge, path, complete}: {bridge: Bridge; path: Path; complete:
         bridge.returning = false;
         bridge.owner = null;
       }
-      complete(current => current === path ? null : current);
+      bridge.release?.();
+      bridge.release = null;
+      const remove = () => {
+        if (token === flightTokenRef.current) complete(current => current === path ? null : current);
+      };
+      if (returning) remove();
+      else requestAnimationFrame(remove);
     };
     // The keyed plane owns its reverse clock. Unmount cancels it without
     // invoking a second teardown from the next flight's paint callback.
-    phase.value = withTiming(returning ? 0 : 1, {duration: 190, easing: Easing.out(Easing.cubic)},
+    phase.value = withTiming(returning ? 0 : 1, {duration: 240, easing: Easing.bezier(0.22, 1, 0.36, 1)},
       finished => {
         if (!finished || uiToken.value !== token) return;
+        if (landed) landed.value = true;
         visible.value = false;
         if (returning) activeMovieId.value = '';
         scheduleOnRN(done);
       });
-  }, [bridge, activeMovieId, token, uiToken, flightTokenRef, path, complete, phase, returning, visible]);
+  }, [bridge, activeMovieId, token, uiToken, flightTokenRef, path, complete, phase, returning, visible, landed]);
   const style = useAnimatedStyle(() => {
     const p = phase.value;
     const scale = 1 + (to.width / from.width - 1) * p;
     return {
-      opacity: Number(visible.value && (returning || p < 1)),
+      opacity: Number(visible.value),
       borderRadius: (10 + 2 * p) / scale,
       transform: [
         {translateX: from.x + p * (to.x - from.x + (to.width - from.width) / 2)},
@@ -277,11 +298,11 @@ function Flight({bridge, path, complete}: {bridge: Bridge; path: Path; complete:
     const h = 1 + (to.height / from.height - 1) * phase.value;
     return {transform: [{scaleY: w / h}]};
   });
-  return <Motion.View testID="poster-plane" pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
+  return <Motion.View testID="poster-plane" renderToHardwareTextureAndroid pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
     overflow: 'hidden', width: from.width, height: from.height}, style]}>
     <Motion.View pointerEvents="none" style={[StyleSheet.absoluteFill, crop]}>
       <Image pointerEvents="none" accessible={false} testID="poster-flight" fadeDuration={0}
-        resizeMethod={artworkResizeMethod(uri)} source={{uri, cache: 'only-if-cached'}} resizeMode="cover" style={StyleSheet.absoluteFill}/>
+        resizeMethod={artworkResizeMethod(uri)} source={{uri, cache: 'force-cache'}} resizeMode="cover" style={StyleSheet.absoluteFill}/>
     </Motion.View>
   </Motion.View>;
 }

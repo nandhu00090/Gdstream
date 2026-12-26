@@ -4158,6 +4158,115 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
   }
 }, 30000);
 
+function measureMovieCard(card: Renderer.ReactTestInstance, x = 50, y = 80) {
+  const slot = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!;
+  const measured = jest.fn((cb: Function) => cb(x, y, 100, 150));
+  slot.instance.measureInWindow.mockImplementationOnce(measured);
+  return measured;
+}
+
+test('right-column movie stays locked through disc inspection and hands off on the landing frame', async () => {
+  const files = ['John.Doe.2024.mkv', 'Maharaja.2024.iso'].map((name, i) => ({
+    id: 'outer-' + i, name, size: '50000000000', mimeType: 'application/octet-stream',
+    modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
+    metadata: {title: name.split('.')[0], mediaType: 'movie', poster: '/right-' + i + '.jpg', ...cachedCredits},
+  }));
+  const vault = NativeModules.SecurityVault;
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  let inspect!: (rows: string) => void;
+  vault.listZipMediaEntries.mockImplementationOnce(() => new Promise<string>(resolve => { inspect = resolve; }));
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  let land!: (finished: boolean) => void;
+  try {
+    await mount();
+    const card = renderer.root.findByProps({focusId: 'card_1'});
+    const measured = measureMovieCard(card, 220, 370);
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const style = (id: string) => StyleSheet.flatten(get(id).props.style);
+    timing.mockImplementation((to: number, config: any, done?: Function) => {
+      if (to !== 1 || config?.duration !== 240 || !done) return previous(to, config, done);
+      land = done as typeof land;
+      return .5;
+    });
+    // No image callback, layout event or tap coordinates are required for a recycled view.
+    await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 5, pageY: 10}}));
+    expect(measured).toHaveBeenCalledTimes(1);
+    const slot = get('poster-destination');
+    const plane = get('poster-plane');
+    expect(get('poster-flight').props.source.uri).toContain('/right-1.jpg');
+    expect(plane.props.renderToHardwareTextureAndroid).toBe(true);
+    expect(style('poster-plane')).toMatchObject({left: 0, top: 0, width: 100, height: 150});
+    const animated = plane.props.style[1];
+    expect(Object.keys(animated).sort()).toEqual(['borderRadius', 'opacity', 'transform']);
+    expect(animated.transform).toEqual([{translateX: 116}, {translateY: expect.any(Number)}, {scaleX: .94}, {scaleY: .94}]);
+    expect([style('poster-destination').opacity, animated.opacity]).toEqual([0, 1]);
+    const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
+    expect(play.props.disabled).toBe(true);
+    expect(inspect).toBeUndefined();
+    await navigationFrame();
+    await Renderer.act(async () => inspect(JSON.stringify([{id: 'different-inner-id', name: 'feature.m2ts',
+      link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 7200}])));
+    expect(play.props.disabled).toBeFalsy();
+    expect(get('poster-destination') === slot).toBe(true);
+    expect(get('poster-plane') === plane).toBe(true);
+    await Renderer.act(async () => { jest.advanceTimersByTime(350); });
+    expect([style('poster-destination').opacity, animated.opacity]).toEqual([0, 1]);
+    await Renderer.act(async () => land(true));
+    expect([style('poster-destination').opacity, animated.opacity]).toEqual([1, 0]);
+    await navigationFrame();
+    expect(renderer.root.findAllByProps({testID: 'poster-plane'})).toHaveLength(0);
+  } finally { timing.mockImplementation(previous); }
+}, 30000);
+
+test('a recycled movie cell remeasures after each drag and return without another image load', async () => {
+  const files = ['A', 'B'].map((id, i) => ({id, name: 'Film' + id + '.2025.mkv', mimeType: 'video/x-matroska',
+    modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z', metadata: {title: 'Film' + id, poster: '/shared-art.jpg', mediaType: 'movie'}}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  let cell!: Renderer.ReactTestRenderer;
+  try {
+    await mount();
+    const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
+    const row = (index: number) => grid.props.renderItem({item: grid.props.data[index], index: 0, target: 'Cell'});
+    await Renderer.act(async () => { cell = Renderer.create(row(0)); });
+    const card = () => cell.root.findByProps({focusId: 'card_0'});
+    const slot = card().findByProps({testID: 'catalog-artwork'});
+    await Renderer.act(async () => slot.findByType(Image).props.onLoad!({} as any));
+    const flights: Function[] = [];
+    timing.mockImplementation((to: number, config: any, done?: Function) => {
+      if (config?.duration !== 240 || !done) return previous(to, config, done);
+      flights.push(done);
+      return to ? 0 : .5;
+    });
+    for (let i = 0; i < 3; i++) {
+      await Renderer.act(async () => { grid.props.onScrollBeginDrag(); cell.update(row(i % 2)); });
+      const y = 160 + i * 32;
+      const measured = measureMovieCard(card(), 12, y);
+      await Renderer.act(async () => card().props.onPress({nativeEvent: {pageX: 81, pageY: 42}}));
+      expect(measured).toHaveBeenCalledTimes(1);
+      const plane = renderer.root.findByProps({testID: 'poster-plane'});
+      expect(StyleSheet.flatten(plane.props.style).transform[1]).toEqual({translateY: y});
+      await Renderer.act(async () => flights.shift()!(true));
+      await navigationFrame();
+      measureMovieCard(card(), 12, y);
+      renderer.root.findAllByType(View).find(view => view.props.testID === 'poster-anchor')!.instance.measureInWindow
+        .mockImplementationOnce((cb: Function) => cb(18, 176, 88, 132));
+      await pressControl('detail_back_btn');
+      const finish = flights.shift()!;
+      if (i === 1) await Renderer.act(async () => grid.props.onScrollBeginDrag());
+      await Renderer.act(async () => finish(true));
+      expect(StyleSheet.flatten(slot.props.style).opacity).toBe(1);
+      expect(renderer.root.findAllByProps({testID: 'poster-plane'})).toHaveLength(0);
+      expect(flights).toHaveLength(0);
+    }
+  } finally {
+    timing.mockImplementation(previous);
+    await Renderer.act(async () => cell?.unmount());
+  }
+}, 30000);
+
 test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange visibility on %s', async end => {
   const files = ['Cosmic Samson', 'Neighbour'].map((title, i) => ({
     name: title + '.2025.mkv', mimeType: 'video/x-matroska', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
@@ -4182,11 +4291,12 @@ test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange v
     const opacity = (style: any) => StyleSheet.flatten(style).opacity;
     const plane = () => renderer.root.findByProps({testID: 'poster-plane'}).props.style;
     timing.mockImplementation((to: number, options: any, done: (finished: boolean) => void) => {
-      if (options?.duration !== 190) return previous(to, options, done);
+      if (options?.duration !== 240) return previous(to, options, done);
       finish.push(done);
       return .5;
     });
     expect(opacity(source)).toBe(1);
+    measureMovieCard(card);
     await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
     expect([opacity(source), opacity(other), opacity(plane())]).toEqual([0, 1, 1]);
     await Renderer.act(async () => finish[0](true));
@@ -4241,12 +4351,13 @@ test.each(['next movie', 'same movie', 'pending measurement', 'cold image'])(
       }
       timing.mockClear();
       timing.mockImplementation((to: number, options: any, done?: (finished: boolean) => void) => {
-        if (options?.duration !== 190) return previous(to, options, done);
+        if (options?.duration !== 240) return previous(to, options, done);
         ends.push(done!);
         return .5;
       });
       const source = (i: number) => cards[i].findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!.instance.measureInWindow;
       const destination = () => renderer.root.findAllByType(View).find(view => view.props.testID === 'poster-anchor')!.instance.measureInWindow;
+      measureMovieCard(cards[0]);
       await Renderer.act(async () => cards[0].props.onPress(press));
       expect(masks()).toEqual([0, 1]);
       const delayed = scenario === 'pending measurement';
@@ -4329,7 +4440,8 @@ test.each([true, false])('a movie flight opens on the visible landscape or gradi
     art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
     await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
     timing.mockImplementation((to: number, options: any, done?: Function) =>
-      options?.duration === 190 ? .5 : previous(to, options, done));
+      options?.duration === 240 ? .5 : previous(to, options, done));
+    measureMovieCard(card);
     await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
     expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain(visible.metadata.poster);
     expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'poster-destination'}).props.style).opacity).toBe(0);
@@ -6680,8 +6792,9 @@ test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s o
   art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
   await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
   const press = {nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}};
+  measureMovieCard(card);
   await Renderer.act(async () => card.props.onPress(press));
-  expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
+  expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 240}), expect.any(Function));
   await settleDock();
   const related = renderer.root.find(node => node.props.focusId?.startsWith('detail_related_') &&
     node.props.accessibilityLabel === 'Details • ' + name);
@@ -6696,7 +6809,7 @@ test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s o
       opacity: .75, transform: [{translateY: 6}, {scale: .985}],
     });
     expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
-    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
+    expect(timing).not.toHaveBeenCalledWith(1, expect.objectContaining({duration: 240}), expect.any(Function));
     expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(renderer.root.findAllByProps({testID: 'poster-anchor'})).toHaveLength(0);
     expect(renderedText(renderer.root.findByProps({testID: name === 'From' ? 'series-detail' : 'detail-content'}))).toContain(name);

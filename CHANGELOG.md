@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.16]
+
+- Measure the tapped movie poster again after scrolling and start its 240 ms flight with the Details screen.
+- Keep the destination hidden through disc inspection and reveal it on landing. Rank recommendations after the flight.
+
 ## [2.0.19-motion.15]
 
 - Open the next movie with a short depth push when its selection interrupts a returning poster.

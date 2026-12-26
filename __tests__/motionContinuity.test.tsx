@@ -21,6 +21,8 @@ test('flight requires a still-bound, fully visible source outside PiP and reduce
   expect(canFlyPoster(rect, bounds, true, false, true)).toBe(false);
   expect(canFlyPoster(rect, bounds, false, false, false)).toBe(false);
   expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false)).toBe(false);
+  expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false, true)).toBe(true);
+  expect(canFlyPoster({...rect, y: 760}, bounds, true, false, false, true)).toBe(false);
 });
 
 test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Back validates the live card before flying (%s)', async state => {
@@ -32,15 +34,14 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
   const target = {measureInWindow: jest.fn(cb => cb(32, 50, 80, 120))};
   const rect = {x: 10, y: 12, width: 70, height: 105};
   const destination = {x: 32, y: 50, width: 80, height: 120};
-  function Scene() {
+  function Scene({open}: {open: boolean}) {
     motion = usePosterMotion();
     const {bridge} = motion;
     binding = usePosterBinding('movie', 'https://art.example/a.jpg');
-    bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node: binding.node, activeMovieId: binding.activeMovieId, rect};
     return <>
       <View testID="cell" ref={binding.node}/>
       <PosterOverlay bridge={bridge}/>
-      <PosterAnchor bridge={bridge} identity="movie" destination={destination} lightweight={false}><View/></PosterAnchor>
+      {open && <PosterAnchor bridge={bridge} identity="movie" lightweight={false}><View/></PosterAnchor>}
     </>;
   }
   timing.mockImplementation((...args: any[]) => args[0] === 1 ? .6 : .4);
@@ -48,18 +49,23 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
   let root!: Renderer.ReactTestRenderer;
   try {
     await act(async () => {
-      root = Renderer.create(<Scene/>);
+      root = Renderer.create(<Scene open={false}/>);
     });
     const {bridge} = motion;
+    await act(async () => {
+      bridge.source = {...binding.capture(), keys: ['movie'], rect};
+      bridge.launch('movie', destination, false);
+      root.update(<Scene open/>);
+    });
     expect(binding.activeMovieId.value).toBe('movie');
     const measure = (id: string) => root.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
     expect(measure('cell')).not.toHaveBeenCalled();
     expect(measure('poster-anchor')).not.toHaveBeenCalled();
-    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 190}), expect.any(Function));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 240}), expect.any(Function));
     expect(root.root.findByProps({testID: 'poster-destination'}).props.style[1].opacity).toBe(0);
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
-    expect(plane.props.source.cache).toBe('only-if-cached');
+    expect(plane.props.source.cache).toBe('force-cache');
     if (state === 'recycled') binding.node.current = null;
     else if (state === 'detached') measure('cell').mockImplementationOnce(() => { throw new Error('detached'); });
     else if (state === 'timeout') {
@@ -71,7 +77,7 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
     }
     await act(async () => bridge.dismiss?.(close));
     if (state === 'timeout') await act(async () => { jest.advanceTimersByTime(64); });
-    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: fallback ? 125 : 190}), expect.any(Function));
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: fallback ? 125 : 240}), expect.any(Function));
     expect(binding.activeMovieId.value).toBe(fallback ? '' : 'movie');
     if (fallback) {
       expect(motion.screen).toEqual({opacity: .4, transform: [{translateY: 12 * .6}, {scale: .97 + .03 * .4}]});

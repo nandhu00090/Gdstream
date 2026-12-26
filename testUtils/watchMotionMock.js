@@ -29,6 +29,7 @@ module.exports = {
   Gesture: {Pan, Race: (...gestures) => ({config: gestures[0].config, gestures})},
   GestureDetector: ({children}) => children,
   ReduceMotion: {Never: 'never'},
+  makeMutable: value => ({value}),
   useSharedValue: value => React.useRef({value}).current,
   useAnimatedStyle: fn => Object.defineProperties({}, Object.fromEntries(
     Object.keys(fn()).map(key => [key, {enumerable: true, get: () => fn()[key]}]))),
