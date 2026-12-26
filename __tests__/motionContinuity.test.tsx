@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, {act} from 'react-test-renderer';
 import {View} from 'react-native';
-import {usePosterMotion, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
+import {usePosterBinding, usePosterMotion, PosterAnchor, PosterOverlay, canFlyPoster} from '../src/components/PosterFlight';
 import {playbackFraction, timelineMix} from '../src/components/FloatingPlayer';
 import {useSeriesMotion} from '../src/components/useSeriesMotion';
 import {enteredBoost} from '../src/player/verticalSwipes';
@@ -23,11 +23,11 @@ test('flight requires a still-bound, fully visible source outside PiP and reduce
   expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false)).toBe(false);
 });
 
-test.each(['visible', 'recycled', 'offscreen'])('movie Back validates the live card before flying (%s)', async state => {
+test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Back validates the live card before flying (%s)', async state => {
   const fallback = state !== 'visible';
   jest.useFakeTimers();
   let motion!: ReturnType<typeof usePosterMotion>;
-  const node = React.createRef<React.ComponentRef<typeof View>>();
+  let binding!: ReturnType<typeof usePosterBinding>;
   const card = {measureInWindow: jest.fn(cb => cb(10, state === 'offscreen' ? -14 : 12, 70, 105))};
   const target = {measureInWindow: jest.fn(cb => cb(32, 50, 80, 120))};
   const rect = {x: 10, y: 12, width: 70, height: 105};
@@ -35,9 +35,10 @@ test.each(['visible', 'recycled', 'offscreen'])('movie Back validates the live c
   function Scene() {
     motion = usePosterMotion();
     const {bridge} = motion;
-    bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node, rect};
+    binding = usePosterBinding('movie', 'https://art.example/a.jpg');
+    bridge.source = {keys: ['movie'], uri: 'https://art.example/a.jpg', node: binding.node, activeMovieId: binding.activeMovieId, rect};
     return <>
-      <View testID="cell" ref={node}/>
+      <View testID="cell" ref={binding.node}/>
       <PosterOverlay bridge={bridge}/>
       <PosterAnchor bridge={bridge} identity="movie" destination={destination} lightweight={false}><View/></PosterAnchor>
     </>;
@@ -50,7 +51,7 @@ test.each(['visible', 'recycled', 'offscreen'])('movie Back validates the live c
       root = Renderer.create(<Scene/>);
     });
     const {bridge} = motion;
-    expect(bridge.activeMovieId.value).toBe('movie');
+    expect(binding.activeMovieId.value).toBe('movie');
     const measure = (id: string) => root.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
     expect(measure('cell')).not.toHaveBeenCalled();
     expect(measure('poster-anchor')).not.toHaveBeenCalled();
@@ -59,21 +60,29 @@ test.each(['visible', 'recycled', 'offscreen'])('movie Back validates the live c
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
     expect(plane.props.source.cache).toBe('only-if-cached');
-    if (state === 'recycled') node.current = null;
-    else {
+    if (state === 'recycled') binding.node.current = null;
+    else if (state === 'detached') measure('cell').mockImplementationOnce(() => { throw new Error('detached'); });
+    else if (state === 'timeout') {
+      measure('cell').mockImplementationOnce(() => {});
+      measure('poster-anchor').mockImplementationOnce(target.measureInWindow);
+    } else {
       measure('cell').mockImplementationOnce(card.measureInWindow);
       measure('poster-anchor').mockImplementationOnce(target.measureInWindow);
     }
     await act(async () => bridge.dismiss?.(close));
+    if (state === 'timeout') await act(async () => { jest.advanceTimersByTime(64); });
     expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: fallback ? 125 : 190}), expect.any(Function));
-    expect(bridge.activeMovieId.value).toBe(fallback ? '' : 'movie');
+    expect(binding.activeMovieId.value).toBe(fallback ? '' : 'movie');
     if (fallback) {
       expect(motion.screen).toEqual({opacity: .4, transform: [{translateY: 12 * .6}, {scale: .97 + .03 * .4}]});
       expect(close).not.toHaveBeenCalled();
     }
     expect(root.root.findAllByProps({testID: 'poster-flight'}).length > 0).toBe(!fallback);
-    await act(async () => timing.mock.calls[timing.mock.calls.length - 1][2](true));
-    expect(bridge.activeMovieId.value).toBe('');
+    const finish = timing.mock.calls[timing.mock.calls.length - 1][2];
+    await act(async () => finish(false));
+    expect(close).toHaveBeenCalledTimes(fallback ? 0 : 1);
+    await act(async () => { finish(true); finish(true); });
+    expect(binding.activeMovieId.value).toBe('');
     expect(root.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(close).toHaveBeenCalledTimes(1);
   } finally {

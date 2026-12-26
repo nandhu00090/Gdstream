@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.15]
+
+- Open the next movie with a short depth push when its selection interrupts a returning poster.
+- Cancel returning posters on drag and ignore late measurements and animation callbacks from earlier selections.
+
 ## [2.0.19-motion.14]
 
 - Hide the catalog poster until its return flight lands. Touching or dragging the grid cancels the flight immediately.
