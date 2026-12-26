@@ -117,7 +117,7 @@ export const DetailDiscovery = React.memo(function DetailDiscovery({
   const renderPerson = useCallback(({item, index}: {item: Person; index: number}) =>
     <CastCard person={item} index={index} Button={Button} immediate={cachedCast || !!inline} />, [Button, cachedCast, inline]);
   const renderRelated = useCallback(({item, index}: {item: StudioEntry; index: number}) => {
-    const m = titleMeta(item.item, metadata);
+    const m = titleMeta(item.item, metadata, item.series);
     const name = catalogTitle(m.title, parseMediaFilename(item.item.name, !!item.item.mimeType?.includes('folder')).cleanTitle);
     return <RelatedCard entry={item} index={index} name={name} image={displayArtwork(m.poster || m.backdrop, 'poster')} Button={Button} open={open} />;
   }, [Button, metadata, open]);

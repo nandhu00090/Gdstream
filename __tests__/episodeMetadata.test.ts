@@ -55,6 +55,66 @@ test('season snapshots survive restart, prefetch stills and coalesce concurrent 
   } finally { clock.mockRestore(); prefetch.mockRestore(); json.mockReset(); }
 });
 
+test('incomplete seasons refresh once in the background, retain good fields and persist repaired stills', async () => {
+  await AsyncStorage.clear();
+  const key = 'onyx.tmdb.episodes.v1.season.19.1';
+  const id = {...show, tmdbId: 19};
+  const prefetch = jest.spyOn(Image, 'prefetch').mockResolvedValue(true);
+  try {
+    await AsyncStorage.setItem(key, JSON.stringify({at: Date.now(), episodes: {
+      1: {episodeTitle: 'EPISODE  1', stillUrl: '/prior.jpg'},
+      2: {episodeTitle: 'The Sorting Hat', stillUrl: null},
+    }}));
+    const cache = new EpisodeMetadataCache();
+    await cache.hydrate();
+    const first = cache.season(id, 1);
+    expect(first?.episodes[1].episodeTitle).toBe('EPISODE  1');
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    json.mockImplementation(async url => url.includes('/season/') ? pending : found);
+    const loading = Promise.all([cache.load(id, [1], true, live), cache.load(id, [1], true, live)]);
+    expect(cache.season(id, 1)).toBe(first);
+    finish({season_number: 1, episodes: [
+      {episode_number: 1, name: 'The Boy Who Lived', overview: 'A letter arrives.', still_path: '/letter.jpg'},
+      {episode_number: 2, name: 'Episode 2', still_path: '/sorting.jpg'},
+    ]});
+    await loading;
+    expect(json).toHaveBeenCalledWith(TMDB_API + '/tv/19/season/1', 'reload');
+    await cache.load(id, [1], true, live);
+    expect(json.mock.calls.filter(([url]) => url.includes('/season/'))).toHaveLength(1);
+    const restart = new EpisodeMetadataCache();
+    await restart.hydrate();
+    expect(restart.season(id, 1)?.episodes[1]).toMatchObject({episodeTitle: 'The Boy Who Lived',
+      overview: 'A letter arrives.', stillUrl: TMDB_IMAGES + '/w500/letter.jpg'});
+    expect(restart.season(id, 1)?.episodes[2]).toMatchObject({episodeTitle: 'The Sorting Hat',
+      stillUrl: TMDB_IMAGES + '/w500/sorting.jpg'});
+  } finally { prefetch.mockRestore(); json.mockReset(); }
+});
+
+test('a verified subtitle alias survives restart and a changed TV ID cannot inherit its old episodes', async () => {
+  await AsyncStorage.clear();
+  const full = 'North Coast and the Winter Tide';
+  const folder = {...show, title: full};
+  const cache = new EpisodeMetadataCache();
+  const next = {...found, id: 79, poster_path: '/new.jpg'};
+  json.mockImplementation(async url => {
+    if (url.includes('search/tv')) return {results: url.includes('query=North%20Coast&') ? [found] : []};
+    if (url.endsWith('/tv/19')) return {...found, seasons: [{name: full}]};
+    if (url.endsWith('/tv/79')) return next;
+    return season(1);
+  });
+  try {
+    await cache.load(folder, [1], true, live);
+    const restored = new EpisodeMetadataCache();
+    await restored.hydrate();
+    expect(restored.season(folder, 1)?.episodes[1].episodeTitle).toBe('Tide');
+    await restored.resolve({...folder, tmdbId: 79}, true);
+    expect(restored.series(folder)?.poster_path).toBe('/new.jpg');
+    expect(restored.season(folder, 1)).toBeUndefined();
+    expect(restored.season({...folder, tmdbId: 19}, 1)).toBeDefined();
+  } finally { json.mockReset(); }
+});
+
 test('archive entry paths and standalone filenames resolve to the same season and episode', () => {
   const direct = episodeIdentity({name: 'North.Coast.S02E01.Tide.mp4'});
   const zip = episodeIdentity({name: 'E01.mkv', outerName: 'North.Coast.S01-S04.zip', archiveEntryPath: 'Season 2/E01.mkv'});

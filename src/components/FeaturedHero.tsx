@@ -23,7 +23,7 @@ export function FeaturedHero({deferBackground, reportFiles, inView, library, met
   const featuredKeys = selected.flatMap(row => row.releaseKey ? [row.releaseKey] : []).join(',');
   const cards = useMemo(() => selected.map(({entry, certification, genres, rating, backdrop}) => {
     const card = makeCard(entry);
-    const meta = titleMeta(entry.item, metadata);
+    const meta = titleMeta(entry.item, metadata, entry.series);
     const target = artworkTarget({...meta, tmdbId: meta.tmdbId || entry.item.tmdbId}, entry.series,
       card.title, meta.year || parseMediaFilename(entry.item.name).year);
     return {...card, certification, genres,

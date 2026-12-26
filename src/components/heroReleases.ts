@@ -86,7 +86,7 @@ export function extractHeroRelease(kind: Kind, detail: Detail): Release {
 
 export function heroCandidates(library: StudioEntry[], metadata: Record<string, DiscoveryMeta>) {
   return library.map(entry => {
-    const meta = titleMeta(entry.item, metadata);
+    const meta = titleMeta(entry.item, metadata, entry.series);
     const kind = entry.series ? 'tv' : meta.mediaType || 'movie';
     const id = meta.tmdbId || entry.item.tmdbId;
     const releaseKey = Number.isSafeInteger(id) && id > 0 ? kind + '/' + id : undefined;

@@ -6,7 +6,7 @@ import {catalogJson} from '../../catalogRequests';
 import {artworkLanguages, artworkTarget, selectArtwork, titleArtwork, type TitleArtwork} from './tmdbArtwork';
 import {episodeMetadata} from './episodeMetadata';
 import {writeDebugLog} from '../utils/debugMode';
-import {searchTmdbTitle, tmdbFailureCode} from './tmdbSearch';
+import {matchesSeason, searchTmdbTitle, tmdbFailureCode} from './tmdbSearch';
 import {currentTitle, type StudioEntry} from './studioCatalog';
 import {isVideoFileItem, parseMediaFilename, selectBestTmdbMovieMatch, selectBestTmdbTvMatch, validTmdbId} from '../../mediaClassification';
 
@@ -139,7 +139,7 @@ export function loadTitleDetails(type: Kind, id: number, metadataEnabled: boolea
     const url = `${TMDB_API}/${type}/${id}?append_to_response=credits,images,${releases},videos,recommendations&include_image_language=${artworkLanguages(original || cached?.summary?.originalLanguage).join(',')}&include_video_language=en,ta,ml,hi,te,kn,ja,ko,null`;
     const request = mode === 'reload' ? catalogJson(url, 'reload') : catalogJson(url);
     const network = request.then(async raw => {
-      if (raw?.id !== id) {
+      if (raw?.id !== id || (raw.media_type && raw.media_type !== type)) {
         writeDebugLog('TMDB_DETAILS_REPAIR', 'kind=' + type + ' error=ID_MISMATCH');
         return staleDetails(cached);
       }
@@ -200,7 +200,7 @@ export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean,
   } else if (metadataEnabled && languageOnly && cached?.tmdbId && !cached.originalLanguage) {
     try {
       const raw = await catalogJson(TMDB_API + '/' + kind + '/' + cached.tmdbId);
-      if (raw?.id === cached.tmdbId) hit = raw;
+      if (raw?.id === cached.tmdbId && (!raw.media_type || raw.media_type === kind)) hit = raw;
     } catch (error) {
       if (tmdbFailureCode(error) !== 'HTTP_404') throw error;
       retired = true;
@@ -219,7 +219,7 @@ export async function resolveTitleMetadata(kind: Kind, metadataEnabled: boolean,
   const checkTitle = cached?.tmdbId && summary?.title && (mode === 'explicit' || needsTitleDetails(cached));
   const candidate = {id, title: summary?.title, release_date: summary?.effectiveReleaseDate};
   const mismatch = checkTitle && !(kind === 'movie' ? selectBestTmdbMovieMatch([candidate], title, year, language)
-    : selectBestTmdbTvMatch([candidate], title, year, !!year, language));
+    : matchesSeason(title, summary?.seasonDates) || selectBestTmdbTvMatch([candidate], title, year, !!year, language));
   if (metadataEnabled && (details?.staleId || mismatch)) {
     const verified = await search(id).catch(() => null);
     if (verified && verified.id !== id) {
@@ -266,7 +266,7 @@ export function similarLibrary(library: StudioEntry[], file: any, meta: Discover
   const language = details?.language || meta.originalLanguage;
   const matches = library.flatMap(entry => {
     if (currentTitle(entry, file)) return [];
-    const candidate = titleMeta(entry.item, map);
+    const candidate = titleMeta(entry.item, map, entry.series);
     const type = entry.series ? 'tv' : 'movie';
     const id = candidate.tmdbId || entry.item.tmdbId;
     if (id && id === meta.tmdbId && type === meta.mediaType) return [];

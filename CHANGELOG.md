@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.19]
+
+- Match season subtitles against TV series and clear stale folder metadata after renames or identity changes.
+- Refresh placeholder episode names and missing stills in the background while cached episodes stay visible.
+
 ## [2.0.19-motion.18]
 
 - Keep the four bottom tabs evenly spaced and center the sliding pill as labels change.

@@ -4521,6 +4521,50 @@ test.each([true, false])('visible Series warm only the landscape Hero and use a 
   } finally { warm.mockRestore(); }
 }, 20000);
 
+test('opening a renamed Series refreshes placeholder rows using the parent TV ID, including bare E01', async () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const {episodeMetadata} = require('../src/components/episodeMetadata');
+  const id = 976512;
+  const title = "Harry Potter and the Philosopher's Stone";
+  const parent = {name: title + ' (2026)', id: 'hp', mimeType: 'application/vnd.google-apps.folder',
+    metadata: {mediaType: 'tv', tmdbId: id, title: 'Harry Potter', year: '2026', backdrop: '/magic.jpg'}};
+  const children = ['E01.mkv', 'Old.Name.S01E02.mkv'].map(name => ({name, mimeType: 'video/x-matroska',
+    metadata: {mediaType: 'tv', tmdbId: 976511, title: 'Old Name', backdrop: '/wrong.jpg'}}));
+  vault.securePostDirectory.mockImplementation(async (path: string) =>
+    JSON.stringify({data: {files: path === '/0:/' ? [parent] : children}}));
+  let refresh!: (response: unknown) => void;
+  const pending = new Promise(resolve => { refresh = resolve; });
+  const api = jest.spyOn(require('../catalogRequests'), 'catalogJson').mockImplementation(async (...args: unknown[]) => {
+    const url = String(args[0]);
+    if (url.endsWith('/tv/' + id + '/season/1')) return args[1] === 'reload' ? pending :
+      {season_number: 1, episodes: [1, 2].map(episode_number => ({episode_number, name: 'Episode ' + episode_number, still_path: null}))};
+    if (url.includes('/search/')) return {results: []};
+    return {id, name: 'Harry Potter', first_air_date: '2026-01-01', backdrop_path: '/magic.jpg'};
+  });
+  try {
+    await episodeMetadata.load({tmdbId: id, title, year: '2026'}, [1], true, () => false);
+    api.mockClear();
+    await mount();
+    await pressControl('card_0');
+    await navigationFrame();
+    const row = (i: number) => renderer.root.findByProps({focusId: 'fcard_' + i});
+    const titles = (i: number) => row(i).findAllByType(Text).map(text => [text.props.children].flat().join(''));
+    expect(titles(0)).toContain('1. Episode 1');
+    expect(row(0).findAllByProps({testID: 'episode-skeleton'})).toHaveLength(0);
+    expect(api).toHaveBeenCalledWith(expect.stringContaining('/tv/' + id + '/season/1'), 'reload');
+    await Renderer.act(async () => refresh({season_number: 1, episodes: [
+      {episode_number: 1, name: 'The Boy Who Lived', still_path: '/letter.jpg', overview: 'A letter arrives.'},
+      {episode_number: 2, name: 'The Sorting Hat', still_path: '/hat.jpg'},
+    ]}));
+    expect(titles(0)).toContain('1. The Boy Who Lived');
+    expect(titles(1)).toContain('2. The Sorting Hat');
+    expect(row(0).findByProps({testID: 'episode-still'}).props.source.uri).toBe(TMDB_IMAGES + '/w342/letter.jpg');
+    expect(row(1).findByProps({testID: 'episode-still'}).props.source.uri).toBe(TMDB_IMAGES + '/w342/hat.jpg');
+    expect(api.mock.calls.some(([url]) => String(url).includes('/search/movie'))).toBe(false);
+  } finally { api.mockRestore(); vault.securePostDirectory.mockImplementation(original); }
+}, 30000);
+
 test('Series Detail resolves a full-bleed titled hero and reveals thumbnail and title rows from the episode cache', async () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();

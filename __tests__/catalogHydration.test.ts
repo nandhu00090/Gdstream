@@ -6,7 +6,7 @@ jest.mock('@react-native-async-storage/async-storage', () => {
   const disk = new Map<string, string>();
   return {getAllKeys: jest.fn(async () => [...disk.keys()]),
     getMany: jest.fn(async (keys: string[]) => Object.fromEntries(keys.map(key => [key, disk.get(key)]))),
-    getItem: jest.fn(), setMany: jest.fn(async (rows: Record<string, string>) => {
+    getItem: jest.fn(), removeMany: jest.fn(async (keys: string[]) => { keys.forEach(key => disk.delete(key)); }), setMany: jest.fn(async (rows: Record<string, string>) => {
       for (const [key, raw] of Object.entries(rows)) disk.set(key, raw);
     })};
 });
@@ -36,6 +36,34 @@ test('legacy title rows hydrate in one read; new aliases and details share one d
     await restart.hydrate();
     expect(restart.forFiles(files)).toEqual({[files[0].name]: summary, [files[1].name]: other});
   } finally { jest.useRealTimers(); }
+});
+
+test('folder renames and rematches drop stale aliases without clearing unrelated titles', async () => {
+  const cache = new CatalogTitleCache();
+  await cache.hydrate();
+  const folder = (id: number, name: string, tmdbId: number) =>
+    ({id, name, mimeType: 'folder', metadata: {mediaType: 'tv', tmdbId}});
+  const old = folder(1, 'Old Story (2026)', 100);
+  const renamed = folder(1, 'New Story (2026)', 101);
+  const other = folder(2, 'Other Story', 102);
+  const key = (name: string) => metadataCacheKey(parseMediaFilename(name, true));
+  const bad = {mediaType: 'movie' as const, tmdbId: 99, poster: '/movie.jpg', detailsFetchedAt: Date.now()};
+  cache.save(key(old.name), bad);
+  expect(cache.forFiles([old])).toEqual({});
+  for (const file of [old, other]) cache.save(key(file.name), {...file.metadata, mediaType: 'tv', poster: '/old.jpg'});
+  expect(cache.reconcileFolders([old, other], [renamed, other])).toEqual(new Set([old.name, renamed.name]));
+  expect(cache.get(key(old.name))).toBeUndefined();
+  expect(cache.get(key(other.name))?.tmdbId).toBe(102);
+  cache.save(key(renamed.name), {...bad, mediaType: 'tv'});
+  cache.save(key(renamed.name), {mediaType: 'tv', tmdbId: 101});
+  await cache.flush();
+  const restored = new CatalogTitleCache();
+  await restored.hydrate();
+  expect(restored.get(key(renamed.name))).toEqual({mediaType: 'tv', tmdbId: 101});
+  expect(restored.get(key(old.name))).toBeUndefined();
+  expect(restored.reconcileFolders([renamed], [folder(1, renamed.name, 103)])).toEqual(new Set([renamed.name]));
+  expect(restored.get(key(renamed.name))).toBeUndefined();
+  await restored.flush();
 });
 
 test('visible titles get eight workers, then offscreen hydration gets four', async () => {

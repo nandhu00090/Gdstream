@@ -33,17 +33,46 @@ export class CatalogTitleCache {
   mayHave(key: string) { return !this.indexed || this.diskKeys.has(key); }
   get(key: string) { return this.titles.get(key); }
 
+  // Compare only siblings in the same Drive listing. Keep canonical
+  // TMDB records for other folders that still use those titles.
+  reconcileFolders(previous: any[], incoming: any[]) {
+    const folders = new Map(previous.filter(file => file.id && file.mimeType?.includes('folder'))
+      .map(file => [file.id, file]));
+    const changed = new Set<string>();
+    for (const file of incoming) {
+      if (!file.mimeType?.includes('folder')) continue;
+      const old = folders.get(file.id);
+      const before = old?.metadata?.tmdbId || old?.tmdbId;
+      const after = file.metadata?.tmdbId || file.tmdbId;
+      if (old && (old.name !== file.name || (before && after && before !== after))) {
+        changed.add(old.name);
+        changed.add(file.name);
+      }
+    }
+    for (const name of changed) {
+      const keys = [true, false].map(folder => metadataCacheKey(parseMediaFilename(name, folder)));
+      this.remove(keys.filter(key => this.titles.has(key)));
+    }
+    return changed;
+  }
+
   forFiles(files: any[]) {
     const entries: Record<string, DiscoveryMeta> = {};
     for (const file of files) {
       if (!file?.name) continue;
-      const info = parseMediaFilename(file.name, isSeriesContainerItem(file, file._studioInfo));
-      let cached = this.get(metadataCacheKey(info));
-      if (!cached && file.mimeType?.includes('folder') && !file._studioInfo) {
-        cached = this.get(metadataCacheKey({...info, isFolder: true}));
-        if (cached?.mediaType !== 'tv') continue;
-        if (cached.tmdbId) entries[file.name] = cached;
-      } else if (isUsableCachedMetadata(cached, info)) entries[file.name] = cached!;
+      const series = isSeriesContainerItem(file, file._studioInfo);
+      const pending = file.mimeType?.includes('folder') && !file._studioInfo && !series;
+      const info = parseMediaFilename(file.name, series || pending);
+      const key = metadataCacheKey(info);
+      const cached = this.get(key);
+      // A folder awaiting classification cannot inherit a namesake movie.
+      if (pending && !(cached?.mediaType === 'tv' && cached.tmdbId)) continue;
+      if (file.metadata?.mediaType === 'tv' && file.metadata.tmdbId && cached?.tmdbId &&
+          file.metadata.tmdbId !== cached.tmdbId) {
+        this.remove([key]);
+        continue;
+      }
+      if (isUsableCachedMetadata(cached, info)) entries[file.name] = cached!;
     }
     return entries;
   }
@@ -62,7 +91,10 @@ export class CatalogTitleCache {
   }
 
   save(key: string, meta: DiscoveryMeta) {
-    const merged = mergeTitleMetadata(this.get(key), meta);
+    const previous = this.get(key);
+    const rematched = meta.mediaType === 'tv' && meta.tmdbId &&
+      (previous?.mediaType === 'movie' || (previous?.tmdbId && previous.tmdbId !== meta.tmdbId));
+    const merged = rematched ? meta : mergeTitleMetadata(previous, meta);
     this.titles.set(key, merged);
     this.stage(key, merged);
   }

@@ -16,13 +16,22 @@ export type EpisodeMetadata = {
   seasonNumber: number; episodeNumber: number; episodeTitle: string; stillUrl: string | null;
   overview: string; runtime: number; rating: number; airDate: string;
 };
-type Season = {at: number; episodes: Record<number, EpisodeMetadata>};
-type Show = {at: number; hit: {id: number; name?: string; original_name?: string; poster_path?: string; backdrop_path?: string;
+type Season = {at: number; retryAfter?: number; episodes: Record<number, EpisodeMetadata>};
+type Show = {at: number; matchedKey?: string; hit: {id: number; media_type?: string; name?: string; original_name?: string; poster_path?: string; backdrop_path?: string;
   first_air_date?: string; original_language?: string; overview?: string; vote_average?: number; genre_ids?: number[]}};
 export const normalizeSeriesTitle = (title: string) => title.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ' ').trim();
 const showKey = (show: SeriesIdentity) => 'show.' + JSON.stringify([normalizeSeriesTitle(show.title), show.year || '']);
 const seasonKey = (id: number, season: number) => 'season.' + id + '.' + season;
 const fresh = (record?: {at: number}) => !!record && Date.now() - record.at < EPISODE_TTL;
+
+// Old 14-day records may predate release. Retry them on the first open,
+// then bound retries for shows whose publisher never supplies stills.
+const episodeRetry = 15 * 60 * 1000;
+const placeholder = (name?: string) => !name?.trim() || /^episode\s+\d+$/i.test(name.trim());
+function incompleteSeason(season: Season) {
+  const entries = Object.values(season.episodes);
+  return !entries.length || entries.some(ep => placeholder(ep?.episodeTitle) || !ep?.stillUrl);
+}
 
 export function episodeIdentity(file: any, seriesTitle = '', folderSeason = 1, parent = '') {
   if (!isVideoFileItem(file) || file.archiveFormat === 'ISO' || /\.iso$/i.test(file.name)) return;
@@ -78,7 +87,7 @@ export class EpisodeMetadataCache {
             if (!raw) continue;
             const record = JSON.parse(raw), k = key.slice(PREFIX.length);
             if (!Number.isFinite(record.at)) continue;
-            if (k.startsWith('show.') && record.hit?.id > 0) this.rememberShow(k, record);
+            if (k.startsWith('show.') && record.hit?.id > 0 && record.hit.media_type !== 'movie') this.rememberShow(k, record);
             if (k.startsWith('landscape.') && [record.english, record.neutral].every(path =>
                 path === null || (typeof path === 'string' && tmdbImagePath(path)))) {
               if (!record.regional || (typeof record.regional === 'string' && tmdbImagePath(record.regional))) {
@@ -112,9 +121,21 @@ export class EpisodeMetadataCache {
     if ((this.byId.get(record.hit.id)?.at || 0) <= record.at) this.byId.set(record.hit.id, record);
   }
 
+  forgetAlias(show: SeriesIdentity) {
+    const key = showKey(show);
+    const previous = this.shows.get(key);
+    if (!previous) return;
+    this.shows.delete(key);
+    if (this.byId.get(previous.hit.id) === previous) this.byId.delete(previous.hit.id);
+    this.changed();
+    void AsyncStorage.removeItem(PREFIX + key).catch(() => {});
+  }
+
   private show(show: SeriesIdentity) {
-    const exact = this.shows.get(showKey(show));
-    if (exact && (show.tmdbId ? exact.hit.id === show.tmdbId :
+    const key = showKey(show);
+    const exact = this.shows.get(key);
+    // A verified season subtitle need not equal the canonical series name.
+    if (exact && (show.tmdbId ? exact.hit.id === show.tmdbId : exact.matchedKey === key ||
       selectBestTmdbTvMatch([exact.hit], show.title, show.year || '', !!show.year, show.language))) return this.byId.get(exact.hit.id) || exact;
     if (show.tmdbId) return this.byId.get(show.tmdbId);
     // A folder can include a release year that is absent from its children's filenames.
@@ -178,24 +199,31 @@ export class EpisodeMetadataCache {
     await this.hydrate();
     const key = showKey(show), cached = this.show(show);
     if (cached && ((!mode && fresh(cached)) || !metadataEnabled)) {
-      if (this.shows.get(key) !== cached) {
-        this.rememberShow(key, cached);
-        await AsyncStorage.setItem(PREFIX + key, JSON.stringify(cached)).catch(() => {});
+      if (this.shows.get(key)?.hit.id !== cached.hit.id) {
+        const alias = {...cached, matchedKey: key};
+        this.rememberShow(key, alias);
+        this.changed();
+        await AsyncStorage.setItem(PREFIX + key, JSON.stringify(alias)).catch(() => {});
       }
       return cached.hit;
     }
     if (!metadataEnabled) return;
     return this.single(key + ':' + (show.tmdbId || '') + (mode || '') + (hints?.excludeId || ''), async () => {
+      const before = this.shows.get(key);
       let hit: Show['hit'] | undefined;
       if (show.tmdbId) {
         hit = await catalogJson(TMDB_API + '/tv/' + show.tmdbId);
-        if (hit?.id !== show.tmdbId) return cached?.hit;
+        if (hit?.id !== show.tmdbId || hit?.media_type === 'movie') return cached?.hit;
       } else {
         hit = await searchTmdbTitle('tv', metadataEnabled, show.title, show.year, show.language, mode, hints);
       }
       if (!hit?.id) return mode ? undefined : cached?.hit;
+      // A late lookup must not restore a retired identity after a rematch.
+      const current = this.shows.get(key);
+      if (before && !current) return;
+      if (!mode && !show.tmdbId && current && current !== before && current.hit.id !== hit.id) return current.hit;
       const old = cached?.hit.id === hit.id ? cached.hit : undefined;
-      const record: Show = {at: Date.now(), hit: {id: hit.id, name: hit.name || old?.name,
+      const record: Show = {at: Date.now(), matchedKey: key, hit: {id: hit.id, name: hit.name || old?.name,
         original_name: hit.original_name || old?.original_name, original_language: hit.original_language || old?.original_language,
         first_air_date: hit.first_air_date || old?.first_air_date, poster_path: hit.poster_path || old?.poster_path,
         backdrop_path: this.backdrop(hit.id)?.repairedPath || hit.backdrop_path || old?.backdrop_path, overview: hit.overview || old?.overview,
@@ -236,21 +264,26 @@ export class EpisodeMetadataCache {
       if (cancelled()) break;
       const key = seasonKey(id, n), cached = this.seasons.get(key);
       if (cached) this.warm(cached);
-      if (fresh(cached) || !metadataEnabled) continue;
+      const incomplete = cached && incompleteSeason(cached);
+      if (!metadataEnabled || (fresh(cached) && (!incomplete || (cached?.retryAfter || 0) > Date.now()))) continue;
       await this.single(key, async () => {
-        const raw = await catalogJson(`${TMDB_API}/tv/${id}/season/${n}`);
+        const url = `${TMDB_API}/tv/${id}/season/${n}`;
+        const raw = incomplete ? await catalogJson(url, 'reload') : await catalogJson(url);
         if (!Array.isArray(raw?.episodes) || (raw.season_number != null && raw.season_number !== n)) return;
         const episodes: Season['episodes'] = {...cached?.episodes};
         for (const ep of raw.episodes) {
           const number = Number(ep?.episode_number);
-          if (!(number > 0)) continue;
+          if (!Number.isSafeInteger(number) || number <= 0 || (ep.season_number != null && ep.season_number !== n)) continue;
           const old = episodes[number];
-          episodes[number] = {seasonNumber: n, episodeNumber: number, episodeTitle: ep.name || old?.episodeTitle || '',
-            stillUrl: displayArtwork(ep.still_path || old?.stillUrl, 'thumbnail') || null,
+          const name = typeof ep.name === 'string' ? ep.name.trim() : '';
+          episodes[number] = {seasonNumber: n, episodeNumber: number,
+            episodeTitle: placeholder(name) ? old?.episodeTitle || name : name,
+            stillUrl: displayArtwork(ep.still_path, 'thumbnail') || old?.stillUrl || null,
             overview: ep.overview || old?.overview || '', runtime: Number(ep.runtime) || old?.runtime || 0,
             rating: Number(ep.vote_average) || old?.rating || 0, airDate: ep.air_date || old?.airDate || ''};
         }
-        const record = {at: Date.now(), episodes};
+        const record: Season = {at: Date.now(), episodes};
+        if (incomplete && incompleteSeason(record)) record.retryAfter = record.at + episodeRetry;
         this.seasons.set(key, record);
         this.changed();
         this.warm(record);

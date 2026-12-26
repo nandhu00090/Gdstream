@@ -212,7 +212,7 @@ export const isSeriesContainerItem = (item: any, classified?: FolderClassificati
   if (!item || item.isZipEntry) return false;
   if (item.mimeType?.includes('folder')) {
     if (classified) return classified.kind === 'series';
-    if (item.metadata?.tmdbId && item.metadata.mediaType === 'tv') return true;
+    if (item.type === 'series' || item.metadata?.mediaType === 'tv') return true;
     return hasExplicitSeriesFolderMarker(String(item.name || ''));
   }
   const n = String(item.name || '');
@@ -462,6 +462,11 @@ export const isUsableCachedMetadata = (cached: any, info: ParsedMediaInfo): bool
   if (!cached || typeof cached !== 'object') return false;
   if (!cached.poster && !(Number.isSafeInteger(cached.tmdbId) && cached.tmdbId > 0)) return false;
   if (isStaleMovieCache(cached, info)) return false;
+  if (info.isFolder || info.seasonEpisode || info.seasonNum) {
+    if (cached.mediaType === 'movie' || cached.media_type === 'movie') return false;
+    // Legacy IMDb suggestions could have been labelled TV solely by the caller.
+    if (!cached.tmdbId && info.yearExplicit && cached.year && Math.abs(Number(cached.year) - Number(info.year)) > 1) return false;
+  }
   if (TWO_YEARS_RE.test(String(cached.title || '')) || TWO_YEARS_RE.test(info.searchTitle)) return false;
   return true;
 };
@@ -536,7 +541,7 @@ export function sequelSearchQueries(title: string) {
   return [title, spaced, roman, numberedTitle(title)];
 }
 
-function titleIdentity(title: string) {
+export function titleIdentity(title: string) {
   return sequelSearchTitle(title).toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 

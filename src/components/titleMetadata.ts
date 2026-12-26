@@ -89,14 +89,15 @@ export function mergeTitleMetadata(previous: DiscoveryMeta | undefined, incoming
     detailBackdrops: stills?.length ? stills : otherArt.detailBackdrops?.filter(distinct)};
 }
 
-export function titleMeta(file: any, map: Record<string, DiscoveryMeta>): DiscoveryMeta {
+export function titleMeta(file: any, map: Record<string, DiscoveryMeta>, series = false): DiscoveryMeta {
   let meta: DiscoveryMeta | undefined = file?.metadata;
-  if (file?.tmdbId && !meta?.tmdbId) meta = {...meta, tmdbId: file.tmdbId};
+  if (series && meta?.mediaType === 'movie') meta = undefined;
+  else if (file?.tmdbId && !meta?.tmdbId) meta = {...meta, tmdbId: file.tmdbId};
   const names = [...(file?._versions || []).map((v: any) => v.name), file?.name]
     .filter(name => name && (!file?._folderName || !isQualityOnlyTitle(parseMediaFilename(name).cleanTitle)));
   const aliases = [file?.outerName, ...names, file?._folderName];
   for (const name of new Set(aliases)) {
-    if (name && map[name]) meta = mergeTitleMetadata(meta, map[name]);
+    if (name && map[name] && !(series && map[name].mediaType === 'movie')) meta = mergeTitleMetadata(meta, map[name]);
   }
   return meta || empty;
 }
@@ -120,6 +121,10 @@ export function editionCacheKeys(files: any[]) {
 
 export function mergeCatalogMetadata(map: Record<string, DiscoveryMeta>, changes: Record<string, DiscoveryMeta>) {
   const result = {...map};
-  for (const [name, meta] of Object.entries(changes)) result[name] = mergeTitleMetadata(map[name], meta);
+  for (const [name, meta] of Object.entries(changes)) {
+    const old = map[name];
+    result[name] = meta.mediaType === 'tv' && meta.tmdbId && old?.mediaType === 'movie'
+      ? meta : mergeTitleMetadata(old, meta);
+  }
   return result;
 }

@@ -86,7 +86,8 @@ function repairImageSet(raw: any): Images | undefined {
 }
 
 export function artworkTarget(meta: DiscoveryMeta | undefined, series: boolean, title = '', year = '') {
-  const kind: Kind = meta?.mediaType || (series ? 'tv' : 'movie');
+  if (series && meta?.mediaType === 'movie') meta = undefined;
+  const kind: Kind = series ? 'tv' : meta?.mediaType || 'movie';
   const name = meta?.title || title;
   const id = validTmdbId(meta?.tmdbId) ? meta.tmdbId : 0;
   if (!id && !name) return '';
@@ -145,6 +146,16 @@ export class TitleArtworkCache {
     const backdrop = landscapeUrl(row.art);
     if (backdrop) return {backdrop, detailBackdrops: row.art.detailBackdrops, backdropCheckedAt: row.backdropCheckedAt};
   }
+  forgetAlias(kind: Kind, title: string, year: string) {
+    const key = storageId([kind, 0, title, year, '', '']);
+    this.retry.delete(key);
+    this.pending.delete(key);
+    if (this.saved.delete(key)) {
+      stageTmdbRecord(prefix + key, null);
+      this.listeners.forEach(fn => fn());
+    }
+  }
+
   resolvedId(kind: Kind, title: string, year: string) {
     const id = this.saved.get(storageId([kind, 0, title, year, '', '']))?.resolvedId;
     return validTmdbId(id) ? id : undefined;
@@ -255,6 +266,7 @@ export class TitleArtworkCache {
         (report.errors.length ? ' ' + report.errors.join(' ') : ''));
     };
     const request = this.fetch(fields, metadataEnabled, forWatchNext, repair, report, refreshLogo).then(result => {
+      if (this.pending.get(key)?.request !== request) return null;
       const now = Date.now();
       const row: SavedArtwork = {at: now, logoCheckedAt: now, landscapeChecked: true, heroPairChecked: true, ...result};
       if (refreshLogo && old?.art) {
@@ -281,7 +293,9 @@ export class TitleArtworkCache {
       log(old?.art ?? null, true);
       this.retry.set(key, Date.now() + 15 * 60000);
       return old?.art || null;
-    }).finally(() => this.pending.delete(key));
+    }).finally(() => {
+      if (this.pending.get(key)?.request === request) this.pending.delete(key);
+    });
     this.pending.set(key, {request, refreshAt});
     return request;
   }

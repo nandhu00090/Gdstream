@@ -107,7 +107,7 @@ function SeriesArtwork({image, titled, title, reduced, loaded, reject}: {
 }
 
 type Props = {
-  rootTop: number; quality?: string;
+  rootTop: number; quality?: string; seriesId?: number;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
@@ -116,7 +116,7 @@ type Props = {
 };
 const episodeKey = (row: SeriesEpisodeRow) => row.key;
 
-export function SeriesDetail({title, rootTop, quality, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({title, seriesId, rootTop, quality, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -149,8 +149,9 @@ export function SeriesDetail({title, rootTop, quality, overview, backdrop, lands
   const candidates = [english, displayArtwork(landscape?.neutral, 'hero', large), displayArtwork(backdrop, 'hero', large)];
   // The route is keyed by show. Once a landscape is ready, keep it through
   // late metadata upgrades so a second landscape cannot replace it mid-fade.
-  const [ready, setReady] = useState(() => candidates.find(uri => uri && loadedBackdrops.has(uri)));
-  const image = ready && !failed.includes(ready) ? ready : candidates.find(uri => uri && !failed.includes(uri));
+  const [ready, setReady] = useState(() => ({seriesId, uri: candidates.find(uri => uri && loadedBackdrops.has(uri))}));
+  const rematched = ready.seriesId && seriesId && ready.seriesId !== seriesId;
+  const image = !rematched && ready.uri && !failed.includes(ready.uri) ? ready.uri : candidates.find(uri => uri && !failed.includes(uri));
   const titled = !!image && image === english;
   const rejectImage = () => {
     if (image) setFailed(previous => previous.includes(image) ? previous : [...previous, image]);
@@ -197,7 +198,7 @@ export function SeriesDetail({title, rootTop, quality, overview, backdrop, lands
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const heroArt = <CatalogArtMotion active={visible}>
     <SeriesArtwork image={image}
-      title={title} titled={titled} reduced={reduced} loaded={setReady} reject={rejectImage}/>
+      title={title} titled={titled} reduced={reduced} loaded={uri => setReady({seriesId, uri})} reject={rejectImage}/>
     <View style={s.gradient} pointerEvents="none"/>
   </CatalogArtMotion>;
   const gutters = {paddingLeft: insets.left + 16, paddingRight: insets.right + 16};

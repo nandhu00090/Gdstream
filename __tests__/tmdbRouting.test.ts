@@ -5,6 +5,7 @@ import {bindTmdbSession} from '../src/auth/tmdbSession';
 import {TMDB_API, TMDB_IMAGES} from '../tmdbEndpoints';
 import {artworkTarget, titleArtwork, TitleArtworkCache} from '../src/components/tmdbArtwork';
 import {CollectionMetadataCache} from '../src/components/collectionMetadata';
+import {parseMediaFilename, isUsableCachedMetadata} from '../mediaClassification';
 import {searchTmdbTitle} from '../src/components/tmdbSearch';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -202,6 +203,43 @@ test('first search accepts a numeric subtitle match and fetches full details thr
     expect(init.headers.Authorization).toBe('Bearer initial');
     expect(init.headers.Origin).toBeUndefined();
   }
+});
+
+test('a season-subtitled folder matches the verified Harry Potter TV series and never the movie', async () => {
+  const full = "Harry Potter and the Philosopher's Stone";
+  const info = parseMediaFilename(full + ' (2026)', true);
+  const movie = {id: 801, media_type: 'movie', title: full, release_date: '2001-11-16'};
+  const other = {id: 802, name: 'Harry Potter', first_air_date: '2026-01-01', popularity: 1000};
+  const series = {id: 803, name: 'Harry Potter', first_air_date: '2026-10-01', poster_path: '/magic.jpg'};
+  const stale = {mediaType: 'movie' as const, tmdbId: movie.id, year: '2001', poster: '/old.jpg'};
+  expect(isUsableCachedMetadata(stale, info)).toBe(false);
+  expect(JSON.parse(artworkTarget(stale, true, info.searchTitle, info.year)).slice(0, 2)).toEqual(['tv', 0]);
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('/search/tv?')) return response(200, {results: url.includes('query=Harry%20Potter&')
+      ? [movie, other, series] : []});
+    if (url.includes('/tv/802')) return response(200, {...other, seasons: [{name: 'Another story'}]});
+    if (url.includes('/tv/803')) return response(200, {...series, seasons: [
+      {name: full.replace("'", '’'), season_number: 1, air_date: '2026-10-01'}]});
+    return response(404);
+  });
+  const resolved = await resolveTitleMetadata('tv', true, info.searchTitle, info.year, '', stale);
+  expect(resolved?.meta).toMatchObject({tmdbId: 803, mediaType: 'tv', year: '2026', title: 'Harry Potter'});
+  expect(resolved?.meta.poster).toContain('/magic.jpg');
+  expect(urls()[0]).toContain('query=' + encodeURIComponent(full));
+  expect(urls()).toContain(proxy + '/search/tv?query=Harry%20Potter&first_air_date_year=2026');
+  expect(urls()).toContain(proxy + '/tv/803');
+  expect(urls().every(url => url.startsWith(proxy + '/search/tv?') || url.startsWith(proxy + '/tv/80'))).toBe(true);
+  expect(urls().some(url => url.includes('/801'))).toBe(false);
+});
+
+test('a common leading prefix needs season evidence, even with a matching year', async () => {
+  fetchMock.mockImplementation(async (url: string) => response(200, url.includes('/search/tv?')
+    ? {results: [{id: 701, name: 'Blue Sky', first_air_date: '2026-01-01'},
+        {id: 702, title: 'Blue Sky Above Us', media_type: 'movie', release_date: '2026-01-01'}]}
+    : {id: 701, seasons: [{name: 'Season 1'}]}));
+  expect(await searchTmdbTitle('tv', true, 'Blue Sky Above Us', '2026')).toBeNull();
+  expect(urls()).toContain(proxy + '/tv/701');
+  expect(urls().some(url => url.includes('/movie'))).toBe(false);
 });
 
 test('a stale TV ID can recover the parent series despite initials, season subtitle and season year', async () => {
