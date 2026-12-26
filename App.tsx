@@ -107,6 +107,7 @@ import {
   BitrateMeterBar,
   MiniEqualizerPulse,
   AnimationActiveProvider,
+  useContinueWatchingPush,
   useIsAppActive,
 } from './LoadingAnimations';
 import { catalogRequest, catalogJson, inCatalogSlot } from './catalogRequests';
@@ -1638,6 +1639,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [dockInsets, measureDockInsets] = useHomeDockInsets(appInForeground && !immersive);
   const [chromeHeight, setChromeHeight] = useState(homeHeaderTop + 52);
   const reduceChromeMotion = useReducedMotion();
+  const historyPush = useContinueWatchingPush(reduceChromeMotion);
+  const railEntry = !!committedFile?._fromHistoryRail && !activeTrailer;
   const {bridge: posterBridge, screen: movieExit} = usePosterMotion();
   // Only pass the row's cached artwork to Details. Its native view stays in the list.
   const episodePreview = useRef<{keys: string[]; uri: string} | null>(null);
@@ -2205,12 +2208,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     detailScroll.current?.scrollTo?.({y: 0, animated: false});
   }, [detailFocused, detailScrollY]);
   const expandedSession = useRef<typeof session>(null);
-  const inlineReveal = useMemo(() => new Animated.Value(inlineLayout && !reduceChromeMotion &&
+  const inlineReveal = useMemo(() => new Animated.Value(inlineLayout && !railEntry && !reduceChromeMotion &&
     (!session || expandedSession.current !== session) ? 0 : 1),
     [inlineLayout, reduceChromeMotion]);
   React.useLayoutEffect(() => {
     if (!inlineLayout) { expandedSession.current = null; return; }
-    if (reduceChromeMotion || (session && expandedSession.current === session)) return;
+    if (railEntry || reduceChromeMotion || (session && expandedSession.current === session)) return;
     const fade = Animated.timing(inlineReveal, {toValue: 1, duration: 180, easing: Easing.out(Easing.cubic),
       isInteraction: false, useNativeDriver: true});
     fade.start();
@@ -4892,8 +4895,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       isoPending: true, metadata: meta, _resumeArt: meta, _resumeSpecs: exact?.mediaInfo};
   };
 
-  const resumeFromHistory = async (row: WatchEntry) => {
+  const resumeFromHistory = async (row: WatchEntry, fromRail = false) => {
     if (expandPlaying(undefined, row.mediaKey)) return;
+    if (fromRail) {
+      posterBridge.interrupt();
+      posterBridge.source = null;
+      historyPush.start();
+    }
     stopIntroSound();
     const request = ++archiveOpenRequestRef.current;
     fromContinueWatching.current = true;
@@ -4903,7 +4911,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     // A bare E01 filename has no season until the archive entry resolves.
     // Keep the interim image out of episode discovery and its hydration queue.
-    const previewFile = resumePreview(row);
+    const previewFile = {...resumePreview(row), _fromHistoryRail: fromRail};
     openFile(previewFile);
     try {
       if (owner.current) {
@@ -4912,6 +4920,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       }
       const file = await resolveHistoryFile(row);
       if (request !== archiveOpenRequestRef.current) return;
+      file._fromHistoryRail = fromRail;
       file.metadata = previewFile.metadata;
       file._resumeSpecs = previewFile._resumeSpecs;
       setVersionGroup([file]);
@@ -5952,13 +5961,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const episode = previewing ? selectedEpisode : playingEpisode || (file === selectedFile ? selectedEpisode : undefined);
     const loading = streamLoading;
     const cover = file && <StreamLoadingCover file={file} episode={episode} loading={loading}
+      entryStyle={railEntry && file === committedFile && !docked ? historyPush.cover : undefined}
       reduced={reduceChromeMotion} meta={file._resumeArt ?? (previewing ? inspectedArt : playingArt)}
       parent={episode ? metadataMap[episode.show.title] || (file === selectedFile ? seriesArt : undefined) : undefined}/>;
     const utility = (id: string, label: string, icon: string, press: () => void) =>
       <FocusableButton catalog touchScaleOnly activeScale={0.92} glowBorderRadius={22} focusId={id} accessibilityRole="button" accessibilityLabel={label} style={styles.netflixCircleBtn} onPress={press}>
         <Icon name={icon} size={23} color="white" /></FocusableButton>;
     if (playMode === 'resuming') return <Animated.View testID="stream-start" pointerEvents="box-none"
-      style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'},
+      style={[styles.playerWrapper, {alignItems: 'center', justifyContent: 'center'}, railEntry && styles.browseRoot,
         launchingInline && {height: bounds.below, bottom: undefined, paddingTop: dockInsets.top, opacity: inlineReveal}]}>
       {cover}
       {launchingInline && <FocusLayerContext.Provider value="player">
@@ -6544,10 +6554,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           slot. Only the content fades, so a late surface cannot expose Home. */}
       <Motion.View testID="watch-details" collapsable={false}
         style={[styles.detailScreen, activeTrailer ? {top: bounds.below} :
-          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, detailRoute ? [styles.browseRoot, detailMotion.screen] : inlineSession ? detailsOpacity : movieExit]}
+          inline && {paddingTop: bounds.below, backgroundColor: '#0B0D12'}, railEntry && styles.browseRoot,
+          detailRoute ? [styles.browseRoot, detailMotion.screen] : inlineSession ? detailsOpacity : movieExit]}
         pointerEvents={downloadsOverDetail || launchingInline ? 'none' : 'box-none'}
         importantForAccessibility={downloadsOverDetail ? 'no-hide-descendants' : 'auto'}>
-        <Motion.View pointerEvents="box-none" style={styles.catalogViewport}>
+        <Motion.View pointerEvents="box-none" testID={railEntry ? 'history-entry-details' : undefined}
+          style={[styles.catalogViewport, railEntry && historyPush.details]}>
         <Animated.ScrollView
           key={detailMountKey} ref={detailScroll} testID="detail-scroll"
           focusable={false}
@@ -7337,7 +7349,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const resumeCard = useCallback((id: string) => {
     const {resume, items} = historyActions.current;
     const item = items.find(candidate => candidate.id === id);
-    if (item) void resume(item._history);
+    if (item) void resume(item._history, true);
   }, []);
   const detailsCard = useCallback((id: string) => {
     const {details, items} = historyActions.current;

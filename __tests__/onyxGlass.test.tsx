@@ -174,6 +174,44 @@ test('Fire TV Select holds never open a reaction picker and a normal click toggl
 });
 
 
+test.each([false, true])('all four mobile tab centers stay fixed and the pill tracks one slot (Filter visible %s)', async filtered => {
+  const ids = ['all', 'movies', 'series', 'watchlist'];
+  const labels = ['Home', 'Movies', 'Series', 'My List'];
+  const dock = (category: string) => <LiquidBottomBar category={category} filtered={filtered} Button={Button}
+    select={jest.fn()} openFilters={jest.fn()} insets={{left: 0, right: 0, bottom: 0}}/>;
+  await tap(() => { tree = Renderer.create(dock('all')); });
+  const get = (testID: string) => tree.root.findByProps({testID});
+  const style = (id: string) => StyleSheet.flatten(get(id).props.style);
+  for (const width of [327, 512]) {
+    await tap(() => get('dock-tabs').props.onLayout({nativeEvent: {layout: {width}}}));
+    const inner = width - (filtered ? width / 5 : 0);
+    const slotWidth = inner / 4;
+    for (const index of [0, 1, 2, 3, 1, 0]) {
+      await tap(() => tree.update(dock(ids[index])));
+      ids.forEach((id, i) => {
+        const slot = style('dock-slot-' + id);
+        expect(slot).toMatchObject({flex: 1, flexBasis: 0, minWidth: 0, alignItems: 'center', justifyContent: 'center'});
+        expect(slot.transform[0].translateX.__getValue()).toBe(0);
+        const button = get('dock-slot-' + id).findByType(Button);
+        expect(button.props.accessibilityLabel).toBe(labels[i]);
+        expect(StyleSheet.flatten(button.props.style)).toMatchObject({flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center'});
+        if (i === index) {
+          const caption = button.findByType(Text);
+          expect(caption.props.numberOfLines).toBe(1);
+          expect(StyleSheet.flatten(caption.parent!.props.style)).toMatchObject({position: 'absolute', left: 0, right: 0});
+        }
+      });
+      const pill = style('dock-pill');
+      const x = pill.transform[0].translateX.__getValue();
+      expect(pill.width).toBeCloseTo(slotWidth);
+      expect(x).toBeCloseTo(index * slotWidth);
+      const glass = style('dock-pill-glass');
+      expect(x + glass.left + glass.width / 2 + glass.transform[0].translateX.__getValue())
+        .toBeCloseTo(inner * [.125, .375, .625, .875][index]);
+    }
+  }
+});
+
 test('the mobile dock slides the slate-blue pill and reveals Filter as a matching fifth slot', async () => {
   const detect = jest.spyOn(PanResponder, 'create');
   const native = {tick: jest.fn(), impact: jest.fn(), getConstants: () => ({})};
@@ -209,7 +247,7 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
   const glassPill = {backgroundColor: 'rgba(96, 145, 220, 0.22)', borderColor: 'rgba(165, 200, 255, 0.24)',
     borderTopColor: 'rgba(189, 218, 255, 0.40)', borderWidth: 1, borderRadius: 24, top: 5, bottom: 5};
   expect(style('liquid-bottom-bar')).toMatchObject({borderRadius: 30, overflow: 'hidden'});
-  expect(style('dock-pill')).toMatchObject(glassPill);
+  expect(style('dock-pill-glass')).toMatchObject(glassPill);
   check(false);
   expect(await swipe(8)).toBe(false);
   expect(await swipe(32, 40)).toBe(false);
@@ -218,14 +256,14 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
     const button = tree.root.findByProps({accessibilityLabel: label});
     await tap(button.props.onPress);
     expect(button.findByType(Text).props.children).toBe(label);
-    expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(4 + i * 90);
+    expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(i * 90);
   }
   expect(native.tick).toHaveBeenCalledTimes(3);
   expect(await swipe(32)).toBe(true);
   expect(native.impact).toHaveBeenCalledTimes(1);
   check(true);
   const filter = () => tree.root.findByProps({focusId: 'dock_filter'});
-  expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(211);
+  expect(style('dock-pill').transform[0].translateX.__getValue()).toBe(3 * 72);
   expect(style('dock-filter-slot').width).toBe(72);
   expect(style('dock-filter-divider')).toMatchObject({width: 1, height: 24, backgroundColor: 'rgba(148, 184, 255, 0.16)'});
   expect(filter().findByType(Text).props.children).toBe('Filter');
@@ -251,8 +289,8 @@ test('the mobile dock slides the slate-blue pill and reveals Filter as a matchin
   await delay(3500);
   check(false);
   await update(true, false);
-  expect(style('dock-filter-pill')).toMatchObject({...glassPill, width: style('dock-pill').width});
-  expect(style('dock-filter-pill').transform[0].scaleX).toBe(style('dock-pill').transform[1].scaleX);
+  expect(style('dock-filter-pill')).toMatchObject({...glassPill, width: style('dock-pill-glass').width});
+  expect(style('dock-filter-pill').transform[0].scaleX).toBe(style('dock-pill-glass').transform[1].scaleX);
   expect(style('filter-active-dot').backgroundColor).toBe('#A9E9FF');
   expect(StyleSheet.flatten(filter().findByType(Text).props.style).color).toBe('#FFFFFF');
   expect(await swipe(-40)).toBe(false);

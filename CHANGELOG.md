@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.18]
+
+- Keep the four bottom tabs evenly spaced and center the sliding pill as labels change.
+- Open Continue Watching with a 140 ms depth push while playback starts. Reduced Motion uses a fade.
+
 ## [2.0.19-motion.17]
 
 - Keep movie posters flying on cold starts and after scrolling by using the tap and card layout when Android cannot immediately measure the artwork.

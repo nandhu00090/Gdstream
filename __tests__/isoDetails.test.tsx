@@ -6101,6 +6101,54 @@ test.each(['Resume', 'Continue Watching'])('%s keeps cached credits, related tit
   }
 }, 30000);
 
+test.each([false, true])('Continue Watching starts one 140 ms entry on tap without waiting to resume (reduced %s)', async reduced => {
+  const vault = NativeModules.SecurityVault;
+  const movie = {name: 'Sundown.2026.mkv', id: 'sun', mimeType: 'video/x-matroska'};
+  const row = watchRecord(movie, '/0:/', 'https://library', {poster: '/sun.jpg'}, 80, 800, 1)!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  vault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [movie]}}));
+  const preference = jest.mocked(AccessibilityInfo.isReduceMotionEnabled);
+  const initial = preference.getMockImplementation()!;
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  try {
+    preference.mockResolvedValue(reduced);
+    await mount();
+    let ready!: () => void;
+    vault.prepareArchivePlayback.mockImplementationOnce(() => new Promise<void>(resolve => { ready = resolve; }));
+    const push = jest.fn(() => .5);
+    timing.mockImplementation((to: number, options: any, done?: Function) =>
+      to === 1 && options?.duration === 140 ? push() : previous(to, options, done));
+    const card = renderer.root.findByProps({focusId: 'cw_play_0'});
+    await Renderer.act(async () => {
+      card.props.onPress();
+      expect(push).toHaveBeenCalledTimes(1);
+    });
+    // No frame, timer or animation completion has run before native preparation.
+    expect(vault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+    expect(push.mock.invocationCallOrder[0]).toBeLessThan(vault.prepareArchivePlayback.mock.invocationCallOrder[0]);
+    const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
+    const checkEntry = () => {
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+      expect(style('watch-details').backgroundColor).toBe('#08090D');
+      expect(style('stream-loading-cover').backgroundColor).toBe('#08090D');
+      for (const id of ['history-entry-cover', 'history-entry-details']) {
+        expect(style(id)).toMatchObject({opacity: reduced ? .5 : .75,
+          transform: reduced ? [] : [{translateY: 6}, {scale: .985}]});
+      }
+    };
+    checkEntry();
+    expect(style('stream-start').opacity.__getValue()).toBe(1);
+    await Renderer.act(async () => ready());
+    expect(renderer.root.findByType('Video' as any).props.source.startPosition).toBe(80000);
+    checkEntry();
+  } finally {
+    timing.mockImplementation(previous);
+    preference.mockImplementation(initial);
+  }
+}, 30000);
+
 test('Continue Watching expands the exact playing movie without preparing another stream', async () => {
   const vault = NativeModules.SecurityVault;
   const movie = {name: 'North.2024.mkv', id: 'tracked', mimeType: 'video/x-matroska'};

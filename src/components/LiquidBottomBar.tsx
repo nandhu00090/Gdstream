@@ -143,8 +143,8 @@ function MobileDockItem({icon, label, active, dot = false, opacity, emphasis, pu
       <Icon name={icon} size={22} color={active ? '#FFFFFF' : mutedSlate}/>
       {dot && <View pointerEvents="none" testID="filter-active-dot" style={s.activeDot}/>}
     </Animated.View>
-    {label && <Animated.View pointerEvents="none" style={{position: 'absolute', bottom: 9, opacity: opacity ?? 1}}>
-      <Text numberOfLines={1} style={[s.label, !active && !opacity && s.mutedLabel]}>{label}</Text>
+    {label && <Animated.View pointerEvents="none" style={[s.tabCaption, {opacity: opacity ?? 1}]}>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={[s.label, !active && !opacity && s.mutedLabel]}>{label}</Text>
     </Animated.View>}
   </>;
 }
@@ -215,12 +215,13 @@ function MobileDock({savePulse, category, select, insets, Button, filtered, open
   const motion = useMemo(() => {
     const full = width / tabs.length;
     const compression = filterSlot / tabs.length;
-    const slotWidth = Animated.subtract(full, Animated.multiply(slide, compression));
+    const innerWidth = width - (shown ? filterSlot : 0);
+    const slotWidth = innerWidth / tabs.length;
+    const slidingWidth = Animated.subtract(full, Animated.multiply(slide, compression));
     const pillWidth = Math.max(1, Math.min(112, full - 8));
     const compactWidth = Math.max(1, Math.min(112, full - compression - 8));
-    const center = Animated.multiply(Animated.add(selection, 0.5), slotWidth);
     return {
-      pillWidth, pillX: Animated.subtract(center, pillWidth / 2),
+      slotWidth, pillWidth, pillX: Animated.multiply(selection, slidingWidth),
       pillScale: slide.interpolate({inputRange: [0, 1], outputRange: [1, compactWidth / pillWidth]}),
       filterX: slide.interpolate({inputRange: [0, 1], outputRange: [filterSlot, 0]}),
       // Layout establishes the final hit areas. Translate their centers for the duration of the spring.
@@ -241,16 +242,23 @@ function MobileDock({savePulse, category, select, insets, Button, filtered, open
       <GlassSurface radius={dockHeight / 2} active={blurActive}/>
       <View testID="dock-tabs" onLayout={measure} {...pan.panHandlers} style={[s.track, s.clip, {paddingRight: shown ? filterSlot : 0}]}>
         {width > 0 && index >= 0 && <Animated.View pointerEvents="none" testID="dock-pill"
-          style={[s.pill, {width: motion.pillWidth, transform: [{translateX: motion.pillX}, {scaleX: motion.pillScale}]}]}>
-          <View style={s.pillSheen}/>
+          style={[s.pillSlot, {width: motion.slotWidth, transform: [{translateX: motion.pillX}]}]}>
+          {/* Center the inset glass inside the moving slot. During Filter reveal
+              its center follows the same half-slot correction as the first icon. */}
+          <Animated.View testID="dock-pill-glass" style={[s.pill, {
+            left: (motion.slotWidth - motion.pillWidth) / 2, width: motion.pillWidth,
+            transform: [{translateX: motion.tabX[0]}, {scaleX: motion.pillScale}],
+          }]}>
+            <View style={s.pillSheen}/>
+          </Animated.View>
         </Animated.View>}
         {tabs.map(({id, label, icon}, i) => {
           const selected = id === category;
-          return <Animated.View key={id} style={[s.slot, {transform: [{translateX: motion.tabX[i]}]}]}>
+          return <Animated.View key={id} testID={'dock-slot-' + id} style={[s.tabSlot, {transform: [{translateX: motion.tabX[i]}]}]}>
             <Button catalog Component={TactileSpringPressable} scaleOnly activeScale={reduced ? 1 : 0.94} focusId={'dock_' + id} accessibilityRole="tab" accessibilityLabel={label}
               accessibilityState={{selected}} accessibilityActions={selected ? [{name: 'filters', label: 'Filter and sort'}] : undefined}
               onAccessibilityAction={(event: {nativeEvent: {actionName: string}}) => { if (event.nativeEvent.actionName === 'filters') open(); }}
-              style={s.button} focusedStyle={glass.focus} onPress={() => { if (!selected) { navigationHaptics.selection(); select(id); } }}>
+              style={[s.button, s.tabButton]} focusedStyle={glass.focus} onPress={() => { if (!selected) { navigationHaptics.selection(); select(id); } }}>
               <MobileDockItem icon={icon} active={selected} label={selected || (transfer && i === origin) ? label : undefined}
                 opacity={selected ? transfer?.incoming : i === origin ? transfer?.out : undefined}
                 emphasis={selected ? transfer?.emphasis : undefined} pulse={id === 'watchlist' && !reduced ? savePulse : undefined}/>
@@ -297,6 +305,10 @@ const s = StyleSheet.create({
   mobileBar: {height: dockHeight, borderRadius: dockHeight / 2, overflow: 'hidden', justifyContent: 'center'},
   track: {height: dockHeight - 1, flexDirection: 'row', alignItems: 'center'},
   clip: {overflow: 'hidden'},
+  pillSlot: {position: 'absolute', left: 0, top: 0, bottom: 0},
+  tabSlot: {flex: 1, flexBasis: 0, minWidth: 0, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center'},
+  tabButton: {minWidth: 0, alignSelf: 'stretch', margin: 3},
+  tabCaption: {position: 'absolute', bottom: 9, left: 0, right: 0, paddingHorizontal: 2, alignItems: 'center'},
   pill: {position: 'absolute', top: 5, bottom: 5, left: 0, borderRadius: 24, borderWidth: 1,
     backgroundColor: 'rgba(96, 145, 220, 0.22)', borderColor: 'rgba(165, 200, 255, 0.24)',
     borderTopColor: 'rgba(189, 218, 255, 0.40)'},

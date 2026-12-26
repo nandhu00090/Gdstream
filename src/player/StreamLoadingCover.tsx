@@ -1,5 +1,6 @@
 import React, {useLayoutEffect, useMemo, useState} from 'react';
 import {Animated, Easing, Image, StyleSheet, View} from 'react-native';
+import Motion, {type useAnimatedStyle} from 'react-native-reanimated';
 import {parseMediaFilename} from '../../mediaClassification';
 import {episodeMetadata, type episodeIdentity} from '../components/episodeMetadata';
 import {artworkResizeMethod, displayArtwork} from '../components/imageSizing';
@@ -56,7 +57,9 @@ function Artwork({file, episode, meta, parent, trailer}: Subject) {
 }
 
 // A fresh opaque layer on each load also interrupts a previous first-frame fade.
-export function StreamLoadingCover({loading, reduced, ...subject}: Subject & {loading: boolean; reduced: boolean}) {
+export function StreamLoadingCover({loading, reduced, entryStyle, ...subject}: Subject & {
+  loading: boolean; reduced: boolean; entryStyle?: ReturnType<typeof useAnimatedStyle>;
+}) {
   const opacity = useMemo(() => new Animated.Value(1), [loading]);
   const [visible, setVisible] = useState(loading);
   useLayoutEffect(() => {
@@ -69,13 +72,22 @@ export function StreamLoadingCover({loading, reduced, ...subject}: Subject & {lo
     return () => fade.stop();
   }, [loading, visible, opacity, reduced]);
   if (!loading && (!visible || reduced)) return null;
-  return <Animated.View testID="stream-loading-cover" pointerEvents="none" style={[styles.cover, {opacity}]}>
+  const content = <>
     <Artwork {...subject}/>
     {loading && <StudioSpinner centered caption={subject.trailer ? 'Loading trailer...' : 'Loading stream...'} />}
+  </>;
+  // Animate only the cover content. The opaque backing and decoder surface
+  // remain stationary until the normal first-frame fade reveals playback.
+  return <Animated.View testID="stream-loading-cover" pointerEvents="none"
+    style={[styles.cover, entryStyle && styles.obsidian, {opacity}]}>
+    {entryStyle ? <Motion.View testID="history-entry-cover" style={[styles.cover, styles.obsidian, entryStyle]}>
+      {content}
+    </Motion.View> : content}
   </Animated.View>;
 }
 
 const styles = StyleSheet.create({
   cover: {...StyleSheet.absoluteFill, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center'},
+  obsidian: {backgroundColor: '#08090D'},
   scrim: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.48)'},
 });

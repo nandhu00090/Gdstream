@@ -17,11 +17,35 @@ import {
   ViewStyle,
 } from 'react-native';
 
+import {Easing as MotionEasing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {useReducedMotion} from './src/components/OnyxGlass';
 import {MicroPill} from './src/components/CatalogArt';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const AnimatedImage = Animated.createAnimatedComponent(Image);
+
+// Start once on tap. Both surfaces follow the same clock even when the
+// loading preview is replaced by a live player during the first frame.
+export function useContinueWatchingPush(reduced: boolean) {
+  const phase = useSharedValue(1);
+  const start = () => {
+    phase.value = 0;
+    phase.value = withTiming(1, reduced
+      ? {duration: 140, easing: MotionEasing.linear, reduceMotion: ReduceMotion.Never}
+      : {duration: 140, easing: MotionEasing.out(MotionEasing.cubic)});
+  };
+  const entry = () => {
+    'worklet';
+    const p = phase.value;
+    return {
+      opacity: reduced ? p : 1 - (1 - p) * (1 - p),
+      transform: reduced || p === 1 ? [] : [{translateY: 12 * (1 - p)}, {scale: .97 + .03 * p}],
+    };
+  };
+  const cover = useAnimatedStyle(entry);
+  const details = useAnimatedStyle(entry);
+  return {start, cover, details};
+}
 
 // Shared single AppState listener so all ambient loops pause cleanly in background
 const appActiveSubscribers = new Set<(active: boolean) => void>();
