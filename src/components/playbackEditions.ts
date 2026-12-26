@@ -17,7 +17,7 @@ export function playbackEditions(file: any, path: string, groups: (any[] | undef
   for (const group of groups) {
     if (group && group.length > 1 && editionIndex(group, file, path) >= 0) return group;
   }
-  // The catalog groups movies, but the episode browser keeps each encode as a separate row.
+  // Cold playback can precede the grouped Series listing. Recover matching encodes from the raw siblings.
   const episode = episodeIdentity(file, show, 1, path);
   if (!episode) return [file];
   const editions = [file];

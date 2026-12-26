@@ -8,7 +8,7 @@ export function episodePresentation(name: string, metadataTitle?: string, season
   const code = 'S' + String(series).padStart(2, '0') + 'E' + String(num).padStart(2, '0');
   const tail = episode ? stem.slice(episode.index + episode[0].length) : '';
   const clean = tail.split(/(?:^|[\s._\[(\-])(?:\d{3,4}[pi]|4k|uhd|hdr(?:10)?|dv|hs|web(?:[- .]?dl|rip)?|blu[- ]?ray|remux|multi|ddp?\d*|dts|aac|x26[45]|h[ .]?26[45]|hevc|amzn|nf|dsnp)(?=$|[^a-z])/i)[0]
-    .replace(/[._]/g, ' ').replace(/^[\s\-[\]()]+|[\s\-[\]()]+$/g, '').trim();
+    .replace(/[._]/g, ' ').replace(/^[\s\-[\]()]+|[\s\-[\]]+$/g, '').trim();
   return {code, season: series, episode: num, title: metadataTitle?.trim() || clean || 'Episode ' + num};
 }
 

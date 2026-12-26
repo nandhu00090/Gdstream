@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.20]
+
+- Show each episode once and switch releases from Series or Episode Details.
+- Remember the selected season quality for playback, Continue Watching and Next Episode.
+
 ## [2.0.19-motion.19]
 
 - Match season subtitles against TV series and clear stale folder metadata after renames or identity changes.

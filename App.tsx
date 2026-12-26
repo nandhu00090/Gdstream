@@ -81,6 +81,7 @@ import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnos
 import {homeHeaderInset, homeHeaderTop, HomeRevealSurface, OnyxHeaderBrand} from './src/components/OnyxHeaderBrand';
 import {MediaSpecsCard, SpecReveal, SpecTile, specStyles} from './src/components/MediaSpecs';
 import {useEpisodeSwitch} from './src/player/useEpisodeSwitch';
+import {groupEpisodeVersions, seasonProfiles, seasonKey, type SeasonPreferences} from './src/components/episodeVersions';
 import {editionIndex, playbackEditions} from './src/components/playbackEditions';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
@@ -1588,7 +1589,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [navigationReady, onHomeReady, uid]);
   const [committedFile, setSelectedFile] = useState<any>(null);
   const specsPicker = useChoiceModal(!!committedFile);
-  const qualityPicker = useChoiceModal(!!committedFile);
   const formatPicker = useChoiceModal(!!committedFile);
   const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
   const [playMode, setPlayMode] = useState<string | null>(null);
@@ -1713,6 +1713,28 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     relatedSeries || seasonFolders.length > 0 || seriesIndex?.kind === 'series' || resolvedSeries ||
     hasExplicitSeriesFolderMarker(seriesFolderName) || folderFiles.some(file => !!episodeIdentity(file, seriesFolderName))
   ), [isInsideFolder, relatedSeries, seasonFolders, seriesIndex, seriesFolderName, folderFiles, resolvedSeries]);
+  const qualityPicker = useChoiceModal(!!committedFile || inSeries);
+  const [qualitySeason, setQualitySeason] = useState<number>();
+  const preferenceKey = scope + 'episodeQuality.v1';
+  const [savedPreferences, setSavedPreferences] = useState<Record<string, SeasonPreferences>>({});
+  const episodePreferences = useMemo(() => savedPreferences[preferenceKey] || {}, [savedPreferences, preferenceKey]);
+  useEffect(() => {
+    let live = true;
+    void AsyncStorage.getItem(preferenceKey).then(raw => {
+      if (!live || !raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        setSavedPreferences(current => ({...current, [preferenceKey]: {...saved, ...current[preferenceKey]}}));
+      }
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [preferenceKey]);
+  const rememberEpisodeQuality = (file: any) => {
+    if (!file?._episodeScope || !file._episodeProfile) return;
+    const next = {...episodePreferences, [file._episodeScope]: file._episodeProfile};
+    setSavedPreferences(current => ({...current, [preferenceKey]: next}));
+    void AsyncStorage.setItem(preferenceKey, JSON.stringify(next)).catch(() => {});
+  };
   const inCollection = !inSeries && !!probeCollection && (directoryInfo?.kind === 'collection' || !!collectionArt[probeCollection]);
   const mergeFolders = useCallback((entries: Record<string, FolderClassification>) =>
     setFolderClassifications(prev => ({...prev, ...entries})), []);
@@ -3434,11 +3456,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const historyRailHeight = useRef(0);
 
   const byMediaKey = useMemo(() => new Map(historyRows.map(row => [row.mediaKey, row])), [historyRows]);
+  const episodeHistory = useCallback((versions: any[], path: string) => {
+    let latest: WatchEntry | undefined;
+    for (const version of versions) {
+      const row = byMediaKey.get(historyKey(version, path) || '');
+      if (row && (!latest || row.updatedAt > latest.updatedAt)) latest = row;
+    }
+    return latest;
+  }, [byMediaKey]);
   const progressFor = useCallback((file: any) => {
-    const row = byMediaKey.get(historyKey(file, currentPath) || '');
+    const row = file._episodeScope && file._editionGroup ? episodeHistory(file._editionGroup, currentPath)
+      : byMediaKey.get(historyKey(file, currentPath) || '');
+    if (!row && file._episodeScope && file._editionGroup) {
+      const saved = file._editionGroup.find((version: any) => savedTimesMap[version.name] > 0);
+      if (saved) return {seconds: savedTimesMap[saved.name], duration: savedDurationsMap[saved.name] || 0};
+    }
     return row ? {seconds: row.deleted || row.progressPct >= 95 ? 0 : row.positionMs / 1000, duration: row.durationMs / 1000}
       : {seconds: savedTimesMap[file.name] || 0, duration: savedDurationsMap[file.name] || 0};
-  }, [byMediaKey, currentPath, savedTimesMap, savedDurationsMap]);
+  }, [byMediaKey, currentPath, savedTimesMap, savedDurationsMap, episodeHistory]);
 
   // Migrate old name-only progress as soon as the directory supplies a reconstructible path.
   useEffect(() => {
@@ -3457,8 +3492,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     history.update(migrated);
   }, [vaultReady, homeFiles, folderFiles, currentPath, savedTimesMap, savedDurationsMap, history, metadataMap]);
 
-  const playableFolderEpisodes = useMemo(() => sameShowEpisodes(selectedFile, selectedFile?._archiveSiblings || displayedFiles, parseMediaFilename),
-    [displayedFiles, selectedFile]);
+  const playableFolderEpisodes = useMemo(() => inSeries && selectedFile?._episodeScope ? folderFiles :
+    sameShowEpisodes(selectedFile, selectedFile?._archiveSiblings || displayedFiles, parseMediaFilename),
+    [displayedFiles, selectedFile, inSeries, folderFiles]);
+  const [resumeEpisodes, setResumeEpisodes] = useState<{session: string; files: any[]}>();
   const playerEpisodes = session?.siblings ?? playableFolderEpisodes;
 
 
@@ -3700,14 +3737,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [portrait, selectedFile, browseMode, resolvePlaybackUrl]);
 
   const currentEntry = useMemo(() => library.find(entry => currentTitle(entry, playerFile)), [library, playerFile]);
+  const playerGroups = useMemo(() => {
+    if (!session || !episodeIdentity(session.file, session.show, session.season?.seasonNum, session.path)) return [];
+    const cold = resumeEpisodes?.session === playbackIdentity ? resumeEpisodes.files : [];
+    const candidates = [...session.siblings, ...(session.file._archiveSiblings || []), ...(currentEntry?.episodes || []), ...cold, session.file];
+    return groupEpisodeVersions(candidates, session.show, session.season?.seasonNum, session.path, episodePreferences, mediaInfoMap);
+  }, [session, currentEntry, resumeEpisodes, playbackIdentity, episodePreferences, mediaInfoMap]);
   const qualityVersions = useMemo(() => {
     if (previewing) return previewing.editions;
     if (!inlineSession) return versionGroup;
     const {file, path, editions, siblings, show} = inlineSession;
+    const episode = playerGroups.find(group => editionIndex(group.versions, file, path) >= 0);
+    if (episode && episode.versions.length > 1) return episode.versions;
     return playbackEditions(file, path,
       [editions, versionGroup, file._editionGroup, file._versions, currentEntry?.item._versions],
       [...siblings, ...(currentEntry?.episodes || [])], show);
-  }, [inlineSession, versionGroup, currentEntry, previewing]);
+  }, [inlineSession, versionGroup, currentEntry, previewing, playerGroups]);
 
   // The visible file owns its own inspection, across preview -> playback.
   // Changing player generations or unrelated catalog metadata must not restart it.
@@ -3981,16 +4026,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const selectedVersionIndex = qualityVersions.length < 2 ? -1 :
     editionIndex(qualityVersions, selectedFile, inlineSession?.path || currentPath);
   const playingIndex = inlineSession && frameReady ? selectedVersionIndex : undefined;
-  const versionOptions = useMemo(() => {
-    if (selectedVersionIndex < 0) return [];
-    return qualityVersions.map((file, index) => {
-      const selectedProbe = index === selectedVersionIndex ? selectedFile?.mediaInfo ?? mediaInfoMap[mediaInfoKey(selectedFile)] : undefined;
-      const probe = selectedProbe ?? file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)];
-      const bytes = Number(probe?.totalBytes || file.size);
-      return {key: file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)]),
-        ...versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index)};
-    });
-  }, [selectedFile, selectedVersionIndex, qualityVersions, mediaInfoMap]);
+  const versionOption = useCallback((file: any, index: number, selected?: any) => {
+    const selectedProbe = selected && (selected.mediaInfo ?? mediaInfoMap[mediaInfoKey(selected)]);
+    const probe = selectedProbe ?? file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)];
+    const bytes = Number(probe?.totalBytes || file.size);
+    const presentation = versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index);
+    if (file._episodeProfile) {
+      const track = probe?.audioTracks?.[0];
+      const audio = track?.codec || parseSeasonFolderSpecs(file.name).find(tag => /^(DDP|TrueHD|DTS|Atmos)/.test(tag));
+      const group = file.name.match(/-([a-z0-9]+)\.[^.]+$/i)?.[1];
+      presentation.detail = [presentation.detail, audio || file.name.match(/\bAAC/i)?.[0]?.toUpperCase(),
+        group && !/^dl$/i.test(group) && group].filter(Boolean).join(' • ');
+    }
+    return {key: file._episodeProfile || file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)]), ...presentation};
+  }, [mediaInfoMap]);
+  const versionOptions = useMemo(() => selectedVersionIndex < 0 ? [] :
+    qualityVersions.map((file, index) => versionOption(file, index, index === selectedVersionIndex ? selectedFile : undefined)),
+  [selectedFile, selectedVersionIndex, qualityVersions, versionOption]);
 
   const currentActiveLayer = profileNavigation.covered ? 'profiles' : qualityPicker.visible ? 'quality' : specsPicker.visible ? 'specs' : updateModalOpen ? 'updateModal' : diagnostics || hubOpen ? 'diagnostics' : showHdrChoiceModal
     ? 'hdrModal'
@@ -4812,9 +4864,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         // Start at the saved position in Media3. A JS seek issued from onLoad
         // is too late on Android, which can deliver display-ready first.
         const key = historyKey(file, file._parentPath || live?.path || currentPath);
-        const record = history.rows.find(row => row.mediaKey === key);
+        const record = file._episodeScope && editions.length > 1 ? episodeHistory(editions, file._parentPath || currentPath)
+          : history.rows.find(row => row.mediaKey === key);
         const durationSec = playbackDuration(file, 0, (record?.durationMs || 0) / 1000 || savedDurationsMap[file.name]);
-        startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, live ? null : requestedResume.current) * 1000);
+        const legacyPosition = !record && file._episodeScope && file._editionGroup && progressFor(file).seconds;
+        const explicit = (live ? null : requestedResume.current) ?? (legacyPosition || null);
+        startMs = Math.round(await savedPlaybackSeconds(file, record, durationSec, explicit) * 1000);
       }
       if (!current()) return;
       const prepared = await SecurityVault?.prepareArchivePlayback?.(url);
@@ -4830,7 +4885,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       } : {
         file, path: file._parentPath || currentPath, show: file._discoveryTitle || seriesParentTitle,
         season: activeSeason, seasons: seasonFolders,
-        siblings: sameShowEpisodes(file, file._archiveSiblings || displayedFiles, parseMediaFilename),
+        siblings: file._episodeSiblings || (inSeries && file._episodeScope && (!file._parentPath || file._parentPath === currentPath) ? folderFiles :
+          sameShowEpisodes(file, file._archiveSiblings || displayedFiles, parseMediaFilename)),
         editions: editionIndex(editions, file, file._parentPath || currentPath) >= 0 ? editions : file._editionGroup || file._versions || [file],
         listKey: inSeries ? seriesListKey : file.name,
         series: inSeries && (!selectedFile || session?.series && !docked)
@@ -4922,6 +4978,32 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       isoPending: true, metadata: meta, _resumeArt: meta, _resumeSpecs: exact?.mediaInfo};
   };
 
+  // The saved clock belongs to the episode. Only change its physical source
+  // for an explicit season choice, using this account's Drive listing.
+  const preferredResume = async (saved: any, row: WatchEntry) => {
+    const path = saved._parentPath;
+    if (!path || !row.isSeries || !/^\/\d+:\//.test(path)) return saved;
+    const ep = episodeIdentity(saved, row.title, 1, path);
+    if (!ep || !episodePreferences[seasonKey(saved, ep.season, path)]) return saved;
+    const entry = library.find(candidate => candidate.series && currentTitle(candidate, saved));
+    let listing = saved._archiveSiblings || seriesViews.get(directoryKey(path))?.files || entry?.episodes;
+    if (!listing?.length && row.mediaType === 'direct') {
+      const cached = await AsyncStorage.getItem(directoryKey(path)).catch(() => null);
+      try { listing = cached && JSON.parse(cached).files; } catch {}
+    }
+    if (!Array.isArray(listing)) return saved;
+    const siblings = listing.filter(file => (file._parentPath || path) === path &&
+      (path !== '/0:/' || seasonKey(file, ep.season, path) === seasonKey(saved, ep.season, path)));
+    const group = groupEpisodeVersions(siblings, row.title, ep.season, path, episodePreferences, mediaInfoMap)
+      .find(g => g.season === ep.season && g.episode === ep.episode);
+    if (!group) return saved;
+    const selected = group.file;
+    const exact = historyKey(selected, path) === row.mediaKey;
+    // Never inherit a different file's history key, grant, probe or HDR flags.
+    const file = exact ? {...selected, ...saved} : {...selected, _parentPath: path, _archiveSiblings: saved._archiveSiblings};
+    return {...file, _episodeSiblings: siblings};
+  };
+
   const resumeFromHistory = async (row: WatchEntry, fromRail = false) => {
     if (expandPlaying(undefined, row.mediaKey)) return;
     if (fromRail) {
@@ -4945,20 +5027,23 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         await beginHandoff();
         if (request !== archiveOpenRequestRef.current) return;
       }
-      const file = await resolveHistoryFile(row);
+      const saved = await resolveHistoryFile(row);
+      if (request !== archiveOpenRequestRef.current) return;
+      const file = row.isSeries ? await preferredResume(saved, row) : saved;
       if (request !== archiveOpenRequestRef.current) return;
       file._fromHistoryRail = fromRail;
       file.metadata = previewFile.metadata;
-      file._resumeSpecs = previewFile._resumeSpecs;
-      setVersionGroup([file]);
+      if (file._historyKey === row.mediaKey) file._resumeSpecs = previewFile._resumeSpecs;
+      const editions = file._editionGroup || [file];
+      setVersionGroup(editions);
       openFile(file);
       requestedResume.current = row.positionMs / 1000;
       const caps = hdrCaps === undefined ? await VideoPlayerManager?.getDeviceHdrCapabilities?.() ?? null : hdrCaps;
       if (request !== archiveOpenRequestRef.current) return;
-      const route = hdrPlaybackRoute(file.mediaInfo ?? row.hdrFlags ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), caps);
+      const route = hdrPlaybackRoute(file.mediaInfo ?? file._historyHdrFlags ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), caps);
       if (route.mode === 'blocked' || route.mode === 'wait') throw new Error(route.notice || 'Display capabilities unavailable.');
       const mode = route.mode === 'choose' ? (row.hdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
-      if (await startPlaybackWithMode(mode, file)) return;
+      if (await startPlaybackWithMode(mode, file, editions)) return;
     } catch (err) {
       if (request === archiveOpenRequestRef.current)
         Alert.alert('Continue Watching', playbackErrorMessage(err, err instanceof Error ? err.message : 'Could not reopen this title.'));
@@ -5076,8 +5161,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const chooseQuality = (index: number) => {
-    const file = qualityVersions[index];
-    if (!file || index === selectedVersionIndex) return;
+    const option = qualityVersions[index];
+    if (!option || index === selectedVersionIndex) return;
+    rememberEpisodeQuality(option);
+    const file = option._episodeScope ? {...option, _editionGroup: qualityVersions} : option;
     if (!inlineSession) return selectEdition(file, qualityVersions);
     if (previewing) return previewEpisode(file, qualityVersions, inlineSession);
     preparingFile.current = null;
@@ -5120,7 +5207,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       Keyboard.dismiss();
     }
     const cachedSeries = warmPacks.get(directoryKey(folderPath)) || seriesViews.get(directoryKey(folderPath));
-    setFolderFiles(cachedSeries?.files || []);
+    // Home may have indexed the releases before the first Series visit.
+    // Use the first season immediately while its listing is revalidated.
+    const index = item._studioInfo || folderClassifications[folderPath];
+    const indexed: any[] = !cachedSeries && index?.kind === 'series' ? index.episodes || [] : [];
+    const firstPath = indexed.reduce((first, file) => !first || file._seriesSeason < first._seriesSeason ? file : first,
+      undefined)?._parentPath;
+    setFolderFiles(cachedSeries?.files || indexed.filter(file => file._parentPath === firstPath));
     setSeasonFolders(cachedSeries?.seasons || []);
     setActiveSeason(cachedSeries?.season || null);
     setSeriesParentTitle(cachedSeries?.title || '');
@@ -5548,11 +5641,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   const knownNext = useMemo(() => {
-    const episodes = currentEntry?.episodes || [];
-    const current = episodes.find(file => file.name === playerFile?.name &&
-      (!playerFile?._parentPath || file._parentPath === playerFile._parentPath)) || playerFile;
-    return followingEpisode(current, [...episodes, ...playerEpisodes]);
-  }, [currentEntry, playerFile, playerEpisodes]);
+    const current = playerGroups.find(group => editionIndex(group.versions, playerFile, playerPath) >= 0);
+    return followingEpisode(current?.file || playerFile, playerGroups.map(group => group.file));
+  }, [playerGroups, playerFile, playerPath]);
   const [seasonSuccessor, setSeasonSuccessor] = useState<{from: any; file: any} | null>(null);
   useEffect(() => {
     if (playMode !== 'internal' || !playerFile || knownNext || !playerSeason || !playerSeasons.length) return;
@@ -5561,11 +5652,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (!next || !parseMediaFilename(playerFile.name, false).episodeNum) return;
     let cancelled = false;
     void requestRawDirectory(next.path).then(files => {
-      const first = files.find(f => parseMediaFilename(f.name, false).episodeNum === 1);
+      const first = groupEpisodeVersions(files, playerShow, next.seasonNum, next.path, episodePreferences, mediaInfoMap)
+        .find(group => group.episode === 1)?.file;
       if (!cancelled && first) setSeasonSuccessor({from: playerFile, file: {...first, _parentPath: next.path, _seriesSeason: next.seasonNum}});
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [playMode, playerFile, knownNext, playerSeason, playerSeasons]);
+  }, [playMode, playerFile, knownNext, playerSeason, playerSeasons, playerShow, episodePreferences, mediaInfoMap]);
   const nextEpisodeFile = knownNext || (seasonSuccessor?.from === playerFile ? seasonSuccessor?.file : null);
   const [recommendations, setRecommendations] = useState<{session: string; entries: StudioEntry[]} | null>(null);
   // Avoid shuffling the library and mounting poster views during surface creation.
@@ -5591,7 +5683,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setActiveMenu(null);
     setClosingPanel(false);
     openFile(file);
-    handlePlayInAppPress(file, activeHdrMode);
+    handlePlayInAppPress(file, activeHdrMode, file._editionGroup || [file]);
   };
 
   const playNextEpisode = () => {
@@ -5734,7 +5826,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const selectedMeta = selectedEpisode && selectedSeason?.episodes[selectedEpisode.episode];
 
   // A cold resume can beat the background Home index. Read only the series' directory and season folders.
-  const [resumeEpisodes, setResumeEpisodes] = useState<{session: string; files: any[]}>();
   const parent = playerFile?._parentPath || playerPath;
   const indexedFolder = currentEntry?.item.mimeType?.includes('folder') && currentEntry.episodes.length > 0;
   const selectedShowTitle = playingEpisode?.show.title;
@@ -5778,8 +5869,14 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const key = historyKey(file, playerPath) || file.link || file.name;
       if (!files.has(key)) files.set(key, file);
     }
-    return files;
-  }, [playbackIdentity, playerFile, selectedShowTitle, currentEntry, playerEpisodes, nextEpisodeFile, playerPath,
+    const unique = new Map<string, any>();
+    for (const group of groupEpisodeVersions([...files.values()], selectedShowTitle, playerSeason?.seasonNum,
+        playerPath, episodePreferences, mediaInfoMap)) {
+      const file = editionIndex(group.versions, playerFile, playerPath) >= 0 ? playerFile : group.file;
+      unique.set(historyKey(file, playerPath) || file.link || file.name, file);
+    }
+    return unique;
+  }, [playbackIdentity, playerFile, selectedShowTitle, currentEntry, playerEpisodes, nextEpisodeFile, playerPath, episodePreferences, mediaInfoMap,
     isInsideFolder, folderFiles, homeFiles, resumeEpisodes, playerSeason]);
 
   const playerPlan = useMemo(() => {
@@ -6333,7 +6430,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   };
 
   // 🔥 2. MOVIE / EPISODE DETAIL OVERLAY (Keeps Catalog FlatLists mounted underneath!) 🔥
-  const detailEpisodes = inlineSession ? playerEpisodes : playableFolderEpisodes;
+  const detailEpisodes = useMemo(() => {
+    if (inlineSession) return playerGroups.map(group => group.file);
+    if (!selectedEpisode) return playableFolderEpisodes;
+    return groupEpisodeVersions(playableFolderEpisodes, selectedEpisode.show.title, activeSeason?.seasonNum,
+      currentPath, episodePreferences, mediaInfoMap).map(group => group.file);
+  }, [inlineSession, playerGroups, selectedEpisode, playableFolderEpisodes, activeSeason, currentPath, episodePreferences, mediaInfoMap]);
   const nextEpisode = useMemo(() => followingEpisode(selectedFile, detailEpisodes), [selectedFile, detailEpisodes]);
   const openNextEpisode = () => {
     // Multiple presses can arrive before React commits the first preview.
@@ -6842,13 +6944,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const startCollection = useCallback((movie: CollectionMovie) => collectionTarget.current(movie), []);
   const onCatalogCardPress = useCallback((it: any) => handlePressRef.current(it), []);
   const openSeriesEpisode = useCallback((file: any, uri?: string) => {
-    episodePreview.current = uri ? {uri, keys: [file, ...(file._versions || [])].map(catalogItemKey)} : null;
+    episodePreview.current = uri ? {uri, keys: [file, ...(file._editionGroup || file._versions || [])].map(catalogItemKey)} : null;
     onCatalogCardPress(file);
   }, [onCatalogCardPress]);
   const playCatalogItem = (item: any) => {
     if (expandPlaying(item)) return;
-    const versions = item._versions?.length ? item._versions : [item];
-    const file = versions.find((v: any) => progressFor(v).seconds > 0) || versions[0];
+    const versions = item._episodeScope ? item._editionGroup || [item] : item._versions?.length ? item._versions : [item];
+    const file = item._episodeScope ? item : versions.find((v: any) => progressFor(v).seconds > 0) || versions[0];
     if (!canPlayFromCatalog(file)) {
       handlePress(item);
     } else {
@@ -6935,37 +7037,50 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const {landscape, backdrop: headerBackdrop} = seriesHeaderArtwork(parentMeta, show, seriesId, badges?.item || rootFile);
     const backdrop = show?.backdrop_path || parentMeta.backdrop;
     const episodes: SeriesEpisodeRow[] = [];
-    const otherFiles: any[] = [];
+    const otherFiles = folderFiles.filter((_, i) => !ids[i]);
+    const groups = groupEpisodeVersions(folderFiles, hint, activeSeason?.seasonNum, currentPath,
+      episodePreferences, mediaInfoMap, ids);
+    const profiles = seasonProfiles(groups, mediaInfoMap);
+    const choices = new Map<number, {files: any[]; options: ReturnType<typeof versionOption>[]; selectedIndex: number}>();
+    for (const [number, files] of profiles) {
+      const preferred = episodePreferences[files[0]._episodeScope];
+      const selectedIndex = Math.max(0, files.findIndex(file => file._episodeProfile === preferred));
+      choices.set(number, {files, selectedIndex, options: files.map((file, i) => versionOption(file, i))});
+    }
     const options = new Map<string, SeriesSeason>();
     const formatBySeason = new Map<number, string[]>();
-    for (const [i, file] of folderFiles.entries()) {
-      const ep = ids[i];
-      if (!ep) { otherFiles.push(file); continue; }
+    for (const {file, versions} of groups) {
+      const ep = describeEpisode(file, hint, activeSeason?.seasonNum, currentPath)!;
       const season = episodeMetadata.season(ep.show, ep.season);
       const meta = season?.episodes[ep.episode];
       const key = historyKey(file, currentPath) || catalogItemKey(file);
       const saved = progressFor(file);
-      const historyRow = byMediaKey.get(key);
+      const historyRow = episodeHistory(versions, currentPath);
       const probe = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
       const pending = !season && folderPending;
       const audio = probe?.audioTracks?.[0];
       const hdr = probe?.hasHDR10Plus ? 'HDR10+' : probe?.hasHDR10 ? 'HDR10' : probe?.hasHDR ? 'HDR' : '';
-      const fileSpecs = parseSeasonFolderSpecs([file.name, activeSeason?.folderName, file.outerName,
+      const choice = choices.get(ep.season);
+      const fileSpecs = parseSeasonFolderSpecs([file.name, !choice && activeSeason?.folderName, file.outerName,
         probe?.hasDV && 'DV', hdr, audio?.codec, audio?.channels, probe?.hasAtmos && 'Atmos'].filter(Boolean).join(' '));
       const res = fileTrayQuality(file, mediaInfoMap);
       const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|DV|HDR(?:10\+?)?)$/.test(tag)) ||
         (probe?.hasDV ? 'DV' : probe?.hasHDR ? 'HDR' : undefined);
-      if (!formatBySeason.has(ep.season)) formatBySeason.set(ep.season, [...new Set([...(quality ? [quality] : []), ...fileSpecs])]);
+      if (!formatBySeason.has(ep.season) || (choice && versions.includes(choice.files[choice.selectedIndex]))) {
+        const codec = /\b(?:hevc|[hx][. ]?265)\b/i.test(probe?.videoCodec || file.name) ? 'HEVC' :
+          /\b(?:avc|[hx][. ]?264)\b/i.test(probe?.videoCodec || file.name) ? 'AVC' : '';
+        formatBySeason.set(ep.season, [...new Set([quality, ...fileSpecs, codec].filter((tag): tag is string => !!tag))]);
+      }
       const child = file.metadata || metadataMap[file.name];
       const unrelated = child?.mediaType === 'movie' || (seriesId && child?.tmdbId && child.tmdbId !== seriesId);
-      episodes.push({file, key, season: ep.season, episode: ep.episode, title: meta?.episodeTitle || ep.title,
+      episodes.push({file, versions, key, season: ep.season, episode: ep.episode, title: meta?.episodeTitle || ep.title,
         quality,
-        runtime: Math.max(0, Math.round(meta?.runtime || file.runtimeMinutes || (probe?.durationSec || saved.duration) / 60 || 0)),
+        runtime: Math.max(0, Math.round((probe?.durationSec || 0) / 60 || file.runtimeMinutes || meta?.runtime || saved.duration / 60 || 0)),
         image: meta?.stillUrl || (unrelated ? undefined : file.stillUrl) || (!pending ? backdrop || (unrelated ? undefined : child?.backdrop) : undefined),
         pending, progress: historyRow ? historyRow.deleted ? 0 : historyRow.progressPct : progressPercent(saved.seconds, saved.duration)});
     }
     // The primary action belongs to the whole show, even while browsing another season.
-    const owned = new Map<string, {file: any; season: number; episode: number}>();
+    const otherSeasons: any[] = [];
     const add = (file: any, parent: string, number?: number) => {
       const ep = describeEpisode(file, hint, number, parent);
       if (!ep) return;
@@ -6973,8 +7088,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         const tags = parseSeasonFolderSpecs(file.name);
         if (tags.length) formatBySeason.set(ep.season, tags);
       }
-      const key = historyKey(file, parent) || catalogItemKey(file);
-      owned.set(key, {file: file._parentPath ? file : {...file, _parentPath: parent}, season: ep.season, episode: ep.episode});
+      otherSeasons.push({...file, _parentPath: file._parentPath || parent, _seriesSeason: ep.season});
     };
     for (const file of seriesIndex?.episodes || []) {
       if (file._parentPath !== currentPath) add(file, file._parentPath || seriesPath, file._seriesSeason);
@@ -6985,18 +7099,24 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const cached = seriesViews.get(directoryKey(option.path)) || (first?.displayPath === option.path ? first : undefined);
       for (const file of browsedSeasons.get(option.path) || cached?.files || []) add(file, option.path, option.seasonNum);
     }
-    for (const row of episodes) owned.set(row.key, row);
+    const owned = new Map<string, (typeof groups)[number]>();
+    const order = [...groups, ...groupEpisodeVersions(otherSeasons, hint, undefined, seriesPath, episodePreferences, mediaInfoMap)]
+      .sort((a, b) => a.season - b.season || a.episode - b.episode);
+    for (const group of order) {
+      for (const version of group.versions) owned.set(historyKey(version, currentPath) || catalogItemKey(version), group);
+    }
     for (const option of seasonFolders) options.set(option.path, {number: option.seasonNum, key: option.path,
-      specs: [...new Set([...parseSeasonFolderSpecs(option.folderName), ...(formatBySeason.get(option.seasonNum) || [])])]});
+      specs: choices.has(option.seasonNum) ? formatBySeason.get(option.seasonNum) || [] :
+        [...new Set([...parseSeasonFolderSpecs(option.folderName), ...(formatBySeason.get(option.seasonNum) || [])])]});
     if (!seasonFolders.length) for (const [number, specs] of formatBySeason) {
       options.set(String(number), {number, key: String(number), specs});
     }
-    episodes.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
     const seasons = [...options.values()].sort((a, b) => a.number - b.number);
     let action: SeriesAction | undefined;
     for (const row of historyRows) {
       if (!isContinuable(row)) continue;
       const source = owned.get(row.mediaKey);
+      if (source && episodeHistory(source.versions, currentPath) !== row) continue;
       const belongs = row.filePath?.startsWith(seriesPath) || seriesPath === row.filePath + '/';
       const ep = source || (belongs && episodeIdentity({name: row.fileName, archiveEntryPath: row.archiveEntryPath}, hint, 1, row.filePath));
       if (!ep) continue;
@@ -7006,9 +7126,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       break;
     }
     if (!action && owned.size) {
-      const order = [...owned.values()].sort((a,b) => a.season - b.season || a.episode - b.episode);
       const partial = order.find(entry => progressFor(entry.file).seconds > 0);
-      const target = partial || order.find(entry => (byMediaKey.get(historyKey(entry.file, currentPath) || '')?.progressPct || 0) < 95) || order[0];
+      const target = partial || order.find(entry => (episodeHistory(entry.versions, currentPath)?.progressPct || 0) < 95) || order[0];
       const saved = progressFor(target.file);
       const remaining = Math.ceil((saved.duration - saved.seconds) / 60);
       action = {file: target.file, label: (partial ? 'Continue' : 'Start') + ' S' + target.season + ' E' + target.episode +
@@ -7016,10 +7135,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
     return {title, seriesId, parentMeta, originalLanguage: show?.original_language || parentMeta.originalLanguage, landscape, poster: displayArtwork(show?.poster_path || parentMeta.poster, 'poster'), overview: realOverview(show?.overview) || realOverview(parentMeta.overview), backdrop: headerBackdrop,
       rating: String(show?.vote_average || titleRating(parentMeta) || badges?.rating || ''), quality: badges?.quality,
-      year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year || badges?.year, seasons, episodes, otherFiles, action};
+      year: show?.first_air_date?.slice(0, 4) || parentMeta.year || identity.year || badges?.year, seasons, episodes, otherFiles, action, choices};
   }, [inSeries, seriesPath, seriesRoot, seriesIndex, seriesOrigin, folderFiles, seasonFolders, activeSeason,
     currentPath, metadataMap, mediaInfoMap, episodeRevision, describeEpisode, byMediaKey, progressFor, historyRows,
-    folderEpisodes, folderHint, folderPending, seriesViews, browsedSeasons]);
+    folderEpisodes, folderHint, folderPending, seriesViews, browsedSeasons, episodePreferences, episodeHistory, versionOption]);
+  const seasonChoice = !selectedFile && qualitySeason !== undefined ? seriesPage?.choices.get(qualitySeason) : undefined;
 
   // Mount the inline header in its final list even while the URL is being
   // prepared. Moving it between two scroll containers would replay its entrance.
@@ -7186,7 +7306,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return {key, title, tags, quality, image, fallbackImage, artTarget};
     });
     if (nextEpisodeFile) {
-      const key = historyKey(nextEpisodeFile, currentPath) || nextEpisodeFile.link || nextEpisodeFile.name;
+      const key = historyKey(nextEpisodeFile, playerPath) || nextEpisodeFile.link || nextEpisodeFile.name;
       const next = episodeCards.find(card => card.key === key);
       if (next) {
         const title = cachedShow?.name || selectedShowTitle || next.title;
@@ -7202,7 +7322,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       cards.push({key: 'browse-episodes', title: 'Browse episodes', tags: [], image: trayArt});
     }
     return cards;
-  }, [trayReady, trayArt, playbackIdentity, recommendations, nextEpisodeFile, currentPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
+  }, [trayReady, trayArt, playbackIdentity, recommendations, nextEpisodeFile, playerPath, episodeCards, metadataMap, mediaInfoMap, folderClassifications,
     cachedShow, selectedShowTitle, selectedEpisode, seriesArt.genres, seriesArt.year, seriesArt.tmdbId, playingArt.genres]);
   const readLevels = useCallback(async () => {
     const levels = await VideoPlayerManager?.getSystemLevels?.().catch(() => null);
@@ -7747,6 +7867,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           style={[StyleSheet.absoluteFill, watchingSeries && {top: bounds.below}, watchingSeries ? seriesOpacity :
             episodeRoute ? detailMotion.grid : !IS_TV && seriesMotion.screen]}>
         <SeriesDetail key={seriesPath} {...seriesPage} rootTop={dockInsets.top}
+          seasonQuality={number => {
+            const choice = seriesPage.choices.get(number);
+            return choice && <SelectedVersionCard buttonId="series_quality_btn" instant={reduceChromeMotion} Button={FocusableButton}
+              options={choice.options} selectedIndex={choice.selectedIndex} open={qualityPicker.visible && seasonChoice === choice}
+              show={() => { setQualitySeason(number); qualityPicker.show(); }}/>;
+          }}
           playingKey={session ? historyKey(session.file, session.path) || undefined : undefined} paused={isPaused || !appInForeground}
           inlineEpisode={watchingSeries ? selectedFile?.name : undefined}
           inlineHeader={watchingSeries ? <Animated.View style={{opacity: inlineReveal}}>{details?.content}</Animated.View> : null}
@@ -7790,8 +7916,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       </ActiveLayerContext.Provider>
       <PosterOverlay bridge={posterBridge}/>
       {qualityPicker.visible && <FocusLayerContext.Provider value="quality">
-        <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={versionOptions} selectedIndex={selectedVersionIndex} playingIndex={playingIndex}
-          control={qualityPicker} choose={chooseQuality} />
+        <VersionSheet instant={reduceChromeMotion} Button={FocusableButton} options={seasonChoice?.options ?? versionOptions}
+          selectedIndex={seasonChoice?.selectedIndex ?? selectedVersionIndex} playingIndex={playingIndex}
+          control={qualityPicker} choose={seasonChoice ? index => rememberEpisodeQuality(seasonChoice.files[index]) : chooseQuality} />
       </FocusLayerContext.Provider>}
       {/* Stationary underlay spans the status inset and the entire inline slot.
           Only a downward dock gesture should reveal the feed behind it. */}

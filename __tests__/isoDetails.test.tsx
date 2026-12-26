@@ -6326,6 +6326,100 @@ test('inline episode keeps only matching encodes between Next Episode and MEDIAI
   } finally { vault.securePostDirectory.mockImplementation(previous); }
 }, 20000);
 
+describe('Season release selection', () => {
+  const vault = NativeModules.SecurityVault;
+  const original = vault.securePostDirectory.getMockImplementation();
+  const files = ['Richard.Harris.(Pilot)', 'Clayton.Jessup'].flatMap((title, i) =>
+    ['1080p.WEB-DL.AVC', '2160p.WEB-DL.HEVC', '1080p.WEBRip.HEVC.Multi'].map((release, j) => ({
+      name: 'The.Hunting.Party.S01E0' + (i + 1) + '.' + title + '.' + release + '.mkv',
+      id: 'hunt-' + i + '-' + j, size: (i + 1) * 1024 + [2, 5, 1][j] * 1024 ** 3,
+      runtimeMinutes: 40 + j, mimeType: 'video/x-matroska',
+    })));
+  const find = (focusId: string) => renderer.root.findByProps({focusId});
+  const rows = () => renderer.root.findByProps({testID: 'series-detail'}).findByType(FlatList).props.data;
+  const pick = async (card: string, index: number) => {
+    await pressControl(card);
+    const sheet = renderer.root.findByType(ChoiceModal);
+    expect(sheet.props.sheet).toBe(true);
+    expect(renderedText(sheet)).toContain('Select Quality');
+    expect(renderedText(sheet)).toContain('3 versions');
+    expect(find('detail_ver_1').props.accessibilityLabel).toContain('WEB-DL, 1080p, 2.00 GB • AVC');
+    expect(find('detail_ver_2').props.accessibilityLabel).toContain('WEBRip, 1080p, 1.00 GB • HEVC (H.265) • Multi Audio');
+    await pressControl('detail_ver_' + index);
+    await Renderer.act(async () => { jest.advanceTimersByTime(700); });
+  };
+  beforeEach(() => {
+    vault.securePostDirectory.mockImplementation(async (path: string) => JSON.stringify({data: {files: path === '/0:/' ?
+      [{name: 'The Hunting Party', mimeType: 'folder'}] : files}}));
+  });
+  afterEach(() => { vault.securePostDirectory.mockImplementation(original); });
+
+  test('one row per episode, season picker changes badges, file targets and Start', async () => {
+    await mount();
+    await tapPosterNow('card_0');
+    const slot = renderer.root.findByProps({testID: 'series-quality-slot'});
+    const height = StyleSheet.flatten(slot.props.style).minHeight;
+    expect(height).toBeGreaterThan(0);
+    await navigationFrame();
+    expect(renderer.root.findByProps({testID: 'series-quality-slot'})).toBe(slot);
+    expect(StyleSheet.flatten(slot.props.style).minHeight).toBe(height);
+    expect(rows()).toHaveLength(2);
+    expect(rows().map((r: any) => [r.episode, r.quality, r.versions.length])).toEqual([[1, '4K', 3], [2, '4K', 3]]);
+    expect(renderedText(find('fcard_0'))).toContain('Richard Harris (Pilot)');
+    expect(renderedText(find('fcard_1'))).toContain('Clayton Jessup');
+    expect(renderedText(find('series_start'))).toContain('Start S1 E1');
+    expect(find('series_quality_btn').props.accessibilityLabel).toContain('WEB-DL, 4K');
+    await pick('series_quality_btn', 2);
+    expect(rows().map((r: any) => [r.file.id, r.quality, r.runtime])).toEqual([
+      ['hunt-0-2', '1080p', 42], ['hunt-1-2', '1080p', 42],
+    ]);
+    const labels = renderedText(renderer.root.findByProps({testID: 'series-metadata'}));
+    expect(labels).toContain('WEBRip');
+    expect(labels).toContain('HEVC');
+    expect(labels).not.toContain('4K');
+    await pressControl('series_start');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('1080p.WEBRip.HEVC.Multi');
+  }, 30000);
+
+  test('Continue Watching uses the chosen release at the saved episode timestamp after reopening', async () => {
+    const row = watchRecord(files[1], '/0:/The%20Hunting%20Party/', 'https://library', {}, 80, 800, 1)!;
+    await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+    await mount();
+    await pressControl('card_0');
+    await pick('series_quality_btn', 2);
+    expect(renderedText(find('series_start'))).toContain('Continue S1 E1');
+    await pressControl('f_back');
+    await pressControl('card_0');
+    expect(find('series_quality_btn').props.accessibilityLabel).toContain('WEBRip, 1080p');
+    await pressControl('f_back');
+    await pressControl('cw_play_0');
+    const video = renderer.root.findByType('Video' as any);
+    expect(video.props.source.uri).toContain('1080p.WEBRip.HEVC.Multi');
+    expect(video.props.source.startPosition).toBe(80000);
+    await firstFrame();
+    await pressControl('detail_next_ep_btn');
+    await Renderer.act(async () => { jest.advanceTimersByTime(400); });
+    expect(video.props.source.uri).toContain('S01E02.Clayton.Jessup.1080p.WEBRip');
+  }, 30000);
+
+  test('Episode Details inherits the season choice and carries a different 1080p release through Next', async () => {
+    await mount();
+    await pressControl('card_0');
+    await pick('series_quality_btn', 1);
+    await pressControl('fcard_0');
+    expect(find('detail_quality_btn').props.accessibilityLabel).toContain('WEB-DL, 1080p');
+    await pick('detail_quality_btn', 2);
+    const play = find('detail_play_btn');
+    expect(renderedText(find('detail_specs_btn'))).toContain('1080p');
+    await pressControl('detail_next_ep_btn');
+    expect(find('detail_play_btn')).toBe(play);
+    expect(find('detail_quality_btn').props.accessibilityLabel).toContain('WEBRip, 1080p');
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+    await pressControl('detail_play_btn');
+    expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E02.Clayton.Jessup.1080p.WEBRip');
+  }, 30000);
+});
+
 describe('Series episode navigation', () => {
   const vault = NativeModules.SecurityVault;
   const original = vault.securePostDirectory.getMockImplementation();

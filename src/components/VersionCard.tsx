@@ -76,7 +76,7 @@ function PlayingBadge({previous, instant}: {previous?: string; instant?: boolean
   </View>;
 }
 
-export function SelectedVersionCard({playingIndex, instant, Button, options, selectedIndex, open, show}: PickerProps & {open: boolean; show: () => void}) {
+export function SelectedVersionCard({buttonId = 'detail_quality_btn', playingIndex, instant, Button, options, selectedIndex, open, show}: PickerProps & {buttonId?: string; open: boolean; show: () => void}) {
   const selected = options[selectedIndex];
   if (options.length < 2 || !selected) return null;
   const tiers = [...new Set(options.map(option => option.tier).filter(Boolean))].sort((a, b) => tierHeight(b) - tierHeight(a));
@@ -84,7 +84,7 @@ export function SelectedVersionCard({playingIndex, instant, Button, options, sel
   const more = `+${options.length - 1} more`;
   return <View style={s.selector}>
     <Text accessibilityRole="header" numberOfLines={1} style={s.eyebrow}>{tiers.length ? 'QUALITY • ' + tiers.join(', ') : 'QUALITY'}</Text>
-    <Button catalog touchScaleOnly focusId="detail_quality_btn" accessibilityRole="button" accessibilityState={{expanded: open}}
+    <Button catalog touchScaleOnly focusId={buttonId} accessibilityRole="button" accessibilityState={{expanded: open}}
       accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, playing ? 'Playing' : more].filter(Boolean).join(', ')}
       activeScale={instant ? 1 : 0.96} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
       <VersionText option={selected} selected />

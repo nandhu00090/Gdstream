@@ -15,7 +15,7 @@ import {tmdbImageUrl} from '../../tmdbEndpoints';
 
 type ButtonType = React.ComponentType<any>;
 export interface SeriesEpisodeRow {
-  key: string; file: any; season: number; episode: number; title: string; image?: string;
+  key: string; file: any; versions: any[]; season: number; episode: number; title: string; image?: string;
   pending: boolean; quality?: string; runtime: number; progress: number;
 }
 export interface SeriesSeason {key: string; number: number; specs: string[]}
@@ -107,16 +107,16 @@ function SeriesArtwork({image, titled, title, reduced, loaded, reject}: {
 }
 
 type Props = {
-  rootTop: number; quality?: string; seriesId?: number;
+  seasonQuality?: (number: number) => React.ReactNode; rootTop: number; quality?: string; seriesId?: number;
   title: string; overview?: string; backdrop?: string; landscape?: {english: string | null; neutral: string | null}; rating?: string; year?: string; seasons: SeriesSeason[];
   playingKey?: string; paused?: boolean; episodeRevision: number; activeKey?: string; chooseSeason: (key: string) => void; episodes: SeriesEpisodeRow[]; action?: SeriesAction;
   inlineHeader?: React.ReactNode; inlineEpisode?: string; bottomClearance?: number; reduced?: boolean; listAction?: React.ReactNode; start: (action: SeriesAction) => void; details: OpenEpisode;
   otherFiles: any[]; active: boolean; busy: boolean; refreshing: boolean; refresh?: () => void;
   back: () => void; Button: ButtonType; recordFocus: (folder: boolean, id: string) => void;
 };
-const episodeKey = (row: SeriesEpisodeRow) => row.key;
+const episodeKey = (row: SeriesEpisodeRow) => row.season + ':' + row.episode;
 
-export function SeriesDetail({title, seriesId, rootTop, quality, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
+export function SeriesDetail({seasonQuality, title, seriesId, rootTop, quality, overview, backdrop, landscape, rating, year, seasons, activeKey, chooseSeason,
   episodes, playingKey, paused, episodeRevision, action, inlineHeader, inlineEpisode, bottomClearance = 0, reduced = false, listAction, start, details, otherFiles, active: visible, busy, refreshing, refresh, back, Button, recordFocus}: Props) {
   const [expanded, setExpanded] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
@@ -189,7 +189,8 @@ export function SeriesDetail({title, seriesId, rootTop, quality, overview, backd
     selected.start();
     return () => selected.stop();
   }, [active?.key, reduced, seasonTitle]);
-  const format = [rows[0]?.quality, ...(active?.specs || [])];
+  const card = active && seasonQuality?.(active.number);
+  const format = card ? [...active.specs] : [rows[0]?.quality, ...(active?.specs || [])];
   if (quality && !format.some(tag => tag && /^(?:[48]K|UHD|HD|\d+[pi])$/i.test(tag))) format.unshift(quality);
   const score = Number(rating);
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
@@ -234,6 +235,10 @@ export function SeriesDetail({title, seriesId, rootTop, quality, overview, backd
                   </View>;
                 }}/>
             </View>
+            {(card || emptyLoading) && <View testID="series-quality-slot"
+              style={{marginTop: -12, marginBottom: 10, minHeight: 24 + Math.ceil(16 * fontScale) + Math.max(57, Math.ceil(33 * fontScale) + 24)}}>
+              {card || <View pointerEvents="none" style={s.qualitySkeleton}/>}
+            </View>}
             <View testID="series-actions" style={s.actions}>
               <View style={s.primary}>
                 <Button catalog touchScaleOnly activeScale={reduced ? 1 : .96} focusId="series_start" focusedStyle={s.playFocus} style={s.play}
@@ -332,6 +337,7 @@ const s = StyleSheet.create({
   body: {flex: 1, color: '#CDC8CD', fontFamily: medium, fontSize: 13, lineHeight: 19},
   more: {...(!Platform.isTV && {borderWidth: 0, borderColor: 'transparent'}), alignSelf: 'flex-start', alignItems: 'center', flexDirection: 'row', gap: 3, minHeight: 40, borderRadius: 6},
   moreText: {fontFamily: bold, color: '#F1F1F4', fontSize: 13},
+  qualitySkeleton: {marginTop: 40, minHeight: 57, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.04)'},
   controls: {paddingVertical: 8, gap: 12},
   actions: {minHeight: 55, flexDirection: 'row', alignItems: 'center', gap: 8},
   primary: {flex: 1}, listAction: {width: 84, minHeight: 55},
