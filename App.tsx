@@ -4792,7 +4792,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         x: Math.max(0, (viewport.width - maxWidth) / 2) + paddingHorizontal,
         y: detailHeroHeight(viewport.width, viewport.height) + marginTop,
         width: slot.width, height: slot.width / slot.aspectRatio,
-      }, docked || reduceChromeMotion);
+      }, reduceChromeMotion);
     }
     setSelectedFile(file);
   };
@@ -6141,7 +6141,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       <FocusLayerContext.Provider value="player">
       <AnimationActiveProvider active={true}>
       <View testID="player-root" collapsable={false} pointerEvents="box-none"
-        style={[styles.playerWrapper, {backgroundColor: mainFullscreen ? 'black' : 'transparent'}]}
+        style={[styles.playerWrapper, {backgroundColor: mainFullscreen ? 'black' : 'transparent'}, docked && styles.dockedLayer]}
         onLayout={({nativeEvent: {layout}}) => measurePlayerRoot(layout)}>
         {/* Android's safe-area provider ignores pointerEvents. Measure in a
             touch-disabled sibling so the native provider can't claim the feed. */}
@@ -6557,7 +6557,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           {!inline && <View testID="detail-header" style={styles.detailHeaderRow}>
             {showPoster && <View style={styles.detailPosterSlot}>
               {episodeGroup || relatedMovieRoute ? posterContent : <PosterAnchor key={detailMountKey} identity={itemKey} bridge={posterBridge}
-                lightweight={docked || reduceChromeMotion}>
+                reduced={reduceChromeMotion}>
                 {posterContent}
               </PosterAnchor>}
             </View>}
@@ -7169,7 +7169,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [episodeGroup, seriesPage?.parentMeta, seriesPage?.seriesId, inspectedArt, selectedEpisode?.show.tmdbId, cachedShow?.id, detailResolved?.meta]);
   const detailData = detailResolved?.data ?? cachedTitleDetails(detailKnown);
   const sharedShow = useRef<{group: string; poster?: string; cast?: MediaMetadata['cast']; title?: string} | null>(null);
-  const episodeText = useEpisodeTextMotion(episodeGroup, detailPageKey, reduceChromeMotion || docked);
+  const episodeText = useEpisodeTextMotion(episodeGroup, detailPageKey, reduceChromeMotion);
   React.useLayoutEffect(() => {
     if (!episodeGroup) { sharedShow.current = null; return; }
     const previous = sharedShow.current?.group === episodeGroup ? sharedShow.current : null;
@@ -7179,9 +7179,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [episodeGroup, detailKnown, detailArt, detailData]);
   const relatedMovieRoute = !IS_TV && !inlineLayout && selectedFile?._fromRelated ? selectedFile._detailEntryKey : null;
   const detailRoute = relatedMovieRoute || episodeRoute;
-  const detailMotion = useSeriesMotion(detailRoute, docked || reduceChromeMotion, false);
+  const detailMotion = useSeriesMotion(detailRoute, reduceChromeMotion, false);
   const seriesMotion = useSeriesMotion(catalogBehindSeries ? seriesPath : null,
-    docked || reduceChromeMotion, watchingSeries || !!selectedFile);
+    reduceChromeMotion, watchingSeries || !!selectedFile);
   backFromFolder.current = () => seriesMotion.dismiss(goBack);
   const seriesId = seriesPage?.seriesId;
   const seriesLanguage = seriesPage?.originalLanguage;
@@ -8155,6 +8155,9 @@ const styles = StyleSheet.create({
   compactTrack: {minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 10},
   inlineVideoBacking: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 119, backgroundColor: '#000000'},
   portraitSettings: {position: 'absolute', zIndex: 155, backgroundColor: '#000000'},
+  // Elevate the transparent sibling above the poster plane. The video frame
+  // stays flat inside it so docking never adds a shadow to the picture.
+  dockedLayer: {elevation: 1},
   playerWrapper: { ...StyleSheet.absoluteFill, width: '100%', height: '100%', zIndex: 120, backgroundColor: 'black' },
   // Android uses drawing siblings to compute the transparent region above a SurfaceView.
   // Keep a full-window drawable even between HUD fades; a transparent color alone is elided by RN.

@@ -41,8 +41,8 @@ type Launch = {token: number; landed: SharedValue<boolean>; ready: Promise<void>
 type Source = CardAnchor & {keys: string[]; handoff?: boolean; launch?: Launch};
 type Path = {token: number; movieId: string; activeMovieId: SharedValue<string>; uri: string; from: Rect; to: Rect; returning: boolean; landed?: SharedValue<boolean>};
 
-export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean, opening = false) {
-  if (pip || reduced || !sameCard || !visiblePosterRect(rect, window)) return false;
+export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, reduced: boolean, opening = false) {
+  if (reduced || !sameCard || !visiblePosterRect(rect, window)) return false;
   // Only the tapped source may be partially clipped by the viewport.
   return opening || (rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1);
 }
@@ -79,12 +79,12 @@ export function usePosterMotion() {
       release: null as (() => void) | null,
       // Queue the plane in the same commit as the screen. Waiting for the
       // destination's layout effect would require another mount after Details.
-      launch(identity: string, destination: Rect, lightweight: boolean) {
+      launch(identity: string, destination: Rect, reduced: boolean) {
         const binding = state.source;
         const window = Dimensions.get('window');
         if (!binding?.keys.includes(identity) || binding.handoff || binding.launch || !binding.uri ||
-            !binding.rect || !state.paint || !canFlyPoster(binding.rect, window, true, lightweight, false, true) ||
-            !canFlyPoster(destination, window, true, false, false)) return;
+            !binding.rect || !state.paint || !canFlyPoster(binding.rect, window, true, reduced, true) ||
+            !canFlyPoster(destination, window, true, false)) return;
         const token = state.begin(binding.activeMovieId);
         const landed = makeMutable(false);
         const ready = new Promise<void>(resolve => { state.release = resolve; });
@@ -126,14 +126,14 @@ export function usePosterMotion() {
 type Bridge = ReturnType<typeof usePosterMotion>['bridge'];
 
 // Back remeasures both nodes since either list may have moved by then.
-export function PosterAnchor({bridge, identity, lightweight, children}: React.PropsWithChildren<{
-  bridge: Bridge; identity: string; lightweight: boolean;
+export function PosterAnchor({bridge, identity, reduced, children}: React.PropsWithChildren<{
+  bridge: Bridge; identity: string; reduced: boolean;
 }>) {
   const anchor = useRef<Node>(null);
-  const skipFlight = useRef(lightweight);
+  const skipFlight = useRef(reduced);
   useLayoutEffect(() => {
-    if (lightweight) skipFlight.current = true;
-  }, [lightweight]);
+    if (reduced) skipFlight.current = true;
+  }, [reduced]);
   const [source] = useState(() => bridge.source?.keys.includes(identity) ? bridge.source : null);
   const landed = source?.launch?.landed;
   // No geometry, timeout or progress threshold can expose this slot early.
@@ -205,8 +205,8 @@ export function PosterAnchor({bridge, identity, lightweight, children}: React.Pr
         if (!from || !to) return;
         const current = Dimensions.get('window');
         finish(!skipFlight.current && current.width === window.width && current.height === window.height &&
-          canFlyPoster(from, current, binding.isCurrent() && binding.node.current === card, false, false) &&
-          canFlyPoster(to, current, target === anchor.current, false, false));
+          canFlyPoster(from, current, binding.isCurrent() && binding.node.current === card, false) &&
+          canFlyPoster(to, current, target === anchor.current, false));
       }
       try {
         card.measureInWindow((x, y, width, height) => {
@@ -306,7 +306,7 @@ function Flight({bridge, path, complete}: {bridge: Bridge; path: Path; complete:
     const h = 1 + (to.height / from.height - 1) * phase.value;
     return {transform: [{scaleY: w / h}]};
   });
-  return <Motion.View testID="poster-plane" renderToHardwareTextureAndroid pointerEvents="none" style={[{position: 'absolute', zIndex: 52, top: 0, left: 0,
+  return <Motion.View testID="poster-plane" renderToHardwareTextureAndroid pointerEvents="none" style={[{position: 'absolute', zIndex: 52, elevation: 0, top: 0, left: 0,
     overflow: 'hidden', width: from.width, height: from.height}, style]}>
     <Motion.View pointerEvents="none" style={[StyleSheet.absoluteFill, crop]}>
       <Image pointerEvents="none" accessible={false} testID="poster-flight" fadeDuration={0}

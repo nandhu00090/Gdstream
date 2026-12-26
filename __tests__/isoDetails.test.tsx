@@ -4109,7 +4109,12 @@ test.each(['movie', 'episode'])('uncached series hydrates on first visit during 
     let finish!: () => void;
     const response = new Promise<void>(done => { finish = done; });
     api = episodeTmdb(show, kind === 'movie' ? 85401 : 85402, () => response);
+    const timing = require('react-native-reanimated').withTiming;
+    timing.mockClear();
     await pressControl(card('browse'));
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'catalog-depth'}).props.style))
+      .toMatchObject({opacity: .72, transform: [{scale: .97}]});
     await navigationFrame();
     const page = renderer.root.findByProps({testID: 'series-detail'});
     const requests = () => api!.mock.calls.filter(([url]) => String(url).includes('/season/1'));
@@ -4297,7 +4302,7 @@ test('a recycled movie cell flies on 24 cold and scrolled taps even when native 
   }
 }, 120000);
 
-test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange visibility on %s', async end => {
+test.each(['landing', 'docked landing', 'onScrollBeginDrag'])('Home and the movie plane exchange visibility on %s', async end => {
   const files = ['Cosmic Samson', 'Neighbour'].map((title, i) => ({
     name: title + '.2025.mkv', mimeType: 'video/x-matroska', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
     metadata: {title, mediaType: 'movie', poster: '/return-' + i + '.jpg'},
@@ -4308,6 +4313,15 @@ test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange v
   const finish: ((finished: boolean) => void)[] = [];
   try {
     await mount();
+    if (end === 'docked landing') {
+      await pressControl('card_1');
+      await pressControl('detail_play_btn');
+      await firstFrame();
+      await pressControl('player_back');
+      await settleDock();
+    }
+    const video = renderer.root.findAllByType('Video' as any)[0];
+    const stream = video?.props.source;
     const grid = renderer.root.findAllByType(FlashList).find(node => !node.props.horizontal)!;
     const card = renderer.root.findByProps({focusId: 'card_0'});
     const art = card.findByProps({testID: 'catalog-artwork'});
@@ -4329,7 +4343,22 @@ test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange v
     measureMovieCard(card);
     await Renderer.act(async () => card.props.onPress({nativeEvent: {pageX: 90, pageY: 120, locationX: 40, locationY: 40}}));
     expect([opacity(source), opacity(other), opacity(plane())]).toEqual([0, 1, 1]);
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 240}), expect.any(Function));
+    const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
+    expect(style('poster-destination').opacity).toBe(0);
+    if (end === 'docked landing') {
+      expect(renderer.root.findByProps({testID: 'poster-plane'}).props)
+        .toMatchObject({renderToHardwareTextureAndroid: true, pointerEvents: 'none'});
+      expect(style('watch-details').zIndex).toBeLessThan(style('poster-plane').zIndex);
+      for (const layer of ['player-root', 'miniplayer']) {
+        expect(style('poster-plane').zIndex).toBeLessThan(style(layer).zIndex);
+        expect(style('poster-plane').elevation).toBeLessThan(style(layer).elevation);
+      }
+      expect(renderer.root.findByType('Video' as any)).toBe(video);
+      expect(video.props.source).toBe(stream);
+    }
     await Renderer.act(async () => finish[0](true));
+    expect(style('poster-destination').opacity).toBe(1);
     expect(opacity(source)).toBe(0);
     const measure = (id: string) => renderer.root.findAllByType(View).find(view => view.props.testID === id)!.instance.measureInWindow;
     const live = card.findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!.instance.measureInWindow;
@@ -4342,7 +4371,7 @@ test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange v
     // Mid-flight position uses the live grid y=180, not the tap-time y=80.
     expect(StyleSheet.flatten(reverse).transform[1].translateY).toBe(185.5);
     await Renderer.act(async () => {
-      if (end === 'landing') finish[1](true);
+      if (end !== 'onScrollBeginDrag') finish[1](true);
       else {
         grid.props.onScrollBeginDrag();
         grid.props.onScrollBeginDrag();
@@ -4351,7 +4380,11 @@ test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange v
     });
     expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     expect(opacity(art.props.style)).toBe(1);
-    if (end !== 'landing') await Renderer.act(async () => finish[1](false));
+    if (end === 'onScrollBeginDrag') await Renderer.act(async () => finish[1](false));
+    if (end === 'docked landing') {
+      expect(renderer.root.findByType('Video' as any)).toBe(video);
+      expect(video.props.source).toBe(stream);
+    }
   } finally { timing.mockImplementation(previous); }
 }, 20000);
 
@@ -5640,7 +5673,7 @@ test('fullscreen rotation isolates the catalog and only new native viewport meas
     expect(get('player-overlay-viewport').props.renderToHardwareTextureAndroid).toBe(false);
     expect(StyleSheet.flatten(get('player-overlay-viewport').props.style).backgroundImage).toBeUndefined();
     expect(StyleSheet.flatten(get('watch-frame').props.style).elevation).toBeUndefined();
-    expect(StyleSheet.flatten(get('miniplayer').props.style).elevation).toBeUndefined();
+    expect(StyleSheet.flatten(get('miniplayer').props.style).shadowColor).toBe('transparent');
     expect(get('player-media-viewport').props.dockRadius).toBeUndefined();
     expect(StyleSheet.flatten(get('player-media-viewport').props.style).overflow).toBeUndefined();
     expect(renderer.root.findByType('Video' as any)).toBe(video);
@@ -5874,7 +5907,18 @@ test('PiP hands off the old source before Continue Watching can read a ZIP heade
   vault.listZipMediaEntries.mockClear()
     .mockResolvedValueOnce(JSON.stringify([member]))  // History listing
     .mockResolvedValueOnce(JSON.stringify([member])); // Playback registration
-  await pressControl('cw_play_0');
+  const timing = require('react-native-reanimated').withTiming;
+  const previous = timing.getMockImplementation();
+  timing.mockClear();
+  timing.mockImplementation((to: number, options: any, done?: Function) =>
+    to === 1 && options?.duration === 140 ? .5 : previous(to, options, done));
+  try {
+    await pressControl('cw_play_0');
+    expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
+    expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'history-entry-details'}).props.style))
+      .toMatchObject({opacity: .75, transform: [{translateY: 6}, {scale: .985}]});
+    expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
+  } finally { timing.mockImplementation(previous); }
   expect(clearSource).toHaveBeenCalledWith();
   expect(barrier).toHaveBeenCalledWith(old.source.uri);
   expect(clearSource.mock.invocationCallOrder[0]).toBeLessThan(barrier.mock.invocationCallOrder[0]);
@@ -6985,15 +7029,16 @@ describe('Series episode navigation', () => {
     await tapPoster('fcard_1');
     expect(timing).toHaveBeenCalledWith(1, expect.objectContaining({duration: 140}));
     expect(StyleSheet.flatten(renderer.root.findByProps({testID: 'watch-details'}).props.style))
-      .toMatchObject({opacity: 1, transform: []});
+      .toMatchObject({opacity: 1, transform: [{translateY: 0}, {scale: 1}]});
     await tapPoster('detail_back_btn');
-    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 140}), expect.any(Function));
+    expect(timing).toHaveBeenCalledWith(0, expect.objectContaining({duration: 130}), expect.any(Function));
     await tapPoster('f_back');
     expect(renderer.root.findByProps({testID: 'dock-tabs'})).toBeTruthy();
   }, 20000);
 });
 
-test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s over an opaque surface on press', async name => {
+test.each(['Beacon', 'From'].flatMap(name => [false, true].map(docked => ({name, docked}))))(
+  'Home flies a movie and More Like This pushes $name over an opaque surface (docked $docked)', async ({name, docked}) => {
   const files = ['Alpha.2024.mkv', 'Beacon.2024.mkv', 'From.S01E02.mkv', 'From.S01E01.mkv'].map((filename, i) => ({
     id: 'flight-' + i, name: filename, mimeType: 'video/x-matroska',
     modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
@@ -7002,7 +7047,17 @@ test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s o
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   const timing = require('react-native-reanimated').withTiming;
   const previous = timing.getMockImplementation();
+  if (docked) {
+    const row = watchRecord({name: 'Winter.2024.mkv'}, '/0:/', 'https://library', {}, 80, 800, 1)!;
+    await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  }
   await mount();
+  if (docked) {
+    await pressControl('cw_play_0');
+    await firstFrame();
+    await pressControl('player_back');
+    await settleDock();
+  }
   const card = renderer.root.findByProps({focusId: 'card_0'});
   const art = card.findByProps({testID: 'catalog-artwork'});
   art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
@@ -7020,6 +7075,12 @@ test.each(['Beacon', 'From'])('Home flies a movie but More Like This pushes %s o
   try {
     await Renderer.act(async () => related.props.onPress(press));
     const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
+    if (docked) {
+      const surface = style(name === 'From' ? 'series-viewport' : 'watch-details');
+      expect(surface.zIndex ?? 0).toBeLessThan(style('player-root').zIndex);
+      expect(surface.elevation ?? 0).toBeLessThan(style('player-root').elevation);
+      expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+    }
     expect(style('related-backing')).toMatchObject({...StyleSheet.absoluteFill, backgroundColor: '#08090D', opacity: 1});
     expect(style(name === 'From' ? 'series-viewport' : 'watch-details')).toMatchObject({
       opacity: .75, transform: [{translateY: 6}, {scale: .985}],

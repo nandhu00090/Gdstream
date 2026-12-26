@@ -13,16 +13,15 @@ const originalTiming = timing.getMockImplementation();
 beforeEach(() => { jest.clearAllMocks(); });
 afterEach(() => { timing.mockClear().mockImplementation(originalTiming); });
 
-test('flight requires a still-bound, fully visible source outside PiP and reduced motion', () => {
+test('flight requires a still-bound, fully visible source and respects reduced motion', () => {
   const rect = {x: 8, y: 52, width: 104, height: 156};
   const bounds = {width: 360, height: 740};
-  expect(canFlyPoster(rect, bounds, true, false, false)).toBe(true);
-  expect(canFlyPoster(rect, bounds, true, true, false)).toBe(false);
-  expect(canFlyPoster(rect, bounds, true, false, true)).toBe(false);
-  expect(canFlyPoster(rect, bounds, false, false, false)).toBe(false);
-  expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false)).toBe(false);
-  expect(canFlyPoster({...rect, y: 660}, bounds, true, false, false, true)).toBe(true);
-  expect(canFlyPoster({...rect, y: 760}, bounds, true, false, false, true)).toBe(false);
+  expect(canFlyPoster(rect, bounds, true, false)).toBe(true);
+  expect(canFlyPoster(rect, bounds, true, true)).toBe(false);
+  expect(canFlyPoster(rect, bounds, false, false)).toBe(false);
+  expect(canFlyPoster({...rect, y: 660}, bounds, true, false)).toBe(false);
+  expect(canFlyPoster({...rect, y: 660}, bounds, true, false, true)).toBe(true);
+  expect(canFlyPoster({...rect, y: 760}, bounds, true, false, true)).toBe(false);
 });
 
 test('cold artwork and cell recycling keep one host ref and invalidate only the old movie', async () => {
@@ -69,7 +68,7 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
     return <>
       <View testID="cell" ref={binding.node}/>
       <PosterOverlay bridge={bridge}/>
-      {open && <PosterAnchor bridge={bridge} identity="movie" lightweight={false}><View/></PosterAnchor>}
+      {open && <PosterAnchor bridge={bridge} identity="movie" reduced={false}><View/></PosterAnchor>}
     </>;
   }
   timing.mockImplementation((...args: any[]) => args[0] === 1 ? .6 : .4);
@@ -196,7 +195,7 @@ test('returning from an episode preserves the settled Series screen and invalida
   } finally { await act(async () => root?.unmount()); }
 });
 
-test('Series PiP or reduced motion keeps the grid still and fades only the screen for 140ms', async () => {
+test('Series reduced motion keeps the grid still and fades only the screen for 140ms', async () => {
   let motion!: ReturnType<typeof useSeriesMotion>;
   function Screen() {
     motion = useSeriesMotion('show', true, false);

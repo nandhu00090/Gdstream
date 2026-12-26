@@ -77,12 +77,13 @@ export function DeferredDetailDiscovery({staged, afterFlight, ...props}: Discove
   const [ready, setReady] = useState(!!props.inline);
   useEffect(() => {
     if (ready || props.inline) return;
-    // Keep the extra frame before ranking under PiP. Playback cannot starve a RAF.
+    // Wait for the poster to land, including under PiP. Without a flight,
+    // give the docked player an extra frame before ranking recommendations.
     let active = true;
     const reveal = () => { if (active) setReady(true); };
     let frame = requestAnimationFrame(() => {
-      if (staged) frame = requestAnimationFrame(reveal);
-      else if (afterFlight) void afterFlight.then(reveal);
+      if (afterFlight) void afterFlight.then(reveal);
+      else if (staged) frame = requestAnimationFrame(reveal);
       else reveal();
     });
     return () => { active = false; cancelAnimationFrame(frame); };

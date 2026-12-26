@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.20]
+
+- Keep movie poster flights and smooth transitions for series, episodes and recommendations while the mini-player floats above them.
+- Continue browsing with the video and its controls on top. Reduced Motion still uses gentle fades.
+
 ## [2.0.19]
 
 - See each episode once, even when several releases are available. Choose a quality on Series or Episode Details and keep it for Next Episode and Continue Watching.
