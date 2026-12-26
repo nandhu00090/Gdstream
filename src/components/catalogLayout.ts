@@ -73,5 +73,5 @@ export function catalogRowMetrics(width: number, columns: number, fontScale: num
   const artWidth = Math.max(0, width - 20) * (1 / columns - 0.024);
   const row = columns === 1 ? listHeight + 10 : artWidth * 1.5 + footer + 15;
   const episodeRow = columns === 1 ? row : artWidth * 9 / 16 + footer + 15;
-  return {footer, listHeight, row, episodeRow};
+  return {footer, listHeight, artWidth, row, episodeRow};
 }

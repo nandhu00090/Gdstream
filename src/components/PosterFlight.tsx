@@ -7,25 +7,32 @@ import {artworkResizeMethod} from './imageSizing';
 
 type Node = React.ComponentRef<typeof View>;
 type Rect = {x: number; y: number; width: number; height: number};
-export type CardAnchor = {activeMovieId: SharedValue<string>; node: React.RefObject<Node | null>; uri: string; rect?: Rect};
+export type CardAnchor = {activeMovieId: SharedValue<string>; node: React.RefObject<Node | null>; isCurrent: () => boolean; uri: string; rect?: Rect};
 
 export function usePosterBinding(key: string, uri?: string) {
   // Only this slot and its plane observe this value. A selection never
   // notifies every mounted FlashList cell or reads a shared value from JS.
   const activeMovieId = useSharedValue('');
   const layout = useRef<Rect | undefined>(undefined);
-  const failed = useRef<string | undefined>(undefined);
-  // FlashList can recycle a cell without firing another same-size onLayout.
-  // Keep geometry, but give each binding its own ref for the return flight.
+  // Reanimated attaches the forwarded ref when the native view mounts. The
+  // same view (and its last layout) can survive many FlashList bindings.
+  const node = useRef<Node>(null);
+  const currentKey = useRef(key);
+  useLayoutEffect(() => { currentKey.current = key; }, [key]);
   return React.useMemo(() => {
-    const node = React.createRef<Node>();
+    let failed = false;
+    const isCurrent = () => currentKey.current === key;
     return {
       node, activeMovieId,
       onLayout: (event: LayoutChangeEvent) => { layout.current = event.nativeEvent.layout; },
-      onLoad: () => { failed.current = undefined; },
-      onError: () => { failed.current = uri; },
-      capture(event?: GestureResponderEvent): CardAnchor {
-        return {node, activeMovieId, uri: uri && failed.current !== uri ? uri : '', rect: node.current ? pressedArtworkRect(event, layout.current) : undefined};
+      onLoad: () => { failed = false; },
+      onError: () => { failed = true; },
+      capture(event?: GestureResponderEvent, fallback?: Rect): CardAnchor {
+        const window = Dimensions.get('window');
+        const touch = pressedArtworkRect(event, layout.current);
+        const rect = touch && visiblePosterRect(touch, window)
+          ? touch : pressedArtworkRect(event, fallback);
+        return {node, activeMovieId, isCurrent, uri: failed ? '' : uri || '', rect};
       },
     };
   }, [key, uri, activeMovieId]);
@@ -35,11 +42,14 @@ type Source = CardAnchor & {keys: string[]; handoff?: boolean; launch?: Launch};
 type Path = {token: number; movieId: string; activeMovieId: SharedValue<string>; uri: string; from: Rect; to: Rect; returning: boolean; landed?: SharedValue<boolean>};
 
 export function canFlyPoster(rect: Rect, window: {width: number; height: number}, sameCard: boolean, pip: boolean, reduced: boolean, opening = false) {
-  if (pip || reduced || !sameCard || !(rect.width > 0 && rect.height > 0)) return false;
-  // A tap can originate in a partially visible row. Back still requires a
-  // fully visible target so the landing never points beyond the viewport.
-  if (opening) return rect.x < window.width && rect.y < window.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
-  return rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1;
+  if (pip || reduced || !sameCard || !visiblePosterRect(rect, window)) return false;
+  // Only the tapped source may be partially clipped by the viewport.
+  return opening || (rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= window.width + 1 && rect.y + rect.height <= window.height + 1);
+}
+
+export function visiblePosterRect(rect: Rect, window: {width: number; height: number}) {
+  return rect.width > 0 && rect.width <= window.width + 1 && rect.height > 0 && rect.height <= window.height + 1 &&
+    rect.x < window.width && rect.y < window.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
 }
 
 export function usePosterMotion() {
@@ -67,14 +77,13 @@ export function usePosterMotion() {
       planeVisible: null as SharedValue<boolean> | null,
       returning: false,
       release: null as (() => void) | null,
-      press: 0,
       // Queue the plane in the same commit as the screen. Waiting for the
       // destination's layout effect would require another mount after Details.
       launch(identity: string, destination: Rect, lightweight: boolean) {
         const binding = state.source;
         const window = Dimensions.get('window');
         if (!binding?.keys.includes(identity) || binding.handoff || binding.launch || !binding.uri ||
-            !binding.rect || !state.paint || !canFlyPoster(binding.rect, window, !!binding.node.current, lightweight, false, true) ||
+            !binding.rect || !state.paint || !canFlyPoster(binding.rect, window, true, lightweight, false, true) ||
             !canFlyPoster(destination, window, true, false, false)) return;
         const token = state.begin(binding.activeMovieId);
         const landed = makeMutable(false);
@@ -107,7 +116,6 @@ export function usePosterMotion() {
         return handoff;
       },
       cancelReturn() {
-        ++state.press;
         if (state.returning) state.interrupt();
       },
     };
@@ -191,13 +199,13 @@ export function PosterAnchor({bridge, identity, lightweight, children}: React.Pr
           }
         }
       };
-      if (skipFlight.current || !binding.uri || !card?.measureInWindow || !target?.measureInWindow) return finish(false);
+      if (skipFlight.current || !binding.uri || !binding.isCurrent() || !card?.measureInWindow || !target?.measureInWindow) return finish(false);
       deadline = setTimeout(() => finish(false), 64);
       function ready() {
         if (!from || !to) return;
         const current = Dimensions.get('window');
         finish(!skipFlight.current && current.width === window.width && current.height === window.height &&
-          canFlyPoster(from, current, binding.node.current === card, false, false) &&
+          canFlyPoster(from, current, binding.isCurrent() && binding.node.current === card, false, false) &&
           canFlyPoster(to, current, target === anchor.current, false, false));
       }
       try {

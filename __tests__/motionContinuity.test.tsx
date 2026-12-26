@@ -25,6 +25,34 @@ test('flight requires a still-bound, fully visible source outside PiP and reduce
   expect(canFlyPoster({...rect, y: 760}, bounds, true, false, false, true)).toBe(false);
 });
 
+test('cold artwork and cell recycling keep one host ref and invalidate only the old movie', async () => {
+  let binding!: ReturnType<typeof usePosterBinding>;
+  function Cell({id, uri}: {id: string; uri?: string}) {
+    binding = usePosterBinding(id, uri);
+    return <View ref={binding.node}/>;
+  }
+  let root!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { root = Renderer.create(<Cell id="A"/>); });
+    const node = binding.node;
+    await act(async () => root.update(<Cell id="A" uri="a.jpg"/>));
+    expect(binding.node).toBe(node);
+    const original = binding.capture();
+    binding.onError();
+    await act(async () => root.update(<Cell id="B" uri="a.jpg"/>));
+    expect(binding.node).toBe(node);
+    expect(original.isCurrent()).toBe(false);
+    expect(binding.capture().uri).toBe('a.jpg');
+    await act(async () => root.update(<Cell id="C" uri="c.jpg"/>));
+    expect(binding.node).toBe(node);
+    node.current = null;
+    const anchor = binding.capture({nativeEvent: {pageX: 105, pageY: 263, locationX: 90, locationY: 160}} as any,
+      {x: 3, y: 3, width: 48, height: 72});
+    expect(anchor.rect).toEqual({x: 18, y: 106, width: 48, height: 72});
+    expect(anchor.isCurrent()).toBe(true);
+  } finally { await act(async () => root?.unmount()); }
+});
+
 test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Back validates the live card before flying (%s)', async state => {
   const fallback = state !== 'visible';
   jest.useFakeTimers();
@@ -34,10 +62,10 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
   const target = {measureInWindow: jest.fn(cb => cb(32, 50, 80, 120))};
   const rect = {x: 10, y: 12, width: 70, height: 105};
   const destination = {x: 32, y: 50, width: 80, height: 120};
-  function Scene({open}: {open: boolean}) {
+  function Scene({open, id = 'movie'}: {open: boolean; id?: string}) {
     motion = usePosterMotion();
     const {bridge} = motion;
-    binding = usePosterBinding('movie', 'https://art.example/a.jpg');
+    binding = usePosterBinding(id, 'https://art.example/a.jpg');
     return <>
       <View testID="cell" ref={binding.node}/>
       <PosterOverlay bridge={bridge}/>
@@ -66,7 +94,7 @@ test.each(['visible', 'recycled', 'offscreen', 'detached', 'timeout'])('movie Ba
     const plane = root.root.findByProps({testID: 'poster-flight'});
     expect(plane.props.pointerEvents).toBe('none');
     expect(plane.props.source.cache).toBe('force-cache');
-    if (state === 'recycled') binding.node.current = null;
+    if (state === 'recycled') await act(async () => root.update(<Scene open id="other"/>));
     else if (state === 'detached') measure('cell').mockImplementationOnce(() => { throw new Error('detached'); });
     else if (state === 'timeout') {
       measure('cell').mockImplementationOnce(() => {});

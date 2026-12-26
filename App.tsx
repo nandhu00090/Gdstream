@@ -29,7 +29,7 @@ import {OnyxDownloadButton} from './src/components/OnyxDownloadButton';
 import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
 import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useEpisodeTextMotion} from './src/components/useBrowseMotion';
-import {usePosterMotion, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
+import {visiblePosterRect, usePosterMotion, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {ArtworkPrefetch, loadedBackdrops} from './src/components/artworkPrefetch';
@@ -989,7 +989,7 @@ interface CatalogCardItemProps {
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
-  seriesFolder: boolean; seriesCard: boolean; episodePending: boolean; footerHeight: number; listHeight: number;
+  seriesFolder: boolean; seriesCard: boolean; episodePending: boolean; artWidth: number; footerHeight: number; listHeight: number;
   onSelect: (item: any, folder: boolean, play: boolean, anchor?: CardAnchor) => void;
   onRecordFocus: (folder: boolean, focusId: string) => void;
 }
@@ -997,7 +997,7 @@ interface CatalogCardItemProps {
 const CatalogCardItem = React.memo(function CatalogCardItem({
   item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
   progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesFolder, seriesCard, episodePending,
-  footerHeight, listHeight, onSelect, onRecordFocus, posterBridge,
+  artWidth, footerHeight, listHeight, onSelect, onRecordFocus, posterBridge,
 }: CatalogCardItemProps) {
   const artwork = useTitleArtwork(artTarget, false); // The viewport schedules artwork requests for these cells.
   const imageUri = displayArtwork(artwork?.posterUrl || fallbackImage, seriesCard ? 'thumbnail' : 'poster');
@@ -1012,35 +1012,40 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const posterVisibility = useAnimatedStyle(() => ({opacity: activeMovieId.value === itemId ? 0 : 1}));
   const handlePressCard = useCallback((event?: import('react-native').GestureResponderEvent) => {
     handleFocus();
-    const anchor = !IS_TV && !collection && !seriesCard && !seriesFolder ? binding.capture(event) : undefined;
-    const press = ++posterBridge.press;
-    const card = anchor?.node.current;
-    // An interrupted return must hand off immediately, without another measure.
-    if (!event || !anchor?.uri || !card?.measureInWindow || posterBridge.returning || posterBridge.dismiss) {
-      onSelect(item, isFolderCard, false, anchor);
+    if (IS_TV || collection || seriesCard || seriesFolder) {
+      onSelect(item, isFolderCard, false);
       return;
     }
-    let opened = false;
-    const open = (rect = anchor.rect) => {
-      if (opened || press !== posterBridge.press) return;
-      opened = true;
-      cancelAnimationFrame(deadline);
-      onSelect(item, isFolderCard, false, anchor.node.current === card ? {...anchor, rect} : undefined);
-    };
-    // Fabric can detach a recycled cell without delivering its callback.
-    const deadline = requestAnimationFrame(() => open());
-    try {
-      card.measureInWindow((x, y, width, height) => {
-        if (width > 0 && height > 0) open({x, y, width, height});
-        else open();
-      });
-    } catch { open(); }
-  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding, posterBridge]);
+    // The grid footer sits below the artwork. Both ignore touches, so even a
+    // title tap reports coordinates relative to the top of the pressable.
+    const fallback = numColumns === 1
+      ? {x: styles.listAction.padding, y: styles.listAction.padding, width: styles.listPosterFallback.width, height: styles.listPosterFallback.height}
+      : {x: 0, y: 0, width: artWidth, height: artWidth * 1.5};
+    const anchor = binding.capture(event, fallback);
+    const card = anchor.node.current;
+    // Never wait for native layout or start a second navigation from a late
+    // callback. An interrupted return bypasses measurement altogether.
+    if (event && anchor.uri && card?.measureInWindow && !posterBridge.returning && !posterBridge.dismiss) {
+      const window = Dimensions.get('window');
+      let measuring = true;
+      try {
+        card.measureInWindow((x, y, width, height) => {
+          if (!measuring) return;
+          const rect = {x, y, width, height};
+          if (visiblePosterRect(rect, window)) anchor.rect = rect;
+        });
+      } catch {
+        // A detached Fabric host can throw even though the tap has valid bounds.
+      } finally {
+        measuring = false;
+      }
+    }
+    onSelect(item, isFolderCard, false, anchor);
+  }, [handleFocus, item, isFolderCard, onSelect, collection, seriesFolder, seriesCard, binding, posterBridge, artWidth, numColumns]);
   const handlePlay = useCallback(() => {
     handleFocus();
-    ++posterBridge.press;
     onSelect(item, isFolderCard, canPlay);
-  }, [handleFocus, item, isFolderCard, canPlay, onSelect, posterBridge]);
+  }, [handleFocus, item, isFolderCard, canPlay, onSelect]);
 
   const [awaitImage, setAwaitImage] = useState(episodePending);
   React.useLayoutEffect(() => {
@@ -4697,8 +4702,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     requestedResume.current = null;
     selectedFileRef.current = file;
     if (posterBridge.source && !file._fromRelated && !parseMediaFilename(file.name).episodeNum) {
-      posterBridge.launch(catalogItemKey(file), {x: Math.max(0, (width - 980) / 2) + 18,
-        y: detailHeroHeight(width, height) - 65, width: 88, height: 132}, docked || reduceChromeMotion);
+      // Derive the landing slot from the Details layout before it mounts.
+      const viewport = width > 0 && height > 0 ? feedSize : Dimensions.get('window');
+      const {maxWidth, paddingHorizontal, marginTop} = styles.detailContent;
+      const slot = styles.detailPosterSlot;
+      posterBridge.launch(catalogItemKey(file), {
+        x: Math.max(0, (viewport.width - maxWidth) / 2) + paddingHorizontal,
+        y: detailHeroHeight(viewport.width, viewport.height) + marginTop,
+        width: slot.width, height: slot.width / slot.aspectRatio,
+      }, docked || reduceChromeMotion);
     }
     setSelectedFile(file);
   };
@@ -7082,10 +7094,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       listDetail={remaining || versions}
       artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
       canPlay={canPlayFromCatalog(item)} imageUri={collection ? undefined : imageUri} tint={numColumns === 1 ? (seriesCard ? imageUri : backdrop || imageUri) : undefined}
-      seriesFolder={isFolder || !!item.mimeType?.includes('folder')} seriesCard={seriesCard} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
+      seriesFolder={isFolder || !!item.mimeType?.includes('folder')} seriesCard={seriesCard} artWidth={rowMetrics.artWidth} footerHeight={rowMetrics.footer} listHeight={rowMetrics.listHeight}
       episodePending={!!ep && isFolderCard && !seasonData && folderPending}
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
-  }, [numColumns, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
+  }, [numColumns, rowMetrics.artWidth, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, folderPending,
     selectCard, onRecordCatalogFocus, posterBridge]);
   const homeItemType = useCallback((item: any) => {

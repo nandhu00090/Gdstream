@@ -4219,9 +4219,9 @@ test('right-column movie stays locked through disc inspection and hands off on t
   } finally { timing.mockImplementation(previous); }
 }, 30000);
 
-test('a recycled movie cell remeasures after each drag and return without another image load', async () => {
-  const files = ['A', 'B'].map((id, i) => ({id, name: 'Film' + id + '.2025.mkv', mimeType: 'video/x-matroska',
-    modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z', metadata: {title: 'Film' + id, poster: '/shared-art.jpg', mediaType: 'movie'}}));
+test('a recycled movie cell flies on 24 cold and scrolled taps even when native measurement fails', async () => {
+  const files = Array.from('ABCDEFGHIJKLMNOPQRSTUVWX').map((id, i) => ({id, name: 'Film' + id + '.2025.mkv', mimeType: 'video/x-matroska',
+    modifiedTime: '2025-01-' + String(28 - i).padStart(2, '0') + 'T00:00:00Z', metadata: {title: 'Film' + id, poster: '/film-' + id + '.jpg', mediaType: 'movie'}}));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   const timing = require('react-native-reanimated').withTiming;
   const previous = timing.getMockImplementation();
@@ -4233,21 +4233,51 @@ test('a recycled movie cell remeasures after each drag and return without anothe
     await Renderer.act(async () => { cell = Renderer.create(row(0)); });
     const card = () => cell.root.findByProps({focusId: 'card_0'});
     const slot = card().findByProps({testID: 'catalog-artwork'});
-    await Renderer.act(async () => slot.findByType(Image).props.onLoad!({} as any));
+    expect(slot.props.collapsable).toBe(false);
+    const window = Dimensions.get('window');
+    const coldWidth = catalogRowMetrics(window.width, grid.props.numColumns, 1).artWidth;
+    let late: Function | undefined;
     const flights: Function[] = [];
     timing.mockImplementation((to: number, config: any, done?: Function) => {
       if (config?.duration !== 240 || !done) return previous(to, config, done);
       flights.push(done);
       return to ? 0 : .5;
     });
-    for (let i = 0; i < 3; i++) {
-      await Renderer.act(async () => { grid.props.onScrollBeginDrag(); cell.update(row(i % 2)); });
-      const y = 160 + i * 32;
-      const measured = measureMovieCard(card(), 12, y);
-      await Renderer.act(async () => card().props.onPress({nativeEvent: {pageX: 81, pageY: 42}}));
-      expect(measured).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < files.length; i++) {
+      if (i) await Renderer.act(async () => { grid.props.onScrollBeginDrag(); cell.update(row(i)); });
+      expect(card().findByProps({testID: 'catalog-artwork'}) === slot).toBe(true);
+      // No initial layout or load event. FlashList then keeps reusing one measured host.
+      if (i === 1) slot.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
+      const y = 80 + i * 5;
+      const mode = i % 6;
+      const prior = late;
+      late = undefined;
+      const measure = jest.fn((cb: Function) => {
+        if (mode === 0) late = cb;
+        if (mode === 1) cb(0, 0, 0, 0);
+        if (mode === 2) throw new Error('detached host');
+        if (mode === 3) cb(12, window.height + 1, 100, 150);
+        if (mode === 4) cb(NaN, 54, 100, 150);
+        if (mode === 5) cb(14, y + 1, 100, 150);
+      });
+      card().findAllByType(View).find(view => view.props.testID === 'catalog-artwork')!.instance.measureInWindow
+        .mockImplementationOnce(measure);
+      const locationY = i % 2 ? 165 : 42; // Alternate footer and artwork taps.
+      await Renderer.act(async () => {
+        card().props.onPress({nativeEvent: {pageX: 81, pageY: y + locationY, locationX: 69, locationY}});
+        prior?.(33, 44, 100, 150);
+      });
+      expect(measure).toHaveBeenCalledTimes(1);
+      // No animation frame or measurement callback is needed to start the flight.
+      expect(flights).toHaveLength(1);
       const plane = renderer.root.findByProps({testID: 'poster-plane'});
-      expect(StyleSheet.flatten(plane.props.style).transform[1]).toEqual({translateY: y});
+      expect(plane.props.renderToHardwareTextureAndroid).toBe(true);
+      expect(renderer.root.findByProps({testID: 'poster-flight'}).props.source.uri).toContain(grid.props.data[i].metadata.poster);
+      const style = StyleSheet.flatten(plane.props.style);
+      expect(style.width).toBeCloseTo(i ? 100 : coldWidth);
+      expect(style.height).toBeCloseTo(i ? 150 : coldWidth * 1.5);
+      expect(style.transform.slice(0, 2)).toEqual([{translateX: mode === 5 ? 14 : 12}, {translateY: mode === 5 ? y + 1 : y}]);
+      expect(StyleSheet.flatten(slot.props.style).opacity).toBe(0);
       await Renderer.act(async () => flights.shift()!(true));
       await navigationFrame();
       measureMovieCard(card(), 12, y);
@@ -4255,7 +4285,7 @@ test('a recycled movie cell remeasures after each drag and return without anothe
         .mockImplementationOnce((cb: Function) => cb(18, 176, 88, 132));
       await pressControl('detail_back_btn');
       const finish = flights.shift()!;
-      if (i === 1) await Renderer.act(async () => grid.props.onScrollBeginDrag());
+      if (i % 3 === 1) await Renderer.act(async () => grid.props.onScrollBeginDrag());
       await Renderer.act(async () => finish(true));
       expect(StyleSheet.flatten(slot.props.style).opacity).toBe(1);
       expect(renderer.root.findAllByProps({testID: 'poster-plane'})).toHaveLength(0);
@@ -4265,7 +4295,7 @@ test('a recycled movie cell remeasures after each drag and return without anothe
     timing.mockImplementation(previous);
     await Renderer.act(async () => cell?.unmount());
   }
-}, 30000);
+}, 120000);
 
 test.each(['landing', 'onScrollBeginDrag'])('Home and the movie plane exchange visibility on %s', async end => {
   const files = ['Cosmic Samson', 'Neighbour'].map((title, i) => ({

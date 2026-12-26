@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.19-motion.17]
+
+- Keep movie posters flying on cold starts and after scrolling by using the tap and card layout when Android cannot immediately measure the artwork.
+- Check that a recycled card still shows the same movie before flying back to it.
+
 ## [2.0.19-motion.16]
 
 - Measure the tapped movie poster again after scrolling and start its 240 ms flight with the Details screen.
