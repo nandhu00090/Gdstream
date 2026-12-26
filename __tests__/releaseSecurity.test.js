@@ -67,9 +67,22 @@ test('only main publishes production APKs to the public OTA channel', () => {
   expect(steps.find(step => step.id === 'release').run).toContain('python3 scripts/android-release.py');
   expect(publish.run).toContain('--draft=false --prerelease=false');
   expect(steps.filter(step => step.env?.GH_TOKEN)).toEqual([publish]);
-  const artifact = steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
-  expect(artifact.if).toBe(false);
-  expect(artifact.with['retention-days']).toBe(1);
+  const artifacts = steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'));
+  expect(artifacts).toHaveLength(1);
+  expect(artifacts[0].if).toBe(false);
+  expect(artifacts[0].with['retention-days']).toBe(1);
+});
+
+test('the Android release version matches the package, lockfile and release notes', () => {
+  const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle'), 'utf8');
+  const version = gradle.match(/^\s*versionName "([^"]+)"/m)?.[1];
+  expect(version).toBeTruthy();
+  expect(require('../package.json').version).toBe(version);
+  const lock = require('../package-lock.json');
+  expect(lock.version).toBe(version);
+  expect(lock.packages[''].version).toBe(version);
+  const notes = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+  expect(notes.match(/^## \[(.+?)\]$/m)?.[1]).toBe(version);
 });
 
 test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to drafts', (job, branch, tag) => {

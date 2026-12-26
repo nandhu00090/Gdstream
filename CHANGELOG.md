@@ -1,107 +1,12 @@
 # Onyx release notes
 
-## [2.0.19-motion.20]
+## [2.0.19]
 
-- Show each episode once and switch releases from Series or Episode Details.
-- Remember the selected season quality for playback, Continue Watching and Next Episode.
-
-## [2.0.19-motion.19]
-
-- Match season subtitles against TV series and clear stale folder metadata after renames or identity changes.
-- Refresh placeholder episode names and missing stills in the background while cached episodes stay visible.
-
-## [2.0.19-motion.18]
-
-- Keep the four bottom tabs evenly spaced and center the sliding pill as labels change.
-- Open Continue Watching with a 140 ms depth push while playback starts. Reduced Motion uses a fade.
-
-## [2.0.19-motion.17]
-
-- Keep movie posters flying on cold starts and after scrolling by using the tap and card layout when Android cannot immediately measure the artwork.
-- Check that a recycled card still shows the same movie before flying back to it.
-
-## [2.0.19-motion.16]
-
-- Measure the tapped movie poster again after scrolling and start its 240 ms flight with the Details screen.
-- Keep the destination hidden through disc inspection and reveal it on landing. Rank recommendations after the flight.
-
-## [2.0.19-motion.15]
-
-- Open the next movie with a short depth push when its selection interrupts a returning poster.
-- Cancel returning posters on drag and ignore late measurements and animation callbacks from earlier selections.
-
-## [2.0.19-motion.14]
-
-- Hide the catalog poster until its return flight lands. Touching or dragging the grid cancels the flight immediately.
-- Fade Movie Details back to the catalog when the original poster is offscreen or its cell has been recycled.
-
-## [2.0.19-motion.13]
-
-- Keep trailer Settings and Back tappable as fullscreen opens.
-- Resize the Quality and Language lists with the trailer window and retain available tracks through repeated rotations.
-
-## [2.0.19-motion.12]
-
-- Keep the flying movie poster in its own slot while the Details Hero shows a landscape or a dark gradient.
-- Prefetch visible movie landscapes alongside Series artwork. Show cached backdrops immediately and fade in cold images over 150 ms.
-
-## [2.0.19-motion.11]
-
-- Open More Like This recommendations directly on an opaque surface. Movie posters fly only from the catalog.
-- Prefetch landscape artwork for visible Series cards and fade cold artwork over a dark gradient. Show Play while episodes load.
-- Shorten Details transitions and give the opening frame priority over uncached requests.
-
-## [2.0.19-motion.10]
-
-- Open Episode Details with the same depth transition as Series and return to the same spot in the episode list.
-- Show the episode backdrop immediately and keep the thumbnail in place. Only movie posters fly into Details.
-
-## [2.0.19-motion.9]
-
-- Keep the Series Back button and Hero aligned with the status bar from the first frame.
-- Show available Series badges immediately and reserve their row while episode details load.
-
-## [2.0.19-motion.8]
-
-- Show movie and episode controls, badges and cached cast as soon as Details opens.
-- Hand the episode thumbnail to the backdrop on landing and reuse loaded Series artwork on return.
-
-## [2.0.19-motion.7]
-
-- Ease the Series page over the still-visible catalog grid and reverse the motion on Back. Show the cached poster behind the Hero until the landscape artwork fades in.
-
-## [2.0.19-motion.6]
-
-- Open series in a dark expanding panel and collapse it back to the original card without stretching the poster. Use a short fade for PiP, reduced motion or unavailable cards.
-
-## [2.0.19-motion.5]
-
-- Fly the episode thumbnail or series poster back to its visible card on Back.
-- Reuse warm season and archive listings and keep shared Details controls and cast in place on Next Episode.
-
-## [2.0.19-motion.4]
-
-- Expand series and episode artwork into Details and ease back to the previous list on Back.
-- Keep the Filter label below its icon and center unselected filter and sort options.
-
-## [2.0.19-motion.3]
-
-- Start movie and series artwork transitions directly from Home and More Like This taps.
-- Keep Hero metadata aligned on return and show cached artwork while Details loads.
-- Accept immediate mini-player dismiss swipes and start expansion before rebuilding Details.
-- Open Search promptly and warm profile images during launch.
-
-## [2.0.19-motion.2]
-
-- Keep Home artwork and title information ready across tab changes.
-- Open attributes and rating details in themed popovers and connect posters to Details.
-- Coordinate profile selection, episode artwork, playback controls and mini-player progress.
-
-## [2.0.19-motion.1]
-
-- Reveal Home and placeholder artwork during launch and retain artwork until new images load.
-- Show cached technical specs immediately and tuck extra metadata into an accessible badge.
-- Synchronize tab, picker, search, episode and download feedback with their active states.
+- See each episode once, even when several releases are available. Choose a quality on Series or Episode Details and keep it for Next Episode and Continue Watching.
+- Find shows listed under a season title more reliably. Missing episode names and thumbnails refresh in the background.
+- Open movies, series and recommendations with smoother transitions, steadier controls and landscape artwork that loads as you browse.
+- Switch tabs without shifting nearby icons, open Search faster and swipe the floating player away immediately.
+- Open trailer settings on the first tap in fullscreen and keep quality and language choices visible after rotation.
 
 ## [2.0.18]
 
