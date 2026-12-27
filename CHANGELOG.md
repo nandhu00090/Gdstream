@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.20-badge.1]
+
+- Preview compact resolution badges on posters and color-coded Dolby, HDR and resolution badges in Details and Select Quality.
+- Browse with full transitions beneath the floating player. Reduced Motion still uses fades.
+
 ## [2.0.20]
 
 - Keep movie poster flights and smooth transitions for series, episodes and recommendations while the mini-player floats above them.

@@ -1,5 +1,6 @@
 import React, {useRef, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle} from 'react-native';
+import {hasDolbyMark, isMediaFormat, MediaFormatBadge} from './MediaFormatBadge';
 import {useCatalogWindow} from './CatalogWindow';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {ChoiceModal, useChoiceModal} from './ChoiceModal';
@@ -34,7 +35,7 @@ export function MetadataBadges(props: Props) {
 // the actual glyph measurements replace this first-frame estimate.
 function initialFit(labels: string[], width: number, fontScale: number, gap: number) {
   const sizes = labels.map(label => /^\d{4}$/.test(label) ? 38 * fontScale :
-    14 + (/^(2160p|4k(?: uhd)?|uhd)$/i.test(label) ? 2 : label.length) * 7 * fontScale);
+    14 + (hasDolbyMark(label) ? 16 : 0) + (/^(2160p|4k(?: uhd)?|uhd)$/i.test(label) ? 2 : label.length) * 7 * fontScale);
   return fitBadges(sizes, width, gap, 18 + (1 + String(labels.length).length) * 9 * fontScale);
 }
 
@@ -70,7 +71,7 @@ function MeasuredRow({id, labels, render, Button, style, gap, pending, initialWi
         {...(i >= count && {style: s.measure, pointerEvents: 'none', importantForAccessibility: 'no-hide-descendants'} as const)}>
         {i < count && label.startsWith('★') ? <Button catalog focusId={id + '_rating'} accessibilityRole="button"
           accessibilityLabel={'Rating ' + label.slice(1).trim() + ' out of 10'} focusedStyle={s.ratingFocus}
-          onPress={(event: any) => show(event, label)}>{render(label)}</Button> : render(label)}
+          onPress={(event: any) => show(event, label)}>{render(label)}</Button> : isMediaFormat(label) ? <MediaFormatBadge label={label} size="sm"/> : render(label)}
       </View>)}
     {!sizes && labels.length > 0 && <View pointerEvents="none" importantForAccessibility="no-hide-descendants"
       style={[s.more, s.measure]} onLayout={e => measure(labels.length, e.nativeEvent.layout.width)}>
@@ -92,7 +93,8 @@ function MeasuredRow({id, labels, render, Button, style, gap, pending, initialWi
       </View>
       <ScrollView focusable={false} contentContainerStyle={s.chips}>
         {(target.rating ? [target.rating + ' / 10'] : labels).map(label =>
-          <View key={label} style={s.more}><Text style={s.text}>{label}</Text></View>)}
+          isMediaFormat(label) ? <MediaFormatBadge key={label} label={label} size="sm"/> :
+            <View key={label} style={s.more}><Text style={s.text}>{label}</Text></View>)}
       </ScrollView>
     </ChoiceModal>}
   </>;

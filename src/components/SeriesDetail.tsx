@@ -1,5 +1,7 @@
 import {loadedBackdrops} from './artworkPrefetch';
 import {PlayingEpisode} from './EpisodeCardFrame';
+import {resolutionLabel} from './mediaFormats';
+import {MediaFormatBadge} from './MediaFormatBadge';
 import {MetadataBadges} from './MetadataBadges';
 import {useCatalogWindow, useCatalogInsets} from './CatalogWindow';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -67,7 +69,7 @@ const EpisodeRow = React.memo(function EpisodeRow({row, playing, index, Button, 
               style={[s.sheen, {opacity: phase.interpolate({inputRange: [0, .5, 1], outputRange: [.14, .45, .14]})}]}/>}
             {!!uri && uri !== failed && <Image resizeMethod={artworkResizeMethod(uri)} key={uri} testID="episode-still" source={{uri}} style={s.cover}
               resizeMode="cover" fadeDuration={reduced ? 0 : 140} onError={() => setFailed(uri)}/>}
-            {!!row.quality && <View style={s.quality}><Text style={s.qualityText}>{row.quality}</Text></View>}
+            {!!row.quality && <View style={s.quality}><MediaFormatBadge label={row.quality} size="xs"/></View>}
             {row.runtime > 0 && <View style={s.runtime}><Text style={s.time}>{row.runtime}m</Text></View>}
             {playing && !row.pending && <PlayingEpisode animate={playing === 'playing' && !reduced && visible}/>}
             {row.progress > 0 && <View style={s.track}><View style={[s.progress, {width: `${Math.min(100, row.progress)}%`}]} /></View>}
@@ -191,11 +193,15 @@ export function SeriesDetail({seasonQuality, title, seriesId, rootTop, quality, 
   }, [active?.key, reduced, seasonTitle]);
   const card = active && seasonQuality?.(active.number);
   const format = card ? [...active.specs] : [rows[0]?.quality, ...(active?.specs || [])];
-  if (quality && !format.some(tag => tag && /^(?:[48]K|UHD|HD|\d+[pi])$/i.test(tag))) format.unshift(quality);
+  // Folder tags can repeat or contradict the active file. Keep its tier and
+  // the most specific HDR label, even when the season has a generic HDR tag.
+  const resolution = format.find(tag => tag && resolutionLabel.test(tag)) || quality;
+  const hdr = ['HDR10+', 'HDR10', 'HDR'].find(tag => format.includes(tag));
   const score = Number(rating);
   const chips = [...new Set([year, Number.isFinite(score) && score > 0 && '★ ' + score.toFixed(1),
-    ...format.filter(v => v && /^(4K|HD|UHD|2160p|1080p|720p|HDR|DV|Dolby Vision|HLG)/i.test(v)),
-    seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'), ...format]
+    resolution, format.includes('Dolby Vision') && 'Dolby Vision', hdr, format.includes('HLG') && 'HLG',
+    seasons.length > 0 && seasons.length + (seasons.length === 1 ? ' Season' : ' Seasons'),
+    ...format.filter(tag => tag && !resolutionLabel.test(tag) && !tag.startsWith('HDR'))]
     .filter((label): label is string => typeof label === 'string' && label.length > 0))];
   const heroArt = <CatalogArtMotion active={visible}>
     <SeriesArtwork image={image}
@@ -229,7 +235,7 @@ export function SeriesDetail({seasonQuality, title, seriesId, rootTop, quality, 
               <MetadataBadges id="series-metadata" initialWidth={badgeWidth} style={s.chipViewport} gap={6} Button={Button} labels={chips}
                 pending={emptyLoading && <View testID="series-badge-skeleton" pointerEvents="none" style={s.badgeSkeleton}/>}
                 render={label => {
-                  const gold = label.startsWith('★') || label === '4K';
+                  const gold = label.startsWith('★');
                   return <View key={label} style={[s.chip, gold && s.goldChip]}>
                     <Text numberOfLines={1} style={[s.chipText, gold && s.goldText]}>{label}</Text>
                   </View>;
@@ -357,8 +363,8 @@ const s = StyleSheet.create({
   skeletonThumb: {backgroundColor: '#13131A', borderWidth: hair, borderColor: '#1F1F29'},
   sheen: {...StyleSheet.absoluteFill, backgroundImage: 'linear-gradient(110deg, transparent 5%, rgba(128,55,77,0.32) 48%, transparent 95%)'},
   skeletonTitle: {gap: 8}, titleBar: {borderRadius: 6, height: 8, backgroundColor: '#2D232E'}, longBar: {width: '75%'}, shortBar: {width: '48%'},
-  quality: {position: 'absolute', left: 5, top: 5, paddingHorizontal: 5, borderRadius: 4, backgroundColor: '#19151AE8'},
-  qualityText: {color: '#EED5A6', fontSize: 10, fontFamily: bold}, runtime: {position: 'absolute', bottom: 5, right: 5, paddingHorizontal: 4, backgroundColor: '#101016D9', borderRadius: 3},
+  quality: {position: 'absolute', left: 5, top: 5},
+  runtime: {position: 'absolute', bottom: 5, right: 5, paddingHorizontal: 4, backgroundColor: '#101016D9', borderRadius: 3},
   time: {fontVariant: ['tabular-nums'], fontFamily: medium, fontSize: 10, color: '#FFF'}, track: {position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, backgroundColor: '#54464C'}, progress: {height: 3, backgroundColor: '#D94365'},
   empty: {margin: 20, color: '#B7B5BB', textAlign: 'center'},
   sticky: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1, elevation: 1}, nav: {height: 50, alignItems: 'center', flexDirection: 'row', gap: 12},

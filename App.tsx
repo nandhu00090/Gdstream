@@ -83,6 +83,8 @@ import {MediaSpecsCard, SpecReveal, SpecTile, specStyles} from './src/components
 import {useEpisodeSwitch} from './src/player/useEpisodeSwitch';
 import {groupEpisodeVersions, seasonProfiles, seasonKey, type SeasonPreferences} from './src/components/episodeVersions';
 import {editionIndex, playbackEditions} from './src/components/playbackEditions';
+import {MediaFormatBadge} from './src/components/MediaFormatBadge';
+import {dolbyAudio, mediaFormats} from './src/components/mediaFormats';
 import {SelectedVersionCard, VersionSheet, versionPresentation} from './src/components/VersionCard';
 import {DeferredDetailDiscovery, DetailAbout} from './src/components/DetailDiscovery';
 import {cachedTitleDetails, detailsTarget, repairDetailsBackdrop, resolveTitleMetadata, type TitleDetails} from './src/components/titleDiscovery';
@@ -424,32 +426,18 @@ function HomeExitPrompt({bottom, reduced}: {bottom: number; reduced: boolean}) {
   </Animated.View> : null;
 }
 
-const parseSeasonFolderSpecs = (folderName: string): string[] => {
-  const raw = String(folderName || '');
-  const specs: string[] = [];
-  if (/(2160p|4K|UHD)/i.test(raw)) specs.push('4K');
-  else if (/1080p/i.test(raw)) specs.push('1080p');
-  else if (/720p/i.test(raw)) specs.push('720p');
-
+const parseSeasonFolderSpecs = (raw: string, probe?: RealMediaInfo): string[] => {
+  const specs = mediaFormats(raw, probe);
   if (/REMUX/i.test(raw)) specs.push('REMUX');
   else if (/Blu-?Ray|BDRip|BRRip/i.test(raw)) specs.push('BluRay');
   else if (/WEB[ ._-]?DL/i.test(raw)) specs.push('WEB-DL');
   else if (/WEB[ ._-]?Rip/i.test(raw)) specs.push('WEBRip');
 
-  if (/\b(DoVi|DV|Dolby[ ._-]?Vision)\b/i.test(raw)) specs.push('DV');
-  if (/HDR10\+/i.test(raw)) specs.push('HDR10+');
-  else if (/HDR10/i.test(raw)) specs.push('HDR10');
-  else if (/HDR/i.test(raw)) specs.push('HDR');
-
+  const channels = probe?.audioTracks?.[0]?.channels || raw.match(/(?:DDP|DD\+|E-?AC-?3)[ ._-]*(\d\.\d)/i)?.[1];
+  if (channels && specs.includes('DD+')) specs.push(channels);
   if (/TrueHD/i.test(raw)) specs.push('TrueHD');
-  else if (/DDP|DD\+|E-?AC-?3|Dolby Digital Plus/i.test(raw)) {
-    const channels = /(?:DDP|DD\+|E-?AC-?3|Dolby Digital Plus)[ ._-]*(\d\.\d)/i.exec(raw)?.[1];
-    specs.push(channels ? 'DDP ' + channels : 'DDP');
-  }
   else if (/DTS-?HD/i.test(raw)) specs.push('DTS-HD');
   else if (/\bDTS\b/i.test(raw)) specs.push('DTS');
-
-  if (/Atmos/i.test(raw)) specs.push('Atmos');
 
   if (/Dual|Multi|\b(HIN|TAM|TEL|ENG)[.\-_+](HIN|TAM|TEL|ENG)\b/i.test(raw)) {
     specs.push('Multi Audio');
@@ -987,7 +975,7 @@ function CatalogCardFrame({episode, pending, list, style, children}: React.Compo
 interface CatalogCardItemProps {
   posterBridge: ReturnType<typeof usePosterMotion>['bridge'];
   item: any; index: number; isFolderCard: boolean; numColumns: number;
-  title: string; year: string; season: string; cardRes: string; hasDV: boolean;
+  title: string; year: string; season: string; cardRes: string;
   rating: string; isFav: boolean; progress: number; footer: string; listDetail: string;
   canPlay: boolean; artTarget: string; imageUri?: string; tint?: string;
   collection?: {name: string; count?: number; art?: CollectionArt | null; tiles: string[]};
@@ -997,7 +985,7 @@ interface CatalogCardItemProps {
 }
 
 const CatalogCardItem = React.memo(function CatalogCardItem({
-  item, index, isFolderCard, numColumns, title, year, season, cardRes, hasDV, rating, isFav,
+  item, index, isFolderCard, numColumns, title, year, season, cardRes, rating, isFav,
   progress, footer, listDetail, canPlay, artTarget, collection, imageUri: fallbackImage, tint: fallbackTint, seriesFolder, seriesCard, episodePending,
   artWidth, footerHeight, listHeight, onSelect, onRecordFocus, posterBridge,
 }: CatalogCardItemProps) {
@@ -1059,8 +1047,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const badges = <>
     {collection && <MicroPill amber label={collection.count ? collection.count + (collection.count === 1 ? ' Movie' : ' Movies') : 'Collection'} />}
     {!!season && <MicroPill label={season} />}
-    {!!cardRes && <MicroPill label={cardRes} />}
-    {hasDV && <MicroPill label="Dolby Vision" />}
+    {!!cardRes && <MediaFormatBadge label={cardRes} size="xs"/>}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
   const poster = <CachedPosterImage uri={imageUri} onLoad={binding.onLoad} onError={binding.onError} onLoadEnd={awaitImage ? imageReady : undefined}/>;
@@ -4001,14 +3988,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const topChips = useMemo(() => {
     const info = selectedFileInfo;
     if (!info) return [];
-    const realMi = selectedProbe;
-    const effectiveHasDV = realMi ? realMi.hasDV : info.hasDV;
-    const effectiveHasHDR = hasHdr10Base(realMi ?? info);
-    const chips: string[] = [];
-    if (effectiveHasDV) chips.push('Dolby Vision');
-    if (effectiveHasHDR) chips.push(realMi?.hasHDR10Plus || info.hasHDR10Plus ? 'HDR10+' : 'HDR10');
-    else if ((realMi ?? info).hasHLG) chips.push('HLG');
-    if (realMi?.hasAtmos || info.badges.includes('Atmos')) chips.push('Atmos');
+    const chips = mediaFormats(info.rawName, selectedProbe);
     if (metrics.codec) chips.push(metrics.codec.includes('HEVC') ? 'HEVC' : metrics.codec);
     else if (info.badges.includes('HEVC')) chips.push('HEVC');
     info.badges.forEach(b => {
@@ -4033,9 +4013,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const presentation = versionPresentation(file.name, probe, bytes > 0 ? formatBytes(bytes) : '', index);
     if (file._episodeProfile) {
       const track = probe?.audioTracks?.[0];
-      const audio = track?.codec || parseSeasonFolderSpecs(file.name).find(tag => /^(DDP|TrueHD|DTS|Atmos)/.test(tag));
+      const audio = track?.codec || parseSeasonFolderSpecs(file.name).find(tag => /^(TrueHD|DTS)/.test(tag));
+      const channels = track?.channels || file.name.match(/(?:DDP|DD\+|E-?AC-?3)[ ._-]*(\d\.\d)/i)?.[1];
+      const audioDetail = audio && !dolbyAudio(audio) ? audio : channels;
       const group = file.name.match(/-([a-z0-9]+)\.[^.]+$/i)?.[1];
-      presentation.detail = [presentation.detail, audio || file.name.match(/\bAAC/i)?.[0]?.toUpperCase(),
+      presentation.detail = [presentation.detail, audioDetail || file.name.match(/\bAAC/i)?.[0]?.toUpperCase(),
         group && !/^dl$/i.test(group) && group].filter(Boolean).join(' • ');
     }
     return {key: file._episodeProfile || file.id || JSON.stringify([file._parentPath, mediaInfoKey(file)]), ...presentation};
@@ -6569,7 +6551,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
                 </Text>
               )}
               <MetadataBadges id="detail-meta-row" initialWidth={badgeWidth} style={styles.detailMetaViewport} Button={FocusableButton} gap={5}
-                labels={[...new Set([displayYear && String(displayYear), rating > 0 && '★ ' + rating.toFixed(1), effectiveResolution,
+                labels={[...new Set([displayYear && String(displayYear), rating > 0 && '★ ' + rating.toFixed(1),
                   ...topChips, info.seasonEpisode].filter((v): v is string => typeof v === 'string' && !!v))]}
                 render={label => label === displayYear ? <Text style={styles.detailYearText}>{label}</Text> :
                   <MicroPill label={label} amber={label.startsWith('★')}/>}
@@ -7058,14 +7040,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const historyRow = episodeHistory(versions, currentPath);
       const probe = file.mediaInfo || mediaInfoMap[mediaInfoKey(file)];
       const pending = !season && folderPending;
-      const audio = probe?.audioTracks?.[0];
-      const hdr = probe?.hasHDR10Plus ? 'HDR10+' : probe?.hasHDR10 ? 'HDR10' : probe?.hasHDR ? 'HDR' : '';
       const choice = choices.get(ep.season);
       const fileSpecs = parseSeasonFolderSpecs([file.name, !choice && activeSeason?.folderName, file.outerName,
-        probe?.hasDV && 'DV', hdr, audio?.codec, audio?.channels, probe?.hasAtmos && 'Atmos'].filter(Boolean).join(' '));
+        probe?.audioTracks?.[0]?.codec].filter(Boolean).join(' '), probe);
       const res = fileTrayQuality(file, mediaInfoMap);
-      const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|DV|HDR(?:10\+?)?)$/.test(tag)) ||
-        (probe?.hasDV ? 'DV' : probe?.hasHDR ? 'HDR' : undefined);
+      const quality = res || fileSpecs.find(tag => /^(?:4K|\d+p|Dolby Vision|HDR(?:10\+?)?)$/.test(tag));
       if (!formatBySeason.has(ep.season) || (choice && versions.includes(choice.files[choice.selectedIndex]))) {
         const codec = /\b(?:hevc|[hx][. ]?265)\b/i.test(probe?.videoCodec || file.name) ? 'HEVC' :
           /\b(?:avc|[hx][. ]?264)\b/i.test(probe?.videoCodec || file.name) ? 'AVC' : '';
@@ -7212,6 +7191,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return cards;
   }, [homeFiles, folderFiles, currentPath, isInsideFolder, folderClassifications, indexedCollections, collectionArt, metadataMap]);
   React.useLayoutEffect(() => { previousCollectionCards.current = collectionCards; }, [collectionCards]);
+  // Recycled cells can revisit a series with hundreds of files. Scan its
+  // known tiers only once per catalog item and metadata revision.
+  const posterTier = useMemo(() => {
+    const tiers = new WeakMap<object, string>();
+    return (item: any, classified?: FolderClassification) => {
+      const cached = tiers.get(item);
+      if (cached !== undefined) return cached;
+      const tier = watchTrayQuality(item, classified?.episodes || [], mediaInfoMap) || '';
+      tiers.set(item, tier);
+      return tier;
+    };
+  }, [mediaInfoMap, folderClassifications]);
   const renderCatalogCard = useCallback((item: any, index: number, isFolderCard: boolean) => {
     const parentPath = isFolderCard ? currentPath : '/0:/';
     const classified = item?.mimeType?.includes('folder')
@@ -7224,7 +7215,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const activeVerForCard = item._versions?.find((v: any) => progressFor(v).seconds > 3) || item._versions?.[0] || item;
     const {seconds: savedSec, duration: knownDuration} = progressFor(activeVerForCard);
     const totalDur = knownDuration || mediaInfoMap[mediaInfoKey(activeVerForCard)]?.durationSec || 0;
-    const cardRes = highestResolutionLabel(item, mediaInfoMap) || realMi?.resolution || rawInfo.resolution || '';
+    const cardRes = posterTier(item, classified);
     const isFav = Boolean(
       watchlist[item.name] ||
       (item._folderName && watchlist[item._folderName]) ||
@@ -7260,7 +7251,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const language = realMi?.languages?.[0] || rawInfo.badges[0] || item._folderLangName || classified?.langName;
     return <CatalogCardItem posterBridge={posterBridge} item={item} index={index} isFolderCard={isFolderCard} numColumns={numColumns}
       collection={collection} title={collection?.name || title} year={collection ? '' : year} season={showSeriesBadge ? seasonText : episode} cardRes={cardRes}
-      hasDV={realMi?.hasDV ?? rawInfo.hasDV} rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
+      rating={score && score > 0 ? '★ ' + score.toFixed(1) : ''}
       isFav={isFav} progress={progress} footer={collection ? '' : remaining || [year || (isFolder ? 'Series' : ''), versions || language].filter(Boolean).join(' • ')}
       listDetail={remaining || versions}
       artTarget={!collection && !isFolderCard && (meta.title || meta.tmdbId || meta.poster || item.metadata) ? artworkTarget(meta, showSeriesBadge, title, year) : ''}
@@ -7270,7 +7261,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       onSelect={selectCard} onRecordFocus={onRecordCatalogFocus} />;
   }, [numColumns, rowMetrics.artWidth, rowMetrics.footer, rowMetrics.listHeight, currentPath, folderClassifications, collectionCards, metadataMap, mediaInfoMap,
     progressFor, watchlist, looseSeriesSeasons, seriesParentTitle, activeSeason, episodeRevision, folderPending,
-    selectCard, onRecordCatalogFocus, posterBridge]);
+    selectCard, onRecordCatalogFocus, posterBridge, posterTier]);
   const homeItemType = useCallback((item: any) => {
     if (!item.mimeType?.includes('folder')) return 'title';
     return collectionCards.has((item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/') ? 'collection' : 'folder';

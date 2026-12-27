@@ -7,6 +7,7 @@ on:
       - main
       - feat/portrait-trailer
       - feat/open-ui-motion
+      - feat/media-badges-pip-motion
     paths-ignore:
       - "workers/**"
 
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'
+    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion' && github.ref != 'refs/heads/feat/media-badges-pip-motion'
     runs-on: ubuntu-latest
     env: &gradle_env
       GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000"
@@ -254,5 +255,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: v2.0.19-motion.20
+          APK: ${{ steps.release.outputs.apk }}
+        run: *draft_upload
+
+  badges:
+    if: github.ref == 'refs/heads/feat/media-badges-pip-motion'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: *gradle_env
+    steps:
+      - *checkout
+      - *node
+      - *java
+      - *gradle
+      - *mirrors
+      - *install
+      - *security_tests
+      - *config
+      - name: Prepare Media Badges test APK
+        id: release
+        run: echo "apk=Onyx-v2.0.20-badge.1.apk" >> "$GITHUB_OUTPUT"
+      - *assemble
+      - *verify
+      - name: Upload verified Media Badges APK to private draft
+        if: success() && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v2.0.20-badge.1
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload

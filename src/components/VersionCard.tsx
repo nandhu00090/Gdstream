@@ -5,9 +5,11 @@ import {Animated, StyleSheet, Text, View, useWindowDimensions} from 'react-nativ
 import {ChoiceModal} from './ChoiceModal';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {parseMediaFilename} from '../../mediaClassification';
+import {MediaFormatBadge} from './MediaFormatBadge';
+import {resolutionLabel, mediaFormats, type FormatProbe} from './mediaFormats';
 import {videoMetrics} from './detailMedia';
 
-type VersionProbe = {resolution?: string; videoCodec?: string; languages?: string[]; hasDV?: boolean; hasHDR?: boolean};
+type VersionProbe = FormatProbe & {videoCodec?: string; languages?: string[]};
 
 export function versionPresentation(name: string, probe: VersionProbe | undefined, size: string, index: number) {
   const tags = name.replace(/[._]/g, ' ');
@@ -23,27 +25,30 @@ export function versionPresentation(name: string, probe: VersionProbe | undefine
     : /\b(avc|x264|h[ .]?264)\b/i.test(tags) ? 'AVC' : '');
   const codec = /^(hevc|h\.?265)$/i.test(rawCodec) ? 'HEVC (H.265)' : rawCodec;
   const audio = (probe?.languages?.length || 0) > 1 || info.badges.includes('Multi Audio') ? 'Multi Audio' : info.langName || probe?.languages?.[0];
-  const probed = probe?.resolution?.trim();
-  const resolution = (probed && !/^unknown$/i.test(probed) ? probed : info.resolution)
-    || tags.match(/\b(?:8k|\d{3,4}[pi])\b/i)?.[0] || '';
-  const tier = /^(?:4k(?: uhd)?|2160p|uhd)$/i.test(resolution) ? '4K'
-    : /^(?:8k|4320p)$/i.test(resolution) ? '8K' : resolution.replace(/[PI]$/, suffix => suffix.toLowerCase());
-  const quality = [tier, (probe?.hasDV ?? info.hasDV) && 'DV',
-    (probe?.hasHDR ?? info.hasHDR) && 'HDR'].filter(Boolean).join(' • ');
+  const formats = mediaFormats(name, probe);
+  const tier = formats.find(label => resolutionLabel.test(label)) || '';
   const detail = [size, codec, audio, source && editionName].filter(Boolean).join(' • ');
-  return {title, tier, quality, detail};
+  return {title, tier, formats, detail};
 }
 
 type VersionOption = ReturnType<typeof versionPresentation> & {key: string};
 type PickerProps = {playingIndex?: number; instant?: boolean; Button: React.ComponentType<any>; options: VersionOption[]; selectedIndex: number};
 
 function VersionText({option, selected}: {option: VersionOption; selected: boolean}) {
+  const isAudio = (label: string) => label === 'DD+' || label === 'Atmos';
+  const video = option.formats.filter(label => !isAudio(label));
+  const audio = option.formats.filter(isAudio);
+  const {width, fontScale} = useWindowDimensions();
   return <View style={s.copy}>
-    <View style={s.firstRow}>
+    <View style={s.line}>
       <Text numberOfLines={1} style={[s.title, selected && s.white]}>{option.title}</Text>
-      {!!option.quality && <Text numberOfLines={1} style={s.pill}>{option.quality}</Text>}
+      {video.map(label => <MediaFormatBadge key={label} size="sm" label={label}
+        abbreviated={video.length > 2 && width < 400 * fontScale}/>)}
     </View>
-    {!!option.detail && <Text numberOfLines={1} ellipsizeMode="tail" style={s.detail}>{option.detail}</Text>}
+    {(!!option.detail || audio.length > 0) && <View style={s.line}>
+      {!!option.detail && <Text numberOfLines={1} ellipsizeMode="tail" style={[s.detail, s.specs]}>{option.detail}</Text>}
+      {audio.map(label => <MediaFormatBadge key={label} size="sm" label={label}/>)}
+    </View>}
   </View>;
 }
 
@@ -85,7 +90,7 @@ export function SelectedVersionCard({buttonId = 'detail_quality_btn', playingInd
   return <View style={s.selector}>
     <Text accessibilityRole="header" numberOfLines={1} style={s.eyebrow}>{tiers.length ? 'QUALITY • ' + tiers.join(', ') : 'QUALITY'}</Text>
     <Button catalog touchScaleOnly focusId={buttonId} accessibilityRole="button" accessibilityState={{expanded: open}}
-      accessibilityLabel={['Select quality', selected.title, selected.quality, selected.detail, playing ? 'Playing' : more].filter(Boolean).join(', ')}
+      accessibilityLabel={['Select quality', selected.title, selected.formats.join(' • '), selected.detail, playing ? 'Playing' : more].filter(Boolean).join(', ')}
       activeScale={instant ? 1 : 0.96} glowBorderRadius={12} focusedStyle={s.focus} style={s.card} onPress={show}>
       <VersionText option={selected} selected />
       {playing ? <PlayingBadge key={selected.key} instant={instant} previous={more} /> : <View style={s.morePill}><Text numberOfLines={1} style={s.moreText}>{more}</Text>
@@ -111,7 +116,7 @@ export function VersionSheet({playingIndex, instant, Button, options, selectedIn
       {options.map((option, index) => {
         const selected = index === (picked ?? selectedIndex);
         return <Button key={option.key} catalog touchScaleOnly focusId={'detail_ver_' + index} accessibilityRole="radio"
-          accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.quality, option.detail, playingIndex === index && 'Playing'].filter(Boolean).join(', ')}
+          accessibilityState={{checked: selected}} accessibilityLabel={[option.title, option.formats.join(' • '), option.detail, playingIndex === index && 'Playing'].filter(Boolean).join(', ')}
           focusScale={1} activeScale={instant ? 1 : 0.96} glowBorderRadius={12}
           focusedStyle={s.focus} style={[s.card, selected && s.selected]} onPress={() => {
             if (control.closing) return;
@@ -140,15 +145,14 @@ const s = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.20)', backgroundColor: 'rgba(255,255,255,0.07)'},
   moreText: {fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#E0E1E6', fontSize: 11},
   copy: {flex: 1, minWidth: 0, gap: 2},
-  card: {flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 14, paddingVertical: 10, gap: 10,
+  card: {flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 14, paddingVertical: 6.5, gap: 10,
     borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.03)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)'},
   selected: {backgroundColor: 'rgba(255,255,255,0.09)', borderColor: 'rgba(255,255,255,0.34)'},
   focus: {borderColor: '#FFFFFF'},
-  firstRow: {flexDirection: 'row', alignItems: 'center', gap: 6},
+  line: {flexDirection: 'row', alignItems: 'center', minHeight: 20, gap: 4},
   title: {flexShrink: 1, fontSize: 14, lineHeight: 18, includeFontPadding: false, color: '#CFD0D5', fontFamily: 'PlusJakartaSans-Bold'},
   white: {color: '#FFFFFF'},
-  pill: {flexShrink: 1, backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 8, paddingHorizontal: 7, lineHeight: 16,
-    includeFontPadding: false, fontFamily: 'PlusJakartaSans-SemiBold', fontVariant: ['tabular-nums'], color: '#E0E1E6', fontSize: 11},
+  specs: {flexShrink: 1},
   detail: {fontFamily: 'PlusJakartaSans-Medium', fontVariant: ['tabular-nums'], fontSize: 12, lineHeight: 15,
     includeFontPadding: false, color: 'rgba(255,255,255,0.62)'},
   ring: {alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)'},

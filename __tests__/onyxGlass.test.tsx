@@ -349,7 +349,7 @@ test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(
     const control = {visible: true, closing: false, show: jest.fn(), close: jest.fn(), onClosed: jest.fn()};
     const content = page === 'quality'
       ? <VersionSheet Button={View} control={control} selectedIndex={0} choose={jest.fn()} instant
-          options={[{key: 'last', title: 'REMUX', quality: '1080p', tier: '1080p', detail: 'AVC'}]}/>
+          options={[{key: 'last', title: 'REMUX', formats: ['1080p'], tier: '1080p', detail: 'AVC'}]}/>
       : page === 'media'
         ? <MediaSpecsCard instant control={control} closeButton={<View/>} title="Full Specs" status="ready"
             filename="film.mkv">{() => <View/>}</MediaSpecsCard>

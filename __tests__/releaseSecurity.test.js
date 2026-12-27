@@ -14,6 +14,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
+  ['badges', 'feat/media-badges-pip-motion', 'v2.0.20-badge.1'],
 ];
 function lintWorkflow(source, file) {
   const doc = parseDocument(source);
@@ -51,10 +52,10 @@ test('floating action refs and reusable workflows fail the policy', () => {
 
 test('only main publishes production APKs to the public OTA channel', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer', 'feat/open-ui-motion']);
+  expect(workflow.on.push.branches).toEqual(['main', ...drafts.map(([, branch]) => branch)]);
   expect(workflow.on.push['paths-ignore']).toContain('workers/**');
   expect(workflow.on).toHaveProperty('workflow_dispatch');
-  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer', 'motion']);
+  expect(Object.keys(workflow.jobs)).toEqual(['build', ...drafts.map(([job]) => job)]);
   const {steps} = workflow.jobs.build;
   const publish = steps.find(step => step.run?.includes('gh release create'));
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
@@ -77,6 +78,10 @@ test('the Android release version matches the package, lockfile and release note
   const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle'), 'utf8');
   const version = gradle.match(/^\s*versionName "([^"]+)"/m)?.[1];
   expect(version).toBeTruthy();
+  if (version.includes('-')) {
+    const workflow = parseDocument(read('build.yml')).toJS();
+    expect(Object.values(workflow.jobs).some(job => job.steps.at(-1).env?.TAG === 'v' + version)).toBe(true);
+  }
   expect(require('../package.json').version).toBe(version);
   const lock = require('../package-lock.json');
   expect(lock.version).toBe(version);
@@ -90,7 +95,7 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   expect(workflow.on.push.branches).toContain(branch);
   const {build} = workflow.jobs;
   const draft = workflow.jobs[job];
-  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'");
+  expect(build.if).toBe(drafts.map(([, ref]) => `github.ref != 'refs/heads/${ref}'`).join(' && '));
   const publisher = build.steps.find(step => step.run?.includes('gh release create'));
   expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
   expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
@@ -111,6 +116,7 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   });
   expect(steps.find(step => step.id === 'release').run).toContain('apk=Onyx-' + upload.env.TAG + '.apk');
   expect(upload.run).toContain('(.draft and .prerelease)');
+  expect(upload.run).toContain('gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA"');
   expect(upload.run).not.toMatch(/--repo\b|\s-R\s|--latest/);
 });
 
@@ -123,7 +129,7 @@ test.each([
 ])('Trailer delivery handles %s without publishing or touching other releases', (_, state, status, commands) => {
   const jobs = parseDocument(read('build.yml')).toJS().jobs;
   const step = jobs.trailer.steps.at(-1);
-  expect(jobs.motion.steps.at(-1).run).toBe(step.run);
+  for (const [job] of drafts) expect(jobs[job].steps.at(-1).run).toBe(step.run);
   const tag = step.env.TAG;
   const apk = 'Onyx-' + tag + '.apk';
   // No network, credentials or external binaries. Exercise the actual workflow shell.

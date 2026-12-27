@@ -137,6 +137,11 @@ async function settleDock() {
 function watchGesture(id: string) {
   return renderer.root.find(node => node.props.gesture?.config?.withTestId === id).props.gesture.config;
 }
+function formatBadges(root: Renderer.ReactTestInstance) {
+  return root.findAllByType(View).filter(node => node.props.testID?.startsWith('format-'))
+    .map(node => node.props.accessibilityLabel);
+}
+
 async function firstFrame() {
   await Renderer.act(async () => renderer.root.findByType('Video' as any).props.onReadyForDisplay());
 }
@@ -2165,7 +2170,7 @@ test('Series Detail covers the catalog, switches inline between seasons and rest
     expect(screen.findAllByProps({testID: 'series-episode-loader'})).toHaveLength(0);
     expect(screen.findAllByProps({testID: 'inline-seasons'})).toHaveLength(0);
     const chips = screen.findByProps({testID: 'series-metadata'}).findAllByType(Text).map(text => text.props.children);
-    expect(chips).toEqual(expect.arrayContaining(['2 Seasons', '4K', 'DV', 'HDR10', 'WEB-DL', 'DDP 5.1', 'Atmos']));
+    expect(chips).toEqual(expect.arrayContaining(['2 Seasons', '4K', 'Dolby Vision', 'HDR10', 'WEB-DL', 'DD+', 'Atmos']));
     expect(StyleSheet.flatten(control('series_start').props.style).backgroundColor).toBe('#FFFFFF');
     expect(StyleSheet.flatten(control('series_start').findByType(Text).props.style).color).toBe('#08080B');
     expect(renderedText(control('fcard_0'))).toContain('Return');
@@ -3675,13 +3680,15 @@ test('seven Marco versions share one quality card and choosing 1080p updates Det
   const choices = versions.map((_, i) => option(i));
   expect(choices.map(row => row.props.accessibilityState.checked)).toEqual([true, false, false, false, false, false, false]);
   expect(option(0).props.accessibilityLabel).toBe('REMUX, 4K, 13.64 GB • HEVC (H.265) • Multi Audio • Extended cut');
+  expect(formatBadges(choices.find(row => row.props.accessibilityLabel.startsWith('Blu-ray'))!)).toEqual(['4K', 'Dolby Vision']);
+  expect(formatBadges(choices.find(row => row.props.accessibilityLabel.includes('HDR'))!)).toEqual(['4K', 'HDR']);
   const hd = choices.find(row => row.props.accessibilityLabel.startsWith('WEB-DL, 1080p'))!;
   await Renderer.act(async () => hd.props.onPress());
   expect(trigger().props.accessibilityLabel).toContain('WEB-DL, 1080p');
   await Renderer.act(async () => { jest.advanceTimersByTime(1200); });
   expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
   const detailScroll = renderer.root.findAllByType(Animated.ScrollView).find(view => view.findAllByProps({focusId: 'detail_play_btn'}).length)!;
-  expect(detailScroll.findAllByType(MicroPill).map(badge => badge.props.label)).toContain('1080p');
+  expect(formatBadges(detailScroll.findByProps({testID: 'detail-meta-row'}))).toEqual(['1080p']);
   expect(renderer.root.findByProps({focusId: 'detail_specs_btn'}).findAllByType(Text)[0].props.children).toContain('1080p');
   await pressControl('detail_quality_btn');
   expect(option(choices.indexOf(hd)).props.accessibilityState.checked).toBe(true);
@@ -4306,6 +4313,7 @@ test.each(['landing', 'docked landing', 'onScrollBeginDrag'])('Home and the movi
   const files = ['Cosmic Samson', 'Neighbour'].map((title, i) => ({
     name: title + '.2025.mkv', mimeType: 'video/x-matroska', modifiedTime: '2025-01-0' + (5 - i) + 'T00:00:00Z',
     metadata: {title, mediaType: 'movie', poster: '/return-' + i + '.jpg'},
+    mediaInfo: i === 0 ? {resolution: '2160p', hasDV: true, hasHDR10Plus: true, audioTracks: [{codec: 'EAC3', summary: 'Atmos'}]} : undefined,
   }));
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
   const timing = require('react-native-reanimated').withTiming;
@@ -4326,6 +4334,8 @@ test.each(['landing', 'docked landing', 'onScrollBeginDrag'])('Home and the movi
     const card = renderer.root.findByProps({focusId: 'card_0'});
     const art = card.findByProps({testID: 'catalog-artwork'});
     const neighbour = renderer.root.findByProps({focusId: 'card_1'}).findByProps({testID: 'catalog-artwork'});
+    expect(formatBadges(art)).toEqual(['4K']);
+    expect(StyleSheet.flatten(art.findByProps({testID: 'format-4K'}).props.style).height).toBe(15);
     art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
     await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
     expect(grid.props.onTouchStart).toBeUndefined();
@@ -4347,6 +4357,8 @@ test.each(['landing', 'docked landing', 'onScrollBeginDrag'])('Home and the movi
     const style = (testID: string) => StyleSheet.flatten(renderer.root.findByProps({testID}).props.style);
     expect(style('poster-destination').opacity).toBe(0);
     if (end === 'docked landing') {
+      expect(formatBadges(renderer.root.findByProps({testID: 'detail-meta-row'})))
+        .toEqual(['4K', 'Dolby Vision', 'HDR10+', 'Atmos', 'DD+']);
       expect(renderer.root.findByProps({testID: 'poster-plane'}).props)
         .toMatchObject({renderToHardwareTextureAndroid: true, pointerEvents: 'none'});
       expect(style('watch-details').zIndex).toBeLessThan(style('poster-plane').zIndex);
@@ -6413,6 +6425,7 @@ describe('Season release selection', () => {
     expect(renderedText(find('fcard_1'))).toContain('Clayton Jessup');
     expect(renderedText(find('series_start'))).toContain('Start S1 E1');
     expect(find('series_quality_btn').props.accessibilityLabel).toContain('WEB-DL, 4K');
+    expect(formatBadges(find('series_quality_btn'))).toEqual(['4K']);
     await pick('series_quality_btn', 2);
     expect(rows().map((r: any) => [r.file.id, r.quality, r.runtime])).toEqual([
       ['hunt-0-2', '1080p', 42], ['hunt-1-2', '1080p', 42],
@@ -6458,6 +6471,7 @@ describe('Season release selection', () => {
     await pressControl('detail_next_ep_btn');
     expect(find('detail_play_btn')).toBe(play);
     expect(find('detail_quality_btn').props.accessibilityLabel).toContain('WEBRip, 1080p');
+    expect(formatBadges(find('detail_quality_btn'))).toEqual(['1080p']);
     expect(renderer.root.findAllByProps({testID: 'poster-flight'})).toHaveLength(0);
     await pressControl('detail_play_btn');
     expect(renderer.root.findByType('Video' as any).props.source.uri).toContain('S01E02.Clayton.Jessup.1080p.WEBRip');
@@ -7079,7 +7093,8 @@ test.each(['Beacon', 'From'].flatMap(name => [false, true].map(docked => ({name,
       const surface = style(name === 'From' ? 'series-viewport' : 'watch-details');
       expect(surface.zIndex ?? 0).toBeLessThan(style('player-root').zIndex);
       expect(surface.elevation ?? 0).toBeLessThan(style('player-root').elevation);
-      expect(renderer.root.findByProps({testID: 'miniplayer'})).toBeTruthy();
+      expect(surface.zIndex ?? 0).toBeLessThan(style('miniplayer').zIndex);
+      expect(surface.elevation ?? 0).toBeLessThan(style('miniplayer').elevation);
     }
     expect(style('related-backing')).toMatchObject({...StyleSheet.absoluteFill, backgroundColor: '#08090D', opacity: 1});
     expect(style(name === 'From' ? 'series-viewport' : 'watch-details')).toMatchObject({
