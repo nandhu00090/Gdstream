@@ -1046,7 +1046,7 @@ const CatalogCardItem = React.memo(function CatalogCardItem({
   const imageReady = useCallback(() => setAwaitImage(false), []);
   const badges = <>
     {collection && <MicroPill amber label={collection.count ? collection.count + (collection.count === 1 ? ' Movie' : ' Movies') : 'Collection'} />}
-    {!!season && <MicroPill label={season} />}
+    {!!season && <MicroPill label={season} corner={numColumns !== 1} />}
     {!!cardRes && <MediaFormatBadge label={cardRes} size="xs"/>}
   </>;
   const frameProps = {episode: seriesCard, pending: resolving, list: numColumns === 1};
@@ -8023,7 +8023,7 @@ const styles = StyleSheet.create({
   catalogContent: {paddingHorizontal: 10, paddingBottom: 30},
   posterGridSlot: {marginHorizontal: '1.2%', marginBottom: 12, marginTop: 3},
   posterCard: {borderRadius: 10}, posterImageContainer: {width: '100%', aspectRatio: 2 / 3, backgroundColor: '#191820', borderRadius: 10, overflow: 'hidden'},
-  posterTopBadges: {position: 'absolute', left: 5, right: 5, top: 5, flexDirection: 'row', flexWrap: 'wrap', gap: 3},
+  posterTopBadges: {position: 'absolute', left: 5, right: 5, top: 5, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 3},
   posterBottomRow: {position: 'absolute', bottom: 6, left: 6, right: 6, alignItems: 'center', justifyContent: 'space-between', flexDirection: 'row'},
   posterCardFooter: {paddingHorizontal: 2, paddingTop: 6, gap: 3},
   posterTitle: {color: '#F4F2F5', lineHeight: 18, fontSize: IS_TV ? 15 : 13, fontWeight: '700'},

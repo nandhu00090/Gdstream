@@ -2169,8 +2169,9 @@ test('Series Detail covers the catalog, switches inline between seasons and rest
     await Renderer.act(async () => finishSeason());
     expect(screen.findAllByProps({testID: 'series-episode-loader'})).toHaveLength(0);
     expect(screen.findAllByProps({testID: 'inline-seasons'})).toHaveLength(0);
-    const chips = screen.findByProps({testID: 'series-metadata'}).findAllByType(Text).map(text => text.props.children);
-    expect(chips).toEqual(expect.arrayContaining(['2 Seasons', '4K', 'Dolby Vision', 'HDR10', 'WEB-DL', 'DD+', 'Atmos']));
+    const metadata = screen.findByProps({testID: 'series-metadata'});
+    expect(formatBadges(metadata)).toEqual(['4K', 'Dolby Vision', 'HDR10', 'Atmos', 'DD+']);
+    expect(metadata.findAllByType(Text).map(text => text.props.children)).toEqual(expect.arrayContaining(['2 Seasons', 'WEB-DL', '5.1']));
     expect(StyleSheet.flatten(control('series_start').props.style).backgroundColor).toBe('#FFFFFF');
     expect(StyleSheet.flatten(control('series_start').findByType(Text).props.style).color).toBe('#08080B');
     expect(renderedText(control('fcard_0'))).toContain('Return');
@@ -4335,7 +4336,7 @@ test.each(['landing', 'docked landing', 'onScrollBeginDrag'])('Home and the movi
     const art = card.findByProps({testID: 'catalog-artwork'});
     const neighbour = renderer.root.findByProps({focusId: 'card_1'}).findByProps({testID: 'catalog-artwork'});
     expect(formatBadges(art)).toEqual(['4K']);
-    expect(StyleSheet.flatten(art.findByProps({testID: 'format-4K'}).props.style).height).toBe(15);
+    expect(StyleSheet.flatten(art.findByProps({testID: 'format-4K'}).props.style).height).toBe(17);
     art.props.onLayout({nativeEvent: {layout: {x: 0, y: 0, width: 100, height: 150}}});
     await Renderer.act(async () => art.findByType(Image).props.onLoad!({} as any));
     expect(grid.props.onTouchStart).toBeUndefined();
@@ -6426,6 +6427,8 @@ describe('Season release selection', () => {
     expect(renderedText(find('series_start'))).toContain('Start S1 E1');
     expect(find('series_quality_btn').props.accessibilityLabel).toContain('WEB-DL, 4K');
     expect(formatBadges(find('series_quality_btn'))).toEqual(['4K']);
+    expect(StyleSheet.flatten(find('series_quality_btn').findByProps({testID: 'format-4K'}).props.style).height).toBe(20);
+    expect(StyleSheet.flatten(find('fcard_0').findByProps({testID: 'format-4K'}).props.style).height).toBe(17);
     await pick('series_quality_btn', 2);
     expect(rows().map((r: any) => [r.file.id, r.quality, r.runtime])).toEqual([
       ['hunt-0-2', '1080p', 42], ['hunt-1-2', '1080p', 42],

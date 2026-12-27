@@ -1,29 +1,107 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
 import {Image, StyleSheet, Text, View} from 'react-native';
-import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import Svg, {Path} from 'react-native-svg';
+import {MicroPill} from '../src/components/CatalogArt';
 import {MediaFormatBadge} from '../src/components/MediaFormatBadge';
 import {mediaFormats} from '../src/components/mediaFormats';
 
-test('the inline badges use a single line, small vector marks and fixed heights', async () => {
-  const formats = ['Dolby Vision', 'Atmos', 'DD+', 'HDR', 'HDR10', 'HDR10+', '4K', '1080p', '720p', '540p', '480p'];
-  let tree!: Renderer.ReactTestRenderer;
-  await Renderer.act(async () => {
-    tree = Renderer.create(<View>
-      {formats.map(label => <MediaFormatBadge key={label} label={label} size="sm"/>)}
-      <MediaFormatBadge label="4K" size="xs"/>
-    </View>);
-  });
-  try {
-    const badges = tree.root.findAllByType(View).filter(node => node.props.testID?.startsWith('format-'));
-    expect(badges.map(node => StyleSheet.flatten(node.props.style).height)).toEqual([...formats.map(() => 20), 15]);
-    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toEqual([...formats, '4K']);
-    expect(tree.root.findAllByType(Text).every(node => node.props.numberOfLines === 1)).toBe(true);
+const resolutions = ['4K', '1080p', '720p', '540p', '480p'];
+const formats = ['Dolby Vision', 'Atmos', 'DD+', 'HDR', 'HDR10', 'HDR10+', ...resolutions];
+const style = (node: Renderer.ReactTestInstance) => StyleSheet.flatten(node.props.style);
+const text = (node: Renderer.ReactTestInstance) => node.findAllByType(Text).map(t => t.props.children);
+const marks = (node: Renderer.ReactTestInstance) => node.findAllByType(Svg).map(svg => svg.props.testID);
+
+describe('etched format plates', () => {
+  let tree: Renderer.ReactTestRenderer;
+  const badge = (label: string, size = 'sm') => tree.root.findByProps({testID: size})
+    .findByProps({testID: 'format-' + label});
+  beforeAll(async () => {
+    await Renderer.act(async () => {
+      tree = Renderer.create(<>
+        <View testID="sm">{formats.map(label => <MediaFormatBadge key={label} label={label} size="sm"/>)}</View>
+        <MicroPill label="S01" corner/>
+        <View testID="xs">{resolutions.map(label => <MediaFormatBadge key={label} label={label} size="xs"/>)}</View>
+      </>);
+    });
+  }, 20000);
+  afterAll(async () => { await Renderer.act(async () => tree.unmount()); });
+
+  test('compact single lines have a bright top rim and integer vector coordinates', () => {
     expect(tree.root.findAllByType(Image)).toHaveLength(0);
-    const marks = tree.root.findAllByType(MaterialCommunityIcons);
-    expect(marks.map(node => node.props.name)).toEqual(['dolby', 'dolby', 'dolby']);
-    expect(marks.map(node => node.props.color)).toEqual(['#38BDF8', '#E2E8F0', '#CBD5E1']);
-  } finally { await Renderer.act(async () => tree.unmount()); }
+    for (const label of formats) {
+      const plate = badge(label);
+      expect(style(plate)).toMatchObject({height: 20, borderRadius: 4, borderWidth: 1,
+        alignItems: 'center', backgroundColor: 'rgba(255, 255, 255, 0.04)'});
+      expect(style(plate).borderTopColor).toMatch(/DA$/);
+      expect(style(plate).borderColor).toMatch(/66$/);
+      expect(plate.props.accessibilityLabel).toBe(label);
+    }
+    for (const t of tree.root.findAllByType(Text)) {
+      expect(t.props.numberOfLines).toBe(1);
+      expect(style(t)).toMatchObject({includeFontPadding: false, textAlignVertical: 'center'});
+      expect(t.props.children).not.toMatch(/ultra|uhd/i);
+    }
+    for (const svg of tree.root.findAllByType(Svg)) {
+      expect(svg.props.viewBox).toBe('0 0 ' + svg.props.width + ' ' + svg.props.height);
+      expect(svg.findAllByType(Path)[0].props.d).not.toMatch(/\d\.\d/);
+    }
+  });
+
+  test('four viewfinder corners frame 4K, broadcast tiers have contrasting split cells', () => {
+    const cinema = badge('4K');
+    expect(marks(cinema)).toEqual(['plate-viewfinder']);
+    expect(cinema.findByType(Path).props.d.match(/M/g)).toHaveLength(4);
+    expect(style(cinema).width).toBe(30);
+    expect(style(cinema.findByType(Text)).color).toBe('#FDE68A');
+    for (const [tier, notch] of [['1080p', 'FHD'], ['720p', 'HD'], ['540p', 'SD'], ['480p', 'SD']]) {
+      expect(text(badge(tier))).toEqual([notch, tier]);
+      const [left, right] = badge(tier).findAllByType(Text);
+      expect(style(left).color).toBe('#0A0C12');
+      expect(style(left).backgroundColor).toBeTruthy();
+      expect(style(right).color).not.toBe('#0A0C12');
+    }
+  });
+
+  test('Dolby marks share pearl ink and have a Vision rail, three Atmos arcs or a DD+ cell', () => {
+    for (const label of ['Dolby Vision', 'Atmos', 'DD+']) {
+      const logo = badge(label).findAllByType(Svg)[0];
+      expect(logo.props.testID).toBe('plate-dolby');
+      expect(logo.findByType(Path).props.fill).toBe('#F8FAFC');
+      expect(logo.findByType(Path).props.d.match(/M/g)).toHaveLength(2);
+    }
+    expect(style(badge('Dolby Vision'))).toMatchObject({borderLeftWidth: 2, borderLeftColor: '#7DD3FC'});
+    expect(marks(badge('Atmos'))).toEqual(['plate-dolby', 'plate-wave']);
+    const wave = badge('Atmos').findAllByType(Path)[1];
+    expect(wave.props.stroke).toBe('#7DD3FC');
+    expect(wave.props.d.match(/Q/g)).toHaveLength(3);
+    expect(text(badge('DD+'))).toEqual(['DD', '+']);
+  });
+
+  test('each HDR plate has a prism and only plus formats carry an inverted plus', () => {
+    for (const label of ['HDR', 'HDR10', 'HDR10+']) {
+      expect(marks(badge(label))).toEqual(['plate-prism']);
+      expect(badge(label).findAllByType(Svg)[0].props.width).toBe(10);
+    }
+    expect(formats.filter(label => text(badge(label)).includes('+'))).toEqual(['DD+', 'HDR10+']);
+    expect(text(badge('HDR10+'))).toEqual(['HDR10', '+']);
+    for (const [label, backgroundColor] of [['DD+', '#DBEAFE'], ['HDR10+', '#FCD34D']]) {
+      expect(style(badge(label).findAllByType(Text)[1])).toMatchObject({color: '#0A0C12', backgroundColor});
+    }
+  });
+
+  test('poster corners keep one text node and a resolution-colored rail without SVG work', () => {
+    expect(style(tree.root.findByType(MicroPill).findByType(View))).toMatchObject({height: 17, justifyContent: 'center'});
+    const rails = ['#FDE68A', '#F8FAFC', '#CBD5E1', '#94A3B8', '#94A3B8'];
+    resolutions.forEach((label, i) => {
+      const corner = badge(label, 'xs');
+      expect(style(corner)).toMatchObject({height: 17, borderRadius: 4, borderLeftWidth: 2,
+        borderLeftColor: rails[i], backgroundColor: 'rgba(15, 18, 26, 0.90)'});
+      expect(text(corner)).toEqual([label]);
+      expect(style(corner.findByType(Text)).color).toBe(rails[i]);
+      expect(marks(corner)).toEqual([]);
+    });
+  });
 });
 
 test('file, probe and track aliases produce one badge per format and only the best HDR label', () => {

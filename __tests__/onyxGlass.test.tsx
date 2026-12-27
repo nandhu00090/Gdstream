@@ -1,8 +1,8 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import {AccessibilityInfo, Alert, Animated, DeviceEventEmitter, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
+import {AccessibilityInfo, Alert, Animated, DeviceEventEmitter, Dimensions, Modal, PanResponder, Platform, TurboModuleRegistry, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaInsetsContext} from 'react-native-safe-area-context';
-import {VersionSheet} from '../src/components/VersionCard';
+import {SelectedVersionCard, VersionSheet} from '../src/components/VersionCard';
 import {MediaSpecsCard} from '../src/components/MediaSpecs';
 import {OnyxHeartButton} from '../src/components/OnyxHeartButton';
 import {fitBadges, MetadataBadges} from '../src/components/MetadataBadges';
@@ -341,6 +341,29 @@ test('selecting a mobile dock tab springs to its slot and ticks once', async () 
   await tap(tree.root.findByProps({focusId: 'dock_series'}).props.onPress);
   expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({toValue: 2, useNativeDriver: true}));
   expect(tick).toHaveBeenCalledTimes(1);
+});
+
+test('a narrow quality card keeps its two plate rows and a single accessible release selector', async () => {
+  jest.spyOn(Dimensions, 'get').mockReturnValue({width: 320, height: 720, scale: 3, fontScale: 1});
+  const formats = ['1080p', 'Dolby Vision', 'HDR10+', 'Atmos', 'DD+'];
+  const options = ['WEB-DL', 'REMUX'].map(title => ({key: title, title, tier: '1080p', formats, detail: 'HEVC'}));
+  const show = jest.fn();
+  const card = (playingIndex?: number) => <SelectedVersionCard Button={View} selectedIndex={0} options={options}
+    open={false} show={show} instant playingIndex={playingIndex}/>;
+  await tap(() => { tree = Renderer.create(card()); });
+  for (const playing of [false, true]) {
+    if (playing) await tap(() => tree.update(card(0)));
+    const trigger = tree.root.findByProps({focusId: 'detail_quality_btn'});
+    const badges = trigger.findAllByType(View).filter(node => node.props.testID?.startsWith('format-'));
+    expect(badges.map(b => b.props.accessibilityLabel)).toEqual(formats);
+    expect(badges.map(b => StyleSheet.flatten(b.props.style).height)).toEqual([20, 20, 20, 20, 20]);
+    expect(new Set(badges.map(b => b.parent?.parent)).size).toBe(2);
+    expect(trigger.props.accessibilityLabel).toContain('Dolby Vision');
+    expect(trigger.findAllByType(Text).map(t => t.props.children)).toEqual(
+      expect.arrayContaining(['FHD', '1080p', 'DV', 'HDR10', 'Atmos', 'DD', playing ? 'Playing' : '+1 more']));
+    await tap(trigger.props.onPress);
+  }
+  expect(show).toHaveBeenCalledTimes(2);
 });
 
 test.each(['quality', 'media', 'logs', 'specs', 'logout', 'filter'] as const)(

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.20-badge.2]
+
+- Spot resolution, HDR and Dolby formats with brighter lettering and distinct etched plates in Details and Select Quality.
+- Read compact resolution labels against both light and dark poster art and episode stills.
+
 ## [2.0.20-badge.1]
 
 - Preview compact resolution badges on posters and color-coded Dolby, HDR and resolution badges in Details and Select Quality.

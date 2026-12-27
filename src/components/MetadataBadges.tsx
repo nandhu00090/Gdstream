@@ -1,6 +1,6 @@
 import React, {useRef, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle} from 'react-native';
-import {hasDolbyMark, isMediaFormat, MediaFormatBadge} from './MediaFormatBadge';
+import {isMediaFormat, MediaFormatBadge, plateWidth} from './MediaFormatBadge';
 import {useCatalogWindow} from './CatalogWindow';
 import {navigationHaptics} from '../utils/navigationHaptics';
 import {ChoiceModal, useChoiceModal} from './ChoiceModal';
@@ -35,7 +35,7 @@ export function MetadataBadges(props: Props) {
 // the actual glyph measurements replace this first-frame estimate.
 function initialFit(labels: string[], width: number, fontScale: number, gap: number) {
   const sizes = labels.map(label => /^\d{4}$/.test(label) ? 38 * fontScale :
-    14 + (hasDolbyMark(label) ? 16 : 0) + (/^(2160p|4k(?: uhd)?|uhd)$/i.test(label) ? 2 : label.length) * 7 * fontScale);
+    isMediaFormat(label) ? plateWidth(label, fontScale) : 14 + label.length * 7 * fontScale);
   return fitBadges(sizes, width, gap, 18 + (1 + String(labels.length).length) * 9 * fontScale);
 }
 
@@ -106,7 +106,7 @@ const s = StyleSheet.create({
   title: {fontFamily: 'PlusJakartaSans-Bold', color: 'white', fontSize: 17},
   close: {width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#FFFFFF22', alignItems: 'center', justifyContent: 'center'},
   ratingFocus: {borderRadius: 8, backgroundColor: '#FFFFFF33'},
-  chips: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  chips: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8},
   measure: {position: 'absolute', opacity: 0},
   row: {flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', paddingRight: 12},
   more: {paddingHorizontal: 8, minHeight: 24, justifyContent: 'center', borderRadius: 12, borderWidth: 1,
