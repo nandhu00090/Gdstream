@@ -47,7 +47,14 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(option)(JNIEnv *env, jobject, jlong id,
 }
 
 extern "C" JNIEXPORT jint JNICALL BRIDGE(initialize)(JNIEnv *, jobject, jlong id) {
-    return mpv_initialize(session(id)->player);
+    auto *player = session(id)->player;
+    int result = mpv_initialize(player);
+    if (result < 0) return result;
+    // Observe selected IDs, so volume, delay and unrelated track metadata
+    // changes do not trigger another statistics sample.
+    for (const char *property : {"vid", "aid", "sid"})
+        mpv_observe_property(player, 1, property, MPV_FORMAT_STRING);
+    return result;
 }
 
 extern "C" JNIEXPORT jint JNICALL BRIDGE(set)(JNIEnv *env, jobject, jlong id, jstring name, jstring value) {
@@ -86,6 +93,9 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(poll)(JNIEnv *, jobject, jlong id) {
             case MPV_EVENT_NONE: return 0;
             case MPV_EVENT_FILE_LOADED: return 1;
             case MPV_EVENT_PLAYBACK_RESTART: return 2;
+            case MPV_EVENT_PROPERTY_CHANGE:
+                if (event->reply_userdata == 1) return 4;
+                break;
             case MPV_EVENT_END_FILE: {
                 auto *end = static_cast<mpv_event_end_file *>(event->data);
                 if (end->reason == MPV_END_FILE_REASON_ERROR) return -1;

@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-sdr.2]
+
+- Prefer direct MediaCodec decoding and lighter GPU processing for 4K SDR (Tone-Mapped) playback.
+- Tune shadow detail, limit read-ahead and report decoder and frame timing statistics in the debug log.
+
 ## [2.0.21-sdr.1]
 
 - Choose SDR (Tone-Mapped) for HDR and Dolby Vision movies on Android. Displays without a compatible HDR mode use SDR automatically.

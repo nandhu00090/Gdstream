@@ -2,6 +2,7 @@ package com.gdstream
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -69,6 +70,9 @@ internal class MpvSession(
     private var buffering = false
     private var pendingSeek: Double? = null
     private var nextProgress = 0L
+    private var nextStats = 0L
+    private var videoSurface: Surface? = null
+    private var sourceFps = 0f
     private var externalUri: String? = null
     private val descriptors = mutableMapOf<String, ParcelFileDescriptor>()
     private var authenticated = false
@@ -114,23 +118,34 @@ internal class MpvSession(
             buffer(true)
             handle = MpvNative.create(surface)
             check(handle != 0L)
+            videoSurface = surface
+            // Vidzer's fast profile uses bilinear scaling and disables dithering.
+            option("profile", "fast")
             option("vo", "gpu-next")
             option("gpu-api", "opengl")
             option("gpu-context", "android")
-            option("hwdec", "mediacodec-copy")
+            option("hwdec", "mediacodec")
+            option("deband", "no")
             option("target-colorspace-hint", "no")
             option("target-prim", "bt.709")
             option("target-trc", "bt.1886")
+            option("target-peak", "203")
             option("tone-mapping", "spline")
+            // Slightly gentler than the 0.5 default to retain near-black detail.
+            option("tone-mapping-spline-contrast", "0.4")
             option("gamut-mapping-mode", "perceptual")
-            option("hdr-compute-peak", "yes")
+            option("hdr-compute-peak", "no")
             option("gpu-shader-cache-dir", File(context.cacheDir, "mpv-shaders").apply { mkdirs() }.absolutePath)
             option("idle", "yes")
             option("autoload-files", "no")
             option("user-agent", "GDStream")
             option("network-timeout", "25")
             option("demuxer-max-bytes", "32MiB")
-            option("demuxer-max-back-bytes", "8MiB")
+            option("demuxer-max-back-bytes", "16MiB")
+            option("demuxer-donate-buffer", "no")
+            option("demuxer-readahead-secs", "15")
+            // Network caching otherwise overrides demuxer-readahead-secs.
+            option("cache-secs", "15")
             if (uri.startsWith("https:", true)) {
                 option("tls-verify", "yes")
                 option("tls-ca-file", MpvTrust.pem(context))
@@ -162,6 +177,8 @@ internal class MpvSession(
         current = settings
         if (previous.paused != settings.paused) set("pause", if (settings.paused) "yes" else "no")
         if (previous.rate != settings.rate) set("speed", settings.rate.toString())
+        if (ready && (previous.paused != settings.paused || previous.rate != settings.rate))
+            updateFrameRate()
         if (previous.width != settings.width || previous.height != settings.height)
             set("android-surface-size", "${settings.width}x${settings.height}")
         if (loaded) applySelection(previous)
@@ -255,8 +272,32 @@ internal class MpvSession(
         })
     }
 
+    private fun updateFrameRate() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val surface = videoSurface?.takeIf { it.isValid } ?: return
+        val fps = if (finished || current.paused) 0f else sourceFps * current.rate.toFloat()
+        // Advisory only. The surface can disappear between isValid and setFrameRate.
+        runCatching { surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+    }
+
+    private fun logStats(reason: String, now: Long) {
+        nextStats = now + 10_000L
+        // Only query fixed playback properties. Options and track metadata can contain credentials.
+        val decoder = property("hwdec-current")
+        val path = when (decoder) {
+            "mediacodec" -> "direct"
+            "mediacodec-copy" -> "copy"
+            "no" -> "software"
+            else -> "unknown"
+        }
+        val details = STATS_PROPERTIES.joinToString(" ") { "$it=${property(it) ?: "unavailable"}" }
+        DebugLogger.logDeferred("MPV_STATS",
+            "reason=$reason hwdec-current=${decoder ?: "unavailable"} decode=$path $details")
+    }
+
     private val tick = object : Runnable {
         override fun run() = guarded {
+            var statsReason: String? = null
             while (true) {
                 when (MpvNative.poll(handle)) {
                     0 -> break
@@ -264,15 +305,21 @@ internal class MpvSession(
                     2 -> if (loaded && !ready) {
                         check(property("current-vo") == "gpu-next")
                         ready = true
+                        sourceFps = seconds("container-fps").toFloat()
+                        updateFrameRate()
+                        statsReason = "start"
                         emit("onReadyForDisplay")
                     }
                     3 -> { finished = true; emit("onEnd"); return@guarded }
+                    4 -> if (ready && statsReason == null) statsReason = "track-change"
                     else -> error("mpv playback")
                 }
             }
             if (ready) {
                 buffer(property("paused-for-cache") == "yes")
                 val now = SystemClock.uptimeMillis()
+                if (statsReason != null || (!current.paused && now >= nextStats))
+                    logStats(statsReason ?: "periodic", now)
                 if (now >= nextProgress) {
                     nextProgress = now + current.interval
                     val time = seconds("time-pos")
@@ -303,9 +350,19 @@ internal class MpvSession(
     override fun close() {
         finished = true
         worker.removeCallbacks(tick)
+        updateFrameRate()
+        videoSurface = null
         if (handle != 0L) MpvNative.destroy(handle)
         handle = 0L
         descriptors.values.forEach { runCatching { it.close() } }
         descriptors.clear()
+    }
+
+    private companion object {
+        val STATS_PROPERTIES = listOf(
+            "vo-configured", "current-vo", "gpu-api", "hwdec-interop", "video-params/pixelformat",
+            "container-fps", "estimated-vf-fps", "frame-drop-count", "vo-delayed-frame-count",
+            "decoder-frame-drop-count", "avsync", "paused-for-cache", "demuxer-cache-duration"
+        )
     }
 }
