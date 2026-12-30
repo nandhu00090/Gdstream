@@ -5,6 +5,8 @@ const FILES = 'https://www.googleapis.com/drive/v3/files';
 const FOLDER = 'application/vnd.google-apps.folder';
 const FIELDS = 'id,name,mimeType,size,modifiedTime,driveId,kind,fileExtension';
 const clients = new WeakMap();
+const COOLDOWN_MS = 30 * 60 * 1000;
+class AccountLimit extends Failure {}
 const encoder = new TextEncoder();
 
 function base64url(bytes) {
@@ -38,7 +40,13 @@ function credentialSlots(env) {
   const extra = env.GOOGLE_EXTRA_REFRESH_TOKENS || [];
   const tokens = typeof extra === 'string' ? JSON.parse(extra) : extra;
   requireOk(Array.isArray(tokens));
-  return [env.GOOGLE_REFRESH_TOKEN, ...tokens].map(value => ({refresh: binding(value)}));
+  // Read sparse numbered bindings in numeric order, retaining the legacy JSON list.
+  const numbered = Object.keys(env)
+    .filter(key => /^(?:GOOGLE|GDRIVE)_REFRESH_TOKEN_(?:[2-9]|[1-9]\d+)$/.test(key))
+    .sort((a, b) => Number(a.split('_').pop()) - Number(b.split('_').pop()))
+    .map(key => env[key]).filter(value => value?.trim());
+  const unique = new Set([env.GOOGLE_REFRESH_TOKEN, ...numbered, ...tokens].map(value => binding(value).trim()));
+  return Array.from(unique, refresh => ({refresh}));
 }
 
 async function exchange(slot, env) {
@@ -52,7 +60,8 @@ async function exchange(slot, env) {
       redirect: 'manual', signal: AbortSignal.timeout(12000)});
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Failure(response.status === 429 ? 429 : 503, 'oauth-' + response.status);
+      if (response.status === 429) throw new AccountLimit(429, 'oauth-429');
+      throw new Failure(503, 'oauth-' + response.status);
     }
     data = await response.json();
   } catch (error) {
@@ -88,13 +97,12 @@ async function driveFailure(response, stage) {
   const limited = status === 429 || limits.has(reason);
   const denied = ['insufficientFilePermissions', 'cannotDownloadAbusiveFile', 'fileNotDownloadable'].includes(reason);
   const upstream = stage + '-' + status + (limits.has(reason) || denied ? '-' + reason : '');
-  const error = new Failure(limited ? 429 : denied ? 403 : [404, 416].includes(status) ? status : 503, upstream);
-  if (limited) {
-    const delay = Number(response.headers.get('Retry-After'));
-    error.retryAfter = Number.isInteger(delay) && delay > 0 ? Math.min(delay, 60)
-      : reason === 'downloadQuotaExceeded' ? 30 : 2;
-  }
-  return error;
+  if (limited) return new AccountLimit(429, upstream);
+  if (denied) return new Failure(403, upstream);
+  // HEAD and intermediaries can omit the quota reason. Preserve the original
+  // safe 503 response for an unclassified 403 if no account can serve it.
+  if (status === 403) return new AccountLimit(503, upstream);
+  return new Failure([404, 416].includes(status) ? status : 503, upstream);
 }
 
 export function driveClient(env, ctx) {
@@ -103,11 +111,11 @@ export function driveClient(env, ctx) {
   if (!clients.has(env)) {
     clients.set(env, {
       roots: arrayBinding(env.DRIVE_ROOT_IDS).map(driveId), slots: credentialSlots(env), cursor: 0,
-      cache: new Map(), lookups: new Map(), throttles: new Map(),
+      cache: new Map(), lookups: new Map(),
     });
   }
   const state = clients.get(env);
-  const {roots, slots, cache, lookups, throttles} = state;
+  const {roots, slots, cache, lookups} = state;
 
   function shared(task) {
     // A seek can disconnect the lane which started a lookup needed by its siblings.
@@ -116,22 +124,38 @@ export function driveClient(env, ctx) {
   }
 
   async function google(url, options = {}, mediaId) {
-    const slot = slots[state.cursor++ % slots.length];
+    // OAuth is primary-first. Preserve round-robin distribution for service accounts.
+    const start = slots[0].account ? state.cursor++ % slots.length : 0;
+    for (let i = 0; i < slots.length; i++) {
+      options.signal?.throwIfAborted();
+      const slot = slots[(start + i) % slots.length];
+      try {
+        const response = await attempt(slot, url, options, mediaId);
+        if (response) return response;
+      } catch (error) {
+        if (!(error instanceof AccountLimit)) throw error;
+        slot.cooldown = {until: Date.now() + COOLDOWN_MS, status: error.status, upstream: error.upstream};
+      }
+    }
+
+    // No eligible identity remains. Do not hold a streaming request open waiting
+    // for the next account or carry a file-level throttle over to a healthy slot.
+    options.signal?.throwIfAborted();
+    const first = slots.map(slot => slot.cooldown).reduce((a, b) => a.until <= b.until ? a : b);
+    throw new Failure(first.status, first.upstream, Math.max(1, Math.ceil((first.until - Date.now()) / 1000)));
+  }
+
+  async function attempt(slot, url, options, mediaId) {
     let refreshed = false;
     let retried = false;
     while (true) {
       options.signal?.throwIfAborted();
-      if (mediaId) {
-        const throttle = throttles.get(mediaId);
-        const remaining = throttle?.until - Date.now();
-        if (remaining > 0) {
-          throw new Failure(429, throttle.upstream, Math.ceil(remaining / 1000));
-        }
-        throttles.delete(mediaId);
-      }
+      if (slot.cooldown?.until > Date.now()) return null;
       if (!slot.access || slot.until <= Date.now()) {
         slot.loading ??= shared(exchange(slot, env).finally(() => { slot.loading = undefined; }));
         await slot.loading;
+        // Another range may have exhausted this identity during the exchange.
+        if (slot.cooldown?.until > Date.now()) return null;
       }
       options.signal?.throwIfAborted();
       const token = slot.access;
@@ -168,12 +192,7 @@ export function driveClient(env, ctx) {
           throw new Failure(503, mediaId ? 'media-network' : 'list-network');
         }
       }
-      const failure = await driveFailure(response, mediaId ? 'media' : 'list');
-      if (mediaId && failure.retryAfter) {
-        if (throttles.size >= 128) throttles.delete(throttles.keys().next().value);
-        throttles.set(mediaId, {until: Date.now() + failure.retryAfter * 1000, upstream: failure.upstream});
-      }
-      throw failure;
+      throw await driveFailure(response, mediaId ? 'media' : 'list');
     }
   }
 

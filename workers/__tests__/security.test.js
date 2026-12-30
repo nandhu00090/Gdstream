@@ -343,28 +343,176 @@ test('a transient Drive error retries only the affected range with identical bou
     .toEqual(['bytes=9-11', 'bytes=9-11']);
 });
 
+function mockAccounts(...refreshTokens) {
+  const network = global.fetch;
+  const access = refreshTokens.map(() => random());
+  const exchanges = [];
+  global.fetch = jest.fn(async (url, init) => {
+    if (!url.endsWith('/token')) return network(url, init);
+    const index = refreshTokens.indexOf(init.body.get('refresh_token'));
+    exchanges.push(index);
+    if (index < 0 || init.body.get('client_id') !== env.GOOGLE_CLIENT_ID ||
+        init.body.get('client_secret') !== env.GOOGLE_CLIENT_SECRET) return new Response(null, {status: 400});
+    return Response.json({access_token: access[index], expires_in: 3600});
+  });
+  const accounts = () => upstream.mock.calls.map(([, init]) =>
+    access.findIndex(value => init.headers.get('Authorization') === 'Bearer ' + value));
+  return {accounts, exchanges};
+}
+
+const quota = (status, reason) => Response.json({error: {errors: [{reason}], message: env.GOOGLE_CLIENT_SECRET}},
+  {status, headers: {'Retry-After': '2'}});
+const feature = '/1:/Feature%20%231.iso';
+
 test.each([[403, 'rateLimitExceeded'], [403, 'userRateLimitExceeded'], [403, 'downloadQuotaExceeded'],
-  [429, 'rateLimitExceeded']])('Drive %i %s throttles the affected file only', async (status, reason) => {
+  [429, 'rateLimitExceeded']])('Drive %i %s immediately replays the range and cools only that account', async (status, reason) => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
   const second = {...movie, id: 'other', name: 'Other.iso'};
   upstream.mockResolvedValueOnce(Response.json({files: [movie, second]}))
-    .mockResolvedValueOnce(Response.json({error: {errors: [{reason}], message: env.GOOGLE_CLIENT_SECRET}},
-      {status, headers: {'Retry-After': '2'}})).mockResolvedValueOnce(partial());
+    .mockResolvedValueOnce(quota(status, reason)).mockImplementation(url =>
+      url.searchParams.has('alt') ? partial() : Response.json({files: [movie, second]}));
   await post('/1:/', {});
-  const first = await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(0)});
-  expect(first.status).toBe(429);
-  expect(first.headers.get('Retry-After')).toBe('2');
-  expect(first.headers.get('X-Onyx-Upstream')).toBe('media-' + status + '-' + reason);
-  expect(await first.text()).not.toContain(env.GOOGLE_CLIENT_SECRET);
-  expect((await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(3)})).status).toBe(429);
-  expect((await call(drive, '/1:/Other.iso', {headers: isoHeaders(9)})).status).toBe(206);
-  expect(upstream).toHaveBeenCalledTimes(3);
-  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2100);
+  const now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
   try {
-    upstream.mockResolvedValueOnce(partial());
-    expect((await call(drive, '/1:/Feature%20%231.iso', {headers: isoHeaders(9)})).status).toBe(206);
-  } finally {
-    clock.mockRestore();
+    const result = await call(drive, feature, {headers: {...isoHeaders(9), Cookie: random()}});
+    expect(result.status).toBe(206);
+    expect(result.headers.get('Content-Range')).toBe('bytes 9-11/12');
+    expect(result.headers.has('Set-Cookie')).toBe(false);
+    expect([...new Uint8Array(await result.arrayBuffer())]).toEqual([1, 2, 3]);
+    const [[url, first], [replayUrl, replay]] = upstream.mock.calls.slice(1);
+    expect(replayUrl.href).toBe(url.href);
+    expect(replay.method).toBe('GET');
+    expect(replay.signal).toBe(first.signal);
+    expect(replay.redirect).toBe('manual');
+    expect([...replay.headers.keys()]).toEqual(['authorization', 'range']);
+    for (const init of [first, replay]) expect(init.headers.get('Range')).toBe('bytes=9-11');
+    clock.mockReturnValue(now + 1799999);
+    expect((await call(drive, '/1:/Other.iso', {headers: isoHeaders(9)})).status).toBe(206);
+    // Lookup and media requests both skip the cooling primary.
+    expect(accounts()).toEqual([0, 0, 1, 1, 1]);
+    clock.mockReturnValue(now + 1800000);
+    expect((await call(drive, feature, {headers: isoHeaders(9)})).status).toBe(206);
+    // The directory cache has also expired. Both calls use the warm primary again.
+    expect(accounts()).toEqual([0, 0, 1, 1, 1, 0, 0]);
+    expect(exchanges).toEqual([0, 1]);
+  } finally { clock.mockRestore(); }
+});
+
+test('numbered, sparse and legacy backups retry the identical listing once per unique token', async () => {
+  env.GOOGLE_REFRESH_TOKEN_10 = random();
+  env.GDRIVE_REFRESH_TOKEN_2 = random();
+  env.GOOGLE_REFRESH_TOKEN_3 = '';
+  const legacy = random();
+  env.GOOGLE_EXTRA_REFRESH_TOKENS = JSON.stringify([env.GOOGLE_REFRESH_TOKEN, env.GDRIVE_REFRESH_TOKEN_2, legacy]);
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GDRIVE_REFRESH_TOKEN_2,
+    env.GOOGLE_REFRESH_TOKEN_10, legacy);
+  upstream.mockResolvedValueOnce(quota(403, 'quotaExceeded')).mockResolvedValueOnce(new Response(null, {status: 429}))
+    .mockResolvedValueOnce(quota(403, 'dailyLimitExceeded')).mockResolvedValueOnce(Response.json({files: [movie]}));
+  const response = await post('/1:search', {q: 'Feature'});
+  expect(response.status).toBe(200);
+  expect(accounts()).toEqual([0, 1, 2, 3]);
+  expect(exchanges).toEqual([0, 1, 2, 3]);
+  expect(new Set(upstream.mock.calls.map(([url]) => url.href)).size).toBe(1);
+});
+
+test('HEAD without a Google error body fails over and preserves suffix ranges', async () => {
+  env.GDRIVE_REFRESH_TOKEN_3 = random();
+  const {accounts} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GDRIVE_REFRESH_TOKEN_3);
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(new Response(null, {status: 403}))
+    .mockResolvedValueOnce(new Response(null, {status: 206, headers: {'Content-Range': 'bytes 9-11/12'}}));
+  const result = await call(drive, feature, {method: 'HEAD', headers: {Range: 'bytes=-3'}});
+  expect(result.status).toBe(206);
+  expect(result.body).toBeNull();
+  expect(accounts()).toEqual([0, 0, 1]);
+  for (const [, init] of upstream.mock.calls.slice(1)) {
+    expect(init.method).toBe('HEAD');
+    expect(init.headers.get('Range')).toBe('bytes=-3');
   }
+});
+
+test('exhausted accounts return a safe cooldown without reissuing Drive or OAuth requests', async () => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(quota(403, 'downloadQuotaExceeded')).mockResolvedValueOnce(quota(429, 'rateLimitExceeded'));
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    const first = await call(drive, feature, {headers: isoHeaders(0)});
+    expect(first.status).toBe(429);
+    expect(first.headers.get('Retry-After')).toBe('1800');
+    expect(first.headers.get('X-Onyx-Upstream')).toBe('media-403-downloadQuotaExceeded');
+    expect(await first.text()).not.toContain(env.GOOGLE_CLIENT_SECRET);
+    clock.mockReturnValue(Date.now() + 8000);
+    const later = await post('/1:/', {});
+    expect(later.status).toBe(429);
+    expect(later.headers.get('Retry-After')).toBe('1792');
+    expect(accounts()).toEqual([0, 0, 1]);
+    expect(exchanges).toEqual([0, 1]);
+  } finally { clock.mockRestore(); }
+});
+
+test('explicit permission denials keep the primary and never use a backup', async () => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(quota(403, 'insufficientFilePermissions')).mockImplementation(partial);
+  expect((await call(drive, feature)).status).toBe(403);
+  expect((await call(drive, feature)).status).toBe(206);
+  expect(accounts()).toEqual([0, 0, 0]);
+  expect(exchanges).toEqual([0]);
+});
+
+test('a rate-limited token exchange skips the primary, then a 401 refreshes only the backup', async () => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
+  const network = global.fetch;
+  global.fetch = async (url, init) => {
+    if (url.endsWith('/token') && init.body.get('refresh_token') === env.GOOGLE_REFRESH_TOKEN)
+      return new Response(null, {status: 429});
+    return network(url, init);
+  };
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]}))
+    .mockResolvedValueOnce(new Response(null, {status: 401})).mockImplementation(partial);
+  expect((await call(drive, feature, {headers: isoHeaders(9)})).status).toBe(206);
+  expect(accounts()).toEqual([1, 1, 1]);
+  expect(exchanges).toEqual([1, 1]);
+});
+
+test('a canceled range never starts the next account', async () => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
+  const controller = new AbortController();
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]})).mockImplementationOnce(() => {
+    controller.abort();
+    return quota(429, 'userRateLimitExceeded');
+  });
+  const result = await call(drive, feature, {headers: isoHeaders(9), signal: controller.signal});
+  expect(result.ok).toBe(false);
+  expect(exchanges).toEqual([0]);
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+test('six concurrent 429s share one backup exchange and preserve independent byte ranges', async () => {
+  env.GOOGLE_REFRESH_TOKEN_2 = random();
+  const {accounts, exchanges} = mockAccounts(env.GOOGLE_REFRESH_TOKEN, env.GOOGLE_REFRESH_TOKEN_2);
+  const pending = [];
+  upstream.mockResolvedValueOnce(Response.json({files: [movie]})).mockImplementation(() => {
+    if (pending.length === 6) return partial();
+    return new Promise(resolve => {
+      pending.push(resolve);
+      if (pending.length === 6) pending.forEach(done => done(quota(429, 'rateLimitExceeded')));
+    });
+  });
+  const bounds = Array.from({length: 6}, (_, i) => isoHeaders(i * 3));
+  const results = await Promise.all(bounds.map(headers => call(drive, feature, {headers})));
+  expect(results.every(r => r.status === 206)).toBe(true);
+  expect(exchanges).toEqual([0, 1]);
+  expect(accounts().slice(-6)).toEqual([1, 1, 1, 1, 1, 1]);
+  expect(upstream.mock.calls.slice(-6).map(([, init]) => init.headers.get('Range')).sort())
+    .toEqual(bounds.map(headers => headers.Range).sort());
 });
 
 test('disconnect during media fetch aborts that lane without retrying or poisoning the next seek', async () => {

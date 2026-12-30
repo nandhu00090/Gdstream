@@ -28,6 +28,7 @@ the project ID. JSON lists can be supplied as JSON text. Configure both Workers 
 | GOOGLE_CLIENT_ID | Drive OAuth client ID |
 | GOOGLE_CLIENT_SECRET | Drive OAuth client secret |
 | GOOGLE_REFRESH_TOKEN | Primary Drive OAuth refresh token |
+| GOOGLE_REFRESH_TOKEN_2, GOOGLE_REFRESH_TOKEN_3, … | Optional backup secrets, one refresh token per account. GDRIVE_REFRESH_TOKEN_2, GDRIVE_REFRESH_TOKEN_3, … are also accepted |
 | GOOGLE_EXTRA_REFRESH_TOKENS | Optional JSON array of additional refresh tokens with the same root access |
 | GOOGLE_SERVICE_ACCOUNTS | Optional nonempty JSON array of service account objects with client_email and private_key. Replaces the OAuth settings above |
 
@@ -35,6 +36,19 @@ the project ID. JSON lists can be supplied as JSON text. Configure both Workers 
 | --- | --- |
 | TMDB_READ_TOKEN | Preferred TMDB API read access token, without a bearer prefix |
 | TMDB_API_KEY | Alternative TMDB v3 key if the read token is absent |
+
+Set numbered secrets on the **movies-and-series** Worker in Cloudflare. Use refresh tokens
+issued to the same OAuth client. The primary is tried first, then numbered backups in
+numeric order (gaps allowed), then the JSON list. Repeated tokens are used only once.
+If service accounts are configured, they retain their round-robin starting order.
+
+Each Worker isolate caches access tokens and shares pending exchanges per credential.
+Drive quota responses (403 or 429), 403s without a usable reason, and OAuth 429s
+cool down that credential for 30 minutes across files and listings. An explicit
+file permission denial still fails immediately. The Worker tries each available
+credential at most once per failover, replaying the original method and Range.
+If all credentials are cooling down, even with a single account, Retry-After indicates
+the earliest recovery. Cooldowns are in memory and can reset on a cold start.
 
 Each Drive identity must be able to read every configured root. The library is read-only.
 Native login acknowledges a verified Firebase session and shield. Legacy site passwords,
