@@ -755,14 +755,15 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   await pressControl('card_0');
   const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
   expect(renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.disabled).toBe(false);
-  expect(play.props.disabled).toBe(support === 'neither');
+  expect(play.props.disabled).toBe(false);
   expect(renderedText(renderer.toJSON()).includes('Your display supports HDR10 — plays in HDR10')).toBe(support === 'HDR only');
   await Renderer.act(async () => play.props.onPress());
   expect(renderer.root.findAllByProps({focusId: 'hdr_dv_btn'})).toHaveLength(support === 'both' ? 1 : 0);
   if (support === 'HDR only') expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
   if (support === 'neither') {
-    expect(renderedText(renderer.toJSON())).toContain('DV and HDR are not supported on your device');
-    expect(manager.setPreferredHdrMode).not.toHaveBeenCalled();
+    expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('force_sdr');
+    expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+    expect(renderer.root.findByType('MpvVideoView' as any).props.source.uri).toContain('/zip/id/');
   }
 });
 
@@ -1444,7 +1445,44 @@ test('downloads render a clean episode caption and route glass controls to the n
   } finally { animate.mockRestore(); }
 });
 
-test.each(['dv', 'hdr'])('compact format tiles dismiss without playback, then start the chosen %s engine', async mode => {
+test('the live format switch preserves ISO ownership URL and clock across both engines', async () => {
+  const uri = 'http://127.0.0.1:3030/zip/feature/session/feature.m2ts';
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
+    name: 'feature.m2ts', link: uri, durationSec: 1200, mediaInfo: {hasDV: true, hasHDR: true, languages: []},
+  }]));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  await pressControl('hdr_dv_btn');
+  await settleDock();
+  const exo = renderer.root.findByType('Video' as any);
+  await Renderer.act(async () => {
+    exo.props.onLoad({duration: 1200});
+    exo.props.onReadyForDisplay();
+    exo.props.onProgress({currentTime: 51.25});
+  });
+  await pressControl('player_settings');
+  await pressControl('studio_tab_sound');
+  await pressControl('display_format_force_sdr');
+  await settleDock();
+  const mpv = renderer.root.findByType('MpvVideoView' as any);
+  expect(mpv.props.source).toMatchObject({uri, startPosition: 51250});
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  await Renderer.act(async () => {
+    mpv.props.onLoadStart({nativeEvent: {}});
+    mpv.props.onLoad({nativeEvent: {duration: 1200, currentTime: 51.25}});
+    mpv.props.onReadyForDisplay();
+    mpv.props.onProgress({nativeEvent: {currentTime: 65.5}});
+  });
+  await pressControl('player_settings');
+  await pressControl('studio_tab_sound');
+  await pressControl('display_format_hdr');
+  expect(renderer.root.findByType('Video' as any).props.source).toMatchObject({uri, startPosition: 65500});
+  expect(NativeModules.SecurityVault.prepareArchivePlayback).toHaveBeenCalledTimes(1);
+  expect(NativeModules.SecurityVault.stopArchivePlayback).not.toHaveBeenCalled();
+}, 20000);
+
+test.each(['dv', 'hdr', 'force_sdr'])('compact format tiles dismiss without playback, then start the chosen %s engine', async mode => {
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
     name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
     mediaInfo: {hasDV: true, hasHDR: true, languages: []},
@@ -1465,10 +1503,10 @@ test.each(['dv', 'hdr'])('compact format tiles dismiss without playback, then st
     const tiles = modal.findByProps({testID: 'format-tiles'});
     expect(StyleSheet.flatten(tiles.props.style)).toMatchObject({flexDirection: 'row', alignItems: 'stretch'});
     const choices = tiles.findAll(node => !!node.props.focusId);
-    expect(choices.map(node => node.props.focusId)).toEqual(['hdr_dv_btn', 'hdr_10_btn']);
+    expect(choices.map(node => node.props.focusId)).toEqual(['hdr_dv_btn', 'hdr_10_btn', 'hdr_sdr_btn']);
     for (const tile of choices) expect(StyleSheet.flatten(tile.props.style)).toMatchObject({flex: 1, minHeight: 88});
     const labels = renderedText(modal);
-    for (const label of ['Play Format', 'Dolby Vision', 'Dynamic HDR', 'HDR10', 'Standard HDR']) expect(labels).toContain(label);
+    for (const label of ['Play Format', 'Dolby Vision', 'Dynamic HDR', 'HDR10', 'Standard HDR', 'SDR (Tone-Mapped)']) expect(labels).toContain(label);
     expect(labels).not.toMatch(/Cancel|TMDB Movie Title|SELECT DISPLAY FORMAT/);
     if (mode === 'dv') await press('hdr_close_btn');
     else await Renderer.act(async () => modal.findByProps({testID: 'choice-backdrop'}).props.onPress());
@@ -1477,7 +1515,8 @@ test.each(['dv', 'hdr'])('compact format tiles dismiss without playback, then st
     await Renderer.act(async () => finish({finished: true}));
     expect(renderer.root.findAllByType(ChoiceModal)).toHaveLength(0);
     await press('detail_play_btn');
-    await press(mode === 'dv' ? 'hdr_dv_btn' : 'hdr_10_btn');
+    await press(mode === 'dv' ? 'hdr_dv_btn' : mode === 'hdr' ? 'hdr_10_btn' : 'hdr_sdr_btn');
+    expect(renderer.root.findAllByType((mode === 'force_sdr' ? 'MpvVideoView' : 'Video') as any)).toHaveLength(1);
     expect(NativeModules.VideoPlayerManager.setPreferredHdrMode).toHaveBeenCalledWith(mode);
   } finally { motion.mockRestore(); }
 }, 20000);

@@ -7,6 +7,7 @@ on:
       - main
       - feat/portrait-trailer
       - feat/open-ui-motion
+      - feat/force-sdr-mpv
     paths-ignore:
       - "workers/**"
 
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'
+    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion' && github.ref != 'refs/heads/feat/force-sdr-mpv'
     runs-on: ubuntu-latest
     env: &gradle_env
       GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000"
@@ -254,5 +255,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: v2.0.19-motion.20
+          APK: ${{ steps.release.outputs.apk }}
+        run: *draft_upload
+
+  sdr:
+    if: github.ref == 'refs/heads/feat/force-sdr-mpv'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: *gradle_env
+    steps:
+      - *checkout
+      - *node
+      - *java
+      - *gradle
+      - *mirrors
+      - *install
+      - *security_tests
+      - *config
+      - name: Prepare SDR test APK
+        id: release
+        run: echo "apk=Onyx-v2.0.21-sdr.1.apk" >> "$GITHUB_OUTPUT"
+      - name: Resolve Android release dependencies
+        working-directory: android
+        run: bash gradlew :app:checkReleaseAarMetadata --build-cache
+      - *assemble
+      - name: Check packaged mpv libraries
+        run: python3 scripts/verify_mpv_apk.py android/app/build/outputs/apk/release/app-release.apk
+      - *verify
+      - name: Upload verified SDR APK to private draft
+        if: success() && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v2.0.21-sdr.1
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload

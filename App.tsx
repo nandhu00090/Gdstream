@@ -92,7 +92,8 @@ import {MetadataBadges} from './src/components/MetadataBadges';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
-import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
+import {MpvVideoView} from './src/player/MpvVideoView';
+import { DeviceHdrCaps, StreamHdrFlags, PlaybackMode, formatLabels, formatChoices, resumeFormat, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
   ShimmerCardGrid,
@@ -1535,7 +1536,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const latestDownloads = useRef(downloads);
   const [downloadsReady, setDownloadsReady] = useState(!DownloadEngine?.getDownloads);
   const [completedDownloads, setCompletedDownloads] = useState<DownloadItem[]>([]);
-  const [activeHdrMode, setActiveHdrMode] = useState<'dv' | 'hdr' | 'sdr'>('dv');
+  const [activeHdrMode, setActiveHdrMode] = useState<PlaybackMode>('dv');
   const [hdrCaps, setHdrCaps] = useState<DeviceHdrCaps | null | undefined>(() =>
     Platform.OS === 'android' && VideoPlayerManager?.getDeviceHdrCapabilities ? undefined : null);
   useEffect(() => {
@@ -4020,7 +4021,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const selectedHdrRoute = useMemo(() => hdrPlaybackRoute(selectedFile?.mediaInfo ??
     mediaInfoMap[mediaInfoKey(selectedFile)] ?? (selectedFile ? parseMediaFilename(selectedFile.name) : {}), hdrCaps),
     [selectedFile, mediaInfoMap, hdrCaps]);
-  const hdrBlocked = selectedHdrRoute.mode === 'blocked' || selectedHdrRoute.mode === 'wait';
+  const hdrBlocked = selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
 
   const selectedVersionIndex = qualityVersions.length < 2 ? -1 :
@@ -4816,7 +4817,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       saved.subtitlePref && !saved.subtitlePref.subtitleDisabled ? undefined : DISABLED_TRACK);
   };
 
-  const startPlaybackWithMode = async (mode: 'dv' | 'hdr' | 'sdr', file = selectedFile,
+  const startPlaybackWithMode = async (mode: PlaybackMode, file = selectedFile,
     editions = versionGroup, transition?: InlineSwitch) => {
     const live = transition?.from;
     const changingQuality = transition?.kind === 'quality';
@@ -5041,8 +5042,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       const caps = hdrCaps === undefined ? await VideoPlayerManager?.getDeviceHdrCapabilities?.() ?? null : hdrCaps;
       if (request !== archiveOpenRequestRef.current) return;
       const route = hdrPlaybackRoute(file.mediaInfo ?? file._historyHdrFlags ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), caps);
-      if (route.mode === 'blocked' || route.mode === 'wait') throw new Error(route.notice || 'Display capabilities unavailable.');
-      const mode = route.mode === 'choose' ? (row.hdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
+      const mode = resumeFormat(route, row.hdrMode, Platform.OS === 'android');
+      if (mode === 'wait') throw new Error(route.notice || 'Display capabilities unavailable.');
       if (await startPlaybackWithMode(mode, file, editions)) return;
     } catch (err) {
       if (request === archiveOpenRequestRef.current)
@@ -5072,14 +5073,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const info = parseMediaFilename(fileToPlay.name, false);
     const realMi: RealMediaInfo | undefined = fileToPlay.mediaInfo ?? mediaInfoMap[mediaInfoKey(fileToPlay)];
     const route = hdrPlaybackRoute(realMi ?? info, hdrCaps);
-    if (route.mode === 'choose') {
-      if (episodeMode === 'dv' || episodeMode === 'hdr') void startPlaybackWithMode(episodeMode, fileToPlay, editions);
-      else openFormatModal();
-    } else if (route.mode !== 'blocked' && route.mode !== 'wait') void startPlaybackWithMode(route.mode, fileToPlay, editions);
+    if (route.mode === 'choose' && (!episodeMode || episodeMode === 'sdr')) return openFormatModal();
+    const mode = resumeFormat(route, episodeMode, Platform.OS === 'android');
+    if (mode !== 'wait') void startPlaybackWithMode(mode, fileToPlay, editions);
   };
 
-  const toggleLiveHdrModeInPlayer = async () => {
-    const nextMode = activeHdrMode === 'hdr' ? 'dv' : 'hdr';
+  const switchLiveFormat = async (nextMode: PlaybackMode) => {
+    if (nextMode === activeHdrMode) return;
     const modePosition = currentTimeRef.current;
     if (currentTimeRef.current > 0 && playerFile?.name) {
       persistPlaybackProgress(playerFile.name, currentTimeRef.current, durationRef.current, true);
@@ -5088,8 +5088,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (activeTrackSession.current !== trackSession || owner.current !== session) return;
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(nextMode);
-    sourceStartMs.current = isIsoPlayback ? Math.round(modePosition * 1000) : 0;
-    hdrResume.current = { uri: playbackSource.uri, time: modePosition };
+    sourceStartMs.current = isIsoPlayback || nextMode === 'force_sdr' ? Math.round(modePosition * 1000) : 0;
+    hdrResume.current = nextMode === 'force_sdr' ? null : {uri: playbackSource.uri, time: modePosition};
+    dismissPanel();
     prepareTrackSelection(playerFile);
     setPlayerInstanceKey(k => k + 1);
   };
@@ -5132,11 +5133,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const switchInlineSource = async (file: any, editions: any[], live: Session, kind: InlineSwitch['kind'], signal?: AbortSignal) => {
     if (owner.current !== live || modeRef.current !== 'portrait' || selectedFileRef.current !== live.file) return;
     const route = hdrPlaybackRoute(file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), hdrCaps);
-    if (route.mode === 'blocked' || route.mode === 'wait') {
+    const mode = resumeFormat(route, activeHdrMode, Platform.OS === 'android');
+    if (mode === 'wait') {
       ToastAndroid.show(route.notice || 'This quality is unavailable on this display.', ToastAndroid.SHORT);
       return;
     }
-    const mode = route.mode === 'choose' ? (activeHdrMode === 'hdr' ? 'hdr' : 'dv') : route.mode;
     const target = file._parentPath || currentPath === live.path ? file : {...file, _parentPath: live.path};
     await startPlaybackWithMode(mode, target, editions, {from: live, kind, signal});
   };
@@ -5717,15 +5718,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
         </View>
         <View testID="format-tiles" style={styles.formatTiles}>
-          {(['dv', 'hdr'] as const).map(mode => {
+          {formatChoices({mode: 'choose'}, Platform.OS === 'android').map(mode => {
             const dv = mode === 'dv';
-            return <FocusableButton key={mode} catalog touchScaleOnly focusId={dv ? 'hdr_dv_btn' : 'hdr_10_btn'}
+            return <FocusableButton key={mode} catalog touchScaleOnly focusId={dv ? 'hdr_dv_btn' : mode === 'hdr' ? 'hdr_10_btn' : 'hdr_sdr_btn'}
               accessibilityRole="button" activeScale={0.97} glowBorderRadius={14} disabled={formatPicker.closing}
-              style={[styles.formatOption, dv ? styles.formatViolet : styles.formatAmber]}
+              style={[styles.formatOption, dv ? styles.formatViolet : mode === 'hdr' ? styles.formatAmber : styles.formatSdr]}
               onPress={() => startPlaybackWithMode(mode)}>
-              <Text numberOfLines={1} adjustsFontSizeToFit style={styles.formatName}>{dv ? 'Dolby Vision' : 'HDR10'}</Text>
-              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.formatDesc, {color: dv ? '#D7C4FF' : '#F4CF91'}]}>
-                {dv ? 'Dynamic HDR' : 'Standard HDR'}
+              <Text numberOfLines={2} adjustsFontSizeToFit style={styles.formatName}>{formatLabels[mode]}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.formatDesc, {color: dv ? '#D7C4FF' : mode === 'hdr' ? '#F4CF91' : '#FFFFFF'}]}>
+                {dv ? 'Dynamic HDR' : mode === 'hdr' ? 'Standard HDR' : 'BT.709'}
               </Text>
             </FocusableButton>;
           })}
@@ -5957,7 +5958,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   React.useLayoutEffect(() => { chooseTrayRef.current = chooseTrayCard; });
   const onChooseTrayCard = useCallback((card: TrayCard) => chooseTrayRef.current(card), []);
 
-  const renderSettings = (canSwitchDvHdr: boolean, settingsScroll?: React.ComponentProps<typeof ScrollView>) => {
+  const renderSettings = (formats: PlaybackMode[], settingsScroll?: React.ComponentProps<typeof ScrollView>) => {
     if (activeMenu !== 'settings') return null;
     const {onLayout: onListLayout, ...scroll} = settingsScroll || {};
     const rowStyle = (active: boolean, external = false) => portrait ? styles.compactTrack
@@ -6064,8 +6065,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             {column(settingsTab === 'audio')}
           </ScrollView>}
         {settingsTab === 'sound' && <ScrollView {...scroll} showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
-          {canSwitchDvHdr && <FocusableButton catalog style={styles.menuItem} onPress={toggleLiveHdrModeInPlayer}>
-            <Text style={styles.menuItemText}>Display format • {activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10'}</Text></FocusableButton>}
+          {formats.length > 1 && formats.map(mode => (
+            <FocusableButton catalog key={mode} focusId={'display_format_' + mode} style={styles.menuItem}
+              accessibilityState={{selected: mode === activeHdrMode}} onPress={() => switchLiveFormat(mode)}>
+              <Text style={styles.menuItemText}>Display format • {formatLabels[mode]}</Text>
+              {activeHdrMode === mode && <Icon name="check" color="#FFFFFF" size={20}/>}
+            </FocusableButton>
+          ))}
           {stepper('Sound Boost', Math.round(Math.max(1, volumeLevel) * 100) + '%', () => changeBoost(-0.2), () => changeBoost(0.2))}
           {stepper('Audio Sync', audioDelay.toFixed(2) + 's', () => setAudioDelay(d => d - 0.25), () => setAudioDelay(d => d + 0.25))}
           {stepper('Subtitle Delay', subtitleDelay.toFixed(1) + 's', () => setSubtitleDelay(d => d - 0.5), () => setSubtitleDelay(d => d + 0.5))}
@@ -6117,8 +6123,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const realMi: RealMediaInfo | undefined = playerFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(playerFile)];
     const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
     const effectiveHasHDR = hasHdr10Base(realMi ?? playerInfo);
-    const canSwitchDvHdr = (effectiveHasDV && effectiveHasHDR || hybridMkvUrl === playbackSource.uri) &&
-      hdrPlaybackRoute({hasDV: true, hasHDR: true}, hdrCaps).mode === 'choose';
+    const formats = formatChoices(hdrPlaybackRoute(hybridMkvUrl === playbackSource.uri
+      ? {hasDV: true, hasHDR: true} : realMi ?? playerInfo, hdrCaps), Platform.OS === 'android');
+    const PlayerEngine = activeHdrMode === 'force_sdr' ? MpvVideoView : SessionVideo;
 
     const busy = loading || isVideoBuffering;
     // The 16:9 inline slot is already wider than tall. Only the measured
@@ -6128,7 +6135,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
     const titleDetails = [playerInfo.seasonEpisode, activeEpisode?.episodeTitle,
-      (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
+      (effectiveHasDV || effectiveHasHDR || activeHdrMode === 'force_sdr') && formatLabels[activeHdrMode]].filter(Boolean).join(' • ');
     const toggleFit = () => {
       resetPlayerZoom(true);
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
@@ -6169,8 +6176,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               ],
             },
           ]}>
-        <SessionVideo dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
-          key={playerInstanceKey}
+        <PlayerEngine dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
+          key={activeHdrMode === 'force_sdr' ? playbackIdentity : playerInstanceKey}
           ref={videoRef}
           source={playbackSource}
           style={styles.videoPlayer}
@@ -6268,7 +6275,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               if (/^2?2004$/.test(code) || /BAD_HTTP_STATUS|abort|cancel/i.test([code, err?.error?.errorString, err?.message].join(' '))) return;
             }
             const errDetail = JSON.stringify(err?.error || err || 'Unknown playback error');
-            writeDebugLog('EXO_PLAY_ERR', `${playerFile?.name || ''}: ${errDetail}`);
+            writeDebugLog(activeHdrMode === 'force_sdr' ? 'MPV_PLAY_ERR' : 'EXO_PLAY_ERR', `${playerFile?.name || ''}: ${errDetail}`);
             if (isIsoPlayback) {
               failIsoPlayback(playbackErrorMessage(err, 'The disc could not be played. Reopen it to retry, or check that its audio and video formats are supported.'));
             } else {
@@ -6392,7 +6399,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             openPeek={openPeek} closing={closingPanel} close={dismissPanel} closed={finishPanel}
             Button={FocusableButton} gutters={trayGutters} viewport={viewport} choose={onChooseTrayCard} />
         </FocusLayerContext.Provider>}
-        {!portrait && renderSettings(canSwitchDvHdr)}
+        {!portrait && renderSettings(formats)}
         {!updateModalOpen && <PlayerLock key={'orb-' + playbackIdentity} ref={lockControl} locked={isLocked}
           height={viewport.height} insets={playerInsets} onUnlock={unlockPlayer} />}
         </Motion.View>}
@@ -6409,7 +6416,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           style={[StyleSheet.absoluteFill, {zIndex: 156, backgroundColor: 'rgba(0,0,0,0.55)'}]} onPress={dismissPanel}/>
         <PortraitSettingsSheet tab={settingsTab} screenHeight={height} below={bounds.below} left={dockInsets.left}
           right={dockInsets.right} dismiss={dismissPanel}>
-          {scroll => renderSettings(canSwitchDvHdr, scroll)}
+          {scroll => renderSettings(formats, scroll)}
         </PortraitSettingsSheet>
       </>}
       {(docked || floating.settling) && <FloatingControls motion={floating.controls} clock={currentTimeRef} duration={durationRef}
@@ -8109,7 +8116,7 @@ const styles = StyleSheet.create({
   seasonCheck: {width: 25, height: 25, alignItems: 'center', justifyContent: 'center', borderRadius: 13,
     backgroundColor: 'rgba(229,9,20,0.12)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(229,9,20,0.45)'},
   formatCard: {backgroundColor: '#12141B', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.18)',
-    padding: 16, paddingTop: 12, maxWidth: 400},
+    padding: 16, paddingTop: 12, maxWidth: 540},
   formatHeader: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12},
   formatTitle: {fontSize: 18, fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF'},
   formatClose: {width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
@@ -8119,7 +8126,8 @@ const styles = StyleSheet.create({
     borderRadius: 14, borderWidth: 1},
   formatViolet: {backgroundColor: 'rgba(157,111,255,0.09)', borderColor: 'rgba(185,147,255,0.32)'},
   formatAmber: {backgroundColor: 'rgba(243,182,75,0.08)', borderColor: 'rgba(246,199,111,0.32)'},
-  formatName: {fontSize: 16, fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF'},
+  formatSdr: {backgroundColor: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.24)'},
+  formatName: {textAlign: 'center', fontSize: 16, fontFamily: 'PlusJakartaSans-Bold', color: '#FFFFFF'},
   formatDesc: {fontSize: 12, fontFamily: 'PlusJakartaSans-Medium'},
   hdrModalCard: { width: '100%', maxWidth: 400, backgroundColor: '#141821', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#2D3546' },
   hdrModalEyebrow: { color: '#E50914', fontSize: 11, fontWeight: '900', letterSpacing: 1.2 },

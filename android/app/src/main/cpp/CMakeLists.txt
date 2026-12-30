@@ -8,3 +8,6 @@ target_compile_features(gdcore PRIVATE cxx_std_17)
 target_compile_options(gdcore PRIVATE -fvisibility=hidden -O2)
 target_link_libraries(gdcore PRIVATE log mediandk dl)
 include(dvd_ffmpeg.cmake)
+
+# Keep the mpv dependency out of gdcore and the Media3 startup path.
+include(mpv.cmake)

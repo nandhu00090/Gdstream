@@ -14,6 +14,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
+  ['sdr', 'feat/force-sdr-mpv', 'v2.0.21-sdr.1'],
 ];
 function lintWorkflow(source, file) {
   const doc = parseDocument(source);
@@ -51,10 +52,10 @@ test('floating action refs and reusable workflows fail the policy', () => {
 
 test('only main publishes production APKs to the public OTA channel', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer', 'feat/open-ui-motion']);
+  expect(workflow.on.push.branches).toEqual(['main', ...drafts.map(([, branch]) => branch)]);
   expect(workflow.on.push['paths-ignore']).toContain('workers/**');
   expect(workflow.on).toHaveProperty('workflow_dispatch');
-  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer', 'motion']);
+  expect(Object.keys(workflow.jobs)).toEqual(['build', ...drafts.map(([name]) => name)]);
   const {steps} = workflow.jobs.build;
   const publish = steps.find(step => step.run?.includes('gh release create'));
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
@@ -90,7 +91,7 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   expect(workflow.on.push.branches).toContain(branch);
   const {build} = workflow.jobs;
   const draft = workflow.jobs[job];
-  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'");
+  expect(build.if).toBe(drafts.map(([, ref]) => `github.ref != 'refs/heads/${ref}'`).join(' && '));
   const publisher = build.steps.find(step => step.run?.includes('gh release create'));
   expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
   expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
@@ -99,7 +100,11 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   const steps = draft.steps;
   const upload = steps.at(-1);
   const gate = steps.at(-2);
-  expect(steps.at(-3).run).toContain('assembleRelease');
+  if (job === 'sdr') {
+    expect(steps.at(-3).run).toContain('verify_mpv_apk.py');
+    expect(upload.run).toBe(workflow.jobs.trailer.steps.at(-1).run);
+  }
+  expect(steps.at(job === 'sdr' ? -4 : -3).run).toContain('assembleRelease');
   expect(gate).toEqual(build.steps.find(step => step.id === 'verify'));
   expect(gate.run).toContain('python3 scripts/verify_release_apk.py "$APK"');
   expect(gate.env.APK).toBe(upload.env.APK);

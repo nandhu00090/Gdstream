@@ -1,6 +1,6 @@
 import {FIREBASE_PROJECT_ID} from './firebaseConfig';
 import {mergeHistoryPrefs, portablePrefs, safeLabel, type HistoryTrackPrefs} from '../player/trackFingerprint';
-import type {StreamHdrFlags} from '../../hdrRouting';
+import type {PlaybackMode, StreamHdrFlags} from '../../hdrRouting';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export interface Change {mediaKey: string; updatedAt: number; deleted?: boolean}
@@ -11,7 +11,7 @@ export interface WatchEntry extends Change, HistoryTrackPrefs {
   title: string; fileName: string; filePath: string; streamUrl: string; mediaType: MediaType;
   archiveEntryPath: string; archiveEntryName: string; selectedTitleId: string; playlistId: string; vobGroup: string;
   posterUrl: string; backdropUrl: string; positionMs: number; durationMs: number; progressPct: number;
-  isSeries: boolean; episodeLabel: string; sourceSize: number; hdrMode?: 'dv' | 'hdr' | 'sdr'; hdrFlags?: StreamHdrFlags;
+  isSeries: boolean; episodeLabel: string; sourceSize: number; hdrMode?: PlaybackMode; hdrFlags?: StreamHdrFlags;
 }
 
 export function progressPercent(ms: number, duration: number) {

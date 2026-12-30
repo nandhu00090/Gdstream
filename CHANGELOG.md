@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-sdr.1]
+
+- Choose SDR (Tone-Mapped) for HDR and Dolby Vision movies on Android. Displays without a compatible HDR mode use SDR automatically.
+- Switch display formats during playback and continue from the same position.
+
 ## [2.0.20]
 
 - Keep movie poster flights and smooth transitions for series, episodes and recommendations while the mini-player floats above them.

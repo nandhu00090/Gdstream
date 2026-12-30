@@ -1,4 +1,4 @@
-import { DeviceHdrCaps, hdrPlaybackRoute } from '../hdrRouting';
+import { DeviceHdrCaps, formatChoices, hdrPlaybackRoute, resumeFormat } from '../hdrRouting';
 import { parseMediaFilename } from '../mediaClassification';
 
 const none: DeviceHdrCaps = {dv: false, hdr10: false, hdr10Plus: false, hlg: false};
@@ -14,10 +14,11 @@ test.each([
   expect(hdrPlaybackRoute(dual, caps).mode).toBe(mode);
 });
 
-test('each unsupported format gets its own notice and SDR stays playable', () => {
-  expect(hdrPlaybackRoute(dual, none)).toEqual({mode: 'blocked', notice: 'DV and HDR are not supported on your device'});
-  expect(hdrPlaybackRoute({hasDV: true}, {...none, hdr10: true})).toEqual({mode: 'blocked', notice: 'Dolby Vision is not supported on your device'});
-  expect(hdrPlaybackRoute({hasHDR10Plus: true}, {...none, hlg: true})).toEqual({mode: 'blocked', notice: 'DV and HDR are not supported on your device'});
+test('unsupported formats fall back to tone mapping and native SDR stays playable', () => {
+  for (const flags of [dual, {hasDV: true}, {hasHDR10Plus: true}, {hasHLG: true}, {hasHDR10: true}]) {
+    expect(hdrPlaybackRoute(flags, none).mode).toBe('force_sdr');
+  }
+  expect(hdrPlaybackRoute({hasDV: true}, {...none, hdr10: true}).mode).toBe('force_sdr');
   expect(hdrPlaybackRoute({hasHDR: true}, {...none, hdr10: true})).toEqual({mode: 'hdr'});
   expect(hdrPlaybackRoute({hasHDR: true, hasHLG: true}, {...none, hlg: true})).toEqual({mode: 'sdr'});
   expect(hdrPlaybackRoute({}, none)).toEqual({mode: 'sdr'});
@@ -29,4 +30,14 @@ test('HDR waits for the Android probe and bracketed release tags identify the HD
   expect(hdrPlaybackRoute(flags, undefined)).toEqual({mode: 'wait'});
   expect(hdrPlaybackRoute(flags, null)).toEqual({mode: 'choose'});
   expect(hdrPlaybackRoute({}, undefined)).toEqual({mode: 'sdr'});
+});
+
+test('only Android offers mpv and resume respects the new display and format', () => {
+  expect(formatChoices({mode: 'choose'}, true)).toEqual(['dv', 'hdr', 'force_sdr']);
+  expect(formatChoices({mode: 'choose'}, false)).toEqual(['dv', 'hdr']);
+  expect(formatChoices({mode: 'hdr'}, true)).toEqual(['hdr', 'force_sdr']);
+  expect(resumeFormat({mode: 'choose'}, 'force_sdr')).toBe('force_sdr');
+  expect(resumeFormat({mode: 'sdr'}, 'force_sdr')).toBe('sdr');
+  expect(resumeFormat({mode: 'hdr'}, 'dv')).toBe('hdr');
+  expect(resumeFormat({mode: 'force_sdr'}, 'hdr')).toBe('force_sdr');
 });

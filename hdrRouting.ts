@@ -19,7 +19,24 @@ export interface StreamHdrFlags {
   hasHLG?: boolean;
 }
 
-type PlaybackRoute = {mode: 'dv' | 'hdr' | 'sdr' | 'choose' | 'wait'; notice?: string} | {mode: 'blocked'; notice: string};
+export type PlaybackMode = 'dv' | 'hdr' | 'sdr' | 'force_sdr';
+type PlaybackRoute = {mode: PlaybackMode | 'choose' | 'wait'; notice?: string};
+
+export const formatLabels = {
+  dv: 'Dolby Vision', hdr: 'HDR10', force_sdr: 'SDR (Tone-Mapped)', sdr: 'SDR',
+};
+
+export function formatChoices(route: PlaybackRoute, android: boolean): PlaybackMode[] {
+  const modes: PlaybackMode[] = route.mode === 'choose' ? ['dv', 'hdr']
+    : route.mode === 'dv' || route.mode === 'hdr' ? [route.mode] : [];
+  if (android && (modes.length || route.mode === 'force_sdr')) modes.push('force_sdr');
+  return modes;
+}
+
+export function resumeFormat(route: PlaybackRoute, preferred?: PlaybackMode, android = true) {
+  if (preferred && formatChoices(route, android).includes(preferred)) return preferred;
+  return route.mode === 'choose' ? 'dv' : route.mode;
+}
 
 export function hasHdr10Base(stream: StreamHdrFlags): boolean {
   return Boolean(stream.hasHDR10Plus || (stream.hasHDR10 ?? (stream.hasHDR && !stream.hasHLG)));
@@ -32,16 +49,10 @@ export function hdrPlaybackRoute(stream: StreamHdrFlags, caps: DeviceHdrCaps | n
   if (caps === undefined) return {mode: 'wait'};
   const canHdr = !caps || caps.hdr10 || caps.hdr10Plus;
   const canDv = !caps || caps.dv;
-  if (caps && !caps.dv && !canHdr && (hdr || stream.hasDV) && !(stream.hasHLG && caps.hlg))
-    return {mode: 'blocked', notice: 'DV and HDR are not supported on your device'};
-  if (stream.hasDV && hdr) {
-    if (canDv && canHdr) return {mode: 'choose'};
-    if (canHdr) return {mode: 'hdr', notice: 'Your display supports HDR10 — plays in HDR10'};
-    if (canDv) return {mode: 'dv'};
-    return {mode: 'blocked', notice: 'DV and HDR are not supported on your device'};
-  }
+  if (stream.hasDV && hdr && canDv && canHdr) return {mode: 'choose'};
   if (stream.hasDV && canDv) return {mode: 'dv'};
-  if (hdr) return canHdr ? {mode: 'hdr'} : {mode: 'blocked', notice: 'HDR10 / HDR10+ is not supported on your device'};
-  if (stream.hasHLG) return !caps || caps.hlg ? {mode: 'sdr'} : {mode: 'blocked', notice: 'HLG is not supported on your device'};
-  return {mode: 'blocked', notice: 'Dolby Vision is not supported on your device'};
+  if (hdr && canHdr) return stream.hasDV
+    ? {mode: 'hdr', notice: 'Your display supports HDR10 — plays in HDR10'} : {mode: 'hdr'};
+  if (!hdr && stream.hasHLG && (!caps || caps.hlg)) return {mode: 'sdr'};
+  return {mode: 'force_sdr', notice: 'This display will play the video in SDR (Tone-Mapped).'};
 }

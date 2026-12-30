@@ -66,3 +66,11 @@ copyright notices and GPL-2.0-or-later license. The license is packaged in
 `assets/licenses/libmpeg2-GPL-2.0.txt`.
 
 Source package: https://deb.debian.org/debian/pool/main/m/mpeg2dec/mpeg2dec_0.5.1-11.dsc
+
+## Android SDR playback
+
+The Android test build bundles libmpv from [Vidzer v1.1.11-vidzer.3](https://github.com/vidzer-app/libmpv-android-video-build/releases/tag/v1.1.11-vidzer.3)
+with FFmpeg 8.1.3, libplacebo 7.387.0 and the dependencies listed there.
+The [corresponding build recipes, versions and patches](https://github.com/vidzer-app/libmpv-android-video-build/tree/v1.1.11-vidzer.3/buildscripts)
+build the LGPL configuration. See [mpv licensing](https://github.com/mpv-player/mpv/blob/35efcf53d59470b3941e61a50c8a3133035a093d/Copyright)
+and the [LGPL](https://www.gnu.org/licenses/lgpl-2.1.html). The JNI adapter dynamically links libmpv.

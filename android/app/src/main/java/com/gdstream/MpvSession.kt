@@ -1,0 +1,311 @@
+package com.gdstream
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Surface
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableArray
+import com.facebook.react.bridge.WritableMap
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+
+internal object MpvNative {
+    init { System.loadLibrary("onyxmpv") }
+    external fun create(surface: Surface): Long
+    external fun option(id: Long, name: String, value: String): Int
+    external fun initialize(id: Long): Int
+    external fun set(id: Long, name: String, value: String): Int
+    external fun read(id: Long, name: String): ByteArray?
+    external fun command(id: Long, args: Array<out String>): Int
+    external fun poll(id: Long): Int
+    external fun destroy(id: Long)
+}
+
+internal fun mpvError(message: String) = Arguments.createMap().apply {
+    putMap("error", Arguments.createMap().apply {
+        putString("errorCode", "MPV_PLAYBACK")
+        putString("errorString", message)
+    })
+}
+
+// FFmpeg's mbedTLS backend cannot read AndroidCAStore directly. Regenerate from
+// the platform's system anchors once per process, never from a user-supplied file.
+private object MpvTrust {
+    private var bundle: File? = null
+    @Synchronized fun pem(context: Context): String {
+        bundle?.takeIf { it.isFile }?.let { return it.absolutePath }
+        val store = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+        val file = File(context.cacheDir, "mpv-system-roots.pem")
+        file.bufferedWriter().use { out ->
+            for (alias in store.aliases()) {
+                if (!alias.startsWith("system:")) continue
+                val cert = store.getCertificate(alias) ?: continue
+                out.write("-----BEGIN CERTIFICATE-----\n")
+                out.write(Base64.encodeToString(cert.encoded, Base64.DEFAULT))
+                out.write("-----END CERTIFICATE-----\n")
+            }
+        }
+        check(file.length() > 0)
+        bundle = file
+        return file.absolutePath
+    }
+}
+
+internal class MpvSession(
+    private val context: Context, private val worker: Handler, initial: MpvControls,
+    private val send: (MpvSession, String, WritableMap) -> Unit
+) : AutoCloseable {
+    var requested = initial // UI thread only
+    private var current = initial
+    private var handle = 0L
+    private var loaded = false
+    private var ready = false
+    private var finished = false
+    private var buffering = false
+    private var pendingSeek: Double? = null
+    private var nextProgress = 0L
+    private var externalUri: String? = null
+    private val descriptors = mutableMapOf<String, ParcelFileDescriptor>()
+    private var authenticated = false
+
+    private fun option(key: String, value: String) {
+        if (MpvNative.option(handle, key, value) < 0) {
+            DebugLogger.log("MPV_OPTION", "Unsupported option $key")
+            error("mpv option")
+        }
+    }
+    private fun set(key: String, value: String) = MpvNative.set(handle, key, value)
+    private fun property(key: String) = MpvNative.read(handle, key)?.toString(Charsets.UTF_8)
+    private fun seconds(key: String) = property(key)?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    private fun command(vararg args: String) = MpvNative.command(handle, args)
+    private fun emit(name: String, data: WritableMap = Arguments.createMap()) = send(this, name, data)
+    private fun buffer(value: Boolean) {
+        if (buffering == value) return
+        buffering = value
+        emit("onBuffer", Arguments.createMap().apply { putBoolean("isBuffering", value) })
+    }
+
+    private fun input(raw: String): String {
+        val uri = Uri.parse(raw)
+        return when (uri.scheme) {
+            "file", "content" -> {
+                val file = descriptors.getOrPut(raw) {
+                    checkNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
+                }
+                "fd://${file.fd}"
+            }
+            "https", "http" -> {
+                // http-header-fields applies to every network input on this handle.
+                check(!authenticated || WorkerAccess.isWorker(raw))
+                raw
+            }
+            null -> { check(raw.startsWith('/')); Uri.fromFile(File(raw)).toString() }
+            else -> error("Unknown media scheme")
+        }
+    }
+
+    fun open(surface: Surface, uri: String, start: Double) {
+        guarded {
+            buffer(true)
+            handle = MpvNative.create(surface)
+            check(handle != 0L)
+            option("vo", "gpu-next")
+            option("gpu-api", "opengl")
+            option("gpu-context", "android")
+            option("hwdec", "mediacodec-copy")
+            option("target-colorspace-hint", "no")
+            option("target-prim", "bt.709")
+            option("target-trc", "bt.1886")
+            option("tone-mapping", "spline")
+            option("gamut-mapping-mode", "perceptual")
+            option("hdr-compute-peak", "yes")
+            option("gpu-shader-cache-dir", File(context.cacheDir, "mpv-shaders").apply { mkdirs() }.absolutePath)
+            option("idle", "yes")
+            option("autoload-files", "no")
+            option("user-agent", "GDStream")
+            option("network-timeout", "25")
+            option("demuxer-max-bytes", "32MiB")
+            option("demuxer-max-back-bytes", "8MiB")
+            if (uri.startsWith("https:", true)) {
+                option("tls-verify", "yes")
+                option("tls-ca-file", MpvTrust.pem(context))
+            }
+            authenticated = WorkerAccess.isWorker(uri)
+            if (authenticated) {
+                WorkerAccess.beforeRange(uri)
+                // FFmpeg forwards custom headers on redirect. Keep the grant restricted
+                // to this Worker and disallow nested playlists/references.
+                option("stream-lavf-o", "max_redirects=0")
+                option("access-references", "no")
+                option("http-header-fields", "Authorization: ${WorkerAccess.bearer()}")
+            }
+            if (start > 0) option("start", start.toString())
+            option("pause", if (current.paused) "yes" else "no")
+            option("speed", current.rate.toString())
+            option("volume-max", "200")
+            option("volume", (current.volume * 100).toString())
+            option("sid", "no")
+            option("android-surface-size", "${current.width}x${current.height}")
+            check(MpvNative.initialize(handle) >= 0)
+            check(command("loadfile", input(uri), "replace") >= 0)
+            worker.post(tick)
+        }
+    }
+
+    fun update(settings: MpvControls) = guarded {
+        val previous = current
+        current = settings
+        if (previous.paused != settings.paused) set("pause", if (settings.paused) "yes" else "no")
+        if (previous.rate != settings.rate) set("speed", settings.rate.toString())
+        if (previous.width != settings.width || previous.height != settings.height)
+            set("android-surface-size", "${settings.width}x${settings.height}")
+        if (loaded) applySelection(previous)
+    }
+
+    fun seek(seconds: Double) = guarded {
+        if (!loaded) pendingSeek = seconds else {
+            check(command("seek", seconds.toString(), "absolute+exact") >= 0)
+            nextProgress = 0
+        }
+    }
+
+    private data class Track(val id: String, val type: String, val path: String, val external: Boolean)
+    private fun tracks(): List<Track> {
+        val count = property("track-list/count")?.toIntOrNull() ?: 0
+        return (0 until count).mapNotNull { index ->
+            val path = "track-list/$index"
+            val type = property("$path/type") ?: return@mapNotNull null
+            val id = property("$path/id") ?: return@mapNotNull null
+            Track(id, type, path, property("$path/external") == "yes")
+        }
+    }
+    private fun catalog(items: List<Track>, type: String): WritableArray = Arguments.createArray().apply {
+        items.filter { it.type == type && !it.external }.forEachIndexed { index, track ->
+            pushMap(Arguments.createMap().apply {
+                putInt("index", index)
+                putString("title", property("${track.path}/title").orEmpty())
+                putString("language", property("${track.path}/lang").orEmpty())
+                putString("type", property("${track.path}/codec").orEmpty())
+                putBoolean("isDefault", property("${track.path}/default") == "yes")
+                putBoolean("selected", property("${track.path}/selected") == "yes")
+            })
+        }
+    }
+
+    private fun select(items: List<Track>, type: String, selection: MpvTrack?) {
+        val id = when (selection?.type) {
+            "disabled" -> "no"
+            "index" -> {
+                val i = selection.value?.toIntOrNull() ?: return
+                items.filter { it.type == type && !it.external }.getOrNull(i)?.id ?: return
+            }
+            else -> if (type == "audio") "auto" else "no"
+        }
+        set(if (type == "audio") "aid" else "sid", id)
+    }
+
+    private fun applySelection(previous: MpvControls?) {
+        if (previous?.cover != current.cover) set("panscan", if (current.cover) "1" else "0")
+        if (previous?.subtitleSize != current.subtitleSize) set("sub-scale", (current.subtitleSize / 20).toString())
+        if (previous != null && previous.audio == current.audio && previous.text == current.text) {
+            if (previous.volume != current.volume) set("volume", (current.volume * 100).toString())
+            return
+        }
+        val audio = current.audio
+        val external = if (audio?.type == "external") JSONObject(checkNotNull(audio.value)) else null
+        val uri = external?.getString("uri")
+        if (externalUri != uri) {
+            tracks().filter { it.type == "audio" && it.external }.forEach { command("audio-remove", it.id) }
+            if (uri != null) check(command("audio-add", input(uri), "select") >= 0)
+            externalUri = uri
+        }
+        set("audio-delay", ((external?.optDouble("syncMs", 0.0) ?: 0.0) / 1000).toString())
+        set("volume", ((external?.optDouble("volume", current.volume) ?: current.volume) * 100).toString())
+        val items = tracks()
+        if (uri == null && (previous == null || previous.audio != current.audio)) select(items, "audio", audio)
+        if (previous == null || previous.text != current.text) select(items, "sub", current.text)
+        val refreshed = tracks()
+        emit("onAudioTracks", Arguments.createMap().apply { putArray("audioTracks", catalog(refreshed, "audio")) })
+        emit("onTextTracks", Arguments.createMap().apply { putArray("textTracks", catalog(refreshed, "sub")) })
+    }
+
+    private fun fileLoaded() {
+        loaded = true
+        applySelection(null)
+        pendingSeek?.let { pendingSeek = null; seek(it) }
+        val items = tracks()
+        emit("onLoad", Arguments.createMap().apply {
+            putDouble("duration", seconds("duration"))
+            putDouble("currentTime", seconds("time-pos"))
+            putArray("audioTracks", catalog(items, "audio"))
+            putArray("textTracks", catalog(items, "sub"))
+            putArray("videoTracks", Arguments.createArray())
+            putMap("naturalSize", Arguments.createMap().apply {
+                val w = seconds("dwidth")
+                val h = seconds("dheight")
+                putDouble("width", w)
+                putDouble("height", h)
+                putString("orientation", if (w >= h) "landscape" else "portrait")
+            })
+        })
+    }
+
+    private val tick = object : Runnable {
+        override fun run() = guarded {
+            while (true) {
+                when (MpvNative.poll(handle)) {
+                    0 -> break
+                    1 -> fileLoaded()
+                    2 -> if (loaded && !ready) {
+                        check(property("current-vo") == "gpu-next")
+                        ready = true
+                        emit("onReadyForDisplay")
+                    }
+                    3 -> { finished = true; emit("onEnd"); return@guarded }
+                    else -> error("mpv playback")
+                }
+            }
+            if (ready) {
+                buffer(property("paused-for-cache") == "yes")
+                val now = SystemClock.uptimeMillis()
+                if (now >= nextProgress) {
+                    nextProgress = now + current.interval
+                    val time = seconds("time-pos")
+                    emit("onProgress", Arguments.createMap().apply {
+                        putDouble("currentTime", time)
+                        putDouble("seekableDuration", seconds("duration"))
+                        putDouble("playableDuration", time + seconds("demuxer-cache-duration"))
+                    })
+                }
+            }
+            worker.postDelayed(this, if (current.interval < 100) 40L else 100L)
+        }
+    }
+
+    private inline fun guarded(block: () -> Unit) {
+        if (finished) return
+        try { block() }
+        catch (_: Exception) { fail() }
+        catch (_: LinkageError) { fail() }
+    }
+
+    private fun fail() {
+        finished = true
+        // Never forward mpv log lines, URLs, options or bearer credentials to JS.
+        emit("onError", mpvError("SDR (Tone-Mapped) playback failed. Reopen the title or choose another format."))
+    }
+
+    override fun close() {
+        finished = true
+        worker.removeCallbacks(tick)
+        if (handle != 0L) MpvNative.destroy(handle)
+        handle = 0L
+        descriptors.values.forEach { runCatching { it.close() } }
+        descriptors.clear()
+    }
+}

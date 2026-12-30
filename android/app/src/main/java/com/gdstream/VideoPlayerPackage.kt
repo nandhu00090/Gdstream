@@ -24,6 +24,6 @@ class VideoPlayerPackage : ReactPackage {
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
-        return listOf(PlayerViewportManager(), StudioArcManager(), OnyxTrailerPlayerManager(), InlineTrailerManager())
+        return listOf(MpvVideoViewManager(), PlayerViewportManager(), StudioArcManager(), OnyxTrailerPlayerManager(), InlineTrailerManager())
     }
 }
