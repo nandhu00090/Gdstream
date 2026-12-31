@@ -94,7 +94,7 @@ import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/compo
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import {MpvVideoView} from './src/player/MpvVideoView';
-import { DeviceHdrCaps, StreamHdrFlags, PlaybackMode, formatOptions, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
+import { DeviceHdrCaps, StreamHdrFlags, PlaybackMode, dvProfileFromTag, formatOptions, hasHdr10Base, hdrPlaybackRoute, needsProfile5Copy } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
   ShimmerCardGrid,
@@ -191,13 +191,18 @@ interface RealMediaInfo extends StreamHdrFlags {
 
 function playbackFlags(file: any, probes: Record<string, RealMediaInfo>, parsed?: StreamHdrFlags): StreamHdrFlags {
   if (!file?.name) return {};
-  const probe: StreamHdrFlags | undefined = file.mediaInfo ?? probes[mediaInfoKey(file)] ?? file._historyHdrFlags;
+  const probe: (StreamHdrFlags & {videoCodec?: string}) | undefined = file.mediaInfo ?? probes[mediaInfoKey(file)] ?? file._historyHdrFlags;
   const tags = parsed ?? parseMediaFilename(file.name);
-  if (!probe || [probe.hasDV, probe.hasHDR, probe.hasHDR10, probe.hasHDR10Plus, probe.hasHLG]
+  if (!probe) return tags;
+  const profile = probe.dvProfile && probe.dvProfile > 0 ? probe.dvProfile
+    : dvProfileFromTag(probe.videoCodec || '') ?? (probe.hasDV ? tags.dvProfile : undefined);
+  if (!profile && [probe.hasDV, probe.hasHDR, probe.hasHDR10, probe.hasHDR10Plus, probe.hasHLG]
     .every(flag => flag == null)) return tags;
   // MediaInfo detects the base transfer function but can omit dynamic HDR10+ metadata.
-  if (hasHdr10Base(probe) && tags.hasHDR10Plus) return {...probe, hasHDR10Plus: true};
-  return probe;
+  return {
+    ...probe, dvProfile: profile, hasDV: !!profile || probe.hasDV,
+    hasHDR10Plus: probe.hasHDR10Plus || (hasHdr10Base(probe) && tags.hasHDR10Plus),
+  };
 }
 
 interface DownloadItem {
@@ -6160,9 +6165,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const art = playerFile.metadata || metadataMap[playerFile.outerName || playerFile.name];
     const playerInfo = playingInfo!;
     const realMi: RealMediaInfo | undefined = playerFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(playerFile)];
-    const flags = playbackFlags(playerFile, mediaInfoMap, playerInfo);
-    const formats = formatOptions(hdrPlaybackRoute(hybridMkvUrl === playbackSource.uri
-      ? {...flags, hasDV: true, hasHDR10: true} : flags, hdrCaps), Platform.OS === 'android');
+    const detected = playbackFlags(playerFile, mediaInfoMap, playerInfo);
+    const flags = hybridMkvUrl === playbackSource.uri
+      ? {...detected, hasDV: true, hasHDR10: true, dvProfile: undefined} : detected;
+    const formats = formatOptions(hdrPlaybackRoute(flags, hdrCaps), Platform.OS === 'android');
     const PlayerEngine = activeHdrMode === 'force_sdr' ? MpvVideoView : SessionVideo;
 
     const busy = loading || isVideoBuffering;
@@ -6217,7 +6223,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <PlayerEngine dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
           key={activeHdrMode === 'force_sdr' ? playbackIdentity : playerInstanceKey}
           ref={videoRef}
-          nativeID={activeHdrMode === 'force_sdr' ? undefined : exoNativeId}
+          {...(activeHdrMode === 'force_sdr' ? {profile5Hint: needsProfile5Copy(flags)} : {nativeID: exoNativeId})}
           source={playbackSource}
           style={styles.videoPlayer}
           resizeMode={resizeMode}

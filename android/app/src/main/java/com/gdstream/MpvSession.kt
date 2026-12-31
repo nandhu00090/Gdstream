@@ -25,6 +25,7 @@ internal object MpvNative {
     external fun command(id: Long, args: Array<out String>): Int
     external fun errorString(code: Int): String
     external fun poll(id: Long): Int
+    external fun continueLoad(id: Long): Int
     external fun destroy(id: Long)
 }
 
@@ -61,6 +62,7 @@ private object MpvTrust {
 
 internal class MpvSession(
     private val context: Context, private val worker: Handler, initial: MpvControls,
+    private val profile5Hint: Boolean,
     private val send: (MpvSession, String, WritableMap) -> Unit
 ) : AutoCloseable {
     var requested = initial // UI thread only
@@ -254,6 +256,22 @@ internal class MpvSession(
         emit("onTextTracks", Arguments.createMap().apply { putArray("textTracks", catalog(refreshed, "sub")) })
     }
 
+    // on_loaded runs before mpv opens the selected decoder. OES converts
+    // Profile 5 IPTPQc2 as YUV, so keep its planes available to libplacebo.
+    // A Dolby Vision color matrix alone is ambiguous (Profile 8 also uses it).
+    private fun configureDecoder() {
+        try {
+            val profile = property("current-tracks/video/dolby-vision-profile")?.toIntOrNull()
+            val copy = if (profile != null && profile > 0) profile == 5 else profile5Hint
+            if (copy) {
+                requireSuccess("Profile 5 hwdec", set("hwdec", "mediacodec-copy"))
+                requireSuccess("Profile 5 peak", set("hdr-compute-peak", "no"))
+            }
+        } finally {
+            requireSuccess("continue on_loaded", MpvNative.continueLoad(handle))
+        }
+    }
+
     private fun fileLoaded() {
         loaded = true
         applySelection(null)
@@ -317,6 +335,7 @@ internal class MpvSession(
                     4 -> if (ready && statsReason == null) statsReason = "track-change"
                     5 -> throw MpvFailure("unexpected player shutdown")
                     6 -> throw MpvFailure("event queue overflow")
+                    7 -> configureDecoder()
                     else -> requireSuccess("end-file", event)
                 }
             }
@@ -367,7 +386,8 @@ internal class MpvSession(
     private companion object {
         val STATS_PROPERTIES = listOf(
             "vo-configured", "current-vo", "gpu-api", "hwdec-interop", "video-params/pixelformat",
-            "container-fps", "estimated-vf-fps", "frame-drop-count", "vo-delayed-frame-count",
+            "current-tracks/video/dolby-vision-profile", "video-params/colormatrix", "video-out-params/colormatrix",
+            "target-peak", "hdr-compute-peak", "container-fps", "estimated-vf-fps", "frame-drop-count", "vo-delayed-frame-count",
             "decoder-frame-drop-count", "avsync", "paused-for-cache", "demuxer-cache-duration"
         )
     }

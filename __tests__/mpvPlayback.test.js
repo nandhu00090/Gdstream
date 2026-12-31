@@ -7,7 +7,7 @@ const options = Object.fromEntries(
   [...session.matchAll(/option\("([^"]+)", "([^"]+)"\)/g)].map(([, key, value]) => [key, value]),
 );
 
-test('Force SDR requests direct hardware frames and keeps libplacebo in charge of output', () => {
+test('Force SDR defaults to direct hardware frames and keeps libplacebo in charge of output', () => {
   expect(options).toMatchObject({
     profile: 'fast', vo: 'gpu-next', 'gpu-api': 'opengl', 'gpu-context': 'android',
     hwdec: 'mediacodec', deband: 'no', 'hdr-compute-peak': 'yes',
@@ -15,6 +15,17 @@ test('Force SDR requests direct hardware frames and keeps libplacebo in charge o
     'tone-mapping': 'spline', 'tone-mapping-spline-contrast': '0.4',
   });
   expect(session).toContain('Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE');
+});
+
+test('mpv checks the selected video profile before opening the decoder and always resumes loading', () => {
+  expect(bridge).toContain('mpv_hook_add(player, 2, "on_loaded", 0)');
+  expect(bridge).toContain('mpv_hook_continue(s->player, s->load_hook)');
+  expect(session).toContain('7 -> configureDecoder()');
+  const hook = session.split('private fun configureDecoder()')[1].split('private fun fileLoaded()')[0];
+  expect(hook).toContain('property("current-tracks/video/dolby-vision-profile")');
+  expect(hook).toContain('if (profile != null && profile > 0) profile == 5 else profile5Hint');
+  expect(hook).toMatch(/if \(copy\) \{[\s\S]*set\("hwdec", "mediacodec-copy"\)[\s\S]*set\("hdr-compute-peak", "no"\)/);
+  expect(hook).toMatch(/finally \{[\s\S]*MpvNative.continueLoad\(handle\)/);
 });
 
 test('network caching cannot extend the read-ahead or donate spare bytes to history', () => {
@@ -33,7 +44,8 @@ test('mpv reports observed decoder state and frame counters on startup, interval
   for (const reason of ['start', 'periodic', 'track-change']) expect(session).toContain(`"${reason}"`);
   const stats = session.split('val STATS_PROPERTIES = listOf(')[1].split(')')[0];
   for (const key of ['vo-configured', 'gpu-api', 'video-params/pixelformat', 'estimated-vf-fps',
-    'frame-drop-count', 'vo-delayed-frame-count']) expect(stats).toContain(`"${key}"`);
+    'current-tracks/video/dolby-vision-profile', 'video-params/colormatrix', 'video-out-params/colormatrix',
+    'target-peak', 'hdr-compute-peak', 'frame-drop-count', 'vo-delayed-frame-count']) expect(stats).toContain(`"${key}"`);
   expect(stats).not.toMatch(/path|url|filename|title|headers|http-|options\//i);
 });
 

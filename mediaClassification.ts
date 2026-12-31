@@ -1,3 +1,5 @@
+import {dvProfileFromTag} from './hdrRouting';
+
 export interface ParsedMediaInfo {
   rawName: string;
   cleanTitle: string;
@@ -10,6 +12,7 @@ export interface ParsedMediaInfo {
   resolution: string;
   badges: string[];
   hasDV: boolean;
+  dvProfile?: number;
   hasHDR: boolean;
   hasHDR10Plus?: boolean;
   hasHLG?: boolean;
@@ -125,7 +128,8 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   const formatTags = withoutExt.replace(/[._]+/g, ' ');
   const hasHDR10Plus = /\bHDR10(?:\+|\s*Plus\b)/i.test(formatTags);
   const hasHLG = /\bHLG\b/i.test(formatTags);
-  const hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(formatTags);
+  const dvProfile = dvProfileFromTag(withoutExt);
+  const hasDV = dvProfile !== undefined || /\b(dv|dovi|dolby\s*vision)\b/i.test(formatTags);
   const hasHDR = hasHDR10Plus || /\b(hdr|hdr10)\b/i.test(formatTags);
 
   let langCode = '';
@@ -195,7 +199,7 @@ export const parseMediaFilename = (name: string, isFolder = false, fallbackModif
   return {
     rawName: name, cleanTitle, searchTitle, year, yearExplicit, seasonEpisode,
     seasonNum, episodeNum, resolution, badges: badges.slice(0, 4),
-    hasDV, hasHDR, hasHDR10Plus, hasHLG, langCode, langName, isFolder,
+    hasDV, dvProfile, hasHDR, hasHDR10Plus, hasHLG, langCode, langName, isFolder,
   };
 };
 

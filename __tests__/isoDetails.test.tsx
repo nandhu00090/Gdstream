@@ -1480,6 +1480,22 @@ test.each([
   expect(renderedText(choices[0])).toContain(label);
 }, 20000);
 
+test.each([
+  [{hasDV: true, dvProfile: 5}, true],
+  [{videoCodec: 'dvhe.05.06'}, true],
+  [{hasDV: true, dvProfile: 8}, false],
+] as const)('passes the tone mapping decoder hint from %j to mpv', async (flags, expected) => {
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
+    name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
+    mediaInfo: {...flags, languages: []},
+  }]));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  await pressControl('hdr_sdr_btn');
+  expect(renderer.root.findByType('MpvVideoView' as any).props.profile5Hint).toBe(expected);
+}, 20000);
+
 test('Continue Watching prompts for saved HLG and carries the saved clock to mpv', async () => {
   const row = watchRecord({name: 'Feature.2025.mkv'}, '/0:/', 'https://library', {}, 80, 800, 1,
     'hdr', {hasHLG: true})!;
@@ -1525,6 +1541,7 @@ test('the live format switch preserves ISO ownership URL and clock across both e
   await Renderer.act(async () => released());
   await settleDock();
   const mpv = renderer.root.findByType('MpvVideoView' as any);
+  expect(mpv.props.profile5Hint).toBe(false);
   expect(mpv.props.source).toMatchObject({uri, startPosition: 51250});
   expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
   await Renderer.act(async () => {

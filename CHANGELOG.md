@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-sdr.4]
+
+- Fix green and purple tint in SDR (Tone-Mapped) playback of Dolby Vision Profile 5 videos while retaining direct decoding for HDR10, HLG and Dolby Vision Profile 8.
+- Include Dolby Vision profile, color matrices and peak settings in mpv playback statistics.
+
 ## [2.0.21-sdr.3]
 
 - Choose a supported native format or SDR (Tone-Mapped) when starting or resuming Dolby Vision, HDR10, HDR10+ and HLG videos.

@@ -10,6 +10,7 @@ type Props = ReactVideoProps & {
   ducked?: boolean;
   externalTrack?: {uri: string; syncMs: number};
   dockSession?: object;
+  profile5Hint?: boolean;
 };
 type Events = 'onLoadStart' | 'onLoad' | 'onProgress' | 'onBuffer' | 'onReadyForDisplay' |
   'onAudioTracks' | 'onTextTracks' | 'onError' | 'onEnd';
@@ -17,6 +18,7 @@ type NativeProps = ViewProps & Pick<Props, 'source' | 'paused' | 'rate' | 'resiz
   'progressUpdateInterval' | 'volume'> & {
   selectedAudioTrack?: Props['selectedAudioTrack'] | {type: 'external'; value: string};
   subtitleSize?: number;
+  profile5Hint?: boolean;
 } & {[K in Events]?: (event: NativeSyntheticEvent<Parameters<NonNullable<Props[K]>>[0]>) => void};
 
 const NativeMpv = requireNativeComponent<NativeProps>('MpvVideoView');
@@ -39,7 +41,7 @@ export function MpvVideoView(props: Props) {
     };
   }, []);
   return <NativeMpv ref={native} style={props.style} focusable={false}
-    source={props.source} paused={props.paused} rate={props.rate} resizeMode={props.resizeMode}
+    source={props.source} profile5Hint={props.profile5Hint} paused={props.paused} rate={props.rate} resizeMode={props.resizeMode}
     volume={props.muted && !props.externalTrack ? 0 : volume}
     selectedAudioTrack={props.externalTrack
       ? {type: 'external', value: JSON.stringify({...props.externalTrack, volume})} : props.selectedAudioTrack}

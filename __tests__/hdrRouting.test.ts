@@ -1,8 +1,34 @@
-import { DeviceHdrCaps, formatChoices, formatOptions, hdrPlaybackRoute, resumeFormat } from '../hdrRouting';
+import { DeviceHdrCaps, dvProfileFromTag, formatChoices, formatOptions, hdrPlaybackRoute, needsProfile5Copy, resumeFormat } from '../hdrRouting';
 import { parseMediaFilename } from '../mediaClassification';
 
 const none: DeviceHdrCaps = {dv: false, hdr10: false, hdr10Plus: false, hlg: false};
 const dual = {hasDV: true, hasHDR10: true};
+
+test.each([
+  ['dvhe.05.06', 5, true],
+  ['dvh1.05', 5, true],
+  ['DoVi.P5', 5, true],
+  ['Dolby.Vision.Profile.5', 5, true],
+  ['DV-only', undefined, true],
+  ['dvhe.08.06', 8, false],
+  ['DoVi.P8', 8, false],
+  ['DV.P7', 7, false],
+  ['DV.HDR10+', undefined, false],
+  ['DV.HLG', undefined, false],
+  ['HLG', undefined, false],
+  ['HDR10', undefined, false],
+  ['SDR', undefined, false],
+] as const)('selects the decoder fallback for %s', (tag, profile, copy) => {
+  const flags = parseMediaFilename('Movie.' + tag + '.mkv');
+  expect(flags.dvProfile).toBe(profile);
+  expect(needsProfile5Copy(flags)).toBe(copy);
+});
+
+test('a channel count does not override the hybrid base layer', () => {
+  expect(dvProfileFromTag('Movie.DV.5.1.HDR10')).toBeUndefined();
+  expect(needsProfile5Copy({...dual, dvProfile: -1})).toBe(false);
+  expect(needsProfile5Copy({hasDV: true, dvProfile: -1})).toBe(true);
+});
 
 test.each([
   [{...none, dv: true, hdr10: true}, 'choose'],

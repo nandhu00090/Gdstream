@@ -44,7 +44,7 @@ export function watchRecord(file: any, parent: string, base: string, meta: any, 
     sourceSize: Number(file.outerSize ?? file.size) || 0, positionMs, durationMs,
     progressPct: progressPercent(positionMs, durationMs), isSeries: !!info.seasonEpisode || info.episodeNum > 0,
     episodeLabel: info.seasonEpisode || (info.episodeNum > 0 ? 'Episode ' + info.episodeNum : ''), posterUrl: meta?.poster || '', backdropUrl: meta?.backdrop || '',
-    hdrMode, hdrFlags: flags && {hasDV: flags.hasDV, hasHDR: flags.hasHDR, hasHDR10: flags.hasHDR10,
+    hdrMode, hdrFlags: flags && {dvProfile: flags.dvProfile, hasDV: flags.hasDV, hasHDR: flags.hasHDR, hasHDR10: flags.hasHDR10,
       hasHDR10Plus: flags.hasHDR10Plus, hasHLG: flags.hasHLG}, updatedAt};
 }
 

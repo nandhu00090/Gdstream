@@ -36,6 +36,7 @@ internal class MpvVideoView(private val react: ThemedReactContext) : SurfaceView
     @Volatile private var session: MpvSession? = null
     var controls = MpvControls()
     var source: MpvSource? = null
+    var profile5Hint = false
 
     init {
         holder.addCallback(this)
@@ -84,7 +85,7 @@ internal class MpvVideoView(private val react: ThemedReactContext) : SurfaceView
         }
         val position = lastPosition
         val surface = holder.surface
-        val player = MpvSession(react.applicationContext, worker, settings) { sender, event, data ->
+        val player = MpvSession(react.applicationContext, worker, settings, profile5Hint) { sender, event, data ->
             main.post {
                 if (session === sender) {
                     if (event == "onProgress") lastPosition = data.getDouble("currentTime")
@@ -152,6 +153,8 @@ internal class MpvVideoViewManager : SimpleViewManager<MpvVideoView>() {
             MpvSource(uri, start)
         }
     }
+    @ReactProp(name = "profile5Hint")
+    fun profile5Hint(view: MpvVideoView, value: Boolean) { view.profile5Hint = value }
     @ReactProp(name = "paused") fun pause(v: MpvVideoView, value: Boolean) { v.controls = v.controls.copy(paused = value) }
     @ReactProp(name = "rate", defaultDouble = 1.0)
     fun rate(v: MpvVideoView, value: Double) { v.controls = v.controls.copy(rate = value) }

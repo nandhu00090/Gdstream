@@ -14,6 +14,7 @@ namespace {
 struct Session {
     mpv_handle *player;
     jobject surface;
+    uint64_t load_hook = 0;
 };
 Session *session(jlong id) { return reinterpret_cast<Session *>(id); }
 
@@ -54,7 +55,13 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(initialize)(JNIEnv *, jobject, jlong id
     // changes do not trigger another statistics sample.
     for (const char *property : {"vid", "aid", "sid"})
         mpv_observe_property(player, 1, property, MPV_FORMAT_STRING);
-    return result;
+    // on_loaded runs after track selection and before decoder creation.
+    return mpv_hook_add(player, 2, "on_loaded", 0);
+}
+
+extern "C" JNIEXPORT jint JNICALL BRIDGE(continueLoad)(JNIEnv *, jobject, jlong id) {
+    auto *s = session(id);
+    return mpv_hook_continue(s->player, s->load_hook);
 }
 
 extern "C" JNIEXPORT jint JNICALL BRIDGE(set)(JNIEnv *env, jobject, jlong id, jstring name, jstring value) {
@@ -96,6 +103,9 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(poll)(JNIEnv *, jobject, jlong id) {
         auto *event = mpv_wait_event(player, 0);
         switch (event->event_id) {
             case MPV_EVENT_NONE: return 0;
+            case MPV_EVENT_HOOK:
+                session(id)->load_hook = static_cast<mpv_event_hook *>(event->data)->id;
+                return 7;
             case MPV_EVENT_FILE_LOADED: return 1;
             case MPV_EVENT_PLAYBACK_RESTART: return 2;
             case MPV_EVENT_PROPERTY_CHANGE:

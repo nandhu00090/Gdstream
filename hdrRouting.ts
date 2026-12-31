@@ -12,6 +12,7 @@ export interface DeviceHdrCaps {
 }
 
 export interface StreamHdrFlags {
+  dvProfile?: number;
   hasDV?: boolean;
   hasHDR?: boolean;
   hasHDR10?: boolean;
@@ -48,6 +49,18 @@ export function resumeFormat(route: PlaybackRoute, preferred?: PlaybackMode, and
 
 export function hasHdr10Base(stream: StreamHdrFlags): boolean {
   return Boolean(stream.hasHDR10Plus || (stream.hasHDR10 ?? (stream.hasHDR && !stream.hasHLG)));
+}
+
+export function dvProfileFromTag(value: string): number | undefined {
+  const match = value.match(/(?:^|[^a-z0-9])(?:(?:dvhe|dvh1)[ ._-]+|(?:dv|dovi|dolby[ ._-]*vision)[ ._-]+p(?:rofile)?[ ._-]*)0?([578])(?=$|[^a-z0-9])/i);
+  return match ? Number(match[1]) : undefined;
+}
+
+// Only a fallback for containers with no Dolby Vision configuration record.
+// A display lacking HDR support does not make a hybrid stream DV-only.
+export function needsProfile5Copy(stream: StreamHdrFlags): boolean {
+  if (stream.dvProfile && stream.dvProfile > 0) return stream.dvProfile === 5;
+  return !!stream.hasDV && !hasHdr10Base(stream) && !stream.hasHLG;
 }
 
 // Undefined means Android is still probing. Null keeps existing routing on platforms without the probe.
