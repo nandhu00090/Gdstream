@@ -75,6 +75,7 @@ import {PlayerLock, pulseLockHaptic, type PlayerLockHandle} from './src/componen
 import {UpdateModal} from './src/components/UpdateModal';
 import {titleKeys, useLibraryNotifications} from './src/libraryNotifications';
 import {useAppUpdates} from './src/updates/useAppUpdates';
+import {useFormatPicker} from './src/player/useFormatPicker';
 import {ChoiceModal, useChoiceModal} from './src/components/ChoiceModal';
 import {stopIntroSound} from './src/startupSound';
 import {StudioDiagnostics, type StudioPage} from './src/components/StudioDiagnostics';
@@ -93,7 +94,7 @@ import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/compo
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import {MpvVideoView} from './src/player/MpvVideoView';
-import { DeviceHdrCaps, StreamHdrFlags, PlaybackMode, formatLabels, formatChoices, resumeFormat, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
+import { DeviceHdrCaps, StreamHdrFlags, PlaybackMode, formatOptions, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
   ShimmerCardGrid,
@@ -186,6 +187,17 @@ interface RealMediaInfo extends StreamHdrFlags {
   audioTracks: Array<{ language: string; codec: string; channels: string; bitrateKbps: number; summary: string }>;
   subtitleTracks: Array<{ language: string; format: string }>;
   languages: string[];
+}
+
+function playbackFlags(file: any, probes: Record<string, RealMediaInfo>, parsed?: StreamHdrFlags): StreamHdrFlags {
+  if (!file?.name) return {};
+  const probe: StreamHdrFlags | undefined = file.mediaInfo ?? probes[mediaInfoKey(file)] ?? file._historyHdrFlags;
+  const tags = parsed ?? parseMediaFilename(file.name);
+  if (!probe || [probe.hasDV, probe.hasHDR, probe.hasHDR10, probe.hasHDR10Plus, probe.hasHLG]
+    .every(flag => flag == null)) return tags;
+  // MediaInfo detects the base transfer function but can omit dynamic HDR10+ metadata.
+  if (hasHdr10Base(probe) && tags.hasHDR10Plus) return {...probe, hasHDR10Plus: true};
+  return probe;
 }
 
 interface DownloadItem {
@@ -1590,8 +1602,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [navigationReady, onHomeReady, uid]);
   const [committedFile, setSelectedFile] = useState<any>(null);
   const specsPicker = useChoiceModal(!!committedFile);
-  const formatPicker = useChoiceModal(!!committedFile);
-  const {visible: showHdrChoiceModal, show: openFormatModal, close: closeFormatModal} = formatPicker;
+  const {control: formatPicker, options: formatTiles, select: selectFormat, choose: chooseFormat} =
+    useFormatPicker(!!committedFile);
+  const {visible: showHdrChoiceModal, close: closeFormatModal} = formatPicker;
   const [playMode, setPlayMode] = useState<string | null>(null);
   type Session = WatchSession<any, SeasonFolderItem> & {
     series?: {path: string; displayPath: string};
@@ -2105,6 +2118,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const awaitingSource = useRef<Session | null>(null);
   const preparingFile = useRef<{file: any} | null>(null);
   const playbackIdentity = playMode === 'internal' ? playerInstanceKey + ':' + sourceRevision : null;
+  const exoNativeId = 'onyx_exo_' + playbackIdentity;
+  const switchingFormat = useRef(false);
   const playbackSource = usePlaybackSource(preparedUrl, playbackIdentity, playerFile?.isZipEntry || playerFile?.archiveFormat === 'ISO', sourceStartMs.current);
 
   const [displayedPlayer, setDisplayedPlayer] = useState<string | null>(null);
@@ -2280,7 +2295,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const ctx = recordContext.current;
     const row = watchRecord(file, ctx.parent, vaultRef.current.baseUrl,
       ctx.metadata[file?.name] || ctx.metadata[file?._folderName] || file?.metadata, sec, dur, stamp, ctx.mode,
-      file?.mediaInfo || ctx.info[file?.name] || file?._historyHdrFlags);
+      playbackFlags(file, ctx.info));
     if (!row) return;
     const subject = trackSubject(file, ctx.parent, ctx.seriesParentTitle);
     return {...row, trackFileId: subject?.trackFileId, trackSeriesKey: subject?.trackSeriesKey, ...trackStore.forHistory(subject)};
@@ -2874,6 +2889,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   useEffect(() => {
     if (hubOpen || profileNavigation.covered || profileNavigation.revealingHome) return;
     const backAction = () => {
+      if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (playMode === 'resuming') {
         cancelPreparation();
         return true;
@@ -2881,7 +2897,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       if (filterSheet.visible) { filterSheet.close(); return true; }
       if (qualityPicker.visible) { qualityPicker.close(); return true; }
       if (specsPicker.visible) { specsPicker.close(); return true; }
-      if (showHdrChoiceModal) { closeFormatModal(); return true; }
       if (activeTrailer) { trailerBack(); return true; }
       if (playMode === 'internal' && !docked) {
         latestBack.current();
@@ -3647,18 +3662,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               !savedTimesRef.current[movie.name] && savedTimesRef.current[previousName]) {
             persistPlaybackProgress(movie.name, savedTimesRef.current[previousName], movie.durationSec || savedDurationsRef.current[previousName] || 0);
           }
-          if (live) return switchInlineSource(movie, editions, live, 'quality');
+          if (live) return await switchInlineSource(movie, editions, live, 'quality');
           setVersionGroup(choosingEdition ? editions : [movie]);
           selectedFileRef.current = movie;
           setSelectedFile(movie);
-          if (playOnOpen) handlePlayInAppPress(movie, undefined, editions);
+          if (playOnOpen) await handlePlayInAppPress(movie, editions);
           return;
         }
         if (entries.length > 0 && !isIso) {
           if (choosingEdition && registered.length === 1 && registered[0].zipCompression !== 'RAR_COMPRESSED') {
-            if (live) return switchInlineSource(registered[0], editions, live, 'quality');
+            if (live) return await switchInlineSource(registered[0], editions, live, 'quality');
             openFile(registered[0]);
-            if (playOnOpen) handlePlayInAppPress(registered[0], undefined, editions);
+            if (playOnOpen) await handlePlayInAppPress(registered[0], editions);
             return;
           }
           if (live) throw new Error('Ambiguous archive edition');
@@ -4018,8 +4033,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return chips;
   }, [selectedFileInfo, selectedProbe, metrics.codec]);
   const specTracks = useMemo(() => describeSpecTracks(selectedProbe), [selectedProbe]);
-  const selectedHdrRoute = useMemo(() => hdrPlaybackRoute(selectedFile?.mediaInfo ??
-    mediaInfoMap[mediaInfoKey(selectedFile)] ?? (selectedFile ? parseMediaFilename(selectedFile.name) : {}), hdrCaps),
+  const selectedHdrRoute = useMemo(() => hdrPlaybackRoute(playbackFlags(selectedFile, mediaInfoMap), hdrCaps),
     [selectedFile, mediaInfoMap, hdrCaps]);
   const hdrBlocked = selectedHdrRoute.mode === 'wait';
   const detailFocusId = hdrBlocked && !isoInspectionError ? 'detail_ext_btn' : 'detail_play_btn';
@@ -4203,12 +4217,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
     if (currentActiveLayer === 'hdrModal') {
       lastFocusedScreenKeyRef.current = 'hdrModal';
-      requestInitialScreenFocus('hdr_dv_btn');
+      requestInitialScreenFocus(formatTiles[0]?.focusId ?? 'hdr_close_btn');
       return;
     }
   }, [
     currentActiveLayer, seriesPath, sortBy,
-    detailFocusId,
+    detailFocusId, formatTiles,
     selectedVersionIndex,
     searchOpen,
     currentPath,
@@ -4836,7 +4850,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setLaunchFromSeries(inSeries && !selectedFile);
       setPlayMode('resuming');
     }
-    closeFormatModal();
     if (removedHistoryRef.current.delete(file.name)) {
       void queueHistoryWrite(async () => {
         await new Promise<void>(resolve => {
@@ -5039,12 +5052,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       setVersionGroup(editions);
       openFile(file);
       requestedResume.current = row.positionMs / 1000;
-      const caps = hdrCaps === undefined ? await VideoPlayerManager?.getDeviceHdrCapabilities?.() ?? null : hdrCaps;
+      const mode = await chooseFileFormat(file);
       if (request !== archiveOpenRequestRef.current) return;
-      const route = hdrPlaybackRoute(file.mediaInfo ?? file._historyHdrFlags ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), caps);
-      const mode = resumeFormat(route, row.hdrMode, Platform.OS === 'android');
-      if (mode === 'wait') throw new Error(route.notice || 'Display capabilities unavailable.');
-      if (await startPlaybackWithMode(mode, file, editions)) return;
+      if (mode && await startPlaybackWithMode(mode, file, editions)) return;
     } catch (err) {
       if (request === archiveOpenRequestRef.current)
         Alert.alert('Continue Watching', playbackErrorMessage(err, err instanceof Error ? err.message : 'Could not reopen this title.'));
@@ -5056,7 +5066,22 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     }
   };
 
-  const handlePlayInAppPress = (fileToPlay = selectedFile, episodeMode?: typeof activeHdrMode, editions = versionGroup) => {
+  const chooseFileFormat = async (file: any, signal?: AbortSignal) => {
+    const flags = playbackFlags(file, mediaInfoMap);
+    let route = hdrPlaybackRoute(flags, hdrCaps);
+    // Downloads and auto-advanced episodes can launch before Details enables Play.
+    if (route.mode === 'wait') {
+      const request = archiveOpenRequestRef.current;
+      const caps = await VideoPlayerManager.getDeviceHdrCapabilities().catch(() => (
+        {dv: false, hdr10: false, hdr10Plus: false, hlg: false}
+      ));
+      if (request !== archiveOpenRequestRef.current) return null;
+      route = hdrPlaybackRoute(flags, caps);
+    }
+    return chooseFormat(route, signal);
+  };
+
+  const handlePlayInAppPress = async (fileToPlay = selectedFile, editions = versionGroup) => {
     setTrailer(null);
     cancelExternal();
     if (!fileToPlay || fileToPlay.isoPending) return;
@@ -5070,22 +5095,40 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
       return;
     }
     if (/\.iso$/i.test(fileToPlay.name || '') && !fileToPlay.isZipEntry) { void openZipArchiveFile(fileToPlay); return; }
-    const info = parseMediaFilename(fileToPlay.name, false);
-    const realMi: RealMediaInfo | undefined = fileToPlay.mediaInfo ?? mediaInfoMap[mediaInfoKey(fileToPlay)];
-    const route = hdrPlaybackRoute(realMi ?? info, hdrCaps);
-    if (route.mode === 'choose' && (!episodeMode || episodeMode === 'sdr')) return openFormatModal();
-    const mode = resumeFormat(route, episodeMode, Platform.OS === 'android');
-    if (mode !== 'wait') void startPlaybackWithMode(mode, fileToPlay, editions);
+    const mode = await chooseFileFormat(fileToPlay);
+    if (mode && selectedFileRef.current === fileToPlay) await startPlaybackWithMode(mode, fileToPlay, editions);
   };
 
   const switchLiveFormat = async (nextMode: PlaybackMode) => {
-    if (nextMode === activeHdrMode) return;
+    if (nextMode === activeHdrMode || switchingFormat.current) return;
     const modePosition = currentTimeRef.current;
     if (currentTimeRef.current > 0 && playerFile?.name) {
       persistPlaybackProgress(playerFile.name, currentTimeRef.current, durationRef.current, true);
     }
-    try { await VideoPlayerManager?.setPreferredHdrMode?.(nextMode); } catch { return; }
-    if (activeTrackSession.current !== trackSession || owner.current !== session) return;
+    const current = () => activeTrackSession.current === trackSession && owner.current === session;
+    switchingFormat.current = true;
+    try {
+      if (nextMode === 'force_sdr') {
+        // Retire the actual RNV view before React mounts mpv. Clearing the source
+        // alone leaves its codec alive and stopping the archive revokes the URL.
+        await VideoPlayerManager.releaseExoForMpv(exoNativeId);
+        if (!current()) return;
+      }
+      await VideoPlayerManager?.setPreferredHdrMode?.(nextMode);
+    } catch (error: any) {
+      if (current() && nextMode === 'force_sdr') {
+        writeDebugLog('MPV_PLAY_ERR', 'ExoPlayer handoff failed: ' + (error?.code || 'unknown'));
+        // Cleanup may already have detached the old surface. Restore its clock.
+        sourceStartMs.current = Math.round(modePosition * 1000);
+        hasRestoredResumeRef.current = false;
+        setPlayerInstanceKey(k => k + 1);
+        Alert.alert('Playback format', 'Could not switch to SDR. Restoring the previous format.');
+      }
+      return;
+    } finally {
+      switchingFormat.current = false;
+    }
+    if (!current()) return;
     hasRestoredResumeRef.current = false;
     setActiveHdrMode(nextMode);
     sourceStartMs.current = isIsoPlayback || nextMode === 'force_sdr' ? Math.round(modePosition * 1000) : 0;
@@ -5132,12 +5175,8 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
   const switchInlineSource = async (file: any, editions: any[], live: Session, kind: InlineSwitch['kind'], signal?: AbortSignal) => {
     if (owner.current !== live || modeRef.current !== 'portrait' || selectedFileRef.current !== live.file) return;
-    const route = hdrPlaybackRoute(file.mediaInfo ?? mediaInfoMap[mediaInfoKey(file)] ?? parseMediaFilename(file.name), hdrCaps);
-    const mode = resumeFormat(route, activeHdrMode, Platform.OS === 'android');
-    if (mode === 'wait') {
-      ToastAndroid.show(route.notice || 'This quality is unavailable on this display.', ToastAndroid.SHORT);
-      return;
-    }
+    const mode = await chooseFileFormat(file, signal);
+    if (!mode || signal?.aborted || owner.current !== live || modeRef.current !== 'portrait') return;
     const target = file._parentPath || currentPath === live.path ? file : {...file, _parentPath: live.path};
     await startPlaybackWithMode(mode, target, editions, {from: live, kind, signal});
   };
@@ -5192,7 +5231,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setIsoInspectionError(false);
     setVersionGroup(editions);
     openFile(file);
-    if (play) handlePlayInAppPress(file, undefined, editions);
+    if (play) handlePlayInAppPress(file, editions);
   };
 
   const openCatalogFolder = (item: any, parents = pathStack, forceSeries = false) => {
@@ -5684,7 +5723,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setActiveMenu(null);
     setClosingPanel(false);
     openFile(file);
-    handlePlayInAppPress(file, activeHdrMode, file._editionGroup || [file]);
+    handlePlayInAppPress(file, file._editionGroup || [file]);
   };
 
   const playNextEpisode = () => {
@@ -5718,15 +5757,15 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           </FocusableButton>
         </View>
         <View testID="format-tiles" style={styles.formatTiles}>
-          {formatChoices({mode: 'choose'}, Platform.OS === 'android').map(mode => {
+          {formatTiles.map(({mode, label, focusId}) => {
             const dv = mode === 'dv';
-            return <FocusableButton key={mode} catalog touchScaleOnly focusId={dv ? 'hdr_dv_btn' : mode === 'hdr' ? 'hdr_10_btn' : 'hdr_sdr_btn'}
+            return <FocusableButton key={mode} catalog touchScaleOnly focusId={focusId}
               accessibilityRole="button" activeScale={0.97} glowBorderRadius={14} disabled={formatPicker.closing}
               style={[styles.formatOption, dv ? styles.formatViolet : mode === 'hdr' ? styles.formatAmber : styles.formatSdr]}
-              onPress={() => startPlaybackWithMode(mode)}>
-              <Text numberOfLines={2} adjustsFontSizeToFit style={styles.formatName}>{formatLabels[mode]}</Text>
+              onPress={() => selectFormat(mode)}>
+              <Text numberOfLines={2} adjustsFontSizeToFit style={styles.formatName}>{label}</Text>
               <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.formatDesc, {color: dv ? '#D7C4FF' : mode === 'hdr' ? '#F4CF91' : '#FFFFFF'}]}>
-                {dv ? 'Dynamic HDR' : mode === 'hdr' ? 'Standard HDR' : 'BT.709'}
+                {dv || label === 'HDR10+' ? 'Dynamic HDR' : mode === 'hdr' ? 'Standard HDR' : 'BT.709'}
               </Text>
             </FocusableButton>;
           })}
@@ -5958,7 +5997,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   React.useLayoutEffect(() => { chooseTrayRef.current = chooseTrayCard; });
   const onChooseTrayCard = useCallback((card: TrayCard) => chooseTrayRef.current(card), []);
 
-  const renderSettings = (formats: PlaybackMode[], settingsScroll?: React.ComponentProps<typeof ScrollView>) => {
+  const renderSettings = (formats: ReturnType<typeof formatOptions>, settingsScroll?: React.ComponentProps<typeof ScrollView>) => {
     if (activeMenu !== 'settings') return null;
     const {onLayout: onListLayout, ...scroll} = settingsScroll || {};
     const rowStyle = (active: boolean, external = false) => portrait ? styles.compactTrack
@@ -6065,10 +6104,10 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             {column(settingsTab === 'audio')}
           </ScrollView>}
         {settingsTab === 'sound' && <ScrollView {...scroll} showsVerticalScrollIndicator={false} contentContainerStyle={listStyle}>
-          {formats.length > 1 && formats.map(mode => (
+          {formats.map(({mode, label}) => (
             <FocusableButton catalog key={mode} focusId={'display_format_' + mode} style={styles.menuItem}
               accessibilityState={{selected: mode === activeHdrMode}} onPress={() => switchLiveFormat(mode)}>
-              <Text style={styles.menuItemText}>Display format • {formatLabels[mode]}</Text>
+              <Text style={styles.menuItemText}>Display format • {label}</Text>
               {activeHdrMode === mode && <Icon name="check" color="#FFFFFF" size={20}/>}
             </FocusableButton>
           ))}
@@ -6121,10 +6160,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const art = playerFile.metadata || metadataMap[playerFile.outerName || playerFile.name];
     const playerInfo = playingInfo!;
     const realMi: RealMediaInfo | undefined = playerFile.mediaInfo ?? mediaInfoMap[mediaInfoKey(playerFile)];
-    const effectiveHasDV = realMi ? realMi.hasDV : playerInfo.hasDV;
-    const effectiveHasHDR = hasHdr10Base(realMi ?? playerInfo);
-    const formats = formatChoices(hdrPlaybackRoute(hybridMkvUrl === playbackSource.uri
-      ? {hasDV: true, hasHDR: true} : realMi ?? playerInfo, hdrCaps), Platform.OS === 'android');
+    const flags = playbackFlags(playerFile, mediaInfoMap, playerInfo);
+    const formats = formatOptions(hdrPlaybackRoute(hybridMkvUrl === playbackSource.uri
+      ? {...flags, hasDV: true, hasHDR10: true} : flags, hdrCaps), Platform.OS === 'android');
     const PlayerEngine = activeHdrMode === 'force_sdr' ? MpvVideoView : SessionVideo;
 
     const busy = loading || isVideoBuffering;
@@ -6135,7 +6173,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
     const titleDetails = [playerInfo.seasonEpisode, activeEpisode?.episodeTitle,
-      (effectiveHasDV || effectiveHasHDR || activeHdrMode === 'force_sdr') && formatLabels[activeHdrMode]].filter(Boolean).join(' • ');
+      formats.find(item => item.mode === activeHdrMode)?.label].filter(Boolean).join(' • ');
     const toggleFit = () => {
       resetPlayerZoom(true);
       setResizeMode(previous => previous === 'contain' ? 'cover' : 'contain');
@@ -6179,6 +6217,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         <PlayerEngine dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
           key={activeHdrMode === 'force_sdr' ? playbackIdentity : playerInstanceKey}
           ref={videoRef}
+          nativeID={activeHdrMode === 'force_sdr' ? undefined : exoNativeId}
           source={playbackSource}
           style={styles.videoPlayer}
           resizeMode={resizeMode}

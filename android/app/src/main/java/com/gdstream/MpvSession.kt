@@ -23,14 +23,16 @@ internal object MpvNative {
     external fun set(id: Long, name: String, value: String): Int
     external fun read(id: Long, name: String): ByteArray?
     external fun command(id: Long, args: Array<out String>): Int
+    external fun errorString(code: Int): String
     external fun poll(id: Long): Int
     external fun destroy(id: Long)
 }
 
-internal fun mpvError(message: String) = Arguments.createMap().apply {
+internal fun mpvError(message: String, reason: String? = null) = Arguments.createMap().apply {
     putMap("error", Arguments.createMap().apply {
         putString("errorCode", "MPV_PLAYBACK")
         putString("errorString", message)
+        if (reason != null) putString("reason", reason)
     })
 }
 
@@ -77,12 +79,13 @@ internal class MpvSession(
     private val descriptors = mutableMapOf<String, ParcelFileDescriptor>()
     private var authenticated = false
 
-    private fun option(key: String, value: String) {
-        if (MpvNative.option(handle, key, value) < 0) {
-            DebugLogger.log("MPV_OPTION", "Unsupported option $key")
-            error("mpv option")
-        }
+    private class MpvFailure(val reason: String) : Exception()
+    private fun requireSuccess(operation: String, code: Int) {
+        if (code < 0) throw MpvFailure("$operation: ${MpvNative.errorString(code)} ($code)")
     }
+
+    private fun option(key: String, value: String) =
+        requireSuccess("option $key", MpvNative.option(handle, key, value))
     private fun set(key: String, value: String) = MpvNative.set(handle, key, value)
     private fun property(key: String) = MpvNative.read(handle, key)?.toString(Charsets.UTF_8)
     private fun seconds(key: String) = property(key)?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
@@ -117,7 +120,7 @@ internal class MpvSession(
         guarded {
             buffer(true)
             handle = MpvNative.create(surface)
-            check(handle != 0L)
+            if (handle == 0L) throw MpvFailure("create or attach surface failed")
             videoSurface = surface
             // Vidzer's fast profile uses bilinear scaling and disables dithering.
             option("profile", "fast")
@@ -129,12 +132,12 @@ internal class MpvSession(
             option("target-colorspace-hint", "no")
             option("target-prim", "bt.709")
             option("target-trc", "bt.1886")
-            option("target-peak", "203")
+            option("target-peak", "100")
             option("tone-mapping", "spline")
             // Slightly gentler than the 0.5 default to retain near-black detail.
             option("tone-mapping-spline-contrast", "0.4")
             option("gamut-mapping-mode", "perceptual")
-            option("hdr-compute-peak", "no")
+            option("hdr-compute-peak", "yes")
             option("gpu-shader-cache-dir", File(context.cacheDir, "mpv-shaders").apply { mkdirs() }.absolutePath)
             option("idle", "yes")
             option("autoload-files", "no")
@@ -166,8 +169,8 @@ internal class MpvSession(
             option("volume", (current.volume * 100).toString())
             option("sid", "no")
             option("android-surface-size", "${current.width}x${current.height}")
-            check(MpvNative.initialize(handle) >= 0)
-            check(command("loadfile", input(uri), "replace") >= 0)
+            requireSuccess("initialize", MpvNative.initialize(handle))
+            requireSuccess("loadfile", command("loadfile", input(uri), "replace"))
             worker.post(tick)
         }
     }
@@ -186,7 +189,7 @@ internal class MpvSession(
 
     fun seek(seconds: Double) = guarded {
         if (!loaded) pendingSeek = seconds else {
-            check(command("seek", seconds.toString(), "absolute+exact") >= 0)
+            requireSuccess("seek", command("seek", seconds.toString(), "absolute+exact"))
             nextProgress = 0
         }
     }
@@ -238,7 +241,7 @@ internal class MpvSession(
         val uri = external?.getString("uri")
         if (externalUri != uri) {
             tracks().filter { it.type == "audio" && it.external }.forEach { command("audio-remove", it.id) }
-            if (uri != null) check(command("audio-add", input(uri), "select") >= 0)
+            if (uri != null) requireSuccess("audio-add", command("audio-add", input(uri), "select"))
             externalUri = uri
         }
         set("audio-delay", ((external?.optDouble("syncMs", 0.0) ?: 0.0) / 1000).toString())
@@ -299,11 +302,11 @@ internal class MpvSession(
         override fun run() = guarded {
             var statsReason: String? = null
             while (true) {
-                when (MpvNative.poll(handle)) {
+                when (val event = MpvNative.poll(handle)) {
                     0 -> break
                     1 -> fileLoaded()
                     2 -> if (loaded && !ready) {
-                        check(property("current-vo") == "gpu-next")
+                        if (property("current-vo") != "gpu-next") throw MpvFailure("gpu-next unavailable")
                         ready = true
                         sourceFps = seconds("container-fps").toFloat()
                         updateFrameRate()
@@ -312,7 +315,9 @@ internal class MpvSession(
                     }
                     3 -> { finished = true; emit("onEnd"); return@guarded }
                     4 -> if (ready && statsReason == null) statsReason = "track-change"
-                    else -> error("mpv playback")
+                    5 -> throw MpvFailure("unexpected player shutdown")
+                    6 -> throw MpvFailure("event queue overflow")
+                    else -> requireSuccess("end-file", event)
                 }
             }
             if (ready) {
@@ -337,14 +342,15 @@ internal class MpvSession(
     private inline fun guarded(block: () -> Unit) {
         if (finished) return
         try { block() }
-        catch (_: Exception) { fail() }
-        catch (_: LinkageError) { fail() }
+        catch (error: MpvFailure) { fail(error.reason) }
+        catch (error: Exception) { fail(error.javaClass.simpleName) }
+        catch (error: LinkageError) { fail(error.javaClass.simpleName) }
     }
 
-    private fun fail() {
+    private fun fail(reason: String) {
         finished = true
         // Never forward mpv log lines, URLs, options or bearer credentials to JS.
-        emit("onError", mpvError("SDR (Tone-Mapped) playback failed. Reopen the title or choose another format."))
+        emit("onError", mpvError("SDR (Tone-Mapped) playback failed. Reopen the title or choose another format.", reason))
     }
 
     override fun close() {

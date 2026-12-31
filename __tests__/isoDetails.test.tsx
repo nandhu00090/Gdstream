@@ -62,6 +62,7 @@ jest.mock('react-native', () => {
     getDeviceHdrCapabilities: jest.fn().mockResolvedValue({dv: true, hdr10: true, hdr10Plus: false, hlg: true}),
     setSystemVolume: jest.fn(),
     setPreferredHdrMode: jest.fn().mockResolvedValue(true),
+    releaseExoForMpv: jest.fn().mockResolvedValue(true),
     finishPlaybackHandoff: jest.fn().mockResolvedValue(true),
     removeWatchProgress: jest.fn().mockResolvedValue(true),
   };
@@ -756,10 +757,13 @@ test.each(['both', 'HDR only', 'neither'])('Details uses launch display capabili
   const play = renderer.root.findByProps({focusId: 'detail_play_btn'});
   expect(renderer.root.findByProps({focusId: 'detail_ext_btn'}).props.disabled).toBe(false);
   expect(play.props.disabled).toBe(false);
-  expect(renderedText(renderer.toJSON()).includes('Your display supports HDR10 — plays in HDR10')).toBe(support === 'HDR only');
   await Renderer.act(async () => play.props.onPress());
   expect(renderer.root.findAllByProps({focusId: 'hdr_dv_btn'})).toHaveLength(support === 'both' ? 1 : 0);
-  if (support === 'HDR only') expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
+  expect(renderer.root.findAllByProps({focusId: 'hdr_10_btn'})).toHaveLength(support === 'neither' ? 0 : 1);
+  expect(renderer.root.findAllByProps({focusId: 'hdr_sdr_btn'})).toHaveLength(1);
+  expect(manager.setPreferredHdrMode).not.toHaveBeenCalled();
+  await pressControl(support === 'neither' ? 'hdr_sdr_btn' : 'hdr_10_btn');
+  if (support !== 'neither') expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('hdr');
   if (support === 'neither') {
     expect(manager.setPreferredHdrMode).toHaveBeenCalledWith('force_sdr');
     expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
@@ -1445,6 +1449,48 @@ test('downloads render a clean episode caption and route glass controls to the n
   } finally { animate.mockRestore(); }
 });
 
+test.each([
+  ['Dolby Vision', {hasDV: true, dvProfile: 5}, 'dv'],
+  ['HDR10', {hasHDR10: true}, 'hdr'],
+  ['HDR10+', {hasHDR10Plus: true}, 'hdr'],
+  ['HLG', {hasHLG: true, hasHDR: true}, 'hdr'],
+] as const)('%s alone offers the same two choices before and during playback', async (label, flags, mode) => {
+  NativeModules.VideoPlayerManager.getDeviceHdrCapabilities.mockResolvedValueOnce({
+    dv: true, hdr10: true, hdr10Plus: true, hlg: true,
+  });
+  NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
+    name: 'feature.m2ts', link: 'http://127.0.0.1/zip/id/feature.m2ts', durationSec: 1200,
+    mediaInfo: {...flags, languages: []},
+  }]));
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  const tiles = renderer.root.findByProps({testID: 'format-tiles'});
+  const native = mode === 'dv' ? 'hdr_dv_btn' : 'hdr_10_btn';
+  expect(tiles.findAll(n => !!n.props.focusId).map(n => n.props.focusId)).toEqual([native, 'hdr_sdr_btn']);
+  expect(renderedText(tiles)).toContain(label);
+  expect(renderer.root.findAllByType('Video' as any)).toHaveLength(0);
+  await pressControl(native);
+  await settleDock();
+  await firstFrame();
+  await pressControl('player_settings');
+  await pressControl('studio_tab_sound');
+  const choices = renderer.root.findAll(n => /^display_format_/.test(n.props.focusId || ''));
+  expect(choices.map(n => n.props.focusId)).toEqual(['display_format_' + mode, 'display_format_force_sdr']);
+  expect(renderedText(choices[0])).toContain(label);
+}, 20000);
+
+test('Continue Watching prompts for saved HLG and carries the saved clock to mpv', async () => {
+  const row = watchRecord({name: 'Feature.2025.mkv'}, '/0:/', 'https://library', {}, 80, 800, 1,
+    'hdr', {hasHLG: true})!;
+  await AsyncStorage.setItem('gdstream.userData.test-user.watchHistory', JSON.stringify([row]));
+  await mount();
+  await Renderer.act(async () => { renderer.root.findByProps({focusId: 'cw_play_0'}).props.onPress(); });
+  expect(renderedText(renderer.root.findByProps({testID: 'format-tiles'}))).toContain('HLG');
+  await pressControl('hdr_sdr_btn');
+  expect(renderer.root.findByType('MpvVideoView' as any).props.source.startPosition).toBe(80000);
+}, 20000);
+
 test('the live format switch preserves ISO ownership URL and clock across both engines', async () => {
   const uri = 'http://127.0.0.1:3030/zip/feature/session/feature.m2ts';
   NativeModules.SecurityVault.listZipMediaEntries.mockResolvedValueOnce(JSON.stringify([{
@@ -1463,7 +1509,20 @@ test('the live format switch preserves ISO ownership URL and clock across both e
   });
   await pressControl('player_settings');
   await pressControl('studio_tab_sound');
-  await pressControl('display_format_force_sdr');
+  let released!: () => void;
+  const release = NativeModules.VideoPlayerManager.releaseExoForMpv;
+  release.mockReturnValueOnce(new Promise<void>(resolve => { released = resolve; }));
+  await Renderer.act(async () => {
+    const switchMode = renderer.root.findByProps({focusId: 'display_format_force_sdr'}).props.onPress;
+    switchMode();
+    switchMode();
+  });
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledWith(exo.props.nativeID);
+  expect(exo.props.nativeID).toMatch(/^onyx_exo_/);
+  expect(renderer.root.findAllByType('MpvVideoView' as any)).toHaveLength(0);
+  expect(renderer.root.findByType('Video' as any)).toBe(exo);
+  await Renderer.act(async () => released());
   await settleDock();
   const mpv = renderer.root.findByType('MpvVideoView' as any);
   expect(mpv.props.source).toMatchObject({uri, startPosition: 51250});

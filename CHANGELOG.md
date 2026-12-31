@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.21-sdr.3]
+
+- Choose a supported native format or SDR (Tone-Mapped) when starting or resuming Dolby Vision, HDR10, HDR10+ and HLG videos.
+- Use a 100-nit SDR target with dynamic peak detection for tone mapping.
+- Wait for ExoPlayer to release its decoder before switching to mpv and report playback errors in the debug log.
+
 ## [2.0.21-sdr.2]
 
 - Prefer direct MediaCodec decoding and lighter GPU processing for 4K SDR (Tone-Mapped) playback.

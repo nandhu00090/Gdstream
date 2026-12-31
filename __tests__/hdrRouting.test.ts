@@ -1,4 +1,4 @@
-import { DeviceHdrCaps, formatChoices, hdrPlaybackRoute, resumeFormat } from '../hdrRouting';
+import { DeviceHdrCaps, formatChoices, formatOptions, hdrPlaybackRoute, resumeFormat } from '../hdrRouting';
 import { parseMediaFilename } from '../mediaClassification';
 
 const none: DeviceHdrCaps = {dv: false, hdr10: false, hdr10Plus: false, hlg: false};
@@ -20,7 +20,7 @@ test('unsupported formats fall back to tone mapping and native SDR stays playabl
   }
   expect(hdrPlaybackRoute({hasDV: true}, {...none, hdr10: true}).mode).toBe('force_sdr');
   expect(hdrPlaybackRoute({hasHDR: true}, {...none, hdr10: true})).toEqual({mode: 'hdr'});
-  expect(hdrPlaybackRoute({hasHDR: true, hasHLG: true}, {...none, hlg: true})).toEqual({mode: 'sdr'});
+  expect(hdrPlaybackRoute({hasHDR: true, hasHLG: true}, {...none, hlg: true})).toEqual({mode: 'hdr', hdrLabel: 'HLG'});
   expect(hdrPlaybackRoute({}, none)).toEqual({mode: 'sdr'});
 });
 
@@ -28,7 +28,7 @@ test('HDR waits for the Android probe and bracketed release tags identify the HD
   const flags = parseMediaFilename('Movie.2025.[DV.HDR10+].mkv');
   expect(flags.hasHDR10Plus).toBe(true);
   expect(hdrPlaybackRoute(flags, undefined)).toEqual({mode: 'wait'});
-  expect(hdrPlaybackRoute(flags, null)).toEqual({mode: 'choose'});
+  expect(hdrPlaybackRoute(flags, null)).toEqual({mode: 'choose', hdrLabel: 'HDR10+'});
   expect(hdrPlaybackRoute({}, undefined)).toEqual({mode: 'sdr'});
 });
 
@@ -40,4 +40,24 @@ test('only Android offers mpv and resume respects the new display and format', (
   expect(resumeFormat({mode: 'sdr'}, 'force_sdr')).toBe('sdr');
   expect(resumeFormat({mode: 'hdr'}, 'dv')).toBe('hdr');
   expect(resumeFormat({mode: 'force_sdr'}, 'hdr')).toBe('force_sdr');
+});
+
+test.each([
+  ['DV.P5', ['Dolby Vision', 'SDR (Tone-Mapped)']],
+  ['DoVi.P8', ['Dolby Vision', 'SDR (Tone-Mapped)']],
+  ['HDR10', ['HDR10', 'SDR (Tone-Mapped)']],
+  ['HDR10+', ['HDR10+', 'SDR (Tone-Mapped)']],
+  ['HLG', ['HLG', 'SDR (Tone-Mapped)']],
+  ['DV.HDR10+', ['Dolby Vision', 'HDR10+', 'SDR (Tone-Mapped)']],
+  ['SDR', []],
+] as const)('Android launch and settings offer the available formats for %s', (tag, expected) => {
+  const route = hdrPlaybackRoute(parseMediaFilename('Film.2160p.' + tag + '.mkv'),
+    {dv: true, hdr10: true, hdr10Plus: true, hlg: true});
+  expect(formatOptions(route, true).map(item => item.label)).toEqual(expected);
+});
+
+test('HDR10+ falls back to a supported HDR10 base and a non-HDR display gets only tone mapping', () => {
+  const flags = {hasHDR10Plus: true};
+  expect(formatOptions(hdrPlaybackRoute(flags, {...none, hdr10: true}), true)[0].label).toBe('HDR10');
+  expect(formatOptions(hdrPlaybackRoute(flags, none), true).map(item => item.mode)).toEqual(['force_sdr']);
 });

@@ -72,7 +72,19 @@ function patchMount(java) {
                 player.clearMediaItems();
             }`],
   ]);
-  return rewrite(replacement, 'GD_UNBIND_SOURCE', [
+  const handoff = rewrite(replacement, 'public Thread releaseForMpv()', [
+    ['    public void cleanUpResources() {', `    // Called on the application looper before React replaces this specific view.
+    // Media3 can return from release() on timeout. The caller also waits for
+    // our player-owned playback looper to exit before giving MediaCodec to mpv.
+    public Thread releaseForMpv() {
+        Thread playback = player == null ? null : player.getPlaybackLooper().getThread();
+        cleanUpResources();
+        return playback;
+    }
+
+    public void cleanUpResources() {`],
+  ]);
+  return rewrite(handoff, 'GD_UNBIND_SOURCE', [
     ['// deferred prepare. Keep the same player and SurfaceView attached.', '// deferred prepare. Reuse the player and view, not the old codec output.'],
     ['if (!isSourceEqual && player != null && this.source.getUri() != null) {', `if (!isSourceEqual && player != null && this.source.getUri() != null) {
                 exoPlayerView.setPlayer(null); // GD_UNBIND_SOURCE`],

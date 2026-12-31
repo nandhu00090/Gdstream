@@ -10,8 +10,8 @@ const options = Object.fromEntries(
 test('Force SDR requests direct hardware frames and keeps libplacebo in charge of output', () => {
   expect(options).toMatchObject({
     profile: 'fast', vo: 'gpu-next', 'gpu-api': 'opengl', 'gpu-context': 'android',
-    hwdec: 'mediacodec', deband: 'no', 'hdr-compute-peak': 'no',
-    'target-prim': 'bt.709', 'target-trc': 'bt.1886', 'target-peak': '203',
+    hwdec: 'mediacodec', deband: 'no', 'hdr-compute-peak': 'yes',
+    'target-prim': 'bt.709', 'target-trc': 'bt.1886', 'target-peak': '100',
     'tone-mapping': 'spline', 'tone-mapping-spline-contrast': '0.4',
   });
   expect(session).toContain('Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE');
@@ -35,4 +35,22 @@ test('mpv reports observed decoder state and frame counters on startup, interval
   for (const key of ['vo-configured', 'gpu-api', 'video-params/pixelformat', 'estimated-vf-fps',
     'frame-drop-count', 'vo-delayed-frame-count']) expect(stats).toContain(`"${key}"`);
   expect(stats).not.toMatch(/path|url|filename|title|headers|http-|options\//i);
+});
+
+test('the outgoing RNV view cancels pending init and releases its player before mpv can take over', () => {
+  const view = fs.readFileSync(require.resolve(
+    'react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java'), 'utf8');
+  const module = fs.readFileSync('android/app/src/main/java/com/gdstream/VideoPlayerModule.kt', 'utf8');
+  expect(view).toMatch(/Thread releaseForMpv\(\)[\s\S]*getPlaybackLooper\(\).getThread\(\);\s*cleanUpResources\(\);\s*return playback/);
+  const handoff = module.split('fun releaseExoForMpv(')[1].split('@ReactMethod')[0];
+  expect(handoff).toMatch(/runOnUiThread[\s\S]*findView\(root, nativeId\)[\s\S]*view.releaseForMpv\(\)[\s\S]*playback.join\(3000\)[\s\S]*playback.isAlive/);
+  expect(handoff).not.toContain('stopArchivePlayback');
+});
+
+test('native end-file failures preserve mpv status and a fixed error description without logging raw input', () => {
+  expect(bridge).toContain('end->error < 0 ? end->error');
+  expect(bridge).toContain('mpv_error_string(code)');
+  expect(session).toContain('requireSuccess("end-file", event)');
+  expect(session).toContain('putString("reason", reason)');
+  expect(session).not.toMatch(/fail\(error.message|mpv_request_log_messages/);
 });

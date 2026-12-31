@@ -85,6 +85,11 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(command)(JNIEnv *env, jobject, jlong id
     return mpv_command(session(id)->player, argv.data());
 }
 
+// mpv_error_string returns a fixed diagnostic, never the source or HTTP headers.
+extern "C" JNIEXPORT jstring JNICALL BRIDGE(errorString)(JNIEnv *env, jobject, jint code) {
+    return env->NewStringUTF(mpv_error_string(code));
+}
+
 extern "C" JNIEXPORT jint JNICALL BRIDGE(poll)(JNIEnv *, jobject, jlong id) {
     auto *player = session(id)->player;
     for (;;) {
@@ -98,12 +103,13 @@ extern "C" JNIEXPORT jint JNICALL BRIDGE(poll)(JNIEnv *, jobject, jlong id) {
                 break;
             case MPV_EVENT_END_FILE: {
                 auto *end = static_cast<mpv_event_end_file *>(event->data);
-                if (end->reason == MPV_END_FILE_REASON_ERROR) return -1;
+                if (end->reason == MPV_END_FILE_REASON_ERROR)
+                    return end->error < 0 ? end->error : MPV_ERROR_GENERIC;
                 if (end->reason == MPV_END_FILE_REASON_EOF) return 3;
                 break;
             }
-            case MPV_EVENT_SHUTDOWN:
-            case MPV_EVENT_QUEUE_OVERFLOW: return -1;
+            case MPV_EVENT_SHUTDOWN: return 5;
+            case MPV_EVENT_QUEUE_OVERFLOW: return 6;
             default: break;
         }
     }

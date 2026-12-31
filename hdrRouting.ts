@@ -20,7 +20,7 @@ export interface StreamHdrFlags {
 }
 
 export type PlaybackMode = 'dv' | 'hdr' | 'sdr' | 'force_sdr';
-type PlaybackRoute = {mode: PlaybackMode | 'choose' | 'wait'; notice?: string};
+export type PlaybackRoute = {mode: PlaybackMode | 'choose' | 'wait'; hdrLabel?: 'HDR10+' | 'HLG'; notice?: string};
 
 export const formatLabels = {
   dv: 'Dolby Vision', hdr: 'HDR10', force_sdr: 'SDR (Tone-Mapped)', sdr: 'SDR',
@@ -31,6 +31,14 @@ export function formatChoices(route: PlaybackRoute, android: boolean): PlaybackM
     : route.mode === 'dv' || route.mode === 'hdr' ? [route.mode] : [];
   if (android && (modes.length || route.mode === 'force_sdr')) modes.push('force_sdr');
   return modes;
+}
+
+export function formatOptions(route: PlaybackRoute, android: boolean) {
+  return formatChoices(route, android).map(mode => ({
+    mode,
+    label: mode === 'hdr' && route.hdrLabel ? route.hdrLabel : formatLabels[mode],
+    focusId: mode === 'dv' ? 'hdr_dv_btn' : mode === 'hdr' ? 'hdr_10_btn' : 'hdr_sdr_btn',
+  }));
 }
 
 export function resumeFormat(route: PlaybackRoute, preferred?: PlaybackMode, android = true) {
@@ -47,12 +55,15 @@ export function hdrPlaybackRoute(stream: StreamHdrFlags, caps: DeviceHdrCaps | n
   const hdr = hasHdr10Base(stream);
   if (!hdr && !stream.hasDV && !stream.hasHLG) return {mode: 'sdr'};
   if (caps === undefined) return {mode: 'wait'};
-  const canHdr = !caps || caps.hdr10 || caps.hdr10Plus;
-  const canDv = !caps || caps.dv;
-  if (stream.hasDV && hdr && canDv && canHdr) return {mode: 'choose'};
-  if (stream.hasDV && canDv) return {mode: 'dv'};
-  if (hdr && canHdr) return stream.hasDV
-    ? {mode: 'hdr', notice: 'Your display supports HDR10 — plays in HDR10'} : {mode: 'hdr'};
-  if (!hdr && stream.hasHLG && (!caps || caps.hlg)) return {mode: 'sdr'};
-  return {mode: 'force_sdr', notice: 'This display will play the video in SDR (Tone-Mapped).'};
+  const dv = stream.hasDV && (!caps || caps.dv);
+  const hdr10 = hdr && (!caps || caps.hdr10 || caps.hdr10Plus);
+  const hlg = stream.hasHLG && (!caps || caps.hlg);
+  if (hdr10 || hlg) {
+    const route: PlaybackRoute = {mode: dv ? 'choose' : 'hdr'};
+    if (!hdr10) route.hdrLabel = 'HLG';
+    else if (stream.hasHDR10Plus && (!caps || caps.hdr10Plus)) route.hdrLabel = 'HDR10+';
+    return route;
+  }
+  if (dv) return {mode: 'dv'};
+  return {mode: 'force_sdr', notice: 'This display supports SDR (Tone-Mapped) for this video.'};
 }

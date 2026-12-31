@@ -35,6 +35,7 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.ts.PsExtractor
+import com.brentvatne.exoplayer.ReactExoplayerView
 import com.facebook.react.uimanager.util.ReactFindViewUtil
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -499,6 +500,35 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 putMap("durations", Arguments.createMap())
             }
             promise.resolve(empty)
+        }
+    }
+
+    @ReactMethod
+    fun releaseExoForMpv(nativeId: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            try {
+                val root = checkNotNull(reactApplicationContext.currentActivity?.window?.decorView)
+                val view = ReactFindViewUtil.findView(root, nativeId) as? ReactExoplayerView
+                    ?: return@runOnUiThread promise.reject("EXO_VIEW", "Playback view no longer mounted")
+                // cleanUpResources also cancels deferred RNV initialization. Keep the
+                // prepared archive URL intact so mpv can bind a fresh player lease.
+                val playback = view.releaseForMpv()
+                if (playback == null || !playback.isAlive) {
+                    promise.resolve(true)
+                } else {
+                    kotlin.concurrent.thread(name = "ExoRelease") {
+                        try {
+                            playback.join(3000)
+                            if (playback.isAlive) promise.reject("EXO_TIMEOUT", "Decoder release timed out")
+                            else promise.resolve(true)
+                        } catch (_: InterruptedException) {
+                            promise.reject("EXO_INTERRUPTED", "Decoder release interrupted")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                promise.reject("EXO_RELEASE", "Unable to release the video decoder")
+            }
         }
     }
 
