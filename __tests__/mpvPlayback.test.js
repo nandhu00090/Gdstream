@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const session = fs.readFileSync('android/app/src/main/java/com/gdstream/MpvSession.kt', 'utf8');
 const bridge = fs.readFileSync('android/app/src/main/cpp/mpv_bridge.cpp', 'utf8');
 
+const proxy = fs.readFileSync('android/app/src/main/java/com/gdstream/MpvRangeProxy.kt', 'utf8');
 const options = Object.fromEntries(
   [...session.matchAll(/option\("([^"]+)", "([^"]+)"\)/g)].map(([, key, value]) => [key, value]),
 );
@@ -35,6 +36,37 @@ test('network caching cannot extend the read-ahead or donate spare bytes to hist
   });
 });
 
+test('HTTP reconnect keeps the entire status list in one lavf option and restricts Worker redirects', () => {
+  expect(options['network-timeout']).toBe('20');
+  expect(session).toContain('reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,');
+  expect(session).toContain('reconnect_on_http_error=[429,500,502,503,504],reconnect_delay_max=5');
+  expect(session).toContain('if (authenticated) ",max_redirects=0"');
+  expect(session).toContain('if (proxy != null) ",recv_buffer_size=131072"');
+  expect(session.match(/option\("stream-lavf-o"/g)).toHaveLength(1);
+  expect(session).toContain('option("stream-lavf-o", reconnect + redirects + receiveBuffer)');
+});
+
+test('proxied playback is demand driven and the Worker grant stays off loopback', () => {
+  expect(session).toContain('proxy?.url ?: input(uri)');
+  expect(session).toMatch(/if \(proxy == null\) \{\s*WorkerAccess.beforeRange\(uri\)\s*option\("http-header-fields"/);
+  expect(session).toContain('if (proxy != null) option("demuxer-max-bytes", "12MiB")');
+  expect(proxy).toContain('InetAddress.getByName("127.0.0.1")');
+  expect(proxy).toContain('request[1] != path');
+  expect(proxy).toContain('workerHttp.newCall(WorkerAccess.authorize(req))');
+  expect(proxy).toContain('followRedirects(false)');
+  expect(proxy).toContain('WorkerAccess.session.awaitReplacement');
+  expect(proxy).not.toMatch(/\.enqueue\(|\.prefetch\(/);
+  expect(session).toMatch(/proxy\?\.close\(\)[\s\S]*MpvNative.destroy\(handle\)/);
+});
+
+test('embedded track changes only select changed IDs without seeking or reopening the source', () => {
+  const select = session.split('private fun select(')[1].split('private fun configureDecoder(')[0];
+  expect(select).toContain('if (type == "audio") "aid" else "sid"');
+  expect(select).toContain('if (property(key) != id) set(key, id)');
+  expect(select).not.toMatch(/loadfile|seek\(|command\("seek"|\.open\(/);
+  expect(session.match(/command\("loadfile"/g)).toHaveLength(1);
+});
+
 test('mpv reports observed decoder state and frame counters on startup, interval and track switches', () => {
   expect(bridge).toContain('mpv_observe_property');
   expect(bridge).toContain('MPV_EVENT_PROPERTY_CHANGE');
@@ -59,10 +91,15 @@ test('the outgoing RNV view cancels pending init and releases its player before 
   expect(handoff).not.toContain('stopArchivePlayback');
 });
 
-test('native end-file failures preserve mpv status and a fixed error description without logging raw input', () => {
+test('end-file failures preserve mpv status and append only filtered network diagnostics', () => {
   expect(bridge).toContain('end->error < 0 ? end->error');
   expect(bridge).toContain('mpv_error_string(code)');
   expect(session).toContain('requireSuccess("end-file", event)');
   expect(session).toContain('putString("reason", reason)');
-  expect(session).not.toMatch(/fail\(error.message|mpv_request_log_messages/);
+  expect(bridge).toContain('mpv_request_log_messages(player, "warn")');
+  expect(bridge).toContain('MPV_EVENT_LOG_MESSAGE');
+  expect(bridge).toContain('MPV_EVENT_NONE: return std::exchange(s->end_error, 0)');
+  expect(session).toContain('diagnostics.warning(it.toString(Charsets.UTF_8))');
+  expect(session).toContain('if (reason.startsWith("end-file")) diagnostics.summary()');
+  expect(session).not.toMatch(/fail\(error.message|putString\("reason", line/);
 });

@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.21-sdr.5]
+
+- Reconnect SDR (Tone-Mapped) playback after interrupted transfers and temporary HTTP failures.
+- Reuse recent stream bytes when switching embedded audio or subtitles on cloud videos.
+- Include recent network warnings in playback errors and cache hit counts in mpv statistics.
+
 ## [2.0.21-sdr.4]
 
 - Fix green and purple tint in SDR (Tone-Mapped) playback of Dolby Vision Profile 5 videos while retaining direct decoding for HDR10, HLG and Dolby Vision Profile 8.

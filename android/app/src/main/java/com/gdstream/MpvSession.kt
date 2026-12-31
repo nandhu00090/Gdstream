@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.security.NetworkSecurityPolicy
 import android.util.Base64
 import android.view.Surface
 import com.facebook.react.bridge.Arguments
@@ -25,6 +26,7 @@ internal object MpvNative {
     external fun command(id: Long, args: Array<out String>): Int
     external fun errorString(code: Int): String
     external fun poll(id: Long): Int
+    external fun warning(id: Long): ByteArray?
     external fun continueLoad(id: Long): Int
     external fun destroy(id: Long)
 }
@@ -80,6 +82,10 @@ internal class MpvSession(
     private var externalUri: String? = null
     private val descriptors = mutableMapOf<String, ParcelFileDescriptor>()
     private var authenticated = false
+    private var proxy: MpvRangeProxy? = null
+    private var audioProxy: MpvRangeProxy? = null
+    private val diagnostics = MpvDiagnostics()
+    private val sessionId = sessionIds.incrementAndGet()
 
     private class MpvFailure(val reason: String) : Exception()
     private fun requireSuccess(operation: String, code: Int) {
@@ -109,9 +115,11 @@ internal class MpvSession(
                 "fd://${file.fd}"
             }
             "https", "http" -> {
-                // http-header-fields applies to every network input on this handle.
                 check(!authenticated || WorkerAccess.isWorker(raw))
-                raw
+                // External audio on a proxied Worker session needs its own scoped grant.
+                if (proxy != null && WorkerAccess.isWorker(raw)) {
+                    MpvRangeProxy(raw, replay = false, warn = diagnostics::add).also { audioProxy = it }.url
+                } else raw
             }
             null -> { check(raw.startsWith('/')); Uri.fromFile(File(raw)).toString() }
             else -> error("Unknown media scheme")
@@ -144,8 +152,27 @@ internal class MpvSession(
             option("idle", "yes")
             option("autoload-files", "no")
             option("user-agent", "GDStream")
-            option("network-timeout", "25")
-            option("demuxer-max-bytes", "32MiB")
+            option("network-timeout", "20")
+            authenticated = WorkerAccess.isWorker(uri)
+            val source = Uri.parse(uri)
+            // Preserve the existing archive/ISO proxy and relative playlist resolution.
+            val host = source.host.orEmpty()
+            val remote = host.isNotEmpty() && host !in listOf("localhost", "127.0.0.1", "::1", "[::1]")
+            val progressive = remote && !playlist.containsMatchIn(source.path.orEmpty())
+            if (progressive && (source.scheme == "https" || (source.scheme == "http" &&
+                    NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)))) {
+                proxy = MpvRangeProxy(uri, warn = diagnostics::add)
+            }
+            // Brackets quote the comma-separated HTTP list as one mpv option value.
+            val reconnect = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1," +
+                "reconnect_on_http_error=[429,500,502,503,504],reconnect_delay_max=5"
+            // Limit loopback TCP read-ahead too, so it cannot evict the preceding GOP.
+            val redirects = if (authenticated) ",max_redirects=0" else ""
+            val receiveBuffer = if (proxy != null) ",recv_buffer_size=131072" else ""
+            option("stream-lavf-o", reconnect + redirects + receiveBuffer)
+            // Leave room for the keyframe behind playback inside the 24 MiB byte window.
+            if (proxy != null) option("demuxer-max-bytes", "12MiB")
+            else option("demuxer-max-bytes", "32MiB")
             option("demuxer-max-back-bytes", "16MiB")
             option("demuxer-donate-buffer", "no")
             option("demuxer-readahead-secs", "15")
@@ -155,14 +182,14 @@ internal class MpvSession(
                 option("tls-verify", "yes")
                 option("tls-ca-file", MpvTrust.pem(context))
             }
-            authenticated = WorkerAccess.isWorker(uri)
             if (authenticated) {
-                WorkerAccess.beforeRange(uri)
-                // FFmpeg forwards custom headers on redirect. Keep the grant restricted
-                // to this Worker and disallow nested playlists/references.
-                option("stream-lavf-o", "max_redirects=0")
                 option("access-references", "no")
-                option("http-header-fields", "Authorization: ${WorkerAccess.bearer()}")
+                // Never send a Worker bearer over loopback. The proxy obtains a
+                // current grant for each upstream request, including reconnects.
+                if (proxy == null) {
+                    WorkerAccess.beforeRange(uri)
+                    option("http-header-fields", "Authorization: ${WorkerAccess.bearer()}")
+                }
             }
             if (start > 0) option("start", start.toString())
             option("pause", if (current.paused) "yes" else "no")
@@ -172,7 +199,7 @@ internal class MpvSession(
             option("sid", "no")
             option("android-surface-size", "${current.width}x${current.height}")
             requireSuccess("initialize", MpvNative.initialize(handle))
-            requireSuccess("loadfile", command("loadfile", input(uri), "replace"))
+            requireSuccess("loadfile", command("loadfile", proxy?.url ?: input(uri), "replace"))
             worker.post(tick)
         }
     }
@@ -228,7 +255,8 @@ internal class MpvSession(
             }
             else -> if (type == "audio") "auto" else "no"
         }
-        set(if (type == "audio") "aid" else "sid", id)
+        val key = if (type == "audio") "aid" else "sid"
+        if (property(key) != id) set(key, id)
     }
 
     private fun applySelection(previous: MpvControls?) {
@@ -243,11 +271,16 @@ internal class MpvSession(
         val uri = external?.getString("uri")
         if (externalUri != uri) {
             tracks().filter { it.type == "audio" && it.external }.forEach { command("audio-remove", it.id) }
+            audioProxy?.close()
+            audioProxy = null
             if (uri != null) requireSuccess("audio-add", command("audio-add", input(uri), "select"))
             externalUri = uri
         }
-        set("audio-delay", ((external?.optDouble("syncMs", 0.0) ?: 0.0) / 1000).toString())
-        set("volume", ((external?.optDouble("volume", current.volume) ?: current.volume) * 100).toString())
+        val externalChanged = previous?.audio != audio && (external != null || previous?.audio?.type == "external")
+        if (externalChanged)
+            set("audio-delay", ((external?.optDouble("syncMs", 0.0) ?: 0.0) / 1000).toString())
+        if (externalChanged || previous?.volume != current.volume)
+            set("volume", ((external?.optDouble("volume", current.volume) ?: current.volume) * 100).toString())
         val items = tracks()
         if (uri == null && (previous == null || previous.audio != current.audio)) select(items, "audio", audio)
         if (previous == null || previous.text != current.text) select(items, "sub", current.text)
@@ -313,7 +346,7 @@ internal class MpvSession(
         }
         val details = STATS_PROPERTIES.joinToString(" ") { "$it=${property(it) ?: "unavailable"}" }
         DebugLogger.logDeferred("MPV_STATS",
-            "reason=$reason hwdec-current=${decoder ?: "unavailable"} decode=$path $details")
+            "session=$sessionId reason=$reason hwdec-current=${decoder ?: "unavailable"} decode=$path $details ${proxy?.stats.orEmpty()}")
     }
 
     private val tick = object : Runnable {
@@ -336,6 +369,7 @@ internal class MpvSession(
                     5 -> throw MpvFailure("unexpected player shutdown")
                     6 -> throw MpvFailure("event queue overflow")
                     7 -> configureDecoder()
+                    8 -> MpvNative.warning(handle)?.let { diagnostics.warning(it.toString(Charsets.UTF_8)) }
                     else -> requireSuccess("end-file", event)
                 }
             }
@@ -368,8 +402,10 @@ internal class MpvSession(
 
     private fun fail(reason: String) {
         finished = true
-        // Never forward mpv log lines, URLs, options or bearer credentials to JS.
-        emit("onError", mpvError("SDR (Tone-Mapped) playback failed. Reopen the title or choose another format.", reason))
+        // MPV_PLAY_ERR receives only the bounded allowlisted diagnostics.
+        val details = if (reason.startsWith("end-file")) diagnostics.summary() else ""
+        emit("onError", mpvError("SDR (Tone-Mapped) playback failed. Reopen the title or choose another format.",
+            "session=$sessionId $reason" + if (details.isEmpty()) "" else " | $details"))
     }
 
     override fun close() {
@@ -377,6 +413,10 @@ internal class MpvSession(
         worker.removeCallbacks(tick)
         updateFrameRate()
         videoSurface = null
+        proxy?.close()
+        proxy = null
+        audioProxy?.close()
+        audioProxy = null
         if (handle != 0L) MpvNative.destroy(handle)
         handle = 0L
         descriptors.values.forEach { runCatching { it.close() } }
@@ -384,6 +424,8 @@ internal class MpvSession(
     }
 
     private companion object {
+        val sessionIds = java.util.concurrent.atomic.AtomicLong()
+        val playlist = Regex("""\.(m3u8?|mpd|ism|pls)(/|$)""", RegexOption.IGNORE_CASE)
         val STATS_PROPERTIES = listOf(
             "vo-configured", "current-vo", "gpu-api", "hwdec-interop", "video-params/pixelformat",
             "current-tracks/video/dolby-vision-profile", "video-params/colormatrix", "video-out-params/colormatrix",
