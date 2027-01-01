@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.2]
+
+- Read live captions one sentence at a time. Partial words settle before display, and captions move clear of the playback controls.
+
 ## [2.0.21-tinyasr.1]
 
 - Try AI Live Captions (Beta) on 64-bit ARM Android devices. Download a language pack from Subtitles, then caption dialogue offline.

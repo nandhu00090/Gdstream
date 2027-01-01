@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, NativeModules, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
-import {CaptionLine, captionLanguage, captionTail, type Language} from './liveCaptions';
+import {captionCue, captionLanguage, captionPage, type Language} from './liveCaptions';
 import type {PlayerTrack} from './trackFingerprint';
 
 const api = NativeModules.VideoPlayerManager;
@@ -116,49 +116,90 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
   </>;
 }
 
-export function LiveCaptionOverlay({code, external, size, failure}: {
-  code: string; external: boolean; size: number; failure: () => void;
+export function LiveCaptionOverlay({code, external, size, bottom, failure}: {
+  code: string; external: boolean; size: number; bottom: number; failure: () => void;
 }) {
-  const [text, setText] = useState('');
+  const [cue, setCue] = useState<ReturnType<typeof captionCue>>();
   const {width} = useWindowDimensions();
   const [available, measure] = useState(width);
   const onFailure = useRef(failure);
   onFailure.current = failure;
   useEffect(() => {
     const token = String(++sequence);
-    const line = new CaptionLine();
-    let timeout: ReturnType<typeof setTimeout>;
-    let previous = '';
-    setText('');
+    let pending: ReturnType<typeof captionCue>;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    let lastEnd = -1;
+    let expiredThrough = -1;
+    let lastText = '';
+    const cancelPartial = () => {
+      clearTimeout(settle);
+      settle = undefined;
+      pending = undefined;
+    };
+    const clear = () => {
+      cancelPartial();
+      clearTimeout(silence);
+      expiredThrough = lastEnd;
+      lastText = '';
+      setCue(undefined);
+    };
+    setCue(undefined);
     const listener = DeviceEventEmitter.addListener('CAPTION_EVENTS', ({id, body}) => {
       if (id !== token) return;
-      if (body === 'error') return onFailure.current();
+      if (body === 'error') {
+        clear();
+        return onFailure.current();
+      }
       const events = JSON.parse(body);
-      const next = line.update(events);
-      if (events.length && !next) return;
-      if (next === previous) return;
-      previous = next;
-      clearTimeout(timeout);
-      setText(next);
-      timeout = setTimeout(() => {
-        line.update([]);
-        previous = '';
-        setText('');
-      }, 3200);
+      if (!events.length) {
+        lastEnd = -1;
+        clear();
+        return;
+      }
+      const next = captionCue(events, expiredThrough);
+      if (!next) return;
+
+      // Only new speech extends the deadline. VAD can finalize punctuation
+      // several seconds after the last word, with small timestamp revisions.
+      const end = next.words[next.words.length - 1].end;
+      const text = end == null ? next.words.map(word => word.text).join(' ') : '';
+      if (end != null ? end > lastEnd + 0.12 : text !== lastText) {
+        if (end != null) lastEnd = end;
+        clearTimeout(silence);
+        silence = setTimeout(clear, 2750);
+      }
+      lastText = text;
+
+      if (next.final) {
+        cancelPartial();
+        setCue(next);
+      } else {
+        // Coalesce revisions without postponing display indefinitely during speech.
+        pending = next;
+        if (settle == null) settle = setTimeout(() => {
+          settle = undefined;
+          setCue(pending);
+          pending = undefined;
+        }, 150);
+      }
     });
     api.setLiveCaptions(code, external, token);
     return () => {
       listener.remove();
-      clearTimeout(timeout);
+      cancelPartial();
+      clearTimeout(silence);
       api.setLiveCaptions('', false, token);
     };
   }, [code, external]);
 
   const fontSize = Math.min(size, Math.max(12, available / 12));
-  const limit = Math.floor(available * (/[\u3000-\u9fff\uac00-\ud7af]/.test(text) ? 1.75 : 3) / fontSize);
-  return <View pointerEvents="none" style={styles.overlay} onLayout={e => measure(e.nativeEvent.layout.width)}>
-    {!!text && <Text style={[styles.caption, {fontSize}]} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
-      {captionTail(text, Math.max(10, limit))}
+  const wide = cue?.words.some(word => /[\u3000-\u9fff\uac00-\ud7af]/.test(word.text));
+  const columns = Math.min(42, Math.max(8, Math.floor((available - 20) / (fontSize * (wide ? 1 : 0.58)))));
+  return <View testID="live-captions" pointerEvents="none" style={[styles.overlay, {bottom}]}
+    onLayout={e => measure(e.nativeEvent.layout.width)}>
+    {cue && <Text style={[styles.caption, {fontSize}]} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
+      {captionPage(cue.words, columns)}
     </Text>}
   </View>;
 }
@@ -169,7 +210,8 @@ const styles = StyleSheet.create({
   selected: {backgroundColor: 'rgba(255,255,255,0.08)'},
   label: {color: '#FFFFFF', fontFamily: 'PlusJakartaSans', fontSize: 14, fontVariant: ['tabular-nums']},
   bold: {fontFamily: 'PlusJakartaSans-Bold'},
-  overlay: {position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center'},
+  overlay: {position: 'absolute', left: 24, right: 24, alignItems: 'center'},
   caption: {color: '#FFFFFF', fontFamily: 'PlusJakartaSans-Bold', textAlign: 'center',
-    textShadowColor: '#07080C', textShadowOffset: {width: 1, height: 1}, textShadowRadius: 4},
+    backgroundColor: 'rgba(7,8,12,0.72)', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 5,
+    textShadowColor: '#07080C', textShadowOffset: {width: 0, height: 1}, textShadowRadius: 2},
 });

@@ -2177,6 +2177,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   }, [activeMenu]);
 
   const [subtitleSize, setSubtitleSize] = useState(20);
+  const [captionFooter, setCaptionFooter] = useState<{portrait: boolean; height: number}>();
   const [subtitleDelay, setSubtitleDelay] = useState(0);
   const [audioDelay, setAudioDelay] = useState(0);
   const [externalSubtitle, setExternalSubtitle] = useState<{ name: string; content: string } | null>(null);
@@ -6150,6 +6151,21 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     // The 16:9 inline slot is already wider than tall. Only the measured
     // fullscreen root tells us when Android has actually rotated the window.
     const hudReady = !mainFullscreen || IS_TV || (fullscreenFrame && fullscreenFrame.width > fullscreenFrame.height);
+    const hudVisible = (loading || showControls) && !isLocked && (!activeMenu || activeMenu === 'watch');
+    const footerPadding = portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height);
+    const footerHeight = captionFooter?.portrait === portrait ? captionFooter.height : (portrait ? 30 : 74);
+    const captionBase = docked ? 8 : portrait ? 20 : Math.max(52, playerInsets.bottom + 8);
+    let captionBottom = captionBase;
+    if (liveSelected && !docked && hudReady && hudVisible && !loading) {
+      captionBottom = Math.max(captionBase, footerHeight + footerPadding + (isScrubbing ? 32 : 8));
+      // On short landscape screens two lines above the seek bar can cover Play.
+      // Use the space between the header and the 68 dp play button when it fits.
+      const half = viewport.height / 2;
+      const lines = subtitleSize * 2.6 + 6;
+      if (!portrait && captionBottom + lines > half - 42 && half - 42 - lines >= Math.max(8, playerInsets.top) + 52) {
+        captionBottom = Math.max(captionBottom, half + 42);
+      }
+    }
     const seekSide = portrait && !loading && seekOverlay.visible ? seekOverlay.position : null;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
@@ -6345,7 +6361,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         )}
 
         {liveSelected && <LiveCaptionOverlay code={captionCode} external={isExternalAudioSelected}
-          size={subtitleSize} failure={() => {
+          size={subtitleSize} bottom={captionBottom} failure={() => {
             setSelectedText(DISABLED_TRACK);
             Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');
           }} />}
@@ -6363,7 +6379,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
 
         <SeekBurstOverlay {...seekOverlay} portrait={portrait} visible={!loading && seekOverlay.visible}/>
 
-        <StudioHud loading={loading} visible={(loading || showControls) && !isLocked && (!activeMenu || activeMenu === 'watch')}
+        <StudioHud loading={loading} visible={hudVisible}
           interactive={!activeMenu} trayPhase={watchMotion.phase}>
             <View testID="hud-header" pointerEvents="box-none" style={[styles.netflixTopBar, horizontalGutters, {paddingTop: portrait ? 4 : Math.max(8, playerInsets.top)}]}>
               {utility('player_back', portrait ? 'Collapse player' : 'Back', portrait ? 'keyboard-arrow-down' : 'arrow-back', playerBack)}
@@ -6397,7 +6413,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
               </FocusableButton>
             </View>}
 
-            {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: portrait ? 4 : bottomGutters.paddingBottom + trayPeekHeight(viewport.height)}]}>
+            {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: footerPadding}]}
+              onLayout={liveSelected ? ({nativeEvent: {layout}}) => {
+                const height = layout.height - footerPadding;
+                setCaptionFooter(prev => prev?.portrait === portrait && prev.height === height ? prev : {portrait, height});
+              } : undefined}>
               {clockReady === playbackIdentity && <PlayerTimeline clock={currentTimeRef} scrubClock={scrubTimeRef} isScrubbing={isScrubbing} duration={durationRef}
                 seekbar={watchMotion.seekbar} progressBarRef={progressBarRef} progressBarMetrics={progressBarMetrics} panHandlers={seekbarPanResponder.panHandlers} />}
 

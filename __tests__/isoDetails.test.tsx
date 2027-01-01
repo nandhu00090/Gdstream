@@ -59,6 +59,7 @@ jest.mock('react-native', () => {
     playVideo: jest.fn().mockResolvedValue(true),
     resetWindowBrightness: jest.fn(),
     setDvdDialogue: jest.fn(),
+    setLiveCaptions: jest.fn(), captionModels: jest.fn(),
     getDeviceHdrCapabilities: jest.fn().mockResolvedValue({dv: true, hdr10: true, hdr10Plus: false, hlg: true}),
     setSystemVolume: jest.fn(),
     setPreferredHdrMode: jest.fn().mockResolvedValue(true),
@@ -3562,6 +3563,41 @@ test('movie stream cover prefers neutral artwork, retries a landscape, and stays
     } finally { timing.mockRestore(); }
     expect(renderer.root.findAllByProps({testID: 'stream-loading-cover'})).toHaveLength(0);
   } finally { cached.mockRestore(); }
+}, 20000);
+
+test('live captions clear the measured Watch Next footer without restarting recognition', async () => {
+  const manager = NativeModules.VideoPlayerManager;
+  manager.supportsLiveCaptions = true;
+  manager.captionModels.mockResolvedValueOnce([{code: 'en', name: 'English', iso3: 'eng', ready: true}]);
+  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
+  try {
+    await mount();
+    await pressControl('card_0');
+    await pressControl('detail_play_btn');
+    const video = renderer.root.findByType('Video' as any);
+    await Renderer.act(async () => video.props.onLoad({duration: 600, audioTracks: [{language: 'en', selected: true}]}));
+    await firstFrame();
+    await enterLandscape();
+    await pressControl('player_settings');
+    await pressLabel('AI Live Captions (Beta)');
+    await Renderer.act(async () => { jest.advanceTimersByTime(300); });
+    const get = (testID: string) => renderer.root.findByProps({testID});
+    const bottom = () => StyleSheet.flatten(get('live-captions').props.style).bottom;
+    await Renderer.act(async () => get('hud-bottom').props.onLayout({nativeEvent: {layout: {height: 146}}}));
+    expect(bottom()).toBeGreaterThan(146);
+    expect(get('live-captions').props.pointerEvents).toBe('none');
+    await Renderer.act(async () => {
+      const surface = get('player-gesture-surface');
+      surface.props.onResponderGrant(displayTouch(430, 80));
+      surface.props.onResponderRelease(displayTouch(430, 80, 0));
+      jest.advanceTimersByTime(320);
+    });
+    await Renderer.act(async () => { jest.advanceTimersByTime(250); });
+    expect(bottom()).toBe(52);
+    expect(manager.setLiveCaptions).toHaveBeenCalledTimes(1);
+    expect(manager.setLiveCaptions).toHaveBeenCalledWith('en', false, expect.any(String));
+  } finally { delete manager.supportsLiveCaptions; }
 }, 20000);
 
 test('landscape controls and scrim fill the root while a hidden HUD keeps the buffering video mounted', async () => {

@@ -14,39 +14,61 @@ export function captionLanguage(languages: Language[], track?: PlayerTrack) {
   return candidates.find(l => l.code === tag) || candidates[0];
 }
 
-type Word = {text: string; join?: boolean};
+type Word = {text: string; join?: boolean; start?: number; end?: number};
 type Event = {type: 'partial'; open: Word[]; tail: Word[]} |
-  {type: 'commit' | 'replace'; words: Word[]} | {type: 'eou'};
+  {type: 'commit' | 'replace'; words: Word[]} | {type: 'eou'; at?: number; p?: number};
 
-function append(start: string, words: Word[]) {
-  return words.reduce((s, w) => s + (s && !w.join ? ' ' : '') + w.text, start);
+const sentenceEnd = /[.!?。！？؟।॥…]["'»”’）)\]]*$/u;
+const abbreviation = /^(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|[A-Z])\.$/;
+
+// A partial describes the entire uncommitted region. It can already contain
+// several sentences, even before TinyASR freezes the first one.
+function currentSentence(words: Word[]) {
+  for (let i = words.length - 1; i > 0; i--) {
+    const previous = words[i - 1];
+    const start = words[i].start;
+    const pause = start != null && previous.end != null && start - previous.end >= 1.2;
+    if (pause || (sentenceEnd.test(previous.text) && !abbreviation.test(previous.text))) {
+      return words.slice(i);
+    }
+  }
+  return words;
 }
 
-// The recognizer revises its open words. Keep only a short committed prefix
-// for continuity when a partial becomes final in the middle of a line.
-export class CaptionLine {
-  private committed = '';
-  private partial = '';
-
-  update(events: Event[]) {
-    if (!events.length) this.committed = this.partial = '';
-    for (const event of events) {
-      if (event.type === 'partial') {
-        this.partial = append(append('', event.open), event.tail);
-      } else if (event.type === 'commit' || event.type === 'replace') {
-        this.committed = append(event.type === 'replace' ? '' : this.committed, event.words).slice(-180);
-        this.partial = '';
-      }
-    }
-    return [this.committed, this.partial].filter(Boolean).join(' ').trim();
+// A commit can be followed by the next utterance in the same batch. Empty
+// partials and VAD notifications alone must not erase a readable final.
+export function captionCue(events: Event[], expiredThrough = -1) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.type === 'eou') continue;
+    const partial = event.type === 'partial';
+    const region = partial ? [...event.open, ...event.tail] : event.words;
+    // Open words can span a silence. Never restore the expired prefix when
+    // the recognizer revises the next words or sends a slightly retimed final.
+    const words = region.filter(w => w.end == null || w.end > expiredThrough + 0.12);
+    if (words.length && partial && event.tail.length && /^[a-z]{1,2}$/i.test(words[words.length - 1].text)) words.pop();
+    if (words.length) return {words: currentSentence(words), final: !partial};
   }
 }
 
-export function captionTail(text: string, limit: number) {
-  const chars = Array.from(text);
-  if (chars.length <= limit) return text;
-  const tail = chars.slice(-limit).join('');
-  if (chars[chars.length - limit - 1] === ' ') return tail;
-  const space = tail.indexOf(' ');
-  return space >= 0 && space < limit / 3 ? tail.slice(space + 1) : tail;
+// Page forward from the start of the sentence. New words never shift the
+// left edge of an existing page, and a long word is never cut into pieces.
+export function captionPage(words: Word[], columns = 42) {
+  let first = '';
+  let line = '';
+  let used = 0;
+  for (const word of words) {
+    const space = line && !word.join ? ' ' : '';
+    const width = Array.from(word.text).length;
+    const punctuation = word.join && /^[.,;:!?。！？、，؟।॥…]+$/u.test(word.text);
+    if (line && !punctuation && used + space.length + width > columns) {
+      first = first ? '' : line;
+      line = word.text;
+      used = width;
+    } else {
+      line += space + word.text;
+      used += space.length + width;
+    }
+  }
+  return first ? first + '\n' + line : line;
 }
