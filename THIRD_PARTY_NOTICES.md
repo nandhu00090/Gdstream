@@ -66,3 +66,11 @@ copyright notices and GPL-2.0-or-later license. The license is packaged in
 `assets/licenses/libmpeg2-GPL-2.0.txt`.
 
 Source package: https://deb.debian.org/debian/pool/main/m/mpeg2dec/mpeg2dec_0.5.1-11.dsc
+
+## TinyASR
+
+The arm64 build links [TinyASR](https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31)
+under Apache-2.0. The license is in `assets/licenses/TinyASR-Apache-2.0.txt`.
+Run `bash scripts/build-tinyasr.sh` before the Android build on Linux with
+rustup and the Android SDK installed. Speech packs and Silero VAD are downloaded
+on request from the [official catalog](https://huggingface.co/TelegramMessenger/TinyASR).

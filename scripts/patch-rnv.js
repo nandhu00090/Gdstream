@@ -73,8 +73,8 @@ const renderersReplacement = `        DefaultRenderersFactory renderersFactory =
                             boolean enableAudioTrackPlaybackParams) {
                         try {
                             return (androidx.media3.exoplayer.audio.AudioSink) Class.forName("com.gdstream.OnyxGainAudioProcessor")
-                                    .getMethod("createSink", Context.class, boolean.class, boolean.class)
-                                    .invoke(null, context, enableAudioTrackPlaybackParams, false);
+                                    .getMethod("createSink", Context.class, boolean.class, boolean.class, Object.class)
+                                    .invoke(null, context, enableAudioTrackPlaybackParams, false, ReactExoplayerView.this);
                         } catch (ReflectiveOperationException error) {
                             throw new IllegalStateException("Onyx PCM sink unavailable", error);
                         }
@@ -256,6 +256,11 @@ for (const file of targets) {
     content = patchMount(patchAudioFocus(patchPlayerLifecycle(patchIsoPlayer(content))));
     content = content.replace(/^( +)Track (track|textTrack) = new Track\(\);(?!\n *\2\.setSourceFormat)/gm,
       '$1Track $2 = new Track();\n$1$2.setSourceFormat(format);');
+    // Identify the owning view even when a trailer and the player coexist.
+    content = content.replace('getMethod("bindAudioPlayer", Object.class, Context.class, String.class, String.class)',
+      'getMethod("bindAudioPlayer", Object.class, Context.class, String.class, String.class, Object.class)')
+      .replace('invoke(null, player, themedReactContext, audioTrackType, audioTrackValue);',
+        'invoke(null, player, themedReactContext, audioTrackType, audioTrackValue, this);');
     fs.writeFileSync(file, content, 'utf8');
     console.log('Patched Dolby Vision / HDR selector & Subtitles in:', file);
   }

@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.1]
+
+- Try AI Live Captions (Beta) on 64-bit ARM Android devices. Download a language pack from Subtitles, then caption dialogue offline.
+
 ## [2.0.20]
 
 - Keep movie poster flights and smooth transitions for series, episodes and recommendations while the mini-player floats above them.

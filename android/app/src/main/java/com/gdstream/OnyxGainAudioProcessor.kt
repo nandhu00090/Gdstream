@@ -46,7 +46,7 @@ internal class PcmHandoff {
     fun hasRemaining() = pending?.hasRemaining() == true
 }
 
-internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudioProcessor() {
+internal class OnyxGainAudioProcessor(private val external: Boolean, private val owner: Any? = null) : BaseAudioProcessor() {
     private val handoff = PcmHandoff()
     @Volatile private var configured = AudioFormat.NOT_SET
 
@@ -57,6 +57,7 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
     }
 
     override fun onFlush() {
+        CaptionTap.forSink(owner, external)?.epoch?.incrementAndGet()
         handoff.drain()
         configured = inputAudioFormat
         log()
@@ -65,6 +66,8 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
 
     override fun queueInput(input: ByteBuffer) {
         if (!input.hasRemaining()) return
+        CaptionTap.forSink(owner, external)?.offer(input, inputAudioFormat.sampleRate,
+            inputAudioFormat.channelCount, inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
         val gain = multiplier
         if (handoff.borrow(input, gain)) return
         // BaseAudioProcessor retains the direct output across buffers.
@@ -110,8 +113,8 @@ internal class OnyxGainAudioProcessor(private val external: Boolean) : BaseAudio
         internal const val PCM_MIN_US = 650_000
         internal const val PCM_MAX_US = 900_000
 
-        @JvmStatic fun createSink(context: Context, playbackParams: Boolean, external: Boolean): AudioSink {
-            val gain = OnyxGainAudioProcessor(external)
+        @JvmStatic fun createSink(context: Context, playbackParams: Boolean, external: Boolean, owner: Any): AudioSink {
+            val gain = OnyxGainAudioProcessor(external, owner)
             synchronized(this) { processors[gain] = Unit }
             val route = OnyxAudioRoute(context.applicationContext)
             val mixer = ChannelMixingAudioProcessor()

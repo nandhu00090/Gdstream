@@ -92,6 +92,8 @@ import {MetadataBadges} from './src/components/MetadataBadges';
 import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/components/CatalogArt';
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
+import {CaptionMenu, LiveCaptionOverlay} from './src/player/LiveCaptionControls';
+import {captionLanguage} from './src/player/liveCaptions';
 import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
@@ -2208,7 +2210,20 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, englishDvdTrack, subtitleDelay);
     return () => VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, -1, 0);
   }, [dvdPlayerUrl, englishDvdTrack, subtitleDelay, playbackIdentity]);
-  const subtitlesActive = !dvdSelected && selectedText?.type !== 'disabled' && selectedText?.type !== 'external';
+  const liveSelected = selectedText?.type === 'live';
+  const captionTrack = isExternalAudioSelected ? undefined :
+    audioTracks.find(track => track.selected) ?? audioTracks.find((track, i) =>
+      selectedAudio?.type === 'index' && String(track.index ?? i) === selectedAudio.value);
+  const followLanguage = liveSelected && selectedText.followAudio && captionTrack
+    ? captionLanguage(selectedText.rows, captionTrack) : undefined;
+  const captionCode = followLanguage?.ready ? followLanguage.code : selectedText?.value;
+  useEffect(() => {
+    if (!followLanguage || followLanguage.ready || followLanguage.code === selectedText.value) return;
+    // A track switch must never spend data without an explicit download.
+    setSelectedText({type: 'disabled', captionPrompt: followLanguage.code});
+    openPanel(portrait ? 'subtitles' : 'tracks', 'player_settings');
+  }, [followLanguage, selectedText, portrait]);
+  const subtitlesActive = !liveSelected && !dvdSelected && selectedText?.type !== 'disabled' && selectedText?.type !== 'external';
 
   const coverSubtitleStyle = Platform.OS !== 'android' && resizeMode === 'cover';
   const subtitleStyle = useMemo(() => ({
@@ -2319,7 +2334,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           setSelectedAudio({type: 'index', value});
       }
     }
-    if (trackSession.subtitle || !prefs.subtitlePref || isExternalSubtitleSelected) return;
+    if (trackSession.subtitle || !prefs.subtitlePref || isExternalSubtitleSelected || selectedText?.type === 'live') return;
     if (prefs.subtitlePref.subtitleDisabled) {
       trackSession.subtitle = true;
       if (selectedText?.type !== 'disabled') setSelectedText(DISABLED_TRACK);
@@ -5999,6 +6014,17 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             <Text style={rowLabel(isSubtitleDisabled)}>Off</Text>
           </FocusableButton>
         )}
+        {!isAudio && VideoPlayerManager?.supportsLiveCaptions && (
+          <CaptionMenu key={playbackIdentity} Button={FocusableButton} track={captionTrack}
+            active={liveSelected ? captionCode : undefined} prompt={selectedText?.captionPrompt}
+            disable={() => setSelectedText(DISABLED_TRACK)}
+            select={(value, followAudio, rows) => {
+              if (activeTrackSession.current !== trackSession) return;
+              trackSession.subtitle = true;
+              setSelectedText({type: 'live', value, followAudio, rows});
+              dismissPanel();
+            }} />
+        )}
         {!portrait && externalRows}
         {!isAudio && dvdTracks.map((label, index) => (
           <FocusableButton catalog touchScaleOnly key={`dvd-${index}`} style={rowStyle(dvdSelected && selectedText.value === index)}
@@ -6171,6 +6197,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           ]}>
         <SessionVideo dockSession={docked ? trackSession : undefined} level={volumeRef} ducked={interruption === 'duck'} externalTrack={externalTrack}
           key={playerInstanceKey}
+          nativeID="onyx-caption-player"
           ref={videoRef}
           source={playbackSource}
           style={styles.videoPlayer}
@@ -6316,6 +6343,12 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
           <DvdSubtitleOverlay key={`${dvdPlayerUrl}/${selectedText.value}`} url={dvdPlayerUrl} track={selectedText.value}
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
         )}
+
+        {liveSelected && <LiveCaptionOverlay code={captionCode} external={isExternalAudioSelected}
+          size={subtitleSize} failure={() => {
+            setSelectedText(DISABLED_TRACK);
+            Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');
+          }} />}
 
         {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
           <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay} size={subtitleSize} />}

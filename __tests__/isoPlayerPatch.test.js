@@ -104,8 +104,11 @@ test('both disc and sidecar players decode to the same route-aware PCM sink', ()
     '../android/app/src/main/java/com/gdstream', name + '.kt'), 'utf8');
   expect(installedPlayer).toContain('Class.forName("com.gdstream.OnyxGainAudioProcessor")');
   expect(installedPlayer).toContain('DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER');
-  expect(native('VideoPlayerModule')).toContain('OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true)');
+  expect(native('VideoPlayerModule')).toContain('OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true, owner)');
+  expect(installedPlayer).toContain('enableAudioTrackPlaybackParams, false, ReactExoplayerView.this)');
+  expect(installedPlayer).toContain('player, themedReactContext, audioTrackType, audioTrackValue, this)');
   const chain = native('OnyxGainAudioProcessor');
+  expect(chain).toMatch(/CaptionTap\.forSink\(owner, external\)\?\.offer\(input,[\s\S]*handoff\.borrow\(input, gain\)/);
   expect(chain).toContain('.setAudioTrackProvider(route.provider)');
   expect(chain).toContain('.setAudioProcessors(arrayOf(mixer, gain))');
   expect(chain).toContain('.setAudioTrackBufferSizeProvider(buffers)');

@@ -54,6 +54,26 @@ import java.util.concurrent.TimeUnit
 
 class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
+    private val captions = LiveCaptions(reactContext)
+
+    @ReactMethod
+    fun captionModels(action: String, code: String, id: String, promise: Promise) =
+        captions.manage(action, code, id, promise)
+
+    @ReactMethod
+    fun cancelCaptionDownload() = captions.cancel()
+
+    @ReactMethod
+    fun setLiveCaptions(language: String, external: Boolean, token: String) {
+        UiThreadUtil.runOnUiThread { captions.select(language, external, token) }
+    }
+
+    override fun invalidate() {
+        if (instance === this) instance = null
+        UiThreadUtil.runOnUiThread { captions.close() }
+        super.invalidate()
+    }
+
     private val watchHistoryFile: File
         get() = File(reactApplicationContext.filesDir, "gdstream_watch_history_v1.json")
 
@@ -89,14 +109,15 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
         @androidx.annotation.Keep
         @JvmStatic
-        fun bindAudioPlayer(rawPlayer: Any, context: android.content.Context, type: String?, value: String?) {
+        fun bindAudioPlayer(rawPlayer: Any, context: android.content.Context, type: String?, value: String?, owner: Any) {
             val player = rawPlayer as ExoPlayer
+            instance?.captions?.bind(player, owner as View)
             audioSources.remove(player)?.close()
             val app = context.applicationContext
             val session = PlayerExternalAudio(player, {
                 val renderers = object : DefaultRenderersFactory(app) {
                     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
-                        OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true)
+                        OnyxGainAudioProcessor.createSink(context, enableAudioTrackPlaybackParams, true, owner)
                 }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .setEnableDecoderFallback(true)
@@ -123,6 +144,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
         @JvmStatic
         fun releasePlayerResources(rawPlayer: Any?) {
             val player = rawPlayer as? ExoPlayer ?: return
+            instance?.captions?.release(player)
             player.removeAnalyticsListener(VideoFormatDiagnostics)
             try { audioSources.remove(player)?.close() }
             finally { discLifetimes[player]?.close() }
@@ -403,7 +425,8 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
 
     override fun getConstants(): Map<String, Any> {
         val memory = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        return mapOf("useShortPlaybackBuffer" to (memory.isLowRamDevice || Runtime.getRuntime().maxMemory() <= (256L shl 20)))
+        return mapOf("supportsLiveCaptions" to (android.os.Process.is64Bit() && Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a")),
+            "useShortPlaybackBuffer" to (memory.isLowRamDevice || Runtime.getRuntime().maxMemory() <= (256L shl 20)))
     }
 
     @ReactMethod

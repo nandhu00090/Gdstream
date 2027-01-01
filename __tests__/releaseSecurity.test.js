@@ -13,6 +13,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
+  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.1'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
 ];
 function lintWorkflow(source, file) {
@@ -51,10 +52,10 @@ test('floating action refs and reusable workflows fail the policy', () => {
 
 test('only main publishes production APKs to the public OTA channel', () => {
   const workflow = parseDocument(read('build.yml')).toJS();
-  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer', 'feat/open-ui-motion']);
+  expect(workflow.on.push.branches).toEqual(['main', 'feat/portrait-trailer', 'feat/open-ui-motion', 'feat/tinyasr-live-captions']);
   expect(workflow.on.push['paths-ignore']).toContain('workers/**');
   expect(workflow.on).toHaveProperty('workflow_dispatch');
-  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer', 'motion']);
+  expect(Object.keys(workflow.jobs)).toEqual(['build', 'trailer', 'motion', 'tinyasr']);
   const {steps} = workflow.jobs.build;
   const publish = steps.find(step => step.run?.includes('gh release create'));
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
@@ -90,7 +91,7 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   expect(workflow.on.push.branches).toContain(branch);
   const {build} = workflow.jobs;
   const draft = workflow.jobs[job];
-  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'");
+  expect(build.if).toBe("github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion' && github.ref != 'refs/heads/feat/tinyasr-live-captions'");
   const publisher = build.steps.find(step => step.run?.includes('gh release create'));
   expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
   expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);

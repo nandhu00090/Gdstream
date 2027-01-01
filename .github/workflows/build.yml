@@ -7,6 +7,7 @@ on:
       - main
       - feat/portrait-trailer
       - feat/open-ui-motion
+      - feat/tinyasr-live-captions
     paths-ignore:
       - "workers/**"
 
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion'
+    if: github.ref != 'refs/heads/feat/portrait-trailer' && github.ref != 'refs/heads/feat/open-ui-motion' && github.ref != 'refs/heads/feat/tinyasr-live-captions'
     runs-on: ubuntu-latest
     env: &gradle_env
       GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000"
@@ -95,6 +96,21 @@ jobs:
         name: Test release security policy
         run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js
 
+      - &rust_cache
+        name: Cache Rust Android toolchain and TinyASR static library
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.rustup/toolchains/1.93.0-x86_64-unknown-linux-gnu
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            .onyx-build/tinyasr
+          key: tinyasr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tinyasr.sh', 'android/build.gradle') }}
+
+      - &rust_build
+        name: Build arm64 TinyASR C API
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" bash scripts/build-tinyasr.sh
+
       - &config
         name: Validate private build configuration
         env:
@@ -136,6 +152,7 @@ jobs:
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk "$APK"
           python3 scripts/verify_release_apk.py "$APK"
+          python3 scripts/verify-tinyasr.py "$APK"
 
       - name: Publish APK to GitHub Releases
         if: github.ref == 'refs/heads/main'
@@ -199,6 +216,8 @@ jobs:
       - *mirrors
       - *install
       - *security_tests
+      - *rust_cache
+      - *rust_build
       - *config
       - name: Prepare Trailer test APK
         id: release
@@ -242,6 +261,8 @@ jobs:
       - *mirrors
       - *install
       - *security_tests
+      - *rust_cache
+      - *rust_build
       - *config
       - name: Prepare Motion test APK
         id: release
@@ -254,5 +275,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: v2.0.19-motion.20
+          APK: ${{ steps.release.outputs.apk }}
+        run: *draft_upload
+
+  tinyasr:
+    if: github.ref == 'refs/heads/feat/tinyasr-live-captions'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: *gradle_env
+    steps:
+      - *checkout
+      - *node
+      - *java
+      - *gradle
+      - *mirrors
+      - *install
+      - *security_tests
+      - *rust_cache
+      - *rust_build
+      - *config
+      - name: Prepare Live Captions test APK
+        id: release
+        run: echo "apk=Onyx-v2.0.21-tinyasr.1.apk" >> "$GITHUB_OUTPUT"
+      - name: Test caption pipeline
+        run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest
+      - *assemble
+      - *verify
+      - name: Upload verified Live Captions APK to private draft
+        if: success() && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v2.0.21-tinyasr.1
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload
