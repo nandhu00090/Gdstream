@@ -324,3 +324,51 @@ test('only the permission-protected SDK receiver may accept external FCM deliver
     expect(verify({component}).status).not.toBe(0);
   }
 });
+
+test.each(['PATH', 'latest', '20.0', 'installed', 'failed'])(
+  'TinyASR selects the pinned NDK and resolves sdkmanager (%s)', mode => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tinyasr-'));
+    const sdk = path.join(dir, 'Android SDK');
+    const ndk = path.join(sdk, 'ndk/27.1.12297006');
+    const bin = path.join(dir, 'bin');
+    const write = (file, body) => {
+      fs.mkdirSync(path.dirname(file), {recursive: true});
+      fs.writeFileSync(file, body, {mode: 0o755});
+    };
+    try {
+      const source = fs.readFileSync(path.join(root, 'scripts/build-tinyasr.sh'), 'utf8');
+      const script = path.join(dir, 'scripts/build-tinyasr.sh');
+      write(script, source);
+      const cache = path.join(dir, '.onyx-build/tinyasr');
+      write(path.join(cache, 'revision'), source.match(/^rev=(\w+)/m)[1]);
+      for (const file of ['libtinyasr.a', 'tinyasr.h']) write(path.join(cache, file), 'cached');
+      write(path.join(dir, '.cargo/bin/rustup'), '#!/bin/bash\necho "$*"');
+      const tools = path.join(dir, 'tools/toolchains/llvm/prebuilt/linux-x86_64/bin');
+      write(path.join(tools, 'llvm-nm'), '#!/bin/bash\necho "0000 T tinyasr_session_push"');
+      write(path.join(tools, 'aarch64-linux-android24-clang'), '#!/bin/bash\nexit 1');
+      const install = [
+        '#!/bin/bash', 'set -eu', 'read -r answer', '[[ "$answer" == y ]]',
+        '[[ "$(command -v sdkmanager)" == "$0" ]]',
+        '[[ "$1" == "--sdk_root=$ANDROID_SDK_ROOT" && "$2" == "ndk;27.1.12297006" ]]',
+        'echo "$0"', mode === 'failed' ? 'exit 42' : 'cp -r "$HOME/tools" "$ANDROID_NDK_HOME"',
+      ].join('\n');
+      fs.mkdirSync(path.dirname(ndk), {recursive: true});
+      const latest = path.join(sdk, 'cmdline-tools/latest/bin/sdkmanager');
+      const versioned = path.join(sdk, 'cmdline-tools/20.0/bin/sdkmanager');
+      const onPath = path.join(bin, 'sdkmanager');
+      write(versioned, install);
+      if (mode !== '20.0') write(latest, install);
+      if (mode === 'PATH') write(onPath, install);
+      if (mode === 'installed') fs.symlinkSync(path.join(dir, 'tools'), ndk);
+      const result = spawnSync('bash', [script], {encoding: 'utf8', timeout: 10000,
+        env: {HOME: dir, ANDROID_SDK_ROOT: sdk, PATH: bin + ':/usr/bin:/bin'}});
+      expect(result.status).toBe(mode === 'failed' ? 42 : 0);
+      if (mode === 'failed') return;
+      const output = result.stdout.trim().split('\n');
+      expect(output.pop()).toContain('--component cargo --target aarch64-linux-android');
+      expect(output).toEqual(mode === 'installed' ? [] : [mode === 'PATH' ? onPath : mode === '20.0' ? versioned : latest]);
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);

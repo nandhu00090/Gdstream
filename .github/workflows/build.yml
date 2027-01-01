@@ -109,7 +109,8 @@ jobs:
 
       - &rust_build
         name: Build arm64 TinyASR C API
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" bash scripts/build-tinyasr.sh
+        # Let the script select the pinned NDK instead of the runner's default.
+        run: env -u ANDROID_NDK_HOME bash scripts/build-tinyasr.sh
 
       - &config
         name: Validate private build configuration
