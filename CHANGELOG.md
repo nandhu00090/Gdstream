@@ -1,5 +1,11 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.8]
+
+- Live Captions waits for you to choose a download, update or installed language.
+- Captions reuse the model on pause and seek, switch to live audio if buffered audio stalls and discard stale fallback lines.
+- Model updates keep verified files available offline and clear old files safely.
+
 ## [2.0.21-tinyasr.7]
 
 - Live Captions checks for compatible language and voice detection updates every 12 hours. Failed updates keep the installed files available offline.

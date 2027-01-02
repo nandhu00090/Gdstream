@@ -57,11 +57,14 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     private val captions = LiveCaptions(reactContext)
 
     @ReactMethod
-    fun captionModels(action: String, code: String, id: String, promise: Promise) =
-        captions.manage(action, code, id, promise)
+    fun captionModels(action: String, code: String, id: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread { captions.manage(action, code, id, promise) }
+    }
 
     @ReactMethod
-    fun cancelCaptionDownload() = captions.cancel()
+    fun cancelCaptionDownload() {
+        UiThreadUtil.runOnUiThread { captions.cancel() }
+    }
 
     @ReactMethod
     fun setLiveCaptions(language: String, external: Boolean, token: String,

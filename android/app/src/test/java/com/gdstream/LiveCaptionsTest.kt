@@ -51,6 +51,9 @@ class LiveCaptionsTest {
             val task = CaptionDownload()
             val models = CaptionModels(dir, { json })
             assertNotEquals(target, current.getValue("en").file(dir))
+            assertFalse(shared.verify(target, task))
+            assertFalse(File(target.path + ".json").exists())
+            shared.record(target, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
             assertTrue(shared.verify(target, task))
             val info = org.json.JSONObject(File(target.path + ".json").readText())
             assertEquals(shared.url, info.getString("url"))
@@ -156,6 +159,10 @@ class LiveCaptionsTest {
             val second = models.selection("fr")
             assertEquals(first.model, second.model)
             assertEquals("silero2", second.vad.readText())
+            models.prune()
+            assertFalse(first.vad.exists())
+            assertFalse(File(first.vad.path + ".json").exists())
+            assertTrue(first.model.exists())
             name = "fr-v2.tzf.gz"
             languages = """["fr-FR","fr-CA","de"]"""
             weights = gzip("third")
@@ -188,6 +195,10 @@ class LiveCaptionsTest {
             assertEquals("fr-fr", latest.code)
             assertEquals("fr-ca", models.selection("fr-ca").code)
             assertEquals("silero3", latest.vad.readText())
+            models.prune()
+            assertFalse(second.model.exists())
+            assertTrue(latest.model.exists())
+            assertTrue(latest.vad.exists())
             assertFalse(models.updating("fr"))
             mode = "broken"
             name = "changed.tzf.gz"
@@ -324,6 +335,72 @@ class LiveCaptionsTest {
         assertEquals(2, timeline.dropped)
     }
 
+    @Test fun contextStopsAtWholeUtf8TermsAndCountsOnlyRetainedNames() {
+        val name = "𠮷".repeat(1023)
+        val hints = CaptionContext("$name\nA\nAlbus", "Zoë\n" + "é".repeat(2047), "英雄")
+        assertEquals("$name / A", String(hints.roles!!, Charsets.UTF_8))
+        assertEquals(4096, hints.roles!!.size)
+        assertEquals("Zoë", String(hints.cast, Charsets.UTF_8))
+        assertEquals("英雄", String(hints.names, Charsets.UTF_8))
+        assertEquals(4, hints.terms)
+        val unbroken = CaptionContext(titles = "洋".repeat(1500))
+        assertEquals("洋".repeat(1365), String(unbroken.names, Charsets.UTF_8))
+    }
+
+    @Test fun inferenceOwnerReusesHandlesUntilSelectionChangesAndClosesOnlyOnce() {
+        val calls = mutableListOf<String>()
+        val api = object : CaptionNative {
+            override fun load(pack: String, vad: String): Long { calls.add("load"); return 11L }
+            override fun start(models: Long, code: String, roles: ByteArray?, cast: ByteArray, titles: ByteArray): Long {
+                calls.add("start $code")
+                if (code == "bad") throw UnsatisfiedLinkError("missing symbol")
+                return 12L
+            }
+            override fun stop(session: Long) { assertEquals(12L, session); calls.add("stop") }
+            override fun free(models: Long) { assertEquals(11L, models); calls.add("free") }
+        }
+        val owner = CaptionEngine { api }
+        val first = CaptionSelection("en", File("pack"), File("vad"), "en")
+        val hints = CaptionContext("Hagrid")
+        repeat(10) { assertEquals(12L, owner.acquire(first.copy(), hints)) }
+        assertEquals(listOf("load", "start en"), calls)
+        owner.acquire(first.copy(vad = File("vad2")), hints)
+        owner.close()
+        owner.close()
+        assertEquals(List(2) { listOf("load", "start en", "stop", "free") }.flatten(), calls)
+        assertThrows(UnsatisfiedLinkError::class.java) { owner.acquire(first.copy(code = "bad"), hints) }
+        owner.close()
+        assertEquals(listOf("load", "start bad", "free"), calls.takeLast(3))
+    }
+
+    @Test fun packetTimeoutIgnoresBufferingAndBufferedLeadButCatchesStarvation() {
+        val timer = CaptionWatchdog()
+        assertFalse(timer.expired(0, false, null, false))
+        assertFalse(timer.expired(30000, true, null, false))
+        assertFalse(timer.expired(31999, true, null, false))
+        assertTrue(timer.expired(32000, true, null, false))
+        assertFalse(timer.expired(32000, true, 62000, false))
+        assertFalse(timer.expired(61000, true, 62000, false))
+        assertFalse(timer.expired(62000, true, 62000, true))
+        assertFalse(timer.expired(65000, true, 62000, false))
+        assertFalse(timer.expired(67999, true, 62000, false))
+        assertTrue(timer.expired(68000, true, 62000, false))
+        assertFalse(timer.expired(68000, true, 68100, false))
+    }
+
+    @Test fun fallbackDropsStaleEpochsAndNeverQueuesMoreThanThreeSecondsOfLag() {
+        val timeline = CaptionTimeline()
+        timeline.add(listOf(CaptionCue(0, 200, "obsolete")), 10000, true)
+        assertNull(timeline.at(10000))
+        timeline.add(listOf(CaptionCue(9800, 10000, "first")), 10000, true)
+        assertEquals("first", timeline.at(10000)?.text)
+        repeat(40) { timeline.add(listOf(CaptionCue(9900, 10000, "word$it")), 10000, true) }
+        assertEquals("first", timeline.at(10000)?.text)
+        assertTrue((10000L..13000L step 50).any { timeline.at(it)?.text == "word39" })
+        assertTrue(timeline.dropped >= 39)
+        assertNull(timeline.at(16000))
+    }
+
     @Test fun denseFutureCuesAreNotEvictedByAnEntryLimit() {
         val timeline = CaptionTimeline()
         val cues = List(300) { CaptionCue(it * 100L, it * 100L + 70, "word $it") }
@@ -399,7 +476,7 @@ class LiveCaptionsTest {
             {"text":"Wait","start":1,"end":1.5},{"text":"Wait","start":3,"end":4}]}]""", 0)
         assertEquals(listOf("Dr. West!", "Wait", "Wait"), cues.map { it.text })
         val fallback = CaptionTimeline()
-        fallback.add(cues, 10000L, live = true)
+        fallback.add(cues.map { it.copy(startMs = it.startMs + 6000, endMs = it.endMs + 6000) }, 10000L, live = true)
         assertEquals("Dr. West!", fallback.at(10000)?.text)
         assertEquals("Wait", fallback.at(11450)?.text)
         assertNull(fallback.at(14300))

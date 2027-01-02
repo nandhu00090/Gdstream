@@ -3582,6 +3582,8 @@ test('live captions clear the measured Watch Next footer without restarting reco
     await enterLandscape();
     await pressControl('player_settings');
     await pressLabel('AI Live Captions (Beta)');
+    expect(manager.setLiveCaptions).not.toHaveBeenCalled();
+    await pressLabel('Use English');
     await Renderer.act(async () => { jest.advanceTimersByTime(300); });
     const get = (testID: string) => renderer.root.findByProps({testID});
     const bottom = () => StyleSheet.flatten(get('live-captions').props.style).bottom;

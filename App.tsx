@@ -6379,7 +6379,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             })}
             size={subtitleSize} bottom={captionBottom} failure={() => {
               setSelectedText(DISABLED_TRACK);
-              Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');
+              Alert.alert('Live captions unavailable', 'Could not process this audio track. Open Subtitles to retry or choose another track.');
             }} />}
 
           {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&

@@ -149,10 +149,25 @@ internal class CaptionTimeline {
                 dropped++
                 continue
             }
-            val start = if (live && lastEnd != null) maxOf(positionMs, lastEnd + 50)
-                else if (live) positionMs
-                else cue.startMs
-            val speechEnd = if (live) start + (cue.endMs - cue.startMs).coerceAtMost(4000) else cue.endMs
+            // PCM time is anchored to playback at the start of each sink epoch.
+            // Allow the 7.2s utterance window, but never replay a stale epoch.
+            if (live && positionMs - cue.endMs > 8000) {
+                late++
+                dropped++
+                continue
+            }
+            var start = cue.startMs
+            if (live) {
+                start = maxOf(positionMs, (lastEnd ?: -50) + 50)
+                if (start - positionMs > 3000) {
+                    // Keep the line already on screen and catch up to the latest final.
+                    val waiting = pending.tailMap(positionMs, false)
+                    dropped += waiting.size
+                    waiting.clear()
+                    start = maxOf(positionMs, (pending.lastEntry()?.value?.endMs ?: -50) + 50)
+                }
+            }
+            val speechEnd = if (live) start + (cue.endMs - cue.startMs).coerceAtMost(2050) else cue.endMs
             if (start < positionMs) late++
             val until = maxOf(start + 1400, speechEnd + 350)
             if (until <= positionMs || pending.containsKey(start)) {

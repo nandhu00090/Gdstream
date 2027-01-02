@@ -37,6 +37,9 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     private val inference = Executors.newSingleThreadExecutor { task ->
         Thread(null, task, "TinyASR", 4L * 1024 * 1024)
     }
+    private val engine = CaptionEngine()
+    private var clearing = false
+    private var closed = false
     @Volatile private var download: CaptionDownload? = null
     private var owner: View? = null
     private var player: ExoPlayer? = null
@@ -64,22 +67,45 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     fun cancel() { download?.cancel() }
 
     fun manage(action: String, code: String, id: String, promise: Promise) {
+        if (closed || clearing) {
+            promise.reject("CAPTION_BUSY", "Caption storage is unavailable.")
+            return
+        }
         cancel()
         val task = CaptionDownload()
         download = task
+        // Invalidate callbacks on the UI thread before queueing the barrier.
+        // Wait for native teardown on IO only, never on the playback thread.
+        val barrier = if (action == "clear") {
+            clearing = true
+            language = ""
+            stop()
+            inference.submit { engine.close() }
+        } else null
         io.execute {
             try {
+                if (barrier != null) {
+                    barrier.get()
+                    models.clear()
+                }
                 task.checkActive()
-                if (action == "clear") models.clear()
                 val catalog = models.list(action == "refresh", task)
                 if (action == "install") models.install(code, task) { received, total ->
                     emit("CAPTION_PROGRESS", id, "[$received,$total]")
                 }
                 task.checkActive()
                 if (action == "install") UiThreadUtil.runOnUiThread {
-                    val worker = CaptionTap.active
-                    if (worker != null && worker.owner === owner &&
-                        worker.selection != runCatching { models.selection(language) }.getOrNull()) reset()
+                    if (!closed && !clearing) {
+                        val worker = CaptionTap.active
+                        val changed = worker != null && worker.owner === owner &&
+                            worker.selection != runCatching { models.selection(language) }.getOrNull()
+                        if (changed) stop(evict = true)
+                        // Queue reclamation behind any previous model open/reset.
+                        inference.execute {
+                            if (!io.isShutdown) runCatching { io.execute { models.prune() } }
+                        }
+                        if (changed) update()
+                    }
                 }
                 val rows = Arguments.createArray()
                 for (key in catalog.keys) {
@@ -94,8 +120,17 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
                     })
                 }
                 promise.resolve(rows)
-            } catch (e: Exception) {
-                promise.reject("CAPTION_PACK", "Could not prepare caption files.", e)
+            } catch (failure: Throwable) {
+                if (failure is LinkageError) {
+                    UiThreadUtil.runOnUiThread {
+                        if (!closed && language.isNotEmpty()) fail()
+                    }
+                    promise.reject("CAPTION_UNAVAILABLE", "Captions unavailable on this device.", failure)
+                } else {
+                    promise.reject("CAPTION_PACK", "Could not prepare caption files.", failure)
+                }
+            } finally {
+                if (barrier != null) UiThreadUtil.runOnUiThread { clearing = false }
             }
         }
     }
@@ -114,14 +149,15 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         clock?.removeListener(this)
         clock = null
         sidecar = null
-        stop()
+        stop(evict = true)
         owner = null
         player = null
         audio = null
     }
 
     fun select(code: String, sidecar: Boolean, id: String, hints: CaptionContext) {
-        stop()
+        if (closed || clearing || (code.isEmpty() && id != token)) return
+        stop(evict = true)
         contextHints = hints
         language = code
         external = sidecar
@@ -177,9 +213,18 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         shown = null
     }
 
-    private fun stop() {
-        CaptionTap.active?.closed = true
-        CaptionTap.active = null
+    private fun fail() {
+        stop(evict = true)
+        language = ""
+        emit("CAPTION_EVENTS", token, "error")
+    }
+
+    private fun stop(evict: Boolean = false) {
+        CaptionTap.active?.takeIf { it.owner === owner }?.let {
+            it.closed = true
+            CaptionTap.active = null
+        }
+        if (evict) inference.execute { runCatching { engine.close() } }
         buffer?.stop()
         buffer = null
         handler.removeCallbacks(tick)
@@ -197,6 +242,10 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         if (!media.isEmpty) tap.periodUs = media.getPeriod(source.currentPeriodIndex, period).positionInWindowUs
         tap.positionUs = position * 1000L
         tap.atEnd = source.duration > 0 && source.bufferedPosition >= source.duration
+        if (!tap.healthy(position, source.isPlaying)) {
+            fail()
+            return
+        }
         val cue = timeline.at(position)
         val now = SystemClock.elapsedRealtime()
         if (now >= nextStatsMs) {
@@ -227,21 +276,16 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     private fun update() {
         val source = clock ?: return
         val view = owner ?: return
-        if (language.isEmpty()) return
+        if (language.isEmpty() || clearing || closed) return
         if (!source.playWhenReady || source.playbackState == Player.STATE_IDLE ||
             source.playbackState == Player.STATE_ENDED ||
             source.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
-            stop()
+            stop(evict = source.playbackState == Player.STATE_ENDED)
             return
         }
         if (CaptionTap.active != null) return
-        val id = token
         val selection = runCatching { models.selection(language) }.getOrNull()
-        if (selection == null) {
-            language = ""
-            emit("CAPTION_EVENTS", id, "error")
-            return
-        }
+        if (selection == null) return fail()
         lateinit var worker: CaptionWorker
         worker = CaptionWorker(view, external, selection, contextHints) { cues, live ->
             UiThreadUtil.runOnUiThread {
@@ -258,22 +302,21 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         present()
         buffer?.start()
         inference.execute {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             try {
-                worker.run()
-            } catch (e: Exception) {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                worker.run(engine)
+            } catch (failure: Throwable) {
+                runCatching { engine.close() }
                 UiThreadUtil.runOnUiThread {
-                    if (CaptionTap.active === worker) {
-                        stop()
-                        language = ""
-                        emit("CAPTION_EVENTS", id, "error")
-                    }
+                    if (CaptionTap.active === worker) fail()
                 }
             }
         }
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         cancel()
         player?.let { release(it) }
         io.shutdown()

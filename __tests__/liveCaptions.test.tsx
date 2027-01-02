@@ -4,6 +4,9 @@ import Renderer, {act} from 'react-test-renderer';
 import {captionContext, captionLanguage} from '../src/player/liveCaptions';
 
 const TestButton = ({children}: any) => children;
+const tapCaption = (tree: Renderer.ReactTestRenderer, label: string) => act(async () => {
+  tree.root.findAllByType(TestButton).find(b => b.findByType(Text).props.children.join('').includes(label))!.props.onPress();
+});
 const api = {captionModels: jest.fn(), setLiveCaptions: jest.fn(), cancelCaptionDownload: jest.fn()};
 NativeModules.VideoPlayerManager = api;
 const {LiveCaptionOverlay, CaptionMenu} = require('../src/player/LiveCaptionControls');
@@ -118,6 +121,9 @@ test('existing English users see cancellable update progress and start on the ne
   let tree!: Renderer.ReactTestRenderer;
   await act(async () => { tree = Renderer.create(<CaptionMenu Button={TestButton} select={select} track={{language: 'eng'}}/>); });
   await act(async () => { tree.root.findByType(TestButton).props.onPress(); });
+  expect(api.captionModels).toHaveBeenCalledTimes(1);
+  expect(select).not.toHaveBeenCalled();
+  await tapCaption(tree, 'Update English');
   expect(api.captionModels).toHaveBeenLastCalledWith('install', 'en', expect.any(String));
   expect(select).not.toHaveBeenCalled();
   const id = api.captionModels.mock.calls[1][2];
@@ -138,6 +144,9 @@ test('upgrades an active non-English pack or VAD without selecting the suggested
     tree = Renderer.create(<CaptionMenu Button={TestButton} active="ta" track={{language: 'en'}} select={select}/>);
   });
   await act(async () => { tree.root.findByType(TestButton).props.onPress(); });
+  expect(api.captionModels).toHaveBeenCalledTimes(1);
+  expect(select).not.toHaveBeenCalled();
+  await tapCaption(tree, 'Update Tamil');
   expect(api.captionModels).toHaveBeenLastCalledWith('install', 'ta', expect.any(String));
   expect(select).not.toHaveBeenCalled();
   expect(tree.root.findAllByType(Text).some(t => t.props.children.join('').includes('Use Tamil'))).toBe(true);
@@ -156,7 +165,37 @@ test('a failed update keeps the installed pack playable and never downloads an u
   expect(api.captionModels).toHaveBeenCalledTimes(1);
   const tamil = tree.root.findAllByType(TestButton).find(b => b.findByType(Text).props.children.join('').includes('Tamil'));
   await act(async () => { tamil!.props.onPress(); });
+  expect(api.captionModels).toHaveBeenCalledTimes(1);
+  expect(select).not.toHaveBeenCalled();
+  await tapCaption(tree, 'Update Tamil');
   expect(api.captionModels).toHaveBeenLastCalledWith('install', 'ta', expect.any(String));
   expect(select).toHaveBeenCalledWith('ta', false, pending);
+  await act(async () => tree.unmount());
+});
+
+test('opening and refreshing the picker only suggests an installed pack until Use is pressed', async () => {
+  api.captionModels.mockClear().mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+  const select = jest.fn();
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    tree = Renderer.create(<CaptionMenu Button={TestButton} track={{language: 'ta'}} select={select}/>);
+  });
+  await tapCaption(tree, 'Live Captions');
+  await tapCaption(tree, 'Refresh languages');
+  expect(api.captionModels.mock.calls.map(([action]) => action)).toEqual(['list', 'refresh']);
+  expect(select).not.toHaveBeenCalled();
+  await tapCaption(tree, 'Use Tamil');
+  expect(select).toHaveBeenCalledWith('ta', true, rows);
+  await act(async () => tree.unmount());
+});
+
+test('a missing native library ends preparation with a device message', async () => {
+  const select = jest.fn();
+  api.captionModels.mockClear().mockRejectedValueOnce({code: 'CAPTION_UNAVAILABLE'});
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => { tree = Renderer.create(<CaptionMenu Button={TestButton} select={select}/>); });
+  await tapCaption(tree, 'Live Captions');
+  expect(tree.root.findAllByType(Text).some(t => t.props.children === 'Live captions unavailable on this device.')).toBe(true);
+  expect(select).not.toHaveBeenCalled();
   await act(async () => tree.unmount());
 });

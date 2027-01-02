@@ -7,6 +7,23 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.SampleQueue
 import java.util.concurrent.ArrayBlockingQueue
 
+// Uses the advancing player clock, so buffering, pause and external-audio
+// synchronization holds cannot expire a healthy stream.
+internal class CaptionWatchdog {
+    private var since: Long? = null
+    private var previousPacket: Long? = null
+
+    fun expired(position: Long, playing: Boolean, packet: Long?, busy: Boolean): Boolean {
+        if (!playing || busy || packet != previousPacket || (packet != null && packet > position)) {
+            previousPacket = packet
+            since = null
+            return false
+        }
+        val start = since ?: position.also { since = it }
+        return position - start >= if (packet == null) 2000L else 3000L
+    }
+}
+
 internal data class CaptionPacket(val format: Format, val ptsUs: Long, val bytes: ByteArray)
 
 /**
@@ -25,11 +42,36 @@ internal class CaptionBuffer(player: ExoPlayer, private val worker: CaptionWorke
     @Volatile var periodUs = 0L
     @Volatile var atEnd = false
 
+    @Volatile private var lastPacketMs: Long? = null
+    private val watchdog = CaptionWatchdog()
+    private var pcmSince = 0L
+    private var pcmSequence = -1L
+
+    // Called from the player's application looper. If neither source works,
+    // terminate this selection instead of leaving a blank overlay indefinitely.
+    fun healthy(position: Long, playing: Boolean): Boolean {
+        worker.playbackMs = position
+        if (worker.fallback) {
+            val sequence = worker.pcm.offered
+            if (!playing || sequence != pcmSequence) {
+                pcmSince = position
+                pcmSequence = sequence
+            }
+            return position - pcmSince < 5000L
+        }
+        if (!worker.inputEnded && !worker.unavailable && watchdog.expired(position, playing, lastPacketMs,
+                worker.packets.isNotEmpty() || (worker.decodedMs ?: Long.MIN_VALUE) > position)) {
+            worker.unavailable = true
+            stop()
+        }
+        return true
+    }
+
     fun start() { handler.post(this) }
     fun stop() { handler.removeCallbacks(this) }
 
     override fun run() {
-        if (worker.closed || worker.fallback || worker.inputEnded) return
+        if (worker.closed || worker.unavailable || worker.fallback || worker.inputEnded) return
         var delay = 60L
         try {
             val selected = renderers.firstNotNullOfOrNull { it.stream }
@@ -40,8 +82,9 @@ internal class CaptionBuffer(player: ExoPlayer, private val worker: CaptionWorke
                 }
                 reader?.let {
                     val more = it.copy(positionUs, periodUs, worker.packets)
+                    it.lastCopiedMs?.let { pts -> lastPacketMs = pts }
                     if (more) delay = 10L
-                    else if (atEnd && it.exhausted) worker.inputEnded = true
+                    else if (atEnd && it.exhausted && it.lastCopiedMs != null) worker.inputEnded = true
                 }
             }
         } catch (failure: Exception) {
@@ -99,6 +142,8 @@ internal class CaptionQueueReader(private val queue: SampleQueue, private val of
         ByteArray::class.java, Int::class.java).apply { isAccessible = true }
     private var next = 0
     private var fromUs: Long? = null
+    var lastCopiedMs: Long? = null
+        private set
     var exhausted = false
         private set
 
@@ -140,6 +185,7 @@ internal class CaptionQueueReader(private val queue: SampleQueue, private val of
                 val bytes = ByteArray(lengths[i])
                 node = read.invoke(null, node, starts[i], bytes, bytes.size)
                 if (!out.offer(CaptionPacket(f, pts, bytes))) return false
+                lastCopiedMs = pts / 1000L
                 budget -= bytes.size
             }
             next++

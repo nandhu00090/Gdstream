@@ -55,20 +55,16 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
       const result: Language[] = await api.captionModels(action, target?.code || '', id);
       if (request.current !== id) return;
       setRows(result);
-      const automatic = captionLanguage(result, track);
-      const selected = result.find(l => l.code === (active || choice));
       if (action === 'install' && target && result.some(l => l.ready && l.code === target.code)) {
         if (target.code !== active) select(target.code, follow, result);
       } else if (action === 'list' || action === 'refresh') {
         const manual = active || (action === 'refresh' ? choice : undefined);
-        const row = manual ? selected : automatic;
+        // Listing and refreshing can suggest a language, never start a transfer or playback.
         choose(manual);
-        showPicker(!row);
-        if (row?.update) await load('install', row, !manual);
-        else if (action === 'list' && !active && row?.ready) select(row.code, true, result);
+        showPicker(!(manual ? result.some(l => l.code === manual) : captionLanguage(result, track)));
       }
-    } catch {
-      if (request.current === id) setFailed(action);
+    } catch (error: any) {
+      if (request.current === id) setFailed(error?.code === 'CAPTION_UNAVAILABLE' ? 'unavailable' : action);
     } finally {
       if (request.current === id) {
         request.current = '';
@@ -97,11 +93,12 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
     }, !!active)}
     {expanded && <View style={styles.panel}>
       {busy ? button((busy === 'install' ? transfer + ' ' + progress : 'Preparing…') + ' · Cancel', cancel, false, 'cancel')
+        : failed === 'unavailable' ? <Text style={styles.label}>Live captions unavailable on this device.</Text>
         : failed ? button('Couldn’t prepare captions · Retry', () => load(failed))
         : <>
-          {chosen && !picker && button(chosen.update ? 'Update ' + label(chosen) :
+          {chosen && !picker && button(chosen.update ? 'Update ' + label(chosen) + (active === chosen.code ? '' : ' and enable') :
             chosen.ready ? 'Use ' + label(chosen) :
-            'Download ' + label(chosen) + ' + voice detection (~32–40 MiB)',
+            'Download ' + label(chosen) + ' + voice detection and enable (~32–40 MiB)',
             () => chosen.ready && !chosen.update ? select(chosen.code, !choice, rows) : load('install'), chosen.code === active)}
           {chosen?.ready && chosen.update && !picker && !active &&
             button('Use installed ' + label(chosen), () => select(chosen.code, !choice, rows))}
@@ -110,8 +107,6 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
             button(label(row) + (row.update ? ' · Update' : row.ready ? ' · Installed' : ''), () => {
               choose(row.code);
               showPicker(false);
-              if (row.update) load('install', row, false);
-              else if (row.ready) select(row.code, false, rows);
             }, row.code === chosen?.code, row.code))}
           {!picker && button('Refresh languages', () => load('refresh'))}
           {!picker && button('Clear downloaded packs', () => {

@@ -1,0 +1,294 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 9f85f06..efcf26a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -24,3 +24,3 @@ opt-level = 3
+ lto = "thin"
+ codegen-units = 1
+-panic = "abort"
++panic = "unwind"
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+index 15ed6f3..93222df 100644
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -156,4 +156,6 @@ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code
+ void tinyasr_session_set_context(tinyasr_session *s, const char *title, const char *description,
+                                  const char *caption, float score);
++/* Onyx extension: reset streaming state, preserving context. Returns 1 on success. */
++int tinyasr_session_reset(tinyasr_session *s);
+ void tinyasr_session_free(tinyasr_session *s);
+
+diff --git a/src/ffi.rs b/src/ffi.rs
+index fbd21be..8be4561 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -236,8 +236,36 @@ pub fn events_json(ev: &[Event]) -> String {
+ }
+
++// Android JNI uses this C surface. Catch before the non-unwinding ABI
++// boundary. Pointer returns become null, status returns become zero.
++#[cfg(panic = "abort")]
++compile_error!("The Android TinyASR bridge requires panic=unwind");
++
++fn guarded<T: Default>(f: impl FnOnce() -> T) -> T {
++    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_default()
++}
++
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_reset(s: *mut CSession) -> i32 {
++    guarded(|| {
++        // SAFETY: JNI owns an exclusive session until session_free.
++        let Some(s) = (unsafe { as_mut_checked(s) }) else { return 0 };
++        s.out.clear();
++        i32::from(s.s.reset_stream())
++    })
++}
++
++#[test]
++fn android_guard_contains_panics_and_rejects_null_reset() {
++    assert!(guarded(|| -> *mut CSession { panic!("injected failure") }).is_null());
++    assert_eq!(guarded(|| -> i32 { panic!("injected failure") }), 0);
++    assert_eq!(unsafe { tinyasr_session_reset(core::ptr::null_mut()) }, 0);
++}
++
+ /// Version of the library (its API and the model files it reads).
+ #[unsafe(no_mangle)]
+ pub extern "C" fn tinyasr_version() -> u32 {
+-    crate::version()
++    guarded(|| {
++        crate::version()
++    })
+ }
+
+@@ -284,24 +312,26 @@ pub unsafe extern "C" fn tinyasr_load_file(
+     err_len: usize,
+ ) -> *mut CModels {
+-    let r = (|| {
+-        // SAFETY: caller passes null or NUL-terminated UTF-8 path strings.
+-        let asr = unsafe { path(asr_path) }?;
+-        let vad = unsafe { path(vad_path) }?;
+-        if asr.is_empty() {
+-            return Err("no recognizer model");
+-        }
+-        if vad.is_empty() {
+-            return Err("no VAD model");
+-        }
+-        Models::load_file(asr, vad)
+-    })();
+-    match r {
+-        Ok(m) => Box::into_raw(Box::new(CModels { m: Arc::new(m) })),
+-        Err(e) => {
+-            // SAFETY: err is null or has err_len bytes.
+-            unsafe { put_err(e, err, err_len) };
+-            core::ptr::null_mut()
++    guarded(|| {
++        let r = (|| {
++            // SAFETY: caller passes null or NUL-terminated UTF-8 path strings.
++            let asr = unsafe { path(asr_path) }?;
++            let vad = unsafe { path(vad_path) }?;
++            if asr.is_empty() {
++                return Err("no recognizer model");
++            }
++            if vad.is_empty() {
++                return Err("no VAD model");
++            }
++            Models::load_file(asr, vad)
++        })();
++        match r {
++            Ok(m) => Box::into_raw(Box::new(CModels { m: Arc::new(m) })),
++            Err(e) => {
++                // SAFETY: err is null or has err_len bytes.
++                unsafe { put_err(e, err, err_len) };
++                core::ptr::null_mut()
++            }
+         }
+-    }
++    })
+ }
+
+@@ -376,8 +406,10 @@ pub unsafe extern "C" fn tinyasr_set_para(
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_free(m: *mut CModels) {
+-    if !m.is_null() && m.is_aligned() {
+-        // SAFETY: m came from tinyasr_load / tinyasr_load_file.
+-        drop(unsafe { Box::from_raw(m) });
+-    }
++    guarded(|| {
++        if !m.is_null() && m.is_aligned() {
++            // SAFETY: m came from tinyasr_load / tinyasr_load_file.
++            drop(unsafe { Box::from_raw(m) });
++        }
++    })
+ }
+
+@@ -385,11 +417,13 @@ pub unsafe extern "C" fn tinyasr_free(m: *mut CModels) {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_set_threads(m: *mut CModels, threads: u32) {
+-    // SAFETY: m is null or came from tinyasr_load.
+-    #[cfg(feature = "std")]
+-    if let Some(cm) = unsafe { as_ref_checked(m as *const CModels) } {
+-        cm.m.set_threads_shared(threads as usize);
+-    }
+-    #[cfg(not(feature = "std"))]
+-    let _ = (m, threads);
++    guarded(|| {
++        // SAFETY: m is null or came from tinyasr_load.
++        #[cfg(feature = "std")]
++        if let Some(cm) = unsafe { as_ref_checked(m as *const CModels) } {
++            cm.m.set_threads_shared(threads as usize);
++        }
++        #[cfg(not(feature = "std"))]
++        let _ = (m, threads);
++    })
+ }
+
+@@ -479,27 +513,29 @@ pub unsafe extern "C" fn tinyasr_session_new(
+     err_len: usize,
+ ) -> *mut CSession {
+-    // SAFETY: m is null or came from tinyasr_load.
+-    let Some(cm) = (unsafe { as_ref_checked(m) }) else {
+-        return core::ptr::null_mut();
+-    };
+-    let mut opt = Options::default();
+-    if beam > 0 {
+-        opt.beam = beam as usize;
+-    }
+-    opt.low_cpu = low_cpu != 0;
+-    if let Some(c) = clock {
+-        opt.clock = Some(Box::new(move || c()));
+-    }
+-    let m_arc = Arc::clone(&cm.m);
+-    // SAFETY: `m_arc` is stored in `CSession._m` after `s`, so the heap allocation outlives `s` and is never moved.
+-    let m_ref: &'static Models = unsafe { &*Arc::as_ptr(&m_arc) };
+-    // SAFETY: lang is null or NUL-terminated; err is null or has err_len bytes.
+-    match Session::new(m_ref, unsafe { text(lang) }, opt) {
+-        Ok(s) => Box::into_raw(Box::new(CSession { s, out: Vec::new(), _m: m_arc })),
+-        Err(e) => {
+-            unsafe { put_err(&e, err, err_len) };
+-            core::ptr::null_mut()
++    guarded(|| {
++        // SAFETY: m is null or came from tinyasr_load.
++        let Some(cm) = (unsafe { as_ref_checked(m) }) else {
++            return core::ptr::null_mut();
++        };
++        let mut opt = Options::default();
++        if beam > 0 {
++            opt.beam = beam as usize;
+         }
+-    }
++        opt.low_cpu = low_cpu != 0;
++        if let Some(c) = clock {
++            opt.clock = Some(Box::new(move || c()));
++        }
++        let m_arc = Arc::clone(&cm.m);
++        // SAFETY: `m_arc` is stored in `CSession._m` after `s`, so the heap allocation outlives `s` and is never moved.
++        let m_ref: &'static Models = unsafe { &*Arc::as_ptr(&m_arc) };
++        // SAFETY: lang is null or NUL-terminated; err is null or has err_len bytes.
++        match Session::new(m_ref, unsafe { text(lang) }, opt) {
++            Ok(s) => Box::into_raw(Box::new(CSession { s, out: Vec::new(), _m: m_arc })),
++            Err(e) => {
++                unsafe { put_err(&e, err, err_len) };
++                core::ptr::null_mut()
++            }
++        }
++    })
+ }
+
+@@ -507,13 +543,15 @@ pub unsafe extern "C" fn tinyasr_session_new(
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32, n: usize) -> *const c_char {
+-    // SAFETY: s is null or came from tinyasr_session_new; pcm is null or points to n floats.
+-    let Some(s) = (unsafe { as_mut_checked(s) }) else {
+-        return core::ptr::null();
+-    };
+-    let Some(pcm) = (unsafe { samples(pcm, n) }) else {
+-        return core::ptr::null();
+-    };
+-    let e = events_json(&s.s.push(pcm));
+-    put(&mut s.out, &e)
++    guarded(|| {
++        // SAFETY: s is null or came from tinyasr_session_new; pcm is null or points to n floats.
++        let Some(s) = (unsafe { as_mut_checked(s) }) else {
++            return core::ptr::null();
++        };
++        let Some(pcm) = (unsafe { samples(pcm, n) }) else {
++            return core::ptr::null();
++        };
++        let e = events_json(&s.s.push(pcm));
++        put(&mut s.out, &e)
++    })
+ }
+
+@@ -521,10 +559,12 @@ pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32,
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_finish(s: *mut CSession) -> *const c_char {
+-    // SAFETY: s is null or came from tinyasr_session_new.
+-    let Some(s) = (unsafe { as_mut_checked(s) }) else {
+-        return core::ptr::null();
+-    };
+-    let e = events_json(&s.s.finish());
+-    put(&mut s.out, &e)
++    guarded(|| {
++        // SAFETY: s is null or came from tinyasr_session_new.
++        let Some(s) = (unsafe { as_mut_checked(s) }) else {
++            return core::ptr::null();
++        };
++        let e = events_json(&s.s.finish());
++        put(&mut s.out, &e)
++    })
+ }
+
+@@ -548,19 +588,23 @@ pub unsafe extern "C" fn tinyasr_session_set_context(
+     score: f32,
+ ) {
+-    // SAFETY: s is null or came from tinyasr_session_new; strings are null or NUL-terminated UTF-8.
+-    let Some(s) = (unsafe { as_mut_checked(s) }) else {
+-        return;
+-    };
+-    let (t, d, c) = unsafe { (text(title), text(description), text(caption)) };
+-    let sources = [(t, 2.0f32), (c, 1.3f32), (d, 1.0f32)];
+-    s.s.set_context(&sources, score);
++    guarded(|| {
++        // SAFETY: s is null or came from tinyasr_session_new; strings are null or NUL-terminated UTF-8.
++        let Some(s) = (unsafe { as_mut_checked(s) }) else {
++            return;
++        };
++        let (t, d, c) = unsafe { (text(title), text(description), text(caption)) };
++        let sources = [(t, 2.0f32), (c, 1.3f32), (d, 1.0f32)];
++        s.s.set_context(&sources, score);
++    })
+ }
+
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_free(s: *mut CSession) {
+-    if !s.is_null() && s.is_aligned() {
+-        // SAFETY: s came from tinyasr_session_new.
+-        drop(unsafe { Box::from_raw(s) });
+-    }
++    guarded(|| {
++        if !s.is_null() && s.is_aligned() {
++            // SAFETY: s came from tinyasr_session_new.
++            drop(unsafe { Box::from_raw(s) });
++        }
++    })
+ }
+
+diff --git a/src/session.rs b/src/session.rs
+index d362987..d775800 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -109,4 +109,14 @@ pub struct Session<'m> {
+
+ impl<'m> Session<'m> {
++    // Reset decoder, VAD, punctuation and the sample clock. Keep the same
++    // weights, options and previously compiled language-specific bias graph.
++    pub(crate) fn reset_stream(&mut self) -> bool {
++        let opt = core::mem::take(&mut self.opt);
++        let Ok(mut next) = Self::new(self.m, self.lang(), opt) else { return false };
++        next.ctx_graph = self.ctx_graph.take();
++        *self = next;
++        true
++    }
++
+     /// `lang`: the one language to recognize in: a code of [`Models::langs`], or a plain language the model has variants
+     /// of ("uz": its first, "uz-Latn"). No language (""), a list, or a language the model does not have is an

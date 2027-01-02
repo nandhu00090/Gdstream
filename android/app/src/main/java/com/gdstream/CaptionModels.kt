@@ -31,7 +31,8 @@ internal data class CaptionPack(
     }
 
     fun verify(target: File, task: CaptionDownload): Boolean {
-        if (target.length() == 0L) return false
+        val metadata = File(target.path + ".json")
+        if (!metadata.isFile || target.length() == 0L) return false
         val digest = MessageDigest.getInstance("SHA-256")
         target.inputStream().use { input ->
             val bytes = ByteArray(65536)
@@ -43,12 +44,6 @@ internal data class CaptionPack(
             }
         }
         val sha = digest.digest().hex()
-        val metadata = File(target.path + ".json")
-        if (!metadata.exists()) {
-            if (sha256 != null) return false
-            record(target, sha)
-            return true
-        }
         return runCatching {
             val info = JSONObject(metadata.readText())
             info.getString("url") == url && info.getInt("version") == version && info.getString("sha256") == sha &&
@@ -87,12 +82,14 @@ internal class CaptionModels(
     private var desired = emptyMap<String, CaptionPack>()
     @Volatile private var installed = emptyMap<String, CaptionPack>()
     private var initialized = false
-    private val verified = mutableMapOf<CaptionPack, Pair<Long, Long>>()
+    private data class Stamp(val bytes: Long, val modified: Long, val metadata: Long)
+    private fun stamp(file: File) = Stamp(file.length(), file.lastModified(), File(file.path + ".json").lastModified())
+    private val verified = mutableMapOf<CaptionPack, Stamp>()
 
     private fun valid(pack: CaptionPack, task: CaptionDownload): Boolean {
         val file = pack.file(dir)
         if (!file.isFile) return false
-        val stamp = file.length() to file.lastModified()
+        val stamp = stamp(file)
         if (verified[pack] == stamp) return true
         if (!pack.verify(file, task)) return false
         verified[pack] = stamp
@@ -115,14 +112,7 @@ internal class CaptionModels(
             val local = runCatching { resolvePacks(index.readText(), version()) }.getOrNull()
                 ?: catalog.legacyPacks()
             installed = local.filterValues { valid(it, task) }
-            // Reclaim obsolete generations only on cold start, when no worker
-            // can still be opening one of the previous snapshot's files.
-            val keep = installed.values.toSet().map { it.file(dir).name }.toSet()
-            val modelFile = Regex("[0-9]+-[0-9a-f]{64}(-[0-9a-f]{64})?([.]json)?")
-            if (keep.isNotEmpty() && installed.size == local.size) {
-                dir.listFiles()?.filter { modelFile.matches(it.name) && it.name.removeSuffix(".json") !in keep }
-                    ?.forEach { it.delete() }
-            }
+            if (installed.size == local.size) prune()
             initialized = true
         } else {
             installed = installed.filterValues { valid(it, task) }
@@ -215,11 +205,23 @@ internal class CaptionModels(
                 task.checkActive()
                 pack.record(target, checksum)
                 check(temp.renameTo(target))
-                verified[pack] = target.length() to target.lastModified()
+                verified[pack] = stamp(target)
             }
         } finally {
             temp.delete()
         }
+    }
+
+    // Only on the IO executor, after any worker opening an old generation
+    // has exited. Keep shared packs while even one installed language uses them.
+    fun prune() {
+        val keep = installed.values.toSet()
+        if (keep.isEmpty()) return
+        val names = keep.map { it.file(dir).name }.toSet()
+        val format = Regex("[0-9]+-[0-9a-f]{64}(-[0-9a-f]{64})?([.]json)?")
+        dir.listFiles()?.filter { format.matches(it.name) && it.name.removeSuffix(".json") !in names }
+            ?.forEach { it.delete() }
+        verified.keys.retainAll(keep)
     }
 
     fun clear() {

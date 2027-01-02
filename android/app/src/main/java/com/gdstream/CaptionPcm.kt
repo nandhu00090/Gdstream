@@ -18,6 +18,8 @@ internal class CaptionPcm(capacity: Int = 48) {
     private val slots = Array(capacity) { Slot() }
     @Volatile private var read = 0
     @Volatile private var write = 0
+    @Volatile var offered = 0L
+        private set
     val epoch = AtomicInteger()
 
     fun offer(input: ByteBuffer, rate: Int, channels: Int, floating: Boolean) {
@@ -44,6 +46,7 @@ internal class CaptionPcm(capacity: Int = 48) {
                 slot.floating = floating
                 slot.epoch = generation
                 write = next
+                offered++
             }
         } finally {
             input.position(original)

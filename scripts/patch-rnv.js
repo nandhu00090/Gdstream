@@ -4,6 +4,14 @@ const { patchAudioFocus } = require('./patch-audio-focus');
 const { patchPlayerLifecycle } = require('./patch-player-lifecycle');
 const { patchIsoPlayer } = require('./patch-iso-player');
 
+// Check the resulting source as well as the anchors. npm postinstall can
+// run repeatedly against an already patched dependency.
+function requireCount(source, pattern, count, label) {
+  const actual = typeof pattern === 'string'
+    ? source.split(pattern).length - 1 : [...source.matchAll(pattern)].length;
+  if (actual !== count) throw new Error(`RNV patch ${label}: expected ${count} matches, got ${actual}`);
+}
+
 const targets = [
   path.join(
     __dirname,
@@ -154,19 +162,23 @@ const emitterFile = path.join(videoJava, 'common/react/VideoEventEmitter.kt');
 function patchOnce(file, anchor, replacement) {
   const source = fs.readFileSync(file, 'utf8');
   if (source.includes(replacement)) return;
-  if (!source.includes(anchor)) throw new Error('Missing track metadata anchor in ' + file);
+  requireCount(source, anchor, 1, file);
   fs.writeFileSync(file, source.replace(anchor, replacement));
 }
 // Keep the same fields on load and on track-change events in Fabric's codegen schema.
 const eventSpec = path.join(__dirname, '../node_modules/react-native-video/src/specs/VideoNativeComponent.ts');
 const schema = fs.readFileSync(eventSpec, 'utf8');
 const trackEvent = /((?:audioTracks|textTracks): \{\n    index: Int32;)(?!\n    displayLanguage)/g;
-fs.writeFileSync(eventSpec, schema.replace(trackEvent, `$1
+const patchedSchema = schema.replace(trackEvent, `$1
     displayLanguage?: string;
     codecs?: string;
     channelCount?: Int32;
     isDefault?: boolean;
-    forced?: boolean;`));
+    forced?: boolean;`);
+for (const kind of ['audio', 'text']) {
+  requireCount(patchedSchema, kind + 'Tracks: {\n    index: Int32;\n    displayLanguage?: string;\n    codecs?: string;\n    channelCount?: Int32;\n    isDefault?: boolean;\n    forced?: boolean;', 2, kind + ' event schema');
+}
+fs.writeFileSync(eventSpec, patchedSchema);
 patchOnce(eventSpec, '  hasAudioFocus: boolean;', '  hasAudioFocus: boolean;\n  focusChange?: Int32;');
 patchOnce(emitterFile, 'onAudioFocusChanged: (hasFocus: Boolean) -> Unit',
   'onAudioFocusChanged: (hasFocus: Boolean, focusChange: Int) -> Unit');
@@ -261,8 +273,19 @@ for (const file of targets) {
       'getMethod("bindAudioPlayer", Object.class, Context.class, String.class, String.class, Object.class)')
       .replace('invoke(null, player, themedReactContext, audioTrackType, audioTrackValue);',
         'invoke(null, player, themedReactContext, audioTrackType, audioTrackValue, this);');
+    requireCount(content, newTrackSnippet, 1, 'flat track selection');
+    requireCount(content, renderersReplacement, 1, 'PCM audio sink');
+    requireCount(content, newSubtitleMethod, 1, 'transparent subtitles');
+    requireCount(content, 'applyTransparentSubtitleStyle(exoPlayerView);\n        updateSubtitleButtonVisibility();', 4, 'subtitle refresh');
+    requireCount(content, 'GD_AUDIO_FALLBACK', 1, 'decoder failure fallback');
+    requireCount(content, '.setExceedAudioConstraintsIfNecessary(true)', 1, 'audio constraints');
+    requireCount(content, /^ +Track (track|textTrack) = new Track\(\);\n +\1\.setSourceFormat\(format\);/gm, 3, 'source formats');
+    requireCount(content, 'getMethod("bindAudioPlayer", Object.class, Context.class, String.class, String.class, Object.class)', 1, 'caption player binding');
+    requireCount(content, 'invoke(null, player, themedReactContext, audioTrackType, audioTrackValue, this);', 1, 'caption owner');
     fs.writeFileSync(file, content, 'utf8');
     console.log('Patched Dolby Vision / HDR selector & Subtitles in:', file);
+  } else {
+    throw new Error('Missing RNV player ' + file);
   }
 }
 

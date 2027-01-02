@@ -13,7 +13,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
-  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.7'],
+  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.8'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
 ];
 function lintWorkflow(source, file) {
@@ -72,6 +72,21 @@ test('only main publishes production APKs to the public OTA channel', () => {
   expect(artifacts).toHaveLength(1);
   expect(artifacts[0].if).toBe(false);
   expect(artifacts[0].with['retention-days']).toBe(1);
+});
+
+test('main and drafts build locked TinyASR before packaging and main retains caption coverage', () => {
+  const {jobs} = parseDocument(read('build.yml')).toJS();
+  for (const [name, job] of Object.entries(jobs)) {
+    const runs = job.steps.map(step => step.run || '');
+    const rust = runs.findIndex(run => run.includes('scripts/build-tinyasr.sh'));
+    expect(rust).toBeGreaterThan(0);
+    expect(job.steps[rust - 1].with.key).toContain('scripts/tinyasr/Cargo.lock');
+    expect(runs.findIndex(run => run.includes('assembleRelease'))).toBeGreaterThan(rust);
+    expect(runs.some(run => run.includes('liveCaptions.test.tsx'))).toBe(true);
+    if (name === 'build' || name === 'tinyasr') {
+      expect(runs.some(run => run.includes('LiveCaptionsTest') && run.includes('CaptionBufferTest'))).toBe(true);
+    }
+  }
 });
 
 test('the Android release version matches the package, lockfile and release notes', () => {
@@ -345,13 +360,20 @@ test.each(['PATH', 'latest', '20.0', 'installed', 'failed'])(
       const cache = path.join(dir, '.onyx-build/tinyasr');
       const patch = fs.readFileSync(path.join(root, 'scripts/tinyasr-dialogue.patch'));
       write(path.join(dir, 'scripts/tinyasr-dialogue.patch'), patch);
-      const sha = createHash('sha256').update(patch).digest('hex');
+      const hash = createHash('sha256').update(patch);
+      for (const file of ['ffi.patch', 'Cargo.lock']) {
+        const bytes = fs.readFileSync(path.join(root, 'scripts/tinyasr', file));
+        write(path.join(dir, 'scripts/tinyasr', file), bytes);
+        hash.update(bytes);
+      }
+      const sha = hash.digest('hex');
+      write(path.join(cache, 'source/Cargo.toml'), 'cached');
       write(path.join(cache, 'revision'), source.match(/^rev=(\w+)/m)[1] + '-' + sha);
       write(path.join(cache, 'libtinyasr.a'), 'cached');
       write(path.join(cache, 'tinyasr.h'), 'void tinyasr_session_set_context(...);');
       write(path.join(dir, '.cargo/bin/rustup'), '#!/bin/bash\necho "$*"');
       const tools = path.join(dir, 'tools/toolchains/llvm/prebuilt/linux-x86_64/bin');
-      write(path.join(tools, 'llvm-nm'), '#!/bin/bash\necho "0000 T tinyasr_session_push"\necho "0000 T tinyasr_session_set_context"');
+      write(path.join(tools, 'llvm-nm'), '#!/bin/bash\necho "0000 T tinyasr_session_reset"\necho "0000 T tinyasr_session_push"\necho "0000 T tinyasr_session_set_context"');
       write(path.join(tools, 'aarch64-linux-android24-clang'), '#!/bin/bash\nexit 1');
       const install = [
         '#!/bin/bash', 'set -eu', 'read -r answer', '[[ "$answer" == y ]]',
@@ -372,6 +394,7 @@ test.each(['PATH', 'latest', '20.0', 'installed', 'failed'])(
       expect(result.status).toBe(mode === 'failed' ? 42 : 0);
       if (mode === 'failed') return;
       const output = result.stdout.trim().split('\n');
+      expect(output.pop()).toContain('cargo test --locked --offline');
       expect(output.pop()).toContain('--component cargo --target aarch64-linux-android');
       expect(output).toEqual(mode === 'installed' ? [] : [mode === 'PATH' ? onPath : mode === '20.0' ? versioned : latest]);
     } finally {

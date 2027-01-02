@@ -94,7 +94,7 @@ jobs:
 
       - &security_tests
         name: Test release security policy
-        run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js
+        run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js __tests__/liveCaptions.test.tsx
 
       - &rust_cache
         name: Cache Rust Android toolchain and TinyASR static library
@@ -105,7 +105,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             .onyx-build/tinyasr
-          key: tinyasr-v11-context-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tinyasr.sh', 'scripts/tinyasr-dialogue.patch', 'android/build.gradle') }}
+          key: tinyasr-v11-context-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tinyasr.sh', 'scripts/tinyasr-dialogue.patch', 'scripts/tinyasr/ffi.patch', 'scripts/tinyasr/Cargo.lock', 'android/build.gradle') }}
 
       - &rust_build
         name: Build arm64 TinyASR C API
@@ -130,6 +130,10 @@ jobs:
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: node scripts/build-config.cjs from-actions
+
+      - &caption_tests
+        name: Test caption pipeline
+        run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest --tests com.gdstream.CaptionBufferTest
 
       - name: Prepare versioned changelog
         id: release
@@ -298,9 +302,8 @@ jobs:
       - *config
       - name: Prepare Live Captions test APK
         id: release
-        run: echo "apk=Onyx-v2.0.21-tinyasr.7.apk" >> "$GITHUB_OUTPUT"
-      - name: Test caption pipeline
-        run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest --tests com.gdstream.CaptionBufferTest
+        run: echo "apk=Onyx-v2.0.21-tinyasr.8.apk" >> "$GITHUB_OUTPUT"
+      - *caption_tests
       - *assemble
       - *verify
       - name: Upload verified Live Captions APK to private draft
@@ -308,6 +311,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.21-tinyasr.7
+          TAG: v2.0.21-tinyasr.8
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload
