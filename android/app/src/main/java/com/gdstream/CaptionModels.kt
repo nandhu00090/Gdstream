@@ -1,39 +1,33 @@
 package com.gdstream
 
-import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.io.InterruptedIOException
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
-private const val BASE = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/"
-private const val MIB = 1024L * 1024
-internal const val VAD = "silero-vad"
-
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
-internal data class CaptionPack(val url: String, val version: Int) {
-    val id = url.substringAfterLast('/').substringBefore('.') + "@v$version"
+// sha256 and size describe the compressed remote object. The sidecar below
+// records the digest of the uncompressed bytes consumed by TinyASR.
+internal data class CaptionPack(
+    val url: String, val version: Int, val sha256: String? = null, val size: Long? = null
+) {
+    val id = url.substringAfterLast('/').substringBefore(".tzf") + "@v$version"
 
     fun file(dir: File): File {
         val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
-        return File(dir, "$version-" + digest.hex())
+        return File(dir, "$version-" + digest.hex() + (sha256?.let { "-$it" } ?: ""))
     }
 
-    // The upstream catalog has no digest field. Record SHA-256 of the actual
-    // unpacked bytes, including when adopting an existing URL/version keyed file.
     fun record(target: File, checksum: String) {
-        val temp = File(target.path + ".json.part")
-        temp.writeText(JSONObject().put("url", url).put("version", version)
-            .put("sha256", checksum).toString())
-        check(temp.renameTo(File(target.path + ".json")))
+        File(target.path + ".json").replaceText(JSONObject().put("url", url).put("version", version)
+            .put("sha256", checksum).put("downloadSha256", sha256).put("downloadSize", size).toString())
     }
 
     fun verify(target: File, task: CaptionDownload): Boolean {
@@ -51,82 +45,51 @@ internal data class CaptionPack(val url: String, val version: Int) {
         val sha = digest.digest().hex()
         val metadata = File(target.path + ".json")
         if (!metadata.exists()) {
+            if (sha256 != null) return false
             record(target, sha)
             return true
         }
         return runCatching {
             val info = JSONObject(metadata.readText())
-            info.getString("url") == url && info.getInt("version") == version && info.getString("sha256") == sha
+            info.getString("url") == url && info.getInt("version") == version && info.getString("sha256") == sha &&
+                (sha256 == null || info.getString("downloadSha256") == sha256 && info.getLong("downloadSize") == size)
         }.getOrDefault(false)
     }
 }
 
-private val sharedEnglish = CaptionPack(BASE + "models/en-ru-uk.tzf.gz", 10)
+internal data class CaptionSelection(val id: String, val model: File, val vad: File, val code: String)
 
-internal fun resolvePacks(json: String, version: Int): Map<String, CaptionPack> {
-    val entries = JSONArray(json)
-    val best = linkedMapOf<String, CaptionPack>()
-    val allowed = Regex("[A-Za-z0-9_-]+[.](tzf|onnx)[.]gz")
-    for (i in 0 until entries.length()) {
-        val item = entries.getJSONObject(i)
-        val minimum = item.getInt("version")
-        if (minimum !in 1..version) continue
-        val url = item.getString("model")
-        val prefix = BASE + "models/"
-        if (!url.startsWith(prefix) || !allowed.matches(url.removePrefix(prefix))) continue
-        val languages = item.getJSONArray("languages")
-        for (j in 0 until languages.length()) {
-            val code = languages.getString(j).lowercase().replace('_', '-')
-            if (code == "tinylid" || code == "tinypar" || code.isBlank()) continue
-            if ((code == VAD) != url.endsWith(".onnx.gz")) continue
-            if (minimum > (best[code]?.version ?: 0)) best[code] = CaptionPack(url, minimum)
-        }
-    }
-    // v11 lists only regional codes on the English model. TinyASR accepts
-    // "en" for its first dialect. Keep exact dialect matches and the shared ru/uk pack.
-    val standalone = best["en-us"]
-    if (standalone != null && standalone.version > (best["en"]?.version ?: 0)) best["en"] = standalone
-    require(VAD in best && best.size > 1)
-    return best
-}
-
-internal class CaptionDownload {
-    @Volatile private var cancelled = false
-    @Volatile private var call: Call? = null
-
-    fun cancel() {
-        cancelled = true
-        call?.cancel()
-    }
-
-    fun checkActive() {
-        if (cancelled) throw InterruptedIOException("Cancelled")
-    }
-
-    fun fetch(client: OkHttpClient, url: String, consume: (InputStream, Long) -> Unit) {
-        val request = client.newCall(Request.Builder().url(url).header("Accept-Encoding", "identity").build())
-        call = request
-        checkActive()
-        request.execute().use { response ->
-            check(response.isSuccessful && response.request.url.isHttps)
-            val body = requireNotNull(response.body)
-            consume(body.byteStream(), body.contentLength())
-        }
+private fun checkLoadable(selection: CaptionSelection) {
+    val handle = TinyAsr.load(selection.model.path, selection.vad.path)
+    check(handle != 0L)
+    try {
+        val session = TinyAsr.start(handle, selection.code, null, byteArrayOf(), byteArrayOf())
+        check(session != 0L)
+        TinyAsr.stop(session)
+    } finally {
+        TinyAsr.free(handle)
     }
 }
 
-/** Disk operations run on a single IO executor. Only completed files are visible
- * to the recognition thread. A cached catalog is sufficient in airplane mode. */
-internal class CaptionModels(private val dir: File) {
-    private val client by lazy {
-        OkHttpClient.Builder().followSslRedirects(false).readTimeout(30, TimeUnit.SECONDS).build()
-    }
-    private val manifest = File(dir, "models.json")
-    @Volatile private var catalog = emptyMap<String, CaptionPack>()
-
+/** Only the IO executor changes the catalog or installed index. A playback
+ * reset reads one immutable snapshot, even during a two-file upgrade. */
+internal class CaptionModels(
+    private val dir: File,
+    private val fallback: () -> String,
+    private val version: () -> Int = { TinyAsr.version() },
+    private val now: () -> Long = { System.currentTimeMillis() },
+    private val validate: (CaptionSelection) -> Unit = ::checkLoadable,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .followSslRedirects(false).connectTimeout(5, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+) {
+    private val catalog by lazy { CaptionCatalog(dir, client, version(), fallback, now) }
+    private val index = File(dir, "installed.json")
+    private var desired = emptyMap<String, CaptionPack>()
+    @Volatile private var installed = emptyMap<String, CaptionPack>()
+    private var initialized = false
     private val verified = mutableMapOf<CaptionPack, Pair<Long, Long>>()
 
-    private fun installed(pack: CaptionPack, task: CaptionDownload): Boolean {
+    private fun valid(pack: CaptionPack, task: CaptionDownload): Boolean {
         val file = pack.file(dir)
         if (!file.isFile) return false
         val stamp = file.length() to file.lastModified()
@@ -136,90 +99,135 @@ internal class CaptionModels(private val dir: File) {
         return true
     }
 
-    fun ready(task: CaptionDownload): Set<CaptionPack> =
-        catalog.values.toSet().filterTo(mutableSetOf()) { installed(it, task) }
-
-    fun updating(pack: CaptionPack): Boolean =
-        pack.url.endsWith("/en.tzf.gz") && sharedEnglish.file(dir).isFile
+    private fun publish(packs: Map<String, CaptionPack>) {
+        val entries = JSONArray()
+        for ((pack, codes) in packs.keys.groupBy { packs.getValue(it) }) {
+            entries.put(JSONObject().put("languages", JSONArray(codes)).put("model", pack.url)
+                .put("version", pack.version).put("sha256", pack.sha256).put("size", pack.size))
+        }
+        index.replaceText(entries.toString())
+        installed = packs
+    }
 
     fun list(refresh: Boolean, task: CaptionDownload): Map<String, CaptionPack> {
         dir.mkdirs()
-        val version = TinyAsr.version()
-        val cached = runCatching { resolvePacks(manifest.readText(), version) }.getOrNull()
-        val outdated = version >= 11 && cached?.get("en") == sharedEnglish
-        if (!refresh && cached != null && !outdated) {
-            catalog = cached
-            return cached
-        }
-        try {
-            task.fetch(client, BASE + "models.json") { stream, _ ->
-                val json = stream.bufferedReader().use { it.readText() }
-                val available = resolvePacks(json, version)
-                check(version < 11 || available["en"] != sharedEnglish)
-                val temp = File(dir, "models.tmp")
-                temp.writeText(json)
-                task.checkActive()
-                check(temp.renameTo(manifest))
-                catalog = available
+        if (!initialized) {
+            val local = runCatching { resolvePacks(index.readText(), version()) }.getOrNull()
+                ?: catalog.legacyPacks()
+            installed = local.filterValues { valid(it, task) }
+            // Reclaim obsolete generations only on cold start, when no worker
+            // can still be opening one of the previous snapshot's files.
+            val keep = installed.values.toSet().map { it.file(dir).name }.toSet()
+            val modelFile = Regex("[0-9]+-[0-9a-f]{64}(-[0-9a-f]{64})?([.]json)?")
+            if (keep.isNotEmpty() && installed.size == local.size) {
+                dir.listFiles()?.filter { modelFile.matches(it.name) && it.name.removeSuffix(".json") !in keep }
+                    ?.forEach { it.delete() }
             }
-        } catch (error: Exception) {
-            // Existing downloads still work offline. Retry the migration next time.
-            task.checkActive()
-            if (refresh || cached == null) throw error
-            catalog = cached
+            initialized = true
+        } else {
+            installed = installed.filterValues { valid(it, task) }
         }
-        return catalog
+        desired = catalog.list(refresh, task)
+        return installed + desired
     }
 
-    fun selection(language: String): CaptionSelection {
-        val snapshot = catalog
-        val pack = snapshot.getValue(language)
-        return CaptionSelection(pack.id, pack.file(dir), snapshot.getValue(VAD).file(dir))
+    // A new pack can replace a generic language with dialects or vice versa.
+    // Use the actual code from the snapshot being opened, including on rollback.
+    private fun localCode(language: String, snapshot: Map<String, CaptionPack>): String {
+        if (language in snapshot) return language
+        val base = captionBase(language)
+        return snapshot.keys.firstOrNull { captionBase(it) == base } ?: language
     }
+
+    fun ready(language: String): Boolean =
+        VAD in installed && localCode(language, installed) in installed
+
+    fun updating(language: String): Boolean {
+        if (catalog.offline || !ready(language)) return false
+        val next = desired[localCode(language, desired)] ?: return false
+        return next != installed[localCode(language, installed)] || desired[VAD] != installed[VAD]
+    }
+
+    private fun selection(language: String, snapshot: Map<String, CaptionPack>): CaptionSelection {
+        val code = localCode(language, snapshot)
+        val pack = snapshot.getValue(code)
+        return CaptionSelection(pack.id, pack.file(dir), snapshot.getValue(VAD).file(dir), code)
+    }
+
+    fun selection(language: String): CaptionSelection = selection(language, installed)
 
     fun install(language: String, task: CaptionDownload, progress: (Long, Long) -> Unit) {
-        val needed = listOf(language, VAD).map { catalog.getValue(it) }.filterNot { installed(it, task) }
-        var done = 0L
-        for ((index, pack) in needed.withIndex()) {
-            val target = pack.file(dir)
-            val temp = File(dir, "download.part")
-            try {
-                task.fetch(client, pack.url) { input, length ->
-                    val later = if (index + 1 < needed.size) 2 * MIB else 0L
-                    var received = 0L
-                    var reportAt = 0L
-                    val counted = object : FilterInputStream(input) {
-                        override fun read(b: ByteArray, off: Int, len: Int): Int {
-                            task.checkActive()
-                            val n = super.read(b, off, len)
-                            if (n > 0) received += n
-                            if (received >= reportAt) {
-                                progress(done + received, if (length > 0) done + length + later else -1L)
-                                reportAt = received + 256 * 1024
-                            }
-                            return n
-                        }
-                    }
-                    val checksum = unpack(counted, temp, task)
-                    task.checkActive()
-                    pack.record(target, checksum)
-                    check(temp.renameTo(target))
-                    verified[pack] = target.length() to target.lastModified()
-                    done += received
-                }
-            } finally {
-                temp.delete()
+        if (ready(language) && !updating(language)) return
+        try {
+            val model = desired.getValue(localCode(language, desired))
+            val vad = desired.getValue(VAD)
+            val needed = listOf(model, vad).filterNot { valid(it, task) }
+            val total = needed.sumOf { requireNotNull(it.size) }
+            var done = 0L
+            for (pack in needed) {
+                download(pack, task) { received -> progress(done + received, total) }
+                done += requireNotNull(pack.size)
             }
+            val changed = desired.filterValues { it == model || it == vad }
+            val bases = changed.keys.mapTo(mutableSetOf(), ::captionBase)
+            val next = installed.filterKeys { captionBase(it) !in bases } + changed
+            task.checkActive()
+            validate(selection(language, next))
+            task.checkActive()
+            publish(next)
+        } catch (error: Exception) {
+            task.checkActive()
+            // First installs need a retry. Upgrades can use the intact old pair.
+            if (!ready(language)) throw error
+        }
+    }
+
+    private fun download(pack: CaptionPack, task: CaptionDownload, progress: (Long) -> Unit) {
+        val target = pack.file(dir)
+        val temp = File(dir, "download.part")
+        val size = requireNotNull(pack.size)
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            task.fetch(client, pack.url).use { response ->
+                val body = requireNotNull(response.body)
+                check(body.contentLength() < 0 || body.contentLength() == size)
+                var received = 0L
+                var reportAt = 0L
+                val counted = object : FilterInputStream(DigestInputStream(body.byteStream(), digest)) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        task.checkActive()
+                        val n = super.read(b, off, len)
+                        if (n > 0) received += n
+                        check(received <= size)
+                        if (received >= reportAt) {
+                            progress(received)
+                            reportAt = received + 256 * 1024
+                        }
+                        return n
+                    }
+                    override fun read(): Int {
+                        val byte = ByteArray(1)
+                        return if (read(byte, 0, 1) < 0) -1 else byte[0].toInt() and 255
+                    }
+                }
+                val checksum = unpack(counted, temp, task)
+                check(received == size && digest.digest().hex() == pack.sha256)
+                task.checkActive()
+                pack.record(target, checksum)
+                check(temp.renameTo(target))
+                verified[pack] = target.length() to target.lastModified()
+            }
+        } finally {
+            temp.delete()
         }
     }
 
     fun clear() {
+        installed = emptyMap()
         verified.clear()
-        dir.listFiles()?.filter { it != manifest }?.forEach { check(it.delete()) }
+        dir.listFiles()?.filter { it.name !in setOf("models.json", "catalog.json") }?.forEach { check(it.delete()) }
     }
 }
-
-internal data class CaptionSelection(val id: String, val model: File, val vad: File)
 
 internal fun unpack(input: InputStream, temp: File, task: CaptionDownload): String {
     val digest = MessageDigest.getInstance("SHA-256")

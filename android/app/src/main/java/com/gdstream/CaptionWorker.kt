@@ -13,7 +13,6 @@ internal class CaptionWorker(
     val external: Boolean,
     val selection: CaptionSelection,
     val hints: CaptionContext,
-    private val language: String,
     private val emit: (List<CaptionCue>, Boolean) -> Unit
 ) {
     val packets = ArrayBlockingQueue<CaptionPacket>(96)
@@ -33,15 +32,8 @@ internal class CaptionWorker(
     fun run() {
         if (closed) return
         val models = TinyAsr.load(selection.model.path, selection.vad.path)
-        if (models == 0L) {
-            // The C loader reports a single failure for both files.
-            if (!closed) {
-                selection.model.delete()
-                selection.vad.delete()
-            }
-            error("Invalid pack")
-        }
-        val speech = CaptionSpeech(models, language, hints, { closed }, { throughMs, mode, gap ->
+        check(models != 0L) { "Invalid pack" }
+        val speech = CaptionSpeech(models, selection.code, hints, { closed }, { throughMs, mode, gap ->
             decodedMs = throughMs
             mix = mode
             if (gap) gaps++

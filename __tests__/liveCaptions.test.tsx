@@ -127,3 +127,36 @@ test('existing English users see cancellable update progress and start on the ne
   expect(select).toHaveBeenCalledWith('en', true, installed);
   await act(async () => tree.unmount());
 });
+
+test('upgrades an active non-English pack or VAD without selecting the suggested audio language', async () => {
+  const select = jest.fn();
+  const pending = [{...rows[0], ready: true}, {...rows[1], update: true}];
+  const updated = pending.map(item => ({...item, update: false}));
+  api.captionModels.mockClear().mockResolvedValueOnce(pending).mockResolvedValueOnce(updated);
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    tree = Renderer.create(<CaptionMenu Button={TestButton} active="ta" track={{language: 'en'}} select={select}/>);
+  });
+  await act(async () => { tree.root.findByType(TestButton).props.onPress(); });
+  expect(api.captionModels).toHaveBeenLastCalledWith('install', 'ta', expect.any(String));
+  expect(select).not.toHaveBeenCalled();
+  expect(tree.root.findAllByType(Text).some(t => t.props.children.join('').includes('Use Tamil'))).toBe(true);
+  await act(async () => tree.unmount());
+});
+
+test('a failed update keeps the installed pack playable and never downloads an uninstalled language', async () => {
+  const select = jest.fn();
+  const pending = [rows[0], {...rows[1], update: true}];
+  api.captionModels.mockClear().mockResolvedValueOnce(pending).mockResolvedValueOnce(pending);
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    tree = Renderer.create(<CaptionMenu Button={TestButton} track={{language: 'und'}} select={select}/>);
+  });
+  await act(async () => { tree.root.findByType(TestButton).props.onPress(); });
+  expect(api.captionModels).toHaveBeenCalledTimes(1);
+  const tamil = tree.root.findAllByType(TestButton).find(b => b.findByType(Text).props.children.join('').includes('Tamil'));
+  await act(async () => { tamil!.props.onPress(); });
+  expect(api.captionModels).toHaveBeenLastCalledWith('install', 'ta', expect.any(String));
+  expect(select).toHaveBeenCalledWith('ta', false, pending);
+  await act(async () => tree.unmount());
+});

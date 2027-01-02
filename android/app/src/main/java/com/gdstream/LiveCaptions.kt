@@ -28,7 +28,11 @@ internal object CaptionTap {
 }
 
 internal class LiveCaptions(private val context: ReactApplicationContext) : Player.Listener {
-    private val models = CaptionModels(File(context.noBackupFilesDir, "tinyasr"))
+    private val models by lazy {
+        CaptionModels(File(context.noBackupFilesDir, "tinyasr"), fallback = {
+            context.assets.open("tinyasr/models.json").bufferedReader().use { it.readText() }
+        })
+    }
     private val io = Executors.newSingleThreadExecutor()
     private val inference = Executors.newSingleThreadExecutor { task ->
         Thread(null, task, "TinyASR", 4L * 1024 * 1024)
@@ -72,18 +76,21 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
                     emit("CAPTION_PROGRESS", id, "[$received,$total]")
                 }
                 task.checkActive()
-                val ready = models.ready(task)
-                task.checkActive()
+                if (action == "install") UiThreadUtil.runOnUiThread {
+                    val worker = CaptionTap.active
+                    if (worker != null && worker.owner === owner &&
+                        worker.selection != runCatching { models.selection(language) }.getOrNull()) reset()
+                }
                 val rows = Arguments.createArray()
-                for ((key, pack) in catalog) {
+                for (key in catalog.keys) {
                     if (key == VAD) continue
                     val locale = Locale.forLanguageTag(key.substringBefore('-'))
                     rows.pushMap(Arguments.createMap().apply {
                         putString("code", key)
                         putString("name", locale.getDisplayLanguage(Locale.ENGLISH))
                         putString("iso3", runCatching { locale.isO3Language }.getOrDefault(""))
-                        putBoolean("ready", pack in ready && catalog[VAD] in ready)
-                        putBoolean("update", pack !in ready && models.updating(pack))
+                        putBoolean("ready", models.ready(key))
+                        putBoolean("update", models.updating(key))
                     })
                 }
                 promise.resolve(rows)
@@ -236,7 +243,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
             return
         }
         lateinit var worker: CaptionWorker
-        worker = CaptionWorker(view, external, selection, contextHints, language) { cues, live ->
+        worker = CaptionWorker(view, external, selection, contextHints) { cues, live ->
             UiThreadUtil.runOnUiThread {
                 if (CaptionTap.active === worker) {
                     if (cues.isEmpty()) timeline.flushLive()

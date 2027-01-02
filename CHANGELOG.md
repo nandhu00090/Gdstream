@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.7]
+
+- Live Captions checks for compatible language and voice detection updates every 12 hours. Failed updates keep the installed files available offline.
+
 ## [2.0.21-tinyasr.6]
 
 - AI Live Captions now uses TinyASR v11 and offers an in-player update to the standalone English pack.

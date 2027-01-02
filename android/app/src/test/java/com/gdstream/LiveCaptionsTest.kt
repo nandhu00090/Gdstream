@@ -10,6 +10,7 @@ import java.util.zip.GZIPOutputStream
 import kotlin.math.*
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class LiveCaptionsTest {
     @Test fun resolvesCompatibleSharedModelsAndSkipsHelpers() {
@@ -48,8 +49,7 @@ class LiveCaptionsTest {
             val target = shared.file(dir)
             target.writeText("test")
             val task = CaptionDownload()
-            val models = CaptionModels(dir)
-            assertTrue(models.updating(current.getValue("en")))
+            val models = CaptionModels(dir, { json })
             assertNotEquals(target, current.getValue("en").file(dir))
             assertTrue(shared.verify(target, task))
             val info = org.json.JSONObject(File(target.path + ".json").readText())
@@ -61,6 +61,141 @@ class LiveCaptionsTest {
             assertFalse(shared.verify(target, task))
             models.clear()
             assertTrue(dir.listFiles()!!.isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun compatibleVariantsWinEvenWhenTheSharedPackIsListedFirst() {
+        val base = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+        val rows = resolvePacks("""[
+            {"languages":["silero-vad"],"version":10,"model":"${base}silero_vad.onnx.gz"},
+            {"languages":["en","ru","uk"],"version":10,"model":"${base}shared.tzf.gz"},
+            {"languages":["en-GB","en-US"],"version":10,"model":"${base}standalone.tzf.gz"},
+            {"languages":["de"],"version":11,"model":"http://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/de.tzf.gz"},
+            {"languages":["fr"],"version":11,"model":"${base}../fr.tzf.gz"},
+            {"languages":["en"],"version":12,"model":"${base}future.tzf.gz"}
+        ]""", 11)
+        assertEquals("${base}standalone.tzf.gz", rows.getValue("en").url)
+        assertEquals(rows["en"], rows["en-gb"])
+        assertEquals(rows["ru"], rows["uk"])
+        assertFalse("de" in rows || "fr" in rows)
+    }
+
+    @Test fun refreshDetectsReplacedWeightsOn304AndCommitsOnlyVerifiedPairs() {
+        val dir = java.nio.file.Files.createTempDirectory("caption-upgrade").toFile()
+        val base = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+        var now = 1_000_000_000L
+        var name = "fr.tzf.gz"
+        var languages = """["fr","de"]"""
+        var mode = "online"
+        fun gzip(text: String) = ByteArrayOutputStream().also {
+            GZIPOutputStream(it).use { stream -> stream.write(text.toByteArray()) }
+        }.toByteArray()
+        var weights = gzip("first")
+        var detector = gzip("silero1")
+        val requests = mutableListOf<String>()
+        fun manifest() = """[
+            {"languages":["silero-vad"],"version":10,"model":"${base}vad.onnx.gz"},
+            {"languages":$languages,"version":10,"model":"$base$name"}
+        ]"""
+        fun entry(file: String, data: ByteArray): String {
+            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            return """{"path":"models/$file","lfs":{"oid":"$sha","size":${data.size}}}"""
+        }
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val path = req.url.pathSegments.last()
+            requests.add(path)
+            if (mode == "offline") throw java.io.IOException("offline")
+            val unchanged = path == "models.json" && req.header("If-None-Match") == "\"$name\""
+            val data = when (path) {
+                "models.json" -> when {
+                    unchanged -> ""
+                    mode == "broken" -> "[]"
+                    else -> manifest()
+                }.toByteArray()
+                "models" -> """[${entry(name, weights)},${entry("vad.onnx.gz", detector)}]""".toByteArray()
+                name -> if (mode == "wrongHash") gzip("other") else weights
+                "vad.onnx.gz" -> if (mode == "short") detector.copyOf(4) else detector
+                else -> error("unexpected request")
+            }
+            okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if (unchanged) 304 else 200).message("OK").header("ETag", "\"$name\"")
+                .body(data.toResponseBody()).build()
+        }.build()
+        fun manager() = CaptionModels(dir, { manifest() }, { 11 }, { now },
+            { check(mode != "invalid") }, http)
+        val task = CaptionDownload()
+        try {
+            var models = manager()
+            mode = "offline"
+            assertTrue("fr" in models.list(false, task)) // bundled fallback only
+            assertFalse(models.ready("fr"))
+            mode = "online"
+            models.list(true, task)
+            models.install("fr", task) { _, _ -> }
+            val first = models.selection("fr")
+            assertEquals("first", first.model.readText())
+            assertTrue(models.ready("de"))
+            assertFalse(models.updating("fr"))
+            requests.clear()
+            models = manager()
+            models.list(false, task)
+            assertTrue(requests.isEmpty())
+            now += 12 * 60 * 60_000L
+            detector = gzip("silero2")
+            models.list(false, task)
+            assertEquals(listOf("models.json", "models"), requests)
+            assertTrue(models.updating("fr"))
+            mode = "short"
+            models.install("fr", task) { _, _ -> }
+            assertEquals(first, models.selection("fr"))
+            mode = "online"
+            requests.clear()
+            models.install("fr", task) { _, _ -> }
+            assertEquals(listOf("vad.onnx.gz"), requests)
+            val second = models.selection("fr")
+            assertEquals(first.model, second.model)
+            assertEquals("silero2", second.vad.readText())
+            name = "fr-v2.tzf.gz"
+            languages = """["fr-FR","fr-CA","de"]"""
+            weights = gzip("third")
+            detector = gzip("silero3")
+            models.list(true, task)
+            assertTrue(models.updating("fr"))
+            assertTrue(models.updating("fr-ca"))
+            assertEquals("fr", models.selection("fr-ca").code)
+            val cancelled = CaptionDownload()
+            assertThrows(InterruptedIOException::class.java) {
+                models.install("fr", cancelled) { _, _ -> cancelled.cancel() }
+            }
+            for (failure in listOf("wrongHash", "short", "invalid")) {
+                mode = failure
+                models.install("fr", task) { _, _ -> }
+                assertEquals(second, models.selection("fr"))
+                assertTrue(dir.listFiles()!!.none { it.name.endsWith(".part") })
+            }
+            mode = "offline"
+            now += 24 * 60 * 60_000L
+            models = manager()
+            models.list(false, task)
+            assertFalse(models.updating("fr"))
+            assertEquals(second, models.selection("fr"))
+            mode = "online"
+            models.list(true, task)
+            models.install("de", task) { _, _ -> }
+            val latest = models.selection("fr")
+            assertEquals("third", latest.model.readText())
+            assertEquals("fr-fr", latest.code)
+            assertEquals("fr-ca", models.selection("fr-ca").code)
+            assertEquals("silero3", latest.vad.readText())
+            assertFalse(models.updating("fr"))
+            mode = "broken"
+            name = "changed.tzf.gz"
+            models.list(true, task)
+            assertEquals(latest, models.selection("fr"))
+            assertEquals("${base}fr-v2.tzf.gz", manager().list(false, task).getValue("fr-ca").url)
+            models.clear()
+            assertFalse(models.ready("fr"))
         } finally { dir.deleteRecursively() }
     }
 

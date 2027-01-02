@@ -56,15 +56,16 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
       if (request.current !== id) return;
       setRows(result);
       const automatic = captionLanguage(result, track);
+      const selected = result.find(l => l.code === (active || choice));
       if (action === 'install' && target && result.some(l => l.ready && l.code === target.code)) {
-        select(target.code, follow, result);
-      } else if (action === 'list') {
-        if (!active && automatic?.ready) select(automatic.code, true, result);
-        else {
-          choose(active);
-          showPicker(!active && !automatic);
-          if (!active && automatic?.update) await load('install', automatic, true);
-        }
+        if (target.code !== active) select(target.code, follow, result);
+      } else if (action === 'list' || action === 'refresh') {
+        const manual = active || (action === 'refresh' ? choice : undefined);
+        const row = manual ? selected : automatic;
+        choose(manual);
+        showPicker(!row);
+        if (row?.update) await load('install', row, !manual);
+        else if (action === 'list' && !active && row?.ready) select(row.code, true, result);
       }
     } catch {
       if (request.current === id) setFailed(action);
@@ -82,6 +83,7 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
     }
   }, [prompt]);
 
+  const transfer = chosen?.update ? 'Updating ' + chosen.name : 'Downloading';
   const button = (title: string, onPress: () => void, selected = false, key = title) =>
     <Button key={key} catalog touchScaleOnly accessibilityRole="button" accessibilityState={{selected}}
       style={[styles.row, selected && styles.selected]} onPress={onPress}>
@@ -94,19 +96,22 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
       expand(!expanded);
     }, !!active)}
     {expanded && <View style={styles.panel}>
-      {busy ? button((busy === 'install' ? (chosen?.update ? 'Updating English ' : 'Downloading ') + progress : 'Preparing…') + ' · Cancel', cancel, false, 'cancel')
+      {busy ? button((busy === 'install' ? transfer + ' ' + progress : 'Preparing…') + ' · Cancel', cancel, false, 'cancel')
         : failed ? button('Couldn’t prepare captions · Retry', () => load(failed))
         : <>
-          {chosen && !picker && button(chosen.ready ? 'Use ' + label(chosen) :
-            chosen.update ? 'Update ' + label(chosen) + ' (~34 MiB)' :
+          {chosen && !picker && button(chosen.update ? 'Update ' + label(chosen) :
+            chosen.ready ? 'Use ' + label(chosen) :
             'Download ' + label(chosen) + ' + voice detection (~32–40 MiB)',
-            () => chosen.ready ? select(chosen.code, !choice, rows) : load('install'), chosen.code === active)}
+            () => chosen.ready && !chosen.update ? select(chosen.code, !choice, rows) : load('install'), chosen.code === active)}
+          {chosen?.ready && chosen.update && !picker && !active &&
+            button('Use installed ' + label(chosen), () => select(chosen.code, !choice, rows))}
           {button(picker ? 'Close languages' : 'Choose language', () => showPicker(!picker))}
           {picker && [...rows].sort((a, b) => a.name.localeCompare(b.name)).map(row =>
-            button(label(row) + (row.ready ? ' · Installed' : ''), () => {
+            button(label(row) + (row.update ? ' · Update' : row.ready ? ' · Installed' : ''), () => {
               choose(row.code);
               showPicker(false);
-              if (row.ready) select(row.code, false, rows);
+              if (row.update) load('install', row, false);
+              else if (row.ready) select(row.code, false, rows);
             }, row.code === chosen?.code, row.code))}
           {!picker && button('Refresh languages', () => load('refresh'))}
           {!picker && button('Clear downloaded packs', () => {
