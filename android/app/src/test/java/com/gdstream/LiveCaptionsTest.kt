@@ -202,7 +202,7 @@ class LiveCaptionsTest {
             """{"text":"$word","start":$i,"end":${i+1}}"""
         }
         val cues = finalCues("""[{"type":"commit","words":[${words.joinToString()}]}]""", 100000, 7)
-        assertEquals(listOf("one two\nsix ten", "cat dog"), cues.map { it.text })
+        assertEquals(listOf("One two\nsix ten", "Cat dog"), cues.map { it.text })
         assertEquals(100L, cues.first().startMs)
         assertEquals(4190L, cues.first().endMs)
         assertEquals(cues.first().endMs, cues.last().startMs)
@@ -223,5 +223,47 @@ class LiveCaptionsTest {
         assertEquals("Dr. West!", fallback.at(10000)?.text)
         assertEquals("Wait", fallback.at(11450)?.text)
         assertNull(fallback.at(14300))
+    }
+
+    private fun dialogue(text: String): List<CaptionCue> {
+        val words = text.split(" ").mapIndexed { i, word ->
+            org.json.JSONObject().put("text", word).put("start", i * .25).put("end", (i + 1) * .25)
+        }
+        return finalCues("""[{"type":"commit","words":[${words.joinToString()}]}]""", 3_000_000)
+    }
+
+    @Test fun softInterjectionsSurviveEvenWithVeryShortWordTimestamps() {
+        val cues = finalCues("""[{"type":"commit","words":[
+            {"text":"…yes!","start":0,"end":0.04},
+            {"text":"but","start":2,"end":2.08},{"text":"why?","start":2.08,"end":2.20}]}]""", 0)
+        assertEquals(listOf("…Yes!", "But why?"), cues.map { it.text })
+        val timeline = CaptionTimeline()
+        timeline.add(cues, 0)
+        assertEquals(1400L, timeline.at(0)?.endMs)
+        assertEquals(3400L, timeline.at(2000)?.endMs)
+        assertEquals("With these people?", dialogue("with these people?").single().text)
+        assertEquals("‘Écoutez bien.’", dialogue("‘écoutez bien.’").single().text)
+    }
+
+    @Test fun clausesAndSentencesUseProportionalPagesWithoutOverlapping() {
+        val clause = dialogue("harry cannot live in our world, not yet, it's not safe for him.")
+        assertEquals(listOf("Harry cannot live in our world, not yet,", "It's not safe for him."), clause.map { it.text })
+        val text = "a letter? what, with these people? he'll stay here until we can get him home!"
+        val cues = dialogue(text)
+        assertEquals(3, cues.size)
+        assertEquals("A letter?", cues.first().text)
+        assertEquals("What, with these people?", cues[1].text)
+        assertEquals("He'll stay here until we can get him home!", cues.last().text.replace('\n', ' '))
+        val duration = text.split(' ').size * 250L
+        val total = cues.sumOf { it.text.length }
+        assertEquals(3000L + duration * cues.first().text.length / total, cues[1].startMs)
+        assertEquals(3000L + duration, cues.last().endMs)
+        val timeline = CaptionTimeline()
+        timeline.add(cues, 0)
+        for ((current, next) in cues.zipWithNext()) {
+            assertEquals(current.endMs, next.startMs)
+            assertEquals(next.startMs - 50, timeline.at(current.startMs)?.endMs)
+        }
+        assertTrue(cues.all { it.text.lines().size <= 2 && it.text.lines().all { line -> line.length <= 42 } })
     }
 }

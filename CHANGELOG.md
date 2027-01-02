@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.5]
+
+- AI captions keep more audio around quiet replies and split long dialogue into shorter, capitalized cues.
+- Live captions and external text subtitles move above Watch Next and Up Next cards.
+
 ## [2.0.21-tinyasr.4]
 
 - Short AI captions stay readable until the next speaker. Surround sound now favors center dialogue, and long conversations produce shorter, timed cues.

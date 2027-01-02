@@ -10,60 +10,118 @@ private val sentenceEnd = Regex("""[.!?。！？؟।॥…]["'»”’）)\]]*$
 private val abbreviation = Regex("""(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|[A-Z])\.""")
 private val punctuation = Regex("""[.,;:!?。！？、，؟।॥…]+""")
 
+private data class CaptionWord(val text: String, val join: Boolean, val start: Long, val end: Long)
+
+private fun String.width() = codePointCount(0, length)
+
+private fun String.capitalizeCue(): String {
+    var index = 0
+    while (index < length) {
+        val code = codePointAt(index)
+        val end = index + Character.charCount(code)
+        if (Character.isLetter(code)) return replaceRange(index, end, substring(index, end).uppercase())
+        index = end
+    }
+    return this
+}
+
+// Keep punctuation attached. Use a clause break for long dialogue when one
+// is available, otherwise fill two lines without cutting through a word.
+private fun captionPages(words: List<CaptionWord>, columns: Int): List<String> {
+    val pages = mutableListOf<String>()
+    var from = 0
+    while (from < words.size) {
+        var firstLine = ""
+        var line = ""
+        var clause = -1
+        var clauseText = ""
+        var next = from
+        while (next < words.size) {
+            val word = words[next]
+            val space = line.isNotEmpty() && !word.join
+            val candidate = line + (if (space) " " else "") + word.text
+            val attached = word.join && punctuation.matches(word.text)
+            if (line.isNotEmpty() && !attached) {
+                if (firstLine.width() + candidate.width() > 65) break
+                if (candidate.width() > columns) {
+                    if (firstLine.isNotEmpty()) break
+                    firstLine = line + "\n"
+                    line = ""
+                }
+            }
+            line = if (line.isEmpty()) word.text else candidate
+            next++
+            if (line.endsWith(',') || line.endsWith(';') || line.endsWith('，')) {
+                val length = firstLine.width() + line.width()
+                if (length in 24..42) {
+                    clause = next
+                    clauseText = firstLine + line
+                }
+            }
+        }
+        val page = firstLine + line
+        if (page.width() >= 60 && clause > from && next - clause >= 3) {
+            // Include a short parenthetical such as "not yet," with its clause.
+            next = clause
+            pages.add(clauseText.capitalizeCue())
+        } else pages.add(page.capitalizeCue())
+        from = next
+    }
+    return pages
+}
+
 /** TinyASR word times are seconds relative to the beginning of this PCM session. */
 internal fun finalCues(json: String, originUs: Long, columns: Int = 42): List<CaptionCue> {
     if (!json.contains("\"commit\"")) return emptyList()
     val result = mutableListOf<CaptionCue>()
+    fun timedPages(pages: List<String>, start: Long, end: Long) {
+        val total = pages.sumOf { it.width() }
+        var used = 0
+        var from = start
+        for (page in pages) {
+            used += page.width()
+            val to = start + (end - start) * used / total
+            if (to > from) result.add(CaptionCue(from, to, page))
+            from = to
+        }
+    }
+
+    fun emit(words: List<CaptionWord>) {
+        if (words.isEmpty()) return
+        // Preserve the spoken start of short replies. For a long continuous
+        // utterance, apportion the full interval across all its sentence pages.
+        val long = words.sumOf { it.text.width() + if (it.join) 0 else 1 } > 65
+        val pages = mutableListOf<String>()
+        var first = 0
+        words.forEachIndexed { index, word ->
+            if (index == words.lastIndex || sentenceEnd.containsMatchIn(word.text) && !abbreviation.matches(word.text)) {
+                val sentence = captionPages(words.subList(first, index + 1), columns)
+                if (long) pages.addAll(sentence) else timedPages(sentence, words[first].start, word.end)
+                first = index + 1
+            }
+        }
+        if (long) timedPages(pages, words.first().start, words.last().end)
+    }
+
     val events = JSONArray(json)
     for (i in 0 until events.length()) {
         val event = events.getJSONObject(i)
         if (event.getString("type") != "commit") continue
         val words = event.getJSONArray("words")
-        val pages = mutableListOf<String>()
-        var start = 0L
-        var end = 0L
-        var first = ""
-        var line = ""
-        fun sentence() {
-            if (line.isEmpty()) return
-            pages.add(first + line)
-            // Use the actual speech interval, sharing it in proportion to page length.
-            val total = pages.sumOf { it.length }
-            var from = start
-            var used = 0
-            for (page in pages) {
-                used += page.length
-                val to = start + (end - start) * used / total
-                if (to > from) result.add(CaptionCue(from, to, page))
-                from = to
-            }
-            pages.clear()
-            first = ""
-            line = ""
-        }
+        val utterance = mutableListOf<CaptionWord>()
         for (j in 0 until words.length()) {
             val word = words.getJSONObject(j)
             val text = word.getString("text").trim()
             if (text.isEmpty()) continue
-            val at = (originUs / 1000.0 + word.getDouble("start") * 1000).roundToLong()
-            if (at - end >= 1200) sentence()
-            if (line.isEmpty()) start = at
-            end = (originUs / 1000.0 + word.getDouble("end") * 1000).roundToLong()
-            val join = word.optBoolean("join", false)
-            val added = if (join || line.isEmpty()) text else " $text"
-            val candidate = line + added
-            if (line.isNotEmpty() && candidate.codePointCount(0, candidate.length) > columns &&
-                !(join && punctuation.matches(text))) {
-                if (first.isEmpty()) first = line + "\n"
-                else {
-                    pages.add(first + line)
-                    first = ""
-                }
-                line = text
-            } else line = candidate
-            if (sentenceEnd.containsMatchIn(text) && !abbreviation.matches(text)) sentence()
+            val start = (originUs / 1000.0 + word.getDouble("start") * 1000).roundToLong()
+            val end = (originUs / 1000.0 + word.getDouble("end") * 1000).roundToLong()
+            if (utterance.isNotEmpty() && start - utterance.last().end >= 1200) {
+                emit(utterance)
+                utterance.clear()
+            }
+            utterance.add(CaptionWord(text, word.optBoolean("join", false), start, end))
         }
-        sentence()
+        emit(utterance)
     }
     return result
 }

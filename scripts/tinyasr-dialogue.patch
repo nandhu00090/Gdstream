@@ -1,5 +1,5 @@
 diff --git a/src/session.rs b/src/session.rs
-index 9d76ecc..f0e84a0 100644
+index 9d76ecc..e034c73 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -9,4 +9,5 @@
@@ -8,19 +8,90 @@ index 9d76ecc..f0e84a0 100644
 +use alloc::collections::VecDeque;
  use alloc::string::String;
  use alloc::vec;
-@@ -78,4 +79,5 @@ pub struct Session<'m> {
+@@ -78,4 +79,6 @@ pub struct Session<'m> {
      full_dirty: bool,
      quiet: i64,
 +    pre_roll: VecDeque<f32>,
++    last_voice: i64,
      vbuf: Vec<f32>,
      vst: VadState,
-@@ -130,4 +132,5 @@ impl<'m> Session<'m> {
+@@ -130,4 +133,6 @@ impl<'m> Session<'m> {
              full_dirty: false,
              quiet: 0,
 +            pre_roll: VecDeque::with_capacity(PRE_ROLL),
++            last_voice: 0,
              vbuf: Vec::new(),
              vst: VadState::new(),
-@@ -541,4 +544,7 @@ impl<'m> Session<'m> {
+@@ -214,4 +219,22 @@ impl<'m> Session<'m> {
+             self.frame(&rest);
+         }
++        // A final short reply may still be in Silero's pending samples.
++        // Flush only the detector so the audio clock never gains synthetic time.
++        if self.opt.low_cpu && !self.spoke && !self.pre_roll.is_empty() {
++            self.vbuf.resize(CHUNK, 0.0);
++            for _ in 0..PRE_ROLL.div_ceil(CHUNK) {
++                let p = self.m.vad.chunk(&mut self.vst, &self.vbuf);
++                if p > dialogue_on(self.m.asr.vad_on, self.m.asr.vad_off) {
++                    self.aud0 = self.pos - self.pre_roll.len() as i64;
++                    self.open0 = self.aud0;
++                    self.turn0 = self.aud0;
++                    self.vf.resize(self.pre_roll.len() / FR as usize, false);
++                    *self.vf.last_mut().unwrap() = true;
++                    self.aud.extend(self.pre_roll.drain(..));
++                    break;
++                }
++                self.vbuf.fill(0.0);
++            }
++        }
+         self.finished = true;
+         if !self.skip_stream {
+@@ -251,5 +274,12 @@ impl<'m> Session<'m> {
+         let mut ws: Vec<W> = ws.iter().zip(texts).map(|(w, text)| W { w: text, ..w.clone() }).collect();
+         ws = units(ws, self.m.asr.langs[self.lang].units);
+-        let sp = spans(&ws, from, |f| usize::try_from(f - f0).ok().and_then(|i| self.vf.get(i).copied()));
++        // Allow 200 ms on either side of a Silero decision for soft
++        // starts and endings. Keep the actual flags for decoder padding.
++        let margin = if self.opt.low_cpu { (SHORT_SPEECH / FR) as usize } else { 0 };
++        let sp = spans(&ws, from, |f| {
++            let i = usize::try_from(f - f0).ok()?;
++            self.vf.get(i)?;
++            Some(self.vf[i.saturating_sub(margin)..(i + margin + 1).min(self.vf.len())].contains(&true))
++        });
+         ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
+     }
+@@ -361,8 +391,8 @@ impl<'m> Session<'m> {
+         let a = self.aud0.max(self.open0 - self.ctx_len) / FR;
+         let b = self.pos / FR; // frames (cuts and the buffer are frame aligned)
+-        if b * FR - self.open0 < SR / 5 {
++        if b * FR - self.open0 < SHORT_SPEECH {
+             return;
+         }
+-        let (x, map) = {
++        let (mut x, map) = {
+             let (fr, v) = self.frames(a, b);
+             compress(fr, v, a)
+@@ -376,5 +406,19 @@ impl<'m> Session<'m> {
+         // in low_cpu mode, mid-sentence live refreshes use greedy (beam 1), while sentence-end / finish use opt.beam
+         let beam = if self.opt.low_cpu && !final_pass { 1 } else { self.opt.beam };
+-        let tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
++        let mut tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
++        // Some brief replies decode blank with a long quiet tail. Retry once
++        // with a different amount of synthetic padding, keeping the real
++        // samples, VAD flags and original frame map intact.
++        if tk.is_empty() && self.opt.low_cpu && final_pass && self.pos - self.open0 <= 2 * SR {
++            // PAD is the model's 240 ms endpoint context. At EOF supply
++            // two such intervals. After hangover remove one from TAIL.
++            let pad = (PAD * FR) as usize;
++            if self.finished {
++                x.resize(x.len() + 2 * pad, 0.0);
++            } else {
++                x.truncate(x.len() - pad);
++            }
++            tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
++        }
+         let secs = match (t0, self.now()) {
+             (Some(a), Some(b)) => b - a,
+@@ -541,4 +585,7 @@ impl<'m> Session<'m> {
          let mut f = vec![0.0; FR as usize];
          f[..fr.len()].copy_from_slice(fr);
 +        if self.opt.low_cpu {
@@ -28,15 +99,20 @@ index 9d76ecc..f0e84a0 100644
 +        }
          self.aud.extend_from_slice(&f);
          self.pos += FR;
-@@ -859,2 +865,121 @@ mod tests {
+@@ -859,2 +906,141 @@ mod tests {
      }
  }
 +
 +// Onyx uses the low-CPU session for final subtitles only. Keep the Silero
 +// state and the original PCM clock continuous across all dialogue windows.
-+const PRE_ROLL: usize = 7 * FR as usize; // 280 ms
-+const HANGOVER: i64 = 11; // 440 ms
++const PRE_ROLL: usize = 10 * FR as usize; // 400 ms
++const HANGOVER: i64 = SR * 650 / 1000;
++const SHORT_SPEECH: i64 = SR / 5; // 200 ms
 +const WINDOW: i64 = 180 * FR; // 7.2 s
++
++fn dialogue_on(on: f32, off: f32) -> f32 {
++    (on * 0.8).max(off)
++}
 +
 +fn remember(ring: &mut VecDeque<f32>, frame: &[f32]) {
 +    if ring.len() == PRE_ROLL {
@@ -73,13 +149,17 @@ index 9d76ecc..f0e84a0 100644
 +        self.skip_stream = true;
 +        self.pos += FR;
 +        self.vbuf.extend_from_slice(f);
-+        let on = (self.m.asr.vad_on * 0.9).max(self.m.asr.vad_off);
++        let on = dialogue_on(self.m.asr.vad_on, self.m.asr.vad_off);
 +        let mut voiced = false;
 +        while self.vbuf.len() >= CHUNK {
 +            let p = self.m.vad.chunk(&mut self.vst, &self.vbuf[..CHUNK]);
 +            self.vbuf.drain(..CHUNK);
 +            self.v_on = p > on || (self.v_on && p > self.m.asr.vad_off);
-+            voiced |= self.v_on;
++            if self.v_on {
++                // Silero runs every 32 ms, independent of the 40 ms ASR clock.
++                self.last_voice = self.pos - self.vbuf.len() as i64;
++                voiced = true;
++            }
 +        }
 +        if !self.spoke && !voiced {
 +            remember(&mut self.pre_roll, f);
@@ -92,13 +172,15 @@ index 9d76ecc..f0e84a0 100644
 +            self.aud0 = self.turn0 - self.pre_roll.len() as i64;
 +            self.open0 = self.aud0;
 +            self.ctx_len = 0;
++            self.quiet = 0;
 +            self.vf.resize(self.pre_roll.len() / FR as usize, false);
 +            self.aud.extend(self.pre_roll.drain(..));
 +        }
 +        self.aud.extend_from_slice(f);
++        let trailing = self.pos - self.last_voice;
 +        self.vf.push(voiced);
 +        self.quiet = if voiced { 0 } else { self.quiet + 1 };
-+        if self.quiet >= HANGOVER {
++        if trailing >= HANGOVER {
 +            self.end_sentence();
 +        } else if self.pos - self.turn0 >= WINDOW {
 +            self.redecode(true);
@@ -131,14 +213,23 @@ index 9d76ecc..f0e84a0 100644
 +    use super::*;
 +
 +    #[test]
-+    fn pre_roll_keeps_last_seven_complete_frames() {
++    fn pre_roll_keeps_last_ten_complete_frames() {
 +        let mut ring = VecDeque::new();
 +        for i in 0..20 {
 +            remember(&mut ring, &[i as f32; FR as usize]);
 +        }
-+        assert_eq!(ring.len(), 4480);
-+        assert_eq!(ring[0], 13.0);
-+        assert_eq!(ring[4479], 19.0);
++        assert_eq!(ring.len(), 6400);
++        assert_eq!(ring[0], 10.0);
++        assert_eq!(ring[6399], 19.0);
++    }
++
++    #[test]
++    fn gentle_onset_respects_model_hysteresis() {
++        assert_eq!(dialogue_on(0.5, 0.35), 0.4);
++        assert_eq!(dialogue_on(0.5, 0.43), 0.43);
++        assert!(dialogue_on(0.1, 0.06) < 0.1);
++        assert_eq!(HANGOVER, 10400);
++        assert_eq!(SHORT_SPEECH, 5 * FR);
 +    }
 +
 +    #[test]

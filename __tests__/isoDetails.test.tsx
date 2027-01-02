@@ -46,7 +46,7 @@ jest.mock('react-native', () => {
   };
   rn.NativeModules.SecurityVault.prepareArchivePlayback = jest.fn().mockResolvedValue(true);
   rn.NativeModules.IntroSoundModule = {playIntroSound: jest.fn(), stopIntroSound: jest.fn(), exitAppCompletely: jest.fn()};
-  rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn() };
+  rn.NativeModules.SubtitleFileModule = { pickAudioFile: jest.fn(), pickSubtitleFile: jest.fn() };
   rn.NativeModules.DownloadEngine = {
     getDownloads: jest.fn().mockResolvedValue([]), openDownloadFolder: jest.fn(),
     reconcileDownloads: jest.fn().mockResolvedValue(true),
@@ -3587,6 +3587,15 @@ test('live captions clear the measured Watch Next footer without restarting reco
     await Renderer.act(async () => get('hud-bottom').props.onLayout({nativeEvent: {layout: {height: 146}}}));
     expect(bottom()).toBeGreaterThan(146);
     expect(get('live-captions').props.pointerEvents).toBe('none');
+    const collapsedBottom = bottom();
+    await pressControl('player_watch');
+    const trayTop = StyleSheet.flatten(get('watch-tray').props.style).top;
+    expect(390 - bottom()).toBeLessThan(trayTop);
+    expect(390 - bottom()).toBeGreaterThanOrEqual(20 * 2.6);
+    expect(StyleSheet.flatten(get('subtitle-overlay').props.style).zIndex).toBeGreaterThan(0);
+    await pressControl('watch_close');
+    await Renderer.act(async () => { jest.advanceTimersByTime(1400); });
+    expect(bottom()).toBe(collapsedBottom);
     await Renderer.act(async () => {
       const surface = get('player-gesture-surface');
       surface.props.onResponderGrant(displayTouch(430, 80));
@@ -3598,6 +3607,32 @@ test('live captions clear the measured Watch Next footer without restarting reco
     expect(manager.setLiveCaptions).toHaveBeenCalledTimes(1);
     expect(manager.setLiveCaptions).toHaveBeenCalledWith('en', false, expect.any(String));
   } finally { delete manager.supportsLiveCaptions; }
+}, 20000);
+
+test('external text stays above the Up Next strip and the expanded tray', async () => {
+  const files = ['The.Greatest.S01E01.1080p.mkv', 'The.Greatest.S01E02.1080p.mkv', 'The.Greatest.S02E01.2160p.mkv']
+    .map((name, i) => ({name, id: String(i), modifiedTime: i ? '2026-11-01' : '2026-12-01', size: '30000000', mimeType: 'video/x-matroska'}));
+  NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files}}));
+  NativeModules.SubtitleFileModule.pickSubtitleFile.mockResolvedValueOnce({
+    name: 'English.srt', content: '1\n00:00:00,000 --> 00:00:10,000\nA letter?\n',
+  });
+  await mount();
+  await pressControl('card_0');
+  await pressControl('detail_play_btn');
+  await firstFrame();
+  await enterLandscape();
+  const video = renderer.root.findByType('Video' as any);
+  await Renderer.act(async () => video.props.onLoad({duration: 600}));
+  await pressControl('player_settings');
+  await pressLabel('Load External Subtitle (.srt / .vtt)');
+  await Renderer.act(async () => { jest.advanceTimersByTime(350); });
+  const get = (testID: string) => renderer.root.findByProps({testID});
+  const bottom = () => StyleSheet.flatten(get('external-subtitles').props.style).bottom;
+  await Renderer.act(async () => get('hud-bottom').props.onLayout({nativeEvent: {layout: {height: 146}}}));
+  expect(bottom()).toBeGreaterThan(146);
+  await pressControl('player_watch');
+  expect(get('tray-card-list').props.data[0].badge).toBe('Up Next');
+  expect(390 - bottom()).toBeLessThan(StyleSheet.flatten(get('watch-tray').props.style).top);
 }, 20000);
 
 test('landscape controls and scrim fill the root while a hidden HUD keeps the buffering video mounted', async () => {

@@ -51,6 +51,20 @@ class CaptionBufferTest {
         queue.release()
     }
 
+    @Test fun attachingAtPlaybackPositionIncludesFourHundredMsOfRetainedAudio() {
+        val queue = SampleQueue.createWithoutDrm(DefaultAllocator(true, 32))
+        queue.format(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build())
+        for (pts in listOf(560_000L, 600_000L, 960_000L, 1_000_000L)) {
+            queue.sampleData(ParsableByteArray(byteArrayOf(1)), 1)
+            queue.sampleMetadata(pts, C.BUFFER_FLAG_KEY_FRAME, 1, 0, null)
+        }
+        val out = ArrayBlockingQueue<CaptionPacket>(4)
+        CaptionQueueReader(queue).copy(1_000_000L, 0L, out)
+        assertEquals(listOf(600_000L, 960_000L, 1_000_000L), out.map { it.ptsUs })
+        assertEquals(0, queue.readIndex)
+        queue.release()
+    }
+
     @Test fun playbackCatchingUpDoesNotSkipRetainedPacketsUnderBackpressure() {
         val queue = SampleQueue.createWithoutDrm(DefaultAllocator(true, 32))
         queue.format(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build())

@@ -938,15 +938,15 @@ const PlayerTimeline = React.memo(function PlayerTimeline({clock, scrubClock, is
   );
 });
 
-const ExternalSubtitle = React.memo(function ExternalSubtitle({clock, cues, delay, size}: {
-  clock: PlayerValue<number>; cues: ReturnType<typeof parseSubtitleFile>; delay: number; size: number;
+const ExternalSubtitle = React.memo(function ExternalSubtitle({clock, cues, delay, size, bottom}: {
+  clock: PlayerValue<number>; cues: ReturnType<typeof parseSubtitleFile>; delay: number; size: number; bottom: number;
 }) {
   const activeText = useCallback(() => {
     const time = clock.current - delay;
     return cues.find(cue => time >= cue.start && time <= cue.end)?.text || '';
   }, [clock, cues, delay]);
   const text = React.useSyncExternalStore(clock.subscribe, activeText);
-  return text ? <View style={styles.externalSubtitleContainer} pointerEvents="none">
+  return text ? <View testID="external-subtitles" style={[styles.externalSubtitleContainer, {bottom}]} pointerEvents="none">
     <Text style={[styles.externalSubtitleText, {fontSize: size}]}>{text}</Text>
   </View> : null;
 });
@@ -1500,9 +1500,6 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     paddingRight: Math.max(playerInsets.right, 16) + (landscape ? 8 : 0),
   };
   const bottomGutters = {...horizontalGutters, paddingBottom: Math.max(8, playerInsets.bottom)};
-  const trayGutters = useMemo(() => ({paddingLeft: horizontalGutters.paddingLeft, paddingRight: horizontalGutters.paddingRight,
-    paddingBottom: bottomGutters.paddingBottom, paddingTop: playerInsets.top}),
-    [horizontalGutters.paddingLeft, horizontalGutters.paddingRight, bottomGutters.paddingBottom, playerInsets.top]);
   const numColumns = catalogColumns(viewMode, width, height, IS_TV);
   const [activeTab, setActiveTab] = useState<'catalog' | 'downloads' | {fromDetail: object}>('catalog');
 
@@ -2212,6 +2209,13 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     return () => VideoPlayerManager.setDvdDialogue(dvdPlayerUrl, -1, 0);
   }, [dvdPlayerUrl, englishDvdTrack, subtitleDelay, playbackIdentity]);
   const liveSelected = selectedText?.type === 'live';
+  const overlaySubtitles = liveSelected || isExternalSubtitleSelected;
+  // The tray animates up from its peek. Keep its heading and cards below
+  // two lines even while swiping, without resizing on individual cue changes.
+  const captionBand = overlaySubtitles ? Math.ceil(subtitleSize * 2.8) + 16 : 0;
+  const trayGutters = useMemo(() => ({paddingLeft: horizontalGutters.paddingLeft, paddingRight: horizontalGutters.paddingRight,
+    paddingBottom: bottomGutters.paddingBottom, paddingTop: playerInsets.top + captionBand}),
+    [horizontalGutters.paddingLeft, horizontalGutters.paddingRight, bottomGutters.paddingBottom, playerInsets.top, captionBand]);
   const captionTrack = isExternalAudioSelected ? undefined :
     audioTracks.find(track => track.selected) ?? audioTracks.find((track, i) =>
       selectedAudio?.type === 'index' && String(track.index ?? i) === selectedAudio.value);
@@ -6156,7 +6160,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const footerHeight = captionFooter?.portrait === portrait ? captionFooter.height : (portrait ? 30 : 74);
     const captionBase = docked ? 8 : portrait ? 20 : Math.max(52, playerInsets.bottom + 8);
     let captionBottom = captionBase;
-    if (liveSelected && !docked && hudReady && hudVisible && !loading) {
+    const trayOverVideo = overlaySubtitles && !portrait && !docked && hudReady && !isLocked &&
+      (watchPreview || activeMenu === 'watch');
+    if (trayOverVideo) {
+      captionBottom = viewport.height - trayGutters.paddingTop + 6;
+    } else if (overlaySubtitles && !docked && hudReady && hudVisible && !loading) {
       captionBottom = Math.max(captionBase, footerHeight + footerPadding + (isScrubbing ? 32 : 8));
       // On short landscape screens two lines above the seek bar can cover Play.
       // Use the space between the header and the 68 dp play button when it fits.
@@ -6360,14 +6368,18 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             clock={currentTimeRef} delay={subtitleDelay} aspect={dvdAspect} />
         )}
 
-        {liveSelected && <LiveCaptionOverlay code={captionCode} external={isExternalAudioSelected}
-          size={subtitleSize} bottom={captionBottom} failure={() => {
-            setSelectedText(DISABLED_TRACK);
-            Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');
-          }} />}
+        {overlaySubtitles && <View pointerEvents="none" testID="subtitle-overlay"
+          style={[StyleSheet.absoluteFill, trayOverVideo && {zIndex: 2}]}>
+          {liveSelected && <LiveCaptionOverlay code={captionCode} external={isExternalAudioSelected}
+            size={subtitleSize} bottom={captionBottom} failure={() => {
+              setSelectedText(DISABLED_TRACK);
+              Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');
+            }} />}
 
-        {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
-          <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay} size={subtitleSize} />}
+          {isExternalSubtitleSelected && parsedExternalCues.length > 0 &&
+            <ExternalSubtitle clock={currentTimeRef} cues={parsedExternalCues} delay={subtitleDelay}
+              size={subtitleSize} bottom={captionBottom} />}
+        </View>}
 
         {cover}
         {!docked && <LockGestureSurface key={playbackIdentity} viewport={viewport} locked={isLocked && !updateModalOpen}
@@ -6414,7 +6426,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
             </View>}
 
             {!loading && <View testID="hud-bottom" pointerEvents="box-none" style={[bottomGutters, {paddingBottom: footerPadding}]}
-              onLayout={liveSelected ? ({nativeEvent: {layout}}) => {
+              onLayout={overlaySubtitles ? ({nativeEvent: {layout}}) => {
                 const height = layout.height - footerPadding;
                 setCaptionFooter(prev => prev?.portrait === portrait && prev.height === height ? prev : {portrait, height});
               } : undefined}>
@@ -8219,7 +8231,7 @@ const styles = StyleSheet.create({
   videoPlayer: { position: 'absolute', top: 0, left: 0, bottom: 0, right: 0 },
   playerBufferingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   pgsHint: { color: '#A1A1AA', fontSize: 12, marginHorizontal: 14, marginVertical: 6 },
-  externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, bottom: 52, alignItems: 'center', justifyContent: 'center' },
+  externalSubtitleContainer: { position: 'absolute', left: 24, right: 24, alignItems: 'center', justifyContent: 'center' },
   externalSubtitleText: { color: '#FFFFFF', backgroundColor: 'transparent', fontWeight: '700', textAlign: 'center', textShadowColor: 'rgba(0, 0, 0, 0.95)', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 4 },
   seekOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'center', paddingHorizontal: 60 },
   netflixSeekBubble: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.55)', width: 92, height: 92, borderRadius: 46 },

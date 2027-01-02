@@ -107,7 +107,7 @@ internal class CaptionQueueReader(private val queue: SampleQueue, private val of
     fun copy(positionUs: Long, periodUs: Long, out: ArrayBlockingQueue<CaptionPacket>): Boolean = synchronized(queue) {
         // Only skip retained history on initial attachment. Once transcription
         // starts, never jump past unread syllables while the worker catches up.
-        val start = fromUs ?: (positionUs - 280_000L).also { fromUs = it }
+        val start = fromUs ?: (positionUs - 400_000L).also { fromUs = it }
         val firstIndex = queue.firstIndex
         val limit = queue.writeIndex
         val base = first.getInt(queue)
