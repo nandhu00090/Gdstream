@@ -22,6 +22,7 @@ internal class PlayerExternalAudio(
     private val onFallback: (String) -> Unit
 ) : Player.Listener {
     private val handler = Handler(primary.applicationLooper)
+    var onPlayerChanged: ((ExoPlayer?) -> Unit)? = null
     private var externalAudioPlayer: ExoPlayer? = null
     private var selectedUri: String? = null
     private var failedUri: String? = null
@@ -74,6 +75,7 @@ internal class PlayerExternalAudio(
             DebugLogger.log("EXTERNAL_AUDIO_ATTACH", "uri=$uri posMs=${primary.currentPosition} syncMs=$syncMs")
             val audio = createPlayer()
             externalAudioPlayer = audio
+            onPlayerChanged?.invoke(audio)
             primary.volume = 0f
             audio.volume = volume
             audio.addListener(object : Player.Listener {
@@ -197,6 +199,7 @@ internal class PlayerExternalAudio(
         resetDrift()
         val audio = externalAudioPlayer
         externalAudioPlayer = null
+        if (audio != null) onPlayerChanged?.invoke(null)
         try {
             audio?.release()
         } finally {

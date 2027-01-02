@@ -1,10 +1,14 @@
 package com.gdstream
 
+import android.os.Handler
 import android.os.Process
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONObject
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -18,7 +22,7 @@ internal object CaptionTap {
     @Volatile var active: CaptionWorker? = null
     fun forSink(owner: Any?, external: Boolean): CaptionPcm? {
         val current = active ?: return null
-        return if (current.owner === owner && current.external == external && !current.ending) current.pcm else null
+        return if (current.owner === owner && current.external == external && current.fallback && !current.closed) current.pcm else null
     }
 }
 
@@ -30,7 +34,15 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     }
     @Volatile private var download: CaptionDownload? = null
     private var owner: View? = null
-    private var player: Player? = null
+    private var player: ExoPlayer? = null
+    private var sidecar: ExoPlayer? = null
+    private var clock: ExoPlayer? = null
+    private var buffer: CaptionBuffer? = null
+    private var timeline = CaptionTimeline()
+    private var shown: CaptionCue? = null
+    private val period = Timeline.Period()
+    private val handler = Handler(context.mainLooper)
+    private val tick = Runnable { present() }
     private var audio: Any? = null
     private var language = ""
     private var external = false
@@ -76,18 +88,19 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     }
 
     // Player callbacks and selections run on the application looper.
-    fun bind(source: Player, view: View) {
+    fun bind(source: ExoPlayer, view: View) {
         if (view.getTag(com.facebook.react.R.id.view_tag_native_id) != "onyx-caption-player") return
         player?.let { release(it) }
         player = source
         owner = view
-        source.addListener(this)
-        update()
+        attach()
     }
 
     fun release(source: Player) {
         if (source !== player) return
-        source.removeListener(this)
+        clock?.removeListener(this)
+        clock = null
+        sidecar = null
         stop()
         owner = null
         player = null
@@ -99,11 +112,28 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         language = code
         external = sidecar
         token = id
+        attach()
+    }
+
+    fun setSidecar(source: ExoPlayer, audioPlayer: ExoPlayer?) {
+        if (player !== source) return
+        sidecar = audioPlayer
+        if (external) attach()
+    }
+
+    private fun attach() {
+        val source = if (external) sidecar else player
+        if (clock !== source) {
+            clock?.removeListener(this)
+            stop()
+            audio = null
+            clock = source
+            source?.addListener(this)
+        }
         update()
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-        if (external) return
         val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
         val selected = group?.let { g ->
             (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) }
@@ -123,30 +153,60 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = update()
 
     private fun reset() {
-        CaptionTap.active?.pcm?.epoch?.incrementAndGet()
-        if (language.isNotEmpty()) emit("CAPTION_EVENTS", token, "[]")
+        stop()
+        update()
+    }
+
+    private fun clear() {
+        timeline = CaptionTimeline()
+        if (shown != null) emit("CAPTION_EVENTS", token, "null")
+        shown = null
     }
 
     private fun stop() {
         CaptionTap.active?.closed = true
         CaptionTap.active = null
-        if (language.isNotEmpty()) emit("CAPTION_EVENTS", token, "[]")
+        buffer?.stop()
+        buffer = null
+        handler.removeCallbacks(tick)
+        clear()
+    }
+
+    // Use the actual playing clock (including sidecar drift correction), never JS
+    // progress events or wall time. Resample at boundaries and during rebuffering.
+    private fun present() {
+        val source = clock ?: return
+        val tap = buffer ?: return
+        handler.removeCallbacks(tick)
+        val position = source.currentPosition
+        val media = source.currentTimeline
+        if (!media.isEmpty) tap.periodUs = media.getPeriod(source.currentPeriodIndex, period).positionInWindowUs
+        tap.positionUs = position * 1000L
+        tap.atEnd = source.duration > 0 && source.bufferedPosition >= source.duration
+        val cue = timeline.at(position)
+        if (shown != cue) {
+            shown = cue
+            val body = cue?.let { JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
+                .put("text", it.text).toString() }
+            emit("CAPTION_EVENTS", token, body ?: "null")
+        }
+        val next = timeline.nextBoundaryMs(position)
+        val delay = if (source.isPlaying && next != null)
+            ((next - position) / source.playbackParameters.speed.toDouble()).toLong().coerceIn(5L, 100L)
+        else 100L
+        handler.postDelayed(tick, delay)
     }
 
     private fun update() {
-        val source = player ?: return
+        val source = clock ?: return
         val view = owner ?: return
         if (language.isEmpty()) return
-        if (source.playbackState == Player.STATE_ENDED) {
-            CaptionTap.active?.ending = true
-            return
-        }
         if (!source.playWhenReady || source.playbackState == Player.STATE_IDLE ||
+            source.playbackState == Player.STATE_ENDED ||
             source.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             stop()
             return
         }
-        if (CaptionTap.active?.ending == true) stop()
         if (CaptionTap.active != null) return
         val id = token
         val files = runCatching { models.files(language) }.getOrNull()
@@ -156,13 +216,19 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
             return
         }
         lateinit var worker: CaptionWorker
-        worker = CaptionWorker(view, external, files, language) { epoch, json ->
+        worker = CaptionWorker(view, external, files, language) { cues, live ->
             UiThreadUtil.runOnUiThread {
-                if (CaptionTap.active === worker && epoch == worker.pcm.epoch.get())
-                    emit("CAPTION_EVENTS", id, json)
+                if (CaptionTap.active === worker && worker.fallback == live) {
+                    if (cues.isEmpty()) clear()
+                    else timeline.add(cues, if (live) source.currentPosition else null)
+                    present()
+                }
             }
         }
         CaptionTap.active = worker
+        buffer = CaptionBuffer(source, worker)
+        present()
+        buffer?.start()
         inference.execute {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             try {

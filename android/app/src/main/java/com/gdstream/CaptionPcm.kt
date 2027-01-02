@@ -66,21 +66,24 @@ internal class CaptionResampler(private val push: (FloatArray, Int) -> Unit) {
     private var weight = 0
     private var sum = 0f
 
-    fun accept(slot: CaptionPcm.Slot) {
-        val bytes = slot.bytes
+    fun accept(slot: CaptionPcm.Slot) = accept(slot.bytes, slot.rate, slot.channels, slot.floating)
+
+    fun accept(bytes: ByteBuffer, rate: Int, channels: Int, floating: Boolean) {
+        require(rate in 8000..384000 && channels in 1..32)
+        require(bytes.remaining() % (channels * if (floating) 4 else 2) == 0)
         while (bytes.hasRemaining()) {
             var mono = 0f
-            repeat(slot.channels) {
-                mono += if (slot.floating) bytes.float else bytes.short / 32768f
+            repeat(channels) {
+                mono += if (floating) bytes.float else bytes.short / 32768f
             }
-            mono = if (mono.isFinite()) (mono / slot.channels).coerceIn(-1f, 1f) else 0f
+            mono = if (mono.isFinite()) (mono / channels).coerceIn(-1f, 1f) else 0f
             var left = 16000
             while (left > 0) {
-                val take = minOf(left, slot.rate - weight)
+                val take = minOf(left, rate - weight)
                 sum += take * mono
                 weight += take
                 left -= take
-                if (weight == slot.rate) {
+                if (weight == rate) {
                     pcm[count++] = sum / weight
                     weight = 0
                     sum = 0f

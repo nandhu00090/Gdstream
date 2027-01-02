@@ -298,9 +298,9 @@ jobs:
       - *config
       - name: Prepare Live Captions test APK
         id: release
-        run: echo "apk=Onyx-v2.0.21-tinyasr.2.apk" >> "$GITHUB_OUTPUT"
+        run: echo "apk=Onyx-v2.0.21-tinyasr.3.apk" >> "$GITHUB_OUTPUT"
       - name: Test caption pipeline
-        run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest
+        run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest --tests com.gdstream.CaptionBufferTest
       - *assemble
       - *verify
       - name: Upload verified Live Captions APK to private draft
@@ -308,6 +308,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.21-tinyasr.2
+          TAG: v2.0.21-tinyasr.3
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload

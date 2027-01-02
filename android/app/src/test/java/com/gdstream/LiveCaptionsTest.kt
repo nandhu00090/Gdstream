@@ -85,4 +85,54 @@ class LiveCaptionsTest {
             assertEquals(16000, samples)
         }
     }
+
+    @Test fun onlyCommitsReachPlaybackAndEachUsesTheFirstDecodedPts() {
+        val json = """[
+            {"type":"partial","open":[{"text":"podcast?"}]},
+            {"type":"commit","words":[{"text":"Hi.","start":0.24,"end":0.92}]},
+            {"type":"commit","words":[{"text":"好","start":1,"end":1.20},
+                {"text":"的","join":true,"start":1.20,"end":1.44}]},
+            {"type":"eou"},{"type":"partial","tail":[{"text":"Bht"}]}]"""
+        assertTrue(finalCues("""[{"type":"partial"},{"type":"replace"}]""", 0).isEmpty())
+        val cues = finalCues(json, 70_000_500)
+        assertEquals(listOf(CaptionCue(70241, 70921, "Hi."), CaptionCue(71001, 71441, "好的")), cues)
+        val clock = CaptionTimeline()
+        clock.add(cues)
+        assertNull(clock.at(70240))
+        assertEquals(cues.first(), clock.at(70241))
+        assertEquals(cues.first(), clock.at(70241))
+        assertNull(clock.at(70921))
+        assertEquals(71001L, clock.nextBoundaryMs(70921))
+        assertEquals(cues.last(), clock.at(71440))
+        assertNull(clock.at(71441))
+        clock.add(cues)
+        assertNull(clock.at(71450))
+    }
+
+    @Test fun longFinalUsesWholeWordsAndProportionalContiguousPages() {
+        val words = "one two six ten cat dog".split(" ").mapIndexed { i, word ->
+            """{"text":"$word","start":$i,"end":${i+1}}"""
+        }
+        val cues = finalCues("""[{"type":"commit","words":[${words.joinToString()}]}]""", 100000, 7)
+        assertEquals(listOf("one two\nsix ten", "cat dog"), cues.map { it.text })
+        assertEquals(100L, cues.first().startMs)
+        assertEquals(4190L, cues.first().endMs)
+        assertEquals(cues.first().endMs, cues.last().startMs)
+        assertEquals(6100L, cues.last().endMs)
+        val timeline = CaptionTimeline()
+        timeline.add(cues)
+        assertEquals(cues.last(), timeline.at(4190))
+    }
+
+    @Test fun sentenceBoundariesAndPausesStaySeparateEvenInOneCommit() {
+        val cues = finalCues("""[{"type":"commit","words":[
+            {"text":"Dr.","start":0,"end":0.3},{"text":"West!","start":0.4,"end":1},
+            {"text":"Wait","start":1,"end":1.5},{"text":"Wait","start":3,"end":4}]}]""", 0)
+        assertEquals(listOf("Dr. West!", "Wait", "Wait"), cues.map { it.text })
+        val fallback = CaptionTimeline()
+        fallback.add(cues, 10000L)
+        assertEquals("Dr. West!", fallback.at(10000)?.text)
+        assertEquals("Wait", fallback.at(11200)?.text)
+        assertNull(fallback.at(13600))
+    }
 }

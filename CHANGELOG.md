@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.3]
+
+- AI Live Captions now use buffered audio to prepare timed subtitles offline. Only finalized dialogue appears, in white text with a shadow and no background box.
+
 ## [2.0.21-tinyasr.2]
 
 - Read live captions one sentence at a time. Partial words settle before display, and captions move clear of the playback controls.

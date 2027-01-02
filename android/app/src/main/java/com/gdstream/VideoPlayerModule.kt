@@ -136,6 +136,7 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("EXTERNAL_AUDIO_FALLBACK", path)
             })
+            session.onPlayerChanged = { instance?.captions?.setSidecar(player, it) }
             audioSources[player] = session
             session.select(type, value)
         }
