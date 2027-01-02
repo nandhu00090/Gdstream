@@ -111,3 +111,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_gdstream_TinyAsr_stop(JNIEnv* env, jo
 extern "C" JNIEXPORT void JNICALL Java_com_gdstream_TinyAsr_free(JNIEnv* env, jobject, jlong handle) {
     if (handle && !env->ExceptionCheck()) tinyasr_free(reinterpret_cast<tinyasr_models*>(handle));
 }
+
+extern "C" JNIEXPORT jlong JNICALL Java_com_gdstream_TinyAsr_lastVoice(
+        JNIEnv* env, jobject, jlong handle) {
+    if (!handle || env->ExceptionCheck()) return 0;
+    return tinyasr_session_last_voice(reinterpret_cast<const tinyasr_session*>(handle));
+}

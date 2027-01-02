@@ -51,12 +51,14 @@ internal object TinyAsr : CaptionNative {
     external override fun start(models: Long, code: String, roles: ByteArray?, cast: ByteArray, titles: ByteArray): Long
     external fun push(session: Long, pcm: FloatArray, count: Int): ByteArray?
     external fun finish(session: Long): ByteArray?
+    external fun lastVoice(session: Long): Long
     external fun reset(session: Long): Boolean
     external override fun stop(session: Long)
     external override fun free(models: Long)
 }
 
-// Only accessed by the serial inference executor. Resolve TinyAsr lazily so
+// The monitor protects model lifetime across the playback and microphone workers.
+// Resolve TinyAsr lazily so
 // constructing the player never attempts to load an unavailable ABI.
 internal class CaptionEngine(private val backend: () -> CaptionNative = { TinyAsr }) {
     private var selection: CaptionSelection? = null
@@ -64,7 +66,7 @@ internal class CaptionEngine(private val backend: () -> CaptionNative = { TinyAs
     private var models = 0L
     private var session = 0L
 
-    fun acquire(files: CaptionSelection, context: CaptionContext): Long {
+    @Synchronized fun acquire(files: CaptionSelection, context: CaptionContext): Long {
         if (selection == files && context === hints && session != 0L) return session
         close()
         val api = backend()
@@ -82,7 +84,28 @@ internal class CaptionEngine(private val backend: () -> CaptionNative = { TinyAs
         }
     }
 
-    fun close() {
+    // Each CSession owns an Arc to its weights. Borrow the playback model under
+    // the same mutex as close/acquire, then run with independent VAD and bias.
+    // Never hold the mutex during recording or touch the player's stream.
+    fun <T> withVoice(files: CaptionSelection, context: CaptionContext, run: (Long) -> T): T {
+        val api = backend()
+        fun start(handle: Long) = api.start(handle, files.code, context.roles, context.cast, context.names)
+            .also { check(it != 0L) }
+        val shared = synchronized(this) { if (selection == files) start(models) else null }
+        val owned = if (shared == null) api.load(files.model.path, files.vad.path).also { check(it != 0L) } else 0L
+        try {
+            val mic = shared ?: start(owned)
+            try {
+                return run(mic)
+            } finally {
+                api.stop(mic)
+            }
+        } finally {
+            if (owned != 0L) api.free(owned)
+        }
+    }
+
+    @Synchronized fun close() {
         val oldSession = session
         val oldModels = models
         session = 0L

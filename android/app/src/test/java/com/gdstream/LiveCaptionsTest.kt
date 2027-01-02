@@ -13,6 +13,62 @@ import org.junit.Test
 import okhttp3.ResponseBody.Companion.toResponseBody
 
 class LiveCaptionsTest {
+    @Test fun voiceWindowWaitsForSpeechAndRestartsSilenceOnNewVoice() {
+        val window = VoiceWindow()
+        repeat(50) { assertFalse(window.advance(640, 0L)) }
+        assertFalse(window.heard)
+        val onset = window.samples.toLong()
+        repeat(20) { assertFalse(window.advance(640, onset)) }
+        assertTrue(window.heard)
+        val again = window.samples.toLong()
+        repeat(24) { assertFalse(window.advance(640, again)) }
+        assertTrue(window.advance(640, again))
+        val silent = VoiceWindow()
+        repeat(299) { assertFalse(silent.advance(640, 0)) }
+        assertTrue(silent.advance(640, 0))
+    }
+
+    @Test fun voiceBiasKeepsOnlyWholeUniqueUtf8TitlesAndFinalWords() {
+        val name = "𠮷".repeat(1022)
+        val hints = voiceContext("A\na\n$name\nதமிழ்\nHello")
+        assertEquals("A\n$name\nHello", String(hints.names))
+        assertEquals(4096, hints.names.size)
+        assertEquals(3, hints.terms)
+        val result = StringBuilder()
+        result.appendVoice("""[{"type":"partial"},{"type":"commit","words":[{"text":"play"}]}]""".toByteArray())
+        result.appendVoice("""[{"type":"commit","words":[{"text":"Leo"},{"text":".","join":true}]}]""".toByteArray())
+        assertEquals("play Leo.", result.toString())
+    }
+
+    @Test fun micBorrowsWeightsUnderLockButNeverResetsOrFreesPlaybackSession() {
+        val calls = mutableListOf<String>()
+        lateinit var engine: CaptionEngine
+        val api = object : CaptionNative {
+            override fun load(pack: String, vad: String): Long { calls += "load"; return 1 }
+            override fun start(models: Long, code: String, roles: ByteArray?, cast: ByteArray, titles: ByteArray): Long {
+                assertTrue(Thread.holdsLock(engine))
+                calls += "start " + String(titles)
+                return if (titles.isEmpty()) 2 else 3
+            }
+            override fun stop(session: Long) { calls += "stop $session" }
+            override fun free(models: Long) { assertTrue(Thread.holdsLock(engine)); calls += "free" }
+        }
+        engine = CaptionEngine { api }
+        val files = CaptionSelection("en", File("pack"), File("vad"), "en")
+        val hints = CaptionContext()
+        assertEquals(2L, engine.acquire(files, hints))
+        assertThrows(UnsatisfiedLinkError::class.java) {
+            engine.withVoice(files, voiceContext("Leo")) {
+                assertEquals(3L, it)
+                assertFalse(Thread.holdsLock(engine))
+                throw UnsatisfiedLinkError()
+            }
+        }
+        assertEquals(2L, engine.acquire(files, hints))
+        engine.close()
+        assertEquals(listOf("load", "start ", "start Leo", "stop 3", "stop 2", "free"), calls)
+    }
+
     @Test fun resolvesCompatibleSharedModelsAndSkipsHelpers() {
         val url = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
         val packs = resolvePacks("""[
@@ -145,6 +201,12 @@ class LiveCaptionsTest {
             models.list(false, task)
             assertTrue(requests.isEmpty())
             now += 12 * 60 * 60_000L
+            // A cold voice-only lookup must stay offline even after expiry.
+            val voice = manager()
+            voice.loadInstalled(task)
+            assertTrue(voice.ready("fr"))
+            assertEquals(first, voice.selection("fr"))
+            assertTrue(requests.isEmpty())
             detector = gzip("silero2")
             models.list(false, task)
             assertEquals(listOf("models.json", "models"), requests)

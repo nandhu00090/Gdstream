@@ -57,6 +57,21 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     private val captions = LiveCaptions(reactContext)
 
     @ReactMethod
+    fun voiceSearchReady(promise: Promise) {
+        UiThreadUtil.runOnUiThread { captions.voice.ready(promise) }
+    }
+
+    @ReactMethod
+    fun startVoiceSearch(id: String, titles: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread { captions.voice.start(id, titles, promise) }
+    }
+
+    @ReactMethod
+    fun stopVoiceSearch(id: String, discard: Boolean) {
+        UiThreadUtil.runOnUiThread { captions.voice.stop(id, discard) }
+    }
+
+    @ReactMethod
     fun captionModels(action: String, code: String, id: String, promise: Promise) {
         UiThreadUtil.runOnUiThread { captions.manage(action, code, id, promise) }
     }

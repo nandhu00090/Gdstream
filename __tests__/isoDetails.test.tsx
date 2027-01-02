@@ -6,7 +6,7 @@ import {onyxHaptics} from '../src/utils/onyxHaptics';
 import {TMDB_IMAGES} from '../tmdbEndpoints';
 import React from 'react';
 import Renderer from 'react-test-renderer';
-import { Image, Alert, AccessibilityInfo, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
+import { Image, Alert, PermissionsAndroid, AccessibilityInfo, ActivityIndicator, Animated, AppState, BackHandler, Keyboard, DeviceEventEmitter, LayoutAnimation, FlatList, Modal, Text, TextInput, Dimensions, NativeModules, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, ToastAndroid, Vibration, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthenticatedApp } from '../App';
 import {SafeAreaListener} from 'react-native-safe-area-context';
@@ -2687,6 +2687,39 @@ test('external DVD chooser gets the virtual VOB after ISO resolution', async () 
   expect(NativeModules.VideoPlayerManager.playVideo).toHaveBeenCalledWith(direct, expect.any(String));
   expect(NativeModules.SecurityVault.dvdPlaybackUrl).not.toHaveBeenCalled();
 });
+
+test('voice results replace pending typed text and only an explicit unique open command navigates', async () => {
+  const list = NativeModules.SecurityVault.securePostDirectory;
+  const original = list.getMockImplementation();
+  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  list.mockResolvedValue(JSON.stringify({data: {files: [file]}}));
+  const api = NativeModules.VideoPlayerManager;
+  const permission = jest.spyOn(PermissionsAndroid, 'request').mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
+  api.supportsLiveCaptions = true;
+  api.voiceSearchReady = jest.fn().mockResolvedValue(true);
+  api.startVoiceSearch = jest.fn().mockResolvedValueOnce('TMDB movie title.').mockResolvedValueOnce('Open TMDB movie title.');
+  try {
+    await mount();
+    await pressControl('hdr_search');
+    const input = () => renderer.root.findByType(TextInput).props;
+    await Renderer.act(async () => input().onChangeText('stale query'));
+    await pressControl('search_mic');
+    await Renderer.act(async () => { jest.advanceTimersByTime(200); });
+    expect(api.startVoiceSearch).toHaveBeenCalledWith(expect.any(String), 'TMDB Movie Title');
+    expect(input().value).toBe('TMDB Movie Title');
+    expect(renderer.root.findByProps({focusId: 'card_0'})).toBeDefined();
+    expect(renderer.root.findAllByProps({focusId: 'detail_play_btn'})).toHaveLength(0);
+    await pressControl('search_mic');
+    await navigationFrame();
+    expect(renderer.root.findByProps({focusId: 'detail_play_btn'})).toBeDefined();
+  } finally {
+    permission.mockRestore();
+    list.mockImplementation(original);
+    delete api.supportsLiveCaptions;
+    delete api.voiceSearchReady;
+    delete api.startVoiceSearch;
+  }
+}, 20000);
 
 test('frosted Search dismisses the keyboard on a result tap', async () => {
   await mount();

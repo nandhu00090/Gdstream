@@ -30,6 +30,8 @@ import {useDebugMode, writeDebugLog} from './src/utils/debugMode';
 import {useSeriesMotion} from './src/components/useSeriesMotion';
 import {useEpisodeTextMotion} from './src/components/useBrowseMotion';
 import {visiblePosterRect, usePosterMotion, usePosterBinding, PosterAnchor, PosterOverlay, type CardAnchor} from './src/components/PosterFlight';
+import {VoiceSearchControl} from './src/components/VoiceSearchControl';
+import type {VoiceResult} from './src/components/voiceSearch';
 import {CatalogSearchInput, SearchBackdrop, SearchFocusRing} from './src/components/CatalogSearchInput';
 import {CatalogTitleCache, hydrateInWaves} from './src/components/catalogHydration';
 import {ArtworkPrefetch, loadedBackdrops} from './src/components/artworkPrefetch';
@@ -1456,8 +1458,9 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const [pathStack, setPathStack] = useState(['/0:/']);
   const [currentPath, setCurrentPath] = useState('/0:/');
   const [searchQuery, setSearchQuery] = useState('');
+  const [voiceResult, setVoiceResult] = useState<VoiceResult>();
   const [searchSession, resetSearchInput] = React.useReducer(value => value + 1, 0);
-  const clearSearchQuery = () => { resetSearchInput(); setSearchQuery(''); };
+  const clearSearchQuery = () => { setVoiceResult(undefined); resetSearchInput(); setSearchQuery(''); };
   const searchInputRef = useRef<any>(null);
   const lastHomeCardIdRef = useRef<string>('featured_details');
   const lastFolderCardIdRef = useRef<string>('fcard_0');
@@ -1768,6 +1771,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     folderFromSearch.current = null;
     setSearchFocused(false);
     setSearchOpen(false);
+    setVoiceResult(undefined);
     setSearchQuery('');
     resetSearchInput();
     setActiveCategory('all');
@@ -1821,6 +1825,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     setHomeFilters(next);
   };
   const applySearch = useCallback((query: string) => {
+    setVoiceResult(undefined);
     if (query === searchQuery) return;
     lastHomeCardIdRef.current = 'card_0';
     resetCatalog();
@@ -1832,6 +1837,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     if (searchQuery) resetCatalog();
     setSearchFocused(false);
     setSearchOpen(false);
+    setVoiceResult(undefined);
     setSearchQuery('');
     if (IS_TV) requestAnimationFrame(() => focusById('hdr_search'));
   }, [searchQuery, resetCatalog]);
@@ -3255,9 +3261,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const homeFavorites = activeCategory === 'watchlist' ? watchlist : undefined;
   const homeDisplayedFiles = useMemo(() => {
     if (activeCategory === 'all' && !hasFilters(homeFilters) && !searchQuery) return allHome;
-    return selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles,
+    const results = selectCatalogItems(rootCatalog, {isEpFolder: false, searchQuery, activeCategory, sortBy, collectionTitles,
       mediaInfoMap: homeQuality, watchlist: homeFavorites, collectionFilter: filteredCollections, dolbyVisionOnly: homeFilters.dv});
-  }, [allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy, collectionTitles, homeFilters, filteredCollections]);
+    if (!voiceResult?.keys.length || voiceResult.query !== searchQuery) return results;
+    // Include metadata-only titles and indexed collection members even when
+    // the file name filter misses them. Resolve fresh objects after sync.
+    const entries = new Map(library.map(entry => [entry.key, entry.item]));
+    const first = voiceResult.keys.map(key => entries.get(key)).filter(Boolean);
+    const seen = new Set(first.map(catalogItemKey));
+    return first.concat(results.filter(item => !seen.has(catalogItemKey(item))));
+  }, [voiceResult, library, allHome, rootCatalog, homeQuality, homeFavorites, searchQuery, activeCategory, sortBy, collectionTitles, homeFilters, filteredCollections]);
   const isEpisodeFolder = useMemo(() => seasonFolders.length > 0 ||
     (folder.files.length > 1 && folder.files.every(f => parseMediaFilename(f.name).episodeNum > 0)), [folder.files, seasonFolders.length]);
   const folderCatalog = useMemo(() => isInsideFolder ? prepareCatalogItems({rawList: folder.files, isEpFolder: isEpisodeFolder,
@@ -7534,6 +7547,29 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const entry = entries.find(candidate => candidate.key === key);
     if (entry) void open(entry);
   }, []);
+  const voiceEnabled = currentActiveLayer === 'home' && catalogActive && !securityCompromised;
+  const voiceLibrary = () => library.map(({key, item, series}) => {
+    const meta = titleMeta(item, metadataMap, series);
+    const classification = item._studioInfo || folderClassifications[(item._parentPath || '/0:/') + encodeLibraryName(item.name) + '/'];
+    const fallback = classification?.title || parseMediaFilename(item.name, !!item.mimeType?.includes('folder')).cleanTitle;
+    return {key, title: catalogTitle(meta.title, fallback)};
+  });
+  const acceptVoice = (result: VoiceResult) => {
+    applySearch(result.query);
+    setVoiceResult(result);
+  };
+  // Opening a series snapshots the query for Back. Commit the text first and
+  // consume each command once, including when returning from playback.
+  const handledVoice = useRef<VoiceResult | undefined>(undefined);
+  useEffect(() => {
+    if (!voiceResult?.command || handledVoice.current === voiceResult) return;
+    handledVoice.current = voiceResult;
+    if (!voiceEnabled || !searchOpen || voiceResult.query !== searchQuery) return;
+    const entry = library.find(candidate => candidate.key === voiceResult.keys[0]);
+    if (!entry) return;
+    if (voiceResult.command === 'play') studioCard(entry).play();
+    else void openHeroDetails(entry);
+  }, [voiceResult, voiceEnabled, searchOpen, searchQuery, library]);
   const makeHeroCard = useCallback((entry: StudioEntry): HeroCard => {
     const file = entry.item;
     const meta = titleMeta(file, metadataMap, entry.series);
@@ -7719,14 +7755,16 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
   const searchBar = searchOpen && <View testID="search-glass" style={[styles.searchRow, IS_TV && {marginTop: chromeHeight}]}>
     <SearchBackdrop instant={IS_TV || reduceChromeMotion}><GlassSurface radius={14}/></SearchBackdrop>
     <SearchFocusRing focused={searchFocused} instant={IS_TV || reduceChromeMotion}/>
-    <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
-    <CatalogSearchInput onDebugCommand={debugMode.toggleFromSearch} key={searchSession} inputRef={searchInputRef} initial={searchQuery} apply={applySearch} autoFocus={IS_TV} nativeID="catalog_search_input" accessibilityLabel="Catalog search"
-      focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
-      onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
-      placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
-      autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
-        if (IS_TV) requestAnimationFrame(() => focusById(searchResultsCount.current ? 'card_0' : 'search_close'));
-      }} />
+    <VoiceSearchControl Button={FocusableButton} enabled={voiceEnabled} library={voiceLibrary} onResult={acceptVoice}>
+      <Icon name="search" size={20} color="#999" style={{marginLeft: 12}} />
+      <CatalogSearchInput onDebugCommand={debugMode.toggleFromSearch} key={searchSession} inputRef={searchInputRef} initial={searchQuery} replacement={voiceResult} apply={applySearch} autoFocus={IS_TV} nativeID="catalog_search_input" accessibilityLabel="Catalog search"
+        focusable={currentActiveLayer === 'home'} style={styles.searchBarInput}
+        onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
+        placeholder="Search movies, series, 4K, Tamil..." placeholderTextColor="#999"
+        autoCorrect={false} returnKeyType="search" onSubmitEditing={() => {
+          if (IS_TV) requestAnimationFrame(() => focusById(searchResultsCount.current ? 'card_0' : 'search_close'));
+        }} />
+    </VoiceSearchControl>
     <FocusableButton focusId="search_close" catalog isHeaderControl accessibilityLabel="Close search and clear filter"
       style={styles.headerIconBtn} onPress={() => { navigationHaptics.selection(); closeSearch(); }}>
       <Icon name="close" size={20} color="white" />

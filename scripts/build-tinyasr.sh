@@ -83,6 +83,7 @@ fi
 rustup run "$rust" cargo test --locked --offline --manifest-path "$out/source/Cargo.toml" --lib --features c-api --target-dir "$out/../tinyasr-tests"
 "$tools/llvm-nm" --defined-only "$out/libtinyasr.a" > "$out/symbols"
 grep -q ' T tinyasr_session_reset$' "$out/symbols"
+grep -q ' T tinyasr_session_last_voice$' "$out/symbols"
 grep -q ' T tinyasr_session_push$' "$out/symbols"
 grep -q ' T tinyasr_session_set_context$' "$out/symbols"
 grep -q 'void tinyasr_session_set_context(' "$out/tinyasr.h"

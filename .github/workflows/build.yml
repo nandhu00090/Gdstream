@@ -94,7 +94,7 @@ jobs:
 
       - &security_tests
         name: Test release security policy
-        run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js __tests__/liveCaptions.test.tsx
+        run: npx jest --runInBand --runTestsByPath __tests__/releaseSecurity.test.js __tests__/liveCaptions.test.tsx __tests__/voiceSearch.test.tsx
 
       - &rust_cache
         name: Cache Rust Android toolchain and TinyASR static library
@@ -302,7 +302,7 @@ jobs:
       - *config
       - name: Prepare Live Captions test APK
         id: release
-        run: echo "apk=Onyx-v2.0.21-tinyasr.8.apk" >> "$GITHUB_OUTPUT"
+        run: echo "apk=Onyx-v2.0.21-tinyasr.9.apk" >> "$GITHUB_OUTPUT"
       - *caption_tests
       - *assemble
       - *verify
@@ -311,6 +311,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.21-tinyasr.8
+          TAG: v2.0.21-tinyasr.9
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload

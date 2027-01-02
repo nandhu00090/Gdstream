@@ -106,7 +106,7 @@ internal class CaptionModels(
         installed = packs
     }
 
-    fun list(refresh: Boolean, task: CaptionDownload): Map<String, CaptionPack> {
+    fun loadInstalled(task: CaptionDownload) {
         dir.mkdirs()
         if (!initialized) {
             val local = runCatching { resolvePacks(index.readText(), version()) }.getOrNull()
@@ -117,6 +117,10 @@ internal class CaptionModels(
         } else {
             installed = installed.filterValues { valid(it, task) }
         }
+    }
+
+    fun list(refresh: Boolean, task: CaptionDownload): Map<String, CaptionPack> {
+        loadInstalled(task)
         desired = catalog.list(refresh, task)
         return installed + desired
     }

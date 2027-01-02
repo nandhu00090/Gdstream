@@ -33,11 +33,15 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
             context.assets.open("tinyasr/models.json").bufferedReader().use { it.readText() }
         })
     }
-    private val io = Executors.newSingleThreadExecutor()
+    // Serialize voice model access with installs, pruning and clear.
+    private val io = Executors.newSingleThreadExecutor { task ->
+        Thread(null, task, "TinyASR files and voice", 4L * 1024 * 1024)
+    }
     private val inference = Executors.newSingleThreadExecutor { task ->
         Thread(null, task, "TinyASR", 4L * 1024 * 1024)
     }
     private val engine = CaptionEngine()
+    val voice = VoiceSearch(context, io, engine, { models }) { closed || clearing }
     private var clearing = false
     private var closed = false
     @Volatile private var download: CaptionDownload? = null
@@ -78,6 +82,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         // Wait for native teardown on IO only, never on the playback thread.
         val barrier = if (action == "clear") {
             clearing = true
+            voice.cancel()
             language = ""
             stop()
             inference.submit { engine.close() }
@@ -317,6 +322,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     fun close() {
         if (closed) return
         closed = true
+        voice.close()
         cancel()
         player?.let { release(it) }
         io.shutdown()

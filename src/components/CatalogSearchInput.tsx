@@ -2,7 +2,8 @@ import {isDebugCommand} from '../utils/debugMode';
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, StyleSheet, TextInput, type TextInputProps} from 'react-native';
 
-export const CatalogSearchInput = React.memo(function CatalogSearchInput({initial, apply, inputRef, onDebugCommand, ...props}: TextInputProps & {
+export const CatalogSearchInput = React.memo(function CatalogSearchInput({initial, replacement, apply, inputRef, onDebugCommand, ...props}: TextInputProps & {
+  replacement?: {query: string};
   onDebugCommand: () => void; initial: string; apply: (text: string) => void; inputRef: React.RefObject<React.ComponentRef<typeof TextInput> | null>;
 }) {
   const [text, setText] = useState(initial);
@@ -12,6 +13,11 @@ export const CatalogSearchInput = React.memo(function CatalogSearchInput({initia
     return () => cancelAnimationFrame(frame);
   }, [inputRef, props.autoFocus]);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    if (!replacement) return;
+    clearTimeout(pending.current);
+    setText(replacement.query);
+  }, [replacement]);
   useEffect(() => () => clearTimeout(pending.current), []);
   return <TextInput {...props} ref={inputRef} value={text} onChangeText={next => {
     setText(next);

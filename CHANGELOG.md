@@ -1,5 +1,9 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.9]
+
+- Search your library by voice on the device using the English caption pack. Say “play” or “open” with a title, or use Tanglish commands such as “podu”. Similar matches stay in Search for you to choose.
+
 ## [2.0.21-tinyasr.8]
 
 - Live Captions waits for you to choose a download, update or installed language.

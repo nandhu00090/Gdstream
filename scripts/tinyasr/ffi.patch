@@ -8,21 +8,22 @@ index 9f85f06..efcf26a 100644
 -panic = "abort"
 +panic = "unwind"
 diff --git a/include/tinyasr.h b/include/tinyasr.h
-index 15ed6f3..93222df 100644
+index 15ed6f3..48dc0f8 100644
 --- a/include/tinyasr.h
 +++ b/include/tinyasr.h
-@@ -156,4 +156,6 @@ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code
+@@ -156,4 +156,7 @@ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code
  void tinyasr_session_set_context(tinyasr_session *s, const char *title, const char *description,
                                   const char *caption, float score);
 +/* Onyx extension: reset streaming state, preserving context. Returns 1 on success. */
 +int tinyasr_session_reset(tinyasr_session *s);
++int64_t tinyasr_session_last_voice(const tinyasr_session *s);
  void tinyasr_session_free(tinyasr_session *s);
 
 diff --git a/src/ffi.rs b/src/ffi.rs
-index fbd21be..8be4561 100644
+index fbd21be..b7a4797 100644
 --- a/src/ffi.rs
 +++ b/src/ffi.rs
-@@ -236,8 +236,36 @@ pub fn events_json(ev: &[Event]) -> String {
+@@ -236,8 +236,43 @@ pub fn events_json(ev: &[Event]) -> String {
  }
 
 +// Android JNI uses this C surface. Catch before the non-unwinding ABI
@@ -44,8 +45,15 @@ index fbd21be..8be4561 100644
 +    })
 +}
 +
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_last_voice(s: *const CSession) -> i64 {
++    // SAFETY: The mic worker holds the session exclusively between pushes.
++    guarded(|| unsafe { as_ref_checked(s) }.map_or(0, |s| s.s.last_voice_sample()))
++}
++
 +#[test]
 +fn android_guard_contains_panics_and_rejects_null_reset() {
++    assert_eq!(unsafe { tinyasr_session_last_voice(core::ptr::null()) }, 0);
 +    assert!(guarded(|| -> *mut CSession { panic!("injected failure") }).is_null());
 +    assert_eq!(guarded(|| -> i32 { panic!("injected failure") }), 0);
 +    assert_eq!(unsafe { tinyasr_session_reset(core::ptr::null_mut()) }, 0);
@@ -60,7 +68,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -284,24 +312,26 @@ pub unsafe extern "C" fn tinyasr_load_file(
+@@ -284,24 +319,26 @@ pub unsafe extern "C" fn tinyasr_load_file(
      err_len: usize,
  ) -> *mut CModels {
 -    let r = (|| {
@@ -106,7 +114,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -376,8 +406,10 @@ pub unsafe extern "C" fn tinyasr_set_para(
+@@ -376,8 +413,10 @@ pub unsafe extern "C" fn tinyasr_set_para(
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn tinyasr_free(m: *mut CModels) {
 -    if !m.is_null() && m.is_aligned() {
@@ -121,7 +129,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -385,11 +417,13 @@ pub unsafe extern "C" fn tinyasr_free(m: *mut CModels) {
+@@ -385,11 +424,13 @@ pub unsafe extern "C" fn tinyasr_free(m: *mut CModels) {
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn tinyasr_set_threads(m: *mut CModels, threads: u32) {
 -    // SAFETY: m is null or came from tinyasr_load.
@@ -142,7 +150,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -479,27 +513,29 @@ pub unsafe extern "C" fn tinyasr_session_new(
+@@ -479,27 +520,29 @@ pub unsafe extern "C" fn tinyasr_session_new(
      err_len: usize,
  ) -> *mut CSession {
 -    // SAFETY: m is null or came from tinyasr_load.
@@ -194,7 +202,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -507,13 +543,15 @@ pub unsafe extern "C" fn tinyasr_session_new(
+@@ -507,13 +550,15 @@ pub unsafe extern "C" fn tinyasr_session_new(
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32, n: usize) -> *const c_char {
 -    // SAFETY: s is null or came from tinyasr_session_new; pcm is null or points to n floats.
@@ -219,7 +227,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -521,10 +559,12 @@ pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32,
+@@ -521,10 +566,12 @@ pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32,
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn tinyasr_session_finish(s: *mut CSession) -> *const c_char {
 -    // SAFETY: s is null or came from tinyasr_session_new.
@@ -238,7 +246,7 @@ index fbd21be..8be4561 100644
 +    })
  }
 
-@@ -548,19 +588,23 @@ pub unsafe extern "C" fn tinyasr_session_set_context(
+@@ -548,19 +595,23 @@ pub unsafe extern "C" fn tinyasr_session_set_context(
      score: f32,
  ) {
 -    // SAFETY: s is null or came from tinyasr_session_new; strings are null or NUL-terminated UTF-8.
@@ -274,12 +282,14 @@ index fbd21be..8be4561 100644
  }
 
 diff --git a/src/session.rs b/src/session.rs
-index d362987..d775800 100644
+index d362987..475a937 100644
 --- a/src/session.rs
 +++ b/src/session.rs
-@@ -109,4 +109,14 @@ pub struct Session<'m> {
+@@ -109,4 +109,16 @@ pub struct Session<'m> {
 
  impl<'m> Session<'m> {
++    pub(crate) fn last_voice_sample(&self) -> i64 { self.last_voice }
++
 +    // Reset decoder, VAD, punctuation and the sample clock. Keep the same
 +    // weights, options and previously compiled language-specific bias graph.
 +    pub(crate) fn reset_stream(&mut self) -> bool {
