@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.4]
+
+- Short AI captions stay readable until the next speaker. Surround sound now favors center dialogue, and long conversations produce shorter, timed cues.
+- Debug mode reports caption lead time, audio mix and missed cues without recording dialogue.
+
 ## [2.0.21-tinyasr.3]
 
 - AI Live Captions now use buffered audio to prepare timed subtitles offline. Only finalized dialogue appears, in white text with a shadow and no background box.

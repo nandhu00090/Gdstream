@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rev=82df8aaa266baacd80f54f80459028dd24e55b31
+patch="$PWD/scripts/tinyasr-dialogue.patch"
+revision="$rev-$(sha256sum "$patch" | cut -d' ' -f1)"
 rust=1.93.0
 target=aarch64-linux-android
 ndk=27.1.12297006
@@ -54,7 +56,7 @@ if ! command -v rustup >/dev/null; then
 fi
 rustup toolchain install "$rust" --profile minimal --component cargo --target "$target" --no-self-update
 mkdir -p "$out"
-if [[ ! -s "$out/libtinyasr.a" || ! -s "$out/tinyasr.h" || "$(cat "$out/revision" 2>/dev/null || true)" != "$rev" ]]; then
+if [[ ! -s "$out/libtinyasr.a" || ! -s "$out/tinyasr.h" || "$(cat "$out/revision" 2>/dev/null || true)" != "$revision" ]]; then
   src=$(mktemp -d)
   trap 'rm -rf "$src"' EXIT
   # The upstream repository also contains gigabytes of model blobs.
@@ -64,9 +66,12 @@ if [[ ! -s "$out/libtinyasr.a" || ! -s "$out/tinyasr.h" || "$(cat "$out/revision
   git -C "$src" config remote.origin.partialclonefilter blob:none
   git -C "$src" fetch --depth=1 --filter=blob:none origin "$rev"
   git -C "$src" checkout "$rev" -- Cargo.toml include src
+  # The pinned C API does not expose Silero thresholds or endpoint controls.
+  git -C "$src" apply "$patch"
+  rustup run "$rust" cargo test --offline --manifest-path "$src/Cargo.toml" --lib --features c-api dialogue_tests
   rustup run "$rust" cargo build --offline --manifest-path "$src/Cargo.toml" --lib --release --features c-api --target "$target"
   cp "$src/target/$target/release/libtinyasr.a" "$src/include/tinyasr.h" "$out/"
-  echo "$rev" > "$out/revision"
+  echo "$revision" > "$out/revision"
 fi
 "$tools/llvm-nm" --defined-only "$out/libtinyasr.a" > "$out/symbols"
 grep -q ' T tinyasr_session_push$' "$out/symbols"

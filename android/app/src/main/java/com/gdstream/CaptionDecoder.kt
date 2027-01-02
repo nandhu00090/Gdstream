@@ -12,13 +12,14 @@ import java.nio.ByteOrder
 /** Synchronous codec, confined to the caption thread. Never configure a playback sink. */
 internal class CaptionDecoder(
     private val cancelled: () -> Boolean,
-    private val consume: (ByteBuffer, Long, Int, Int, Boolean) -> Unit
+    private val consume: (ByteBuffer, Long, Int, Int, Boolean, Int) -> Unit
 ) : AutoCloseable {
     private var codec: MediaCodec? = null
     private val info = MediaCodec.BufferInfo()
     private var current: Format? = null
     private var rate = 0
     private var channels = 0
+    private var mask = 0
     private var encoding = C.ENCODING_PCM_16BIT
     private var eos = false
 
@@ -30,6 +31,7 @@ internal class CaptionDecoder(
             current = format
             rate = format.sampleRate
             channels = format.channelCount
+            mask = 0
             encoding = format.pcmEncoding
             val mime = requireNotNull(format.sampleMimeType)
             if (mime != MimeTypes.AUDIO_RAW) {
@@ -53,7 +55,7 @@ internal class CaptionDecoder(
 
     private fun pcm(bytes: ByteBuffer, ptsUs: Long) {
         check(encoding == C.ENCODING_PCM_16BIT || encoding == C.ENCODING_PCM_FLOAT)
-        consume(bytes.order(ByteOrder.nativeOrder()), ptsUs, rate, channels, encoding == C.ENCODING_PCM_FLOAT)
+        consume(bytes.order(ByteOrder.nativeOrder()), ptsUs, rate, channels, encoding == C.ENCODING_PCM_FLOAT, mask)
     }
 
     private fun queue(decoder: MediaCodec, packet: CaptionPacket?) {
@@ -78,6 +80,7 @@ internal class CaptionDecoder(
             val output = decoder.outputFormat
             rate = output.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             channels = output.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            mask = if (output.containsKey(MediaFormat.KEY_CHANNEL_MASK)) output.getInteger(MediaFormat.KEY_CHANNEL_MASK) else 0
             encoding = if (output.containsKey(MediaFormat.KEY_PCM_ENCODING))
                 output.getInteger(MediaFormat.KEY_PCM_ENCODING) else C.ENCODING_PCM_16BIT
         } else if (index >= 0) {

@@ -2,6 +2,7 @@ package com.gdstream
 
 import android.os.Handler
 import android.os.Process
+import android.os.SystemClock
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -40,6 +41,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     private var buffer: CaptionBuffer? = null
     private var timeline = CaptionTimeline()
     private var shown: CaptionCue? = null
+    private var nextStatsMs = 0L
     private val period = Timeline.Period()
     private val handler = Handler(context.mainLooper)
     private val tick = Runnable { present() }
@@ -184,6 +186,18 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         tap.positionUs = position * 1000L
         tap.atEnd = source.duration > 0 && source.bufferedPosition >= source.duration
         val cue = timeline.at(position)
+        val now = SystemClock.elapsedRealtime()
+        if (now >= nextStatsMs) {
+            nextStatsMs = now + 10_000
+            val worker = CaptionTap.active
+            if (worker != null && DebugLogger.isEnabled()) {
+                val lead = worker.decodedMs?.minus(position) ?: 0L
+                DebugLogger.logDeferred("TINYASR_STATS",
+                    "mix=${worker.mix} leadMs=$lead bufferMs=${source.bufferedPosition - position} " +
+                    "finalized=${timeline.finalized} late=${timeline.late} dropped=${timeline.dropped} " +
+                    "gaps=${worker.gaps} fallback=${worker.fallback}")
+            }
+        }
         if (shown != cue) {
             shown = cue
             val body = cue?.let { JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
@@ -218,14 +232,15 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         lateinit var worker: CaptionWorker
         worker = CaptionWorker(view, external, files, language) { cues, live ->
             UiThreadUtil.runOnUiThread {
-                if (CaptionTap.active === worker && worker.fallback == live) {
-                    if (cues.isEmpty()) clear()
-                    else timeline.add(cues, if (live) source.currentPosition else null)
+                if (CaptionTap.active === worker) {
+                    if (cues.isEmpty()) timeline.flushLive()
+                    else timeline.add(cues, source.currentPosition, live)
                     present()
                 }
             }
         }
         CaptionTap.active = worker
+        nextStatsMs = SystemClock.elapsedRealtime() + 5000
         buffer = CaptionBuffer(source, worker)
         present()
         buffer?.start()

@@ -105,7 +105,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             .onyx-build/tinyasr
-          key: tinyasr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tinyasr.sh', 'android/build.gradle') }}
+          key: tinyasr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tinyasr.sh', 'scripts/tinyasr-dialogue.patch', 'android/build.gradle') }}
 
       - &rust_build
         name: Build arm64 TinyASR C API
@@ -298,7 +298,7 @@ jobs:
       - *config
       - name: Prepare Live Captions test APK
         id: release
-        run: echo "apk=Onyx-v2.0.21-tinyasr.3.apk" >> "$GITHUB_OUTPUT"
+        run: echo "apk=Onyx-v2.0.21-tinyasr.4.apk" >> "$GITHUB_OUTPUT"
       - name: Test caption pipeline
         run: cd android && bash gradlew :app:testDebugUnitTest --tests com.gdstream.LiveCaptionsTest --tests com.gdstream.CaptionBufferTest
       - *assemble
@@ -308,6 +308,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v2.0.21-tinyasr.3
+          TAG: v2.0.21-tinyasr.4
           APK: ${{ steps.release.outputs.apk }}
         run: *draft_upload

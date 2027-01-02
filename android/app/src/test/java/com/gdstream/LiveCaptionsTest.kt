@@ -7,6 +7,7 @@ import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.GZIPOutputStream
+import kotlin.math.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -65,8 +66,9 @@ class LiveCaptionsTest {
             val ring = CaptionPcm()
             var samples = 0
             val converter = CaptionResampler { frame, n ->
+                if (samples == 0) assertEquals(.25f * .98074f, frame[0], .00001f)
+                if (samples >= 640) assertEquals(0f, frame[0], .00001f)
                 samples += n
-                for (i in 0 until n) assertEquals(.25f, frame[i], .00001f)
             }
             var left = rate
             while (left > 0) {
@@ -97,16 +99,102 @@ class LiveCaptionsTest {
         val cues = finalCues(json, 70_000_500)
         assertEquals(listOf(CaptionCue(70241, 70921, "Hi."), CaptionCue(71001, 71441, "好的")), cues)
         val clock = CaptionTimeline()
-        clock.add(cues)
+        clock.add(cues, 70000)
         assertNull(clock.at(70240))
-        assertEquals(cues.first(), clock.at(70241))
-        assertEquals(cues.first(), clock.at(70241))
-        assertNull(clock.at(70921))
-        assertEquals(71001L, clock.nextBoundaryMs(70921))
-        assertEquals(cues.last(), clock.at(71440))
-        assertNull(clock.at(71441))
-        clock.add(cues)
-        assertNull(clock.at(71450))
+        assertEquals(cues.first().copy(endMs = 70951), clock.at(70241))
+        assertNull(clock.at(70951))
+        assertEquals(71001L, clock.nextBoundaryMs(70951))
+        assertEquals(cues.last().copy(endMs = 72401), clock.at(71440))
+        assertNull(clock.at(72401))
+        clock.add(cues, 72401)
+        assertNull(clock.at(72401))
+        assertEquals(2, clock.late)
+        assertEquals(2, clock.dropped)
+    }
+
+    @Test fun shortWordsLingerAndSeparateBatchesClampWithoutMovingStarts() {
+        val timeline = CaptionTimeline()
+        timeline.add(listOf(CaptionCue(100, 310, "Yes")), 0)
+        assertEquals(1500L, timeline.at(100)?.endMs)
+        timeline.add(listOf(CaptionCue(1700, 3800, "Longer dialogue.")), 120)
+        timeline.add(listOf(CaptionCue(1200, 1470, "No")), 130)
+        assertEquals(1150L, timeline.at(1100)?.endMs)
+        assertNull(timeline.at(1150))
+        assertEquals(CaptionCue(1200, 1650, "No"), timeline.at(1200))
+        assertNull(timeline.at(1650))
+        assertEquals(4150L, timeline.at(1700)?.endMs)
+        assertNull(timeline.at(4150))
+        assertEquals(0, timeline.dropped)
+        timeline.add(listOf(CaptionCue(4200, 4800, "Late")), 4700)
+        assertEquals(6100L, timeline.at(4700)?.endMs)
+        assertEquals(1, timeline.late)
+    }
+
+    @Test fun codecFallbackAndSinkFlushKeepBufferedFinals() {
+        val timeline = CaptionTimeline()
+        val cue = CaptionCue(2000, 2500, "Yes")
+        timeline.add(listOf(cue), 0)
+        timeline.add(listOf(cue), 1000, live = true)
+        timeline.flushLive()
+        assertEquals("Yes", timeline.at(2000)?.text)
+        assertEquals(1, timeline.dropped)
+        timeline.add(listOf(cue), 3600, live = true)
+        timeline.flushLive()
+        assertNull(timeline.at(3600))
+        assertEquals(2, timeline.dropped)
+    }
+
+    @Test fun denseFutureCuesAreNotEvictedByAnEntryLimit() {
+        val timeline = CaptionTimeline()
+        val cues = List(300) { CaptionCue(it * 100L, it * 100L + 70, "word $it") }
+        timeline.add(cues, 0)
+        for (cue in cues) assertEquals(cue.text, timeline.at(cue.startMs)?.text)
+        assertEquals(300, timeline.finalized)
+        assertEquals(0, timeline.dropped)
+        assertEquals(0, timeline.late)
+    }
+
+    @Test fun surroundDialogPrioritizesCenterAndRejectsLfe() {
+        for (channels in listOf(5, 6, 8)) for (floating in listOf(false, true)) {
+            val mix = CaptionMix(channels, 0)
+            fun isolated(channel: Int): Float {
+                val input = ByteBuffer.allocate(4 * channels).order(ByteOrder.nativeOrder())
+                repeat(channels) { i ->
+                    if (floating) input.putFloat(if (channel == i) .5f else 0f)
+                    else input.putShort(if (channel == i) 16384 else 0)
+                }
+                input.flip()
+                return mix.mono(input, floating)
+            }
+            assertEquals(.375f, isolated(2), .0001f)
+            assertEquals(.06f, isolated(0), .0001f)
+            assertEquals(.06f, isolated(1), .0001f)
+            if (channels != 5) assertEquals(0f, isolated(3), 0f)
+            assertEquals(.015f, (3 until channels).sumOf { isolated(it).toDouble() }.toFloat(), .0001f)
+        }
+        assertEquals("5.1/center", CaptionMix(6, 0xFC).mode)
+        assertEquals("7.1/center", CaptionMix(8, 0x18FC).mode)
+        assertEquals("5ch/average", CaptionMix(5, 0xEC).mode) // no FC
+    }
+
+    @Test fun highPassSuppressesRumbleButPreservesSpeechAcrossPacketBoundaries() {
+        fun rms(hz: Int): Double {
+            var squares = 0.0
+            var count = 0
+            val converter = CaptionResampler { frame, n ->
+                repeat(n) { i -> if (++count > 1600) squares += frame[i] * frame[i] }
+            }
+            repeat(100) { packet ->
+                val bytes = ByteBuffer.allocate(160 * 4).order(ByteOrder.nativeOrder())
+                repeat(160) { bytes.putFloat(sin(2 * PI * hz * (packet * 160 + it) / 16000).toFloat()) }
+                bytes.flip()
+                converter.accept(bytes, 16000, 1, true)
+            }
+            converter.drain()
+            return sqrt(squares / (count - 1600))
+        }
+        assertTrue(rms(25) < .19)
+        assertTrue(rms(1000) > .69)
     }
 
     @Test fun longFinalUsesWholeWordsAndProportionalContiguousPages() {
@@ -120,8 +208,9 @@ class LiveCaptionsTest {
         assertEquals(cues.first().endMs, cues.last().startMs)
         assertEquals(6100L, cues.last().endMs)
         val timeline = CaptionTimeline()
-        timeline.add(cues)
-        assertEquals(cues.last(), timeline.at(4190))
+        timeline.add(cues, 0)
+        assertNull(timeline.at(4140))
+        assertEquals(cues.last().copy(endMs = 6450), timeline.at(4190))
     }
 
     @Test fun sentenceBoundariesAndPausesStaySeparateEvenInOneCommit() {
@@ -130,9 +219,9 @@ class LiveCaptionsTest {
             {"text":"Wait","start":1,"end":1.5},{"text":"Wait","start":3,"end":4}]}]""", 0)
         assertEquals(listOf("Dr. West!", "Wait", "Wait"), cues.map { it.text })
         val fallback = CaptionTimeline()
-        fallback.add(cues, 10000L)
+        fallback.add(cues, 10000L, live = true)
         assertEquals("Dr. West!", fallback.at(10000)?.text)
-        assertEquals("Wait", fallback.at(11200)?.text)
-        assertNull(fallback.at(13600))
+        assertEquals("Wait", fallback.at(11450)?.text)
+        assertNull(fallback.at(14300))
     }
 }

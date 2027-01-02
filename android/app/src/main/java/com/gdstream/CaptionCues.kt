@@ -1,7 +1,7 @@
 package com.gdstream
 
 import org.json.JSONArray
-import java.util.ArrayDeque
+import java.util.TreeMap
 import kotlin.math.roundToLong
 
 internal data class CaptionCue(val startMs: Long, val endMs: Long, val text: String)
@@ -68,29 +68,79 @@ internal fun finalCues(json: String, originUs: Long, columns: Int = 42): List<Ca
     return result
 }
 
-/** Application looper only. A discontinuity always starts a fresh queue. */
+/** The packet reader bounds look-ahead to 30 seconds. Keep every final in that
+ * interval, even when commits arrive in separate batches or out of PTS order. */
 internal class CaptionTimeline {
-    private val pending = ArrayDeque<CaptionCue>()
-    private var through = Long.MIN_VALUE
+    private val pending = TreeMap<Long, CaptionCue>()
+    private var displayed: Long? = null
+    private var firstLive: Long? = null
+    var finalized = 0
+        private set
+    var late = 0
+        private set
+    var dropped = 0
+        private set
 
-    fun add(cues: List<CaptionCue>, livePositionMs: Long? = null) {
+    fun add(cues: List<CaptionCue>, positionMs: Long, live: Boolean = false) {
         for (cue in cues) {
-            // Only PCM fallback lacks future PTS. Give each final a fresh reading
-            // interval there. Never resurrect expired look-ahead text.
-            val start = maxOf(livePositionMs ?: cue.startMs, through)
-            val end = if (livePositionMs == null) cue.endMs
-                else start + (cue.endMs - cue.startMs).coerceIn(1200, 4000)
-            if (end <= start || pending.size >= 256) continue
-            pending.addLast(cue.copy(startMs = start, endMs = end))
-            through = end
+            finalized++
+            // A codec fallback may start while already-finalized buffered cues
+            // are still pending. Avoid replaying the same dialogue behind them.
+            val lastEnd = pending.lastEntry()?.value?.endMs
+            if (live && firstLive == null && lastEnd != null && positionMs < lastEnd) {
+                dropped++
+                continue
+            }
+            val start = if (live && lastEnd != null) maxOf(positionMs, lastEnd + 50)
+                else if (live) positionMs
+                else cue.startMs
+            val speechEnd = if (live) start + (cue.endMs - cue.startMs).coerceAtMost(4000) else cue.endMs
+            if (start < positionMs) late++
+            val until = maxOf(start + 1400, speechEnd + 350)
+            if (until <= positionMs || pending.containsKey(start)) {
+                dropped++
+                continue
+            }
+            // A late but still current word also needs reading time. The next
+            // speaker always takes priority over the minimum and the tail.
+            val next = pending.higherKey(start)
+            val end = minOf(maxOf(until, positionMs + 1400), next?.minus(50) ?: Long.MAX_VALUE)
+            if (end <= maxOf(start, positionMs)) {
+                dropped++
+                continue
+            }
+            pending.lowerEntry(start)?.value?.let { previous ->
+                if (previous.endMs > start - 50) {
+                    pending[previous.startMs] = previous.copy(endMs = start - 50)
+                }
+            }
+            if (live && firstLive == null) firstLive = start
+            pending[start] = cue.copy(startMs = start, endMs = end)
         }
     }
 
+    fun flushLive() {
+        val from = firstLive ?: return
+        val live = pending.tailMap(from)
+        dropped += live.keys.count { it != displayed }
+        live.clear()
+        firstLive = null
+    }
+
     fun at(positionMs: Long): CaptionCue? {
-        while (pending.isNotEmpty() && pending.first.endMs <= positionMs) pending.removeFirst()
-        return pending.peekFirst()?.takeIf { positionMs >= it.startMs }
+        while (true) {
+            val cue = pending.firstEntry()?.value ?: return null
+            if (cue.endMs <= positionMs) {
+                if (displayed != cue.startMs) dropped++
+                pending.pollFirstEntry()
+                continue
+            }
+            if (cue.startMs > positionMs) return null
+            displayed = cue.startMs
+            return cue
+        }
     }
 
     fun nextBoundaryMs(positionMs: Long): Long? =
-        pending.peekFirst()?.let { if (positionMs < it.startMs) it.startMs else it.endMs }
+        pending.firstEntry()?.value?.let { if (positionMs < it.startMs) it.startMs else it.endMs }
 }

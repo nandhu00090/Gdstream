@@ -22,6 +22,12 @@ internal class CaptionWorker(
     @Volatile var inputEnded = false
     @Volatile var fallback = false
         private set
+    @Volatile var decodedMs: Long? = null
+        private set
+    @Volatile var mix = "pending"
+        private set
+    @Volatile var gaps = 0
+        private set
     val pcm by lazy { CaptionPcm() }
 
     fun run() {
@@ -31,7 +37,11 @@ internal class CaptionWorker(
             if (!closed) files.forEach { it.delete() }
             error("Invalid pack")
         }
-        val speech = CaptionSpeech(models, language, { closed }) { cues ->
+        val speech = CaptionSpeech(models, language, { closed }, { throughMs, mode, gap ->
+            decodedMs = throughMs
+            mix = mode
+            if (gap) gaps++
+        }) { cues ->
             if (!closed) emit(cues, fallback)
         }
         try {
@@ -56,8 +66,8 @@ internal class CaptionWorker(
             packets.clear()
             speech.reset()
             var epoch = pcm.epoch.get()
+            decodedMs = null
             fallback = true
-            emit(emptyList(), true)
             while (!closed) {
                 if (epoch != pcm.epoch.get()) {
                     speech.reset()
@@ -79,6 +89,7 @@ internal class CaptionSpeech(
     private val models: Long,
     private val language: String,
     private val closed: () -> Boolean,
+    private val progress: (Long?, String, Boolean) -> Unit,
     private val emit: (List<CaptionCue>) -> Unit
 ) {
     private var session = 0L
@@ -93,11 +104,12 @@ internal class CaptionSpeech(
         if (cues.isNotEmpty()) emit(cues)
     }
 
-    fun accept(bytes: ByteBuffer, ptsUs: Long?, sampleRate: Int, channels: Int, floating: Boolean) {
+    fun accept(bytes: ByteBuffer, ptsUs: Long?, sampleRate: Int, channels: Int, floating: Boolean, mask: Int = 0) {
         // Ignore packet timestamp rounding. A real gap or splice needs a new time
         // origin, otherwise every subsequent sentence drifts by the missing audio.
-        if (session != 0L && (rate != sampleRate ||
-            ptsUs != null && abs(ptsUs - originUs - frames * 1_000_000L / rate) > 100_000L)) finish()
+        val gap = session != 0L && (rate != sampleRate ||
+            ptsUs != null && abs(ptsUs - originUs - frames * 1_000_000L / rate) > 100_000L)
+        if (gap) finish()
         if (closed()) return
         if (session == 0L) {
             session = TinyAsr.start(models, language)
@@ -110,7 +122,8 @@ internal class CaptionSpeech(
             }
         }
         frames += bytes.remaining() / (channels * if (floating) 4 else 2)
-        converter.accept(bytes, rate, channels, floating)
+        converter.accept(bytes, rate, channels, floating, mask)
+        progress(if (ptsUs == null) null else (originUs + frames * 1_000_000L / rate) / 1000L, converter.mode, gap)
     }
 
     fun finish() {

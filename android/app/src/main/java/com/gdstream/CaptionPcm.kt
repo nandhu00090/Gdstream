@@ -1,5 +1,6 @@
 package com.gdstream
 
+import android.media.AudioFormat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +59,39 @@ internal class CaptionPcm(capacity: Int = 48) {
     }
 }
 
+/** Standard Android positional order is FL, FR, FC, LFE, then surrounds.
+ * When a mask is missing, assume 5.0 for five channels and LFE for six or more. */
+internal class CaptionMix(val channels: Int, val mask: Int) {
+    private val fronts = AudioFormat.CHANNEL_OUT_FRONT_LEFT or AudioFormat.CHANNEL_OUT_FRONT_RIGHT or
+        AudioFormat.CHANNEL_OUT_FRONT_CENTER
+    private val positional = mask != 0 && Integer.bitCount(mask) == channels
+    private val dialogue = channels >= 5 && (!positional || mask and fronts == fronts)
+    private val lfe = if (positional) mask and AudioFormat.CHANNEL_OUT_LOW_FREQUENCY != 0 else channels >= 6
+    val mode = when {
+        !dialogue -> "${channels}ch/average"
+        lfe -> "${channels - 1}.1/center"
+        else -> "$channels.0/center"
+    }
+    private val gain = FloatArray(channels) { i ->
+        when {
+            !dialogue -> 1f / channels
+            i == 2 -> 0.75f
+            i < 2 -> 0.12f
+            i == 3 && lfe -> 0f
+            else -> 0.03f / (channels - if (lfe) 4 else 3)
+        }
+    }
+
+    fun mono(bytes: ByteBuffer, floating: Boolean): Float {
+        var sum = 0f
+        for (weight in gain) {
+            val sample = if (floating) bytes.float else bytes.short / 32768f
+            if (sample.isFinite()) sum += sample * weight
+        }
+        return sum.coerceIn(-1f, 1f)
+    }
+}
+
 /** Integrate each input frame over the output sample period. Carry fractional
  * weights across packets, including at 44.1 kHz. Emit 40 ms TinyASR frames. */
 internal class CaptionResampler(private val push: (FloatArray, Int) -> Unit) {
@@ -65,18 +99,29 @@ internal class CaptionResampler(private val push: (FloatArray, Int) -> Unit) {
     private var count = 0
     private var weight = 0
     private var sum = 0f
+    private var previousInput = 0f
+    private var previousOutput = 0f
+    private var mix: CaptionMix? = null
+    val mode get() = mix?.mode ?: "pending"
+
+    // First-order 100 Hz high-pass at 16 kHz. Carry filter history across
+    // decoder buffers and reset it with the resampler on a PTS discontinuity.
+    private fun filter(input: Float): Float {
+        val output = 0.98074f * (input - previousInput) + 0.96148f * previousOutput
+        previousInput = input
+        previousOutput = output
+        return output.coerceIn(-1f, 1f)
+    }
 
     fun accept(slot: CaptionPcm.Slot) = accept(slot.bytes, slot.rate, slot.channels, slot.floating)
 
-    fun accept(bytes: ByteBuffer, rate: Int, channels: Int, floating: Boolean) {
+    fun accept(bytes: ByteBuffer, rate: Int, channels: Int, floating: Boolean, mask: Int = 0) {
         require(rate in 8000..384000 && channels in 1..32)
         require(bytes.remaining() % (channels * if (floating) 4 else 2) == 0)
+        val layout = mix?.takeIf { it.channels == channels && it.mask == mask }
+            ?: CaptionMix(channels, mask).also { mix = it }
         while (bytes.hasRemaining()) {
-            var mono = 0f
-            repeat(channels) {
-                mono += if (floating) bytes.float else bytes.short / 32768f
-            }
-            mono = if (mono.isFinite()) (mono / channels).coerceIn(-1f, 1f) else 0f
+            val mono = layout.mono(bytes, floating)
             var left = 16000
             while (left > 0) {
                 val take = minOf(left, rate - weight)
@@ -84,7 +129,7 @@ internal class CaptionResampler(private val push: (FloatArray, Int) -> Unit) {
                 weight += take
                 left -= take
                 if (weight == rate) {
-                    pcm[count++] = sum / weight
+                    pcm[count++] = filter(sum / weight)
                     weight = 0
                     sum = 0f
                     if (count == pcm.size) drain()

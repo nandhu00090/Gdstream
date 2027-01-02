@@ -98,12 +98,16 @@ internal class CaptionQueueReader(private val queue: SampleQueue, private val of
     private val read = data.javaClass.getDeclaredMethod("readData", head.type, Long::class.java,
         ByteArray::class.java, Int::class.java).apply { isAccessible = true }
     private var next = 0
+    private var fromUs: Long? = null
     var exhausted = false
         private set
 
     // Hold Media3's metadata lock for at most one small batch. The loader publishes
     // sample metadata under this lock only after all corresponding bytes are written.
     fun copy(positionUs: Long, periodUs: Long, out: ArrayBlockingQueue<CaptionPacket>): Boolean = synchronized(queue) {
+        // Only skip retained history on initial attachment. Once transcription
+        // starts, never jump past unread syllables while the worker catches up.
+        val start = fromUs ?: (positionUs - 280_000L).also { fromUs = it }
         val firstIndex = queue.firstIndex
         val limit = queue.writeIndex
         val base = first.getInt(queue)
@@ -129,7 +133,7 @@ internal class CaptionQueueReader(private val queue: SampleQueue, private val of
             val i = (base + next - firstIndex) % times.size
             val pts = times[i] + periodUs + offsetUs
             if (pts > positionUs + 30_000_000L || out.remainingCapacity() == 0) return false
-            if (pts >= positionUs - 250_000L && lengths[i] > 0) {
+            if (pts >= start && lengths[i] > 0) {
                 check(bits[i] and (C.BUFFER_FLAG_ENCRYPTED or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA) == 0)
                 val f = format.get(span.invoke(metadata, next)) as Format
                 check(f.drmInitData == null && lengths[i] <= 65536)

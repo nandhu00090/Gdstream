@@ -51,6 +51,25 @@ class CaptionBufferTest {
         queue.release()
     }
 
+    @Test fun playbackCatchingUpDoesNotSkipRetainedPacketsUnderBackpressure() {
+        val queue = SampleQueue.createWithoutDrm(DefaultAllocator(true, 32))
+        queue.format(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build())
+        for (i in 0..2) {
+            queue.sampleData(ParsableByteArray(byteArrayOf(i.toByte())), 1)
+            queue.sampleMetadata(i * 40_000L, C.BUFFER_FLAG_KEY_FRAME, 1, 0, null)
+        }
+        val reader = CaptionQueueReader(queue)
+        val out = ArrayBlockingQueue<CaptionPacket>(1)
+        reader.copy(0, 0, out)
+        assertEquals(0L, out.remove().ptsUs)
+        reader.copy(500_000, 0, out)
+        assertEquals(40_000L, out.remove().ptsUs)
+        reader.copy(540_000, 0, out)
+        assertEquals(80_000L, out.remove().ptsUs)
+        assertEquals(0, queue.readIndex)
+        queue.release()
+    }
+
     @Test fun selectedProgressiveTrackOwnsTheQueue() {
         val periodClass = Class.forName("androidx.media3.exoplayer.source.ProgressiveMediaPeriod")
         val constructor = periodClass.declaredConstructors.single().apply { isAccessible = true }
@@ -87,7 +106,7 @@ class CaptionBufferTest {
         val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
             .setSampleRate(48000).setChannelCount(2).build()
         val stamps = mutableListOf<Long>()
-        CaptionDecoder({ false }) { bytes, ptsUs, rate, channels, floating ->
+        CaptionDecoder({ false }) { bytes, ptsUs, rate, channels, floating, _ ->
             assertEquals(48000, rate)
             assertEquals(2, channels)
             assertFalse(floating)

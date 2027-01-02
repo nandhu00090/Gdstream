@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {X509Certificate} = require('node:crypto');
+const {createHash, X509Certificate} = require('node:crypto');
 const {spawnSync} = require('node:child_process');
 const {parseDocument, visit} = require('yaml');
 
@@ -13,7 +13,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
-  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.3'],
+  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.4'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
 ];
 function lintWorkflow(source, file) {
@@ -95,6 +95,9 @@ test.each(drafts)('the %s job is branch-scoped and uploads only verified APKs to
   const publisher = build.steps.find(step => step.run?.includes('gh release create'));
   expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
   expect(build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['retention-days']).toBe(1);
+  if (job === 'tinyasr') {
+    expect(JSON.stringify(draft)).toContain('scripts/tinyasr-dialogue.patch');
+  }
   expect(draft.if).toBe(`github.ref == 'refs/heads/${branch}'`);
   expect(JSON.stringify(draft)).not.toMatch(/upload-artifact|onyx-releases|RELEASES_REPO_TOKEN|--draft=false|--prerelease=false|gh release (edit|delete)/);
   const steps = draft.steps;
@@ -340,7 +343,10 @@ test.each(['PATH', 'latest', '20.0', 'installed', 'failed'])(
       const script = path.join(dir, 'scripts/build-tinyasr.sh');
       write(script, source);
       const cache = path.join(dir, '.onyx-build/tinyasr');
-      write(path.join(cache, 'revision'), source.match(/^rev=(\w+)/m)[1]);
+      const patch = fs.readFileSync(path.join(root, 'scripts/tinyasr-dialogue.patch'));
+      write(path.join(dir, 'scripts/tinyasr-dialogue.patch'), patch);
+      const sha = createHash('sha256').update(patch).digest('hex');
+      write(path.join(cache, 'revision'), source.match(/^rev=(\w+)/m)[1] + '-' + sha);
       for (const file of ['libtinyasr.a', 'tinyasr.h']) write(path.join(cache, file), 'cached');
       write(path.join(dir, '.cargo/bin/rustup'), '#!/bin/bash\necho "$*"');
       const tools = path.join(dir, 'tools/toolchains/llvm/prebuilt/linux-x86_64/bin');
