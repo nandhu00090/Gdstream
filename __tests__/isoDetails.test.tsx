@@ -3569,7 +3569,8 @@ test('live captions clear the measured Watch Next footer without restarting reco
   const manager = NativeModules.VideoPlayerManager;
   manager.supportsLiveCaptions = true;
   manager.captionModels.mockResolvedValueOnce([{code: 'en', name: 'English', iso3: 'eng', ready: true}]);
-  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska'};
+  const file = {name: 'Example.2009.mkv', id: 'movie', mimeType: 'video/x-matroska',
+    metadata: {tmdbId: 321, title: 'Example', mediaType: 'movie', cast: [{name: 'Alice', character: 'Hagrid'}]}};
   NativeModules.SecurityVault.securePostDirectory.mockResolvedValueOnce(JSON.stringify({data: {files: [file]}}));
   try {
     await mount();
@@ -3605,7 +3606,7 @@ test('live captions clear the measured Watch Next footer without restarting reco
     await Renderer.act(async () => { jest.advanceTimersByTime(250); });
     expect(bottom()).toBe(52);
     expect(manager.setLiveCaptions).toHaveBeenCalledTimes(1);
-    expect(manager.setLiveCaptions).toHaveBeenCalledWith('en', false, expect.any(String));
+    expect(manager.setLiveCaptions).toHaveBeenCalledWith('en', false, expect.any(String), 'Hagrid', 'Alice', 'Example');
   } finally { delete manager.supportsLiveCaptions; }
 }, 20000);
 

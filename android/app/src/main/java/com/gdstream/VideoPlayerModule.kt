@@ -64,8 +64,10 @@ class VideoPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
     fun cancelCaptionDownload() = captions.cancel()
 
     @ReactMethod
-    fun setLiveCaptions(language: String, external: Boolean, token: String) {
-        UiThreadUtil.runOnUiThread { captions.select(language, external, token) }
+    fun setLiveCaptions(language: String, external: Boolean, token: String,
+                        characters: String, actors: String, titles: String) {
+        val hints = CaptionContext(characters, actors, titles)
+        UiThreadUtil.runOnUiThread { captions.select(language, external, token, hints) }
     }
 
     override fun invalidate() {

@@ -28,6 +28,51 @@ class LiveCaptionsTest {
         assertEquals(packs["sr-latn"], packs["ru"])
     }
 
+    @Test fun standaloneEnglishHandlesRegionalAndGenericTagsWithoutReplacingRussian() {
+        val url = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+        val json = """[
+            {"languages":["silero-vad"],"version":10,"model":"${url}silero_vad.onnx.gz"},
+            {"languages":["en-US","en-GB","en-CA","en-AU"],"version":11,"model":"${url}en.tzf.gz"},
+            {"languages":["en","ru","uk"],"version":10,"model":"${url}en-ru-uk.tzf.gz"}
+        ]"""
+        val legacy = resolvePacks(json, 10)
+        val current = resolvePacks(json, 11)
+        assertEquals(legacy["en"], current["ru"])
+        assertEquals(legacy["uk"], current["uk"])
+        assertEquals("en@v11", current.getValue("en").id)
+        assertEquals(current["en-gb"], current["en"])
+        assertEquals(current["en-us"], current["en"])
+        val dir = java.nio.file.Files.createTempDirectory("captions").toFile()
+        try {
+            val shared = legacy.getValue("en")
+            val target = shared.file(dir)
+            target.writeText("test")
+            val task = CaptionDownload()
+            val models = CaptionModels(dir)
+            assertTrue(models.updating(current.getValue("en")))
+            assertNotEquals(target, current.getValue("en").file(dir))
+            assertTrue(shared.verify(target, task))
+            val info = org.json.JSONObject(File(target.path + ".json").readText())
+            assertEquals(shared.url, info.getString("url"))
+            assertEquals(10, info.getInt("version"))
+            assertEquals("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", info.getString("sha256"))
+            assertFalse(current.getValue("en").verify(target, task))
+            target.writeText("oops")
+            assertFalse(shared.verify(target, task))
+            models.clear()
+            assertTrue(dir.listFiles()!!.isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun contextIsOptionalAndUsesStandardUtf8() {
+        assertNull(CaptionContext().roles)
+        val context = CaptionContext("Hagrid\nAlbus", "", "𠮷田")
+        assertEquals(3, context.terms)
+        assertEquals("Hagrid / Albus", String(context.roles!!, Charsets.UTF_8))
+        assertEquals("𠮷田", String(context.names, Charsets.UTF_8))
+        assertNotNull(CaptionContext(titles = "Title").roles)
+    }
+
     @Test fun unpackValidatesGzipAndCancellation() {
         val bytes = ByteArrayOutputStream().also {
             GZIPOutputStream(it).use { gzip -> gzip.write("test".toByteArray()) }

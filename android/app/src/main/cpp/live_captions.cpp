@@ -1,12 +1,22 @@
 #include <jni.h>
 #include <chrono>
 #include <cstring>
+#include <string>
 #include "tinyasr.h"
 
 // The caption worker owns both handles. Never hold a Java array across inference.
 namespace {
 double seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Context comes from Kotlin as standard UTF-8, preserving supplementary characters.
+std::string source(JNIEnv* env, jbyteArray bytes) {
+    auto size = env->GetArrayLength(bytes);
+    if (size <= 0 || size > 4096) return {};
+    std::string text(size, '\0');
+    env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(&text[0]));
+    return text;
 }
 
 // The C API returns borrowed UTF-8, not JNI modified UTF-8.
@@ -36,12 +46,21 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_gdstream_TinyAsr_load(
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_gdstream_TinyAsr_start(
-        JNIEnv* env, jobject, jlong handle, jstring code) {
+        JNIEnv* env, jobject, jlong handle, jstring code,
+        jbyteArray characters, jbyteArray actors, jbyteArray titles) {
     auto lang = env->GetStringUTFChars(code, nullptr);
     if (!lang) return 0;
     auto session = tinyasr_session_new(reinterpret_cast<tinyasr_models*>(handle), lang,
                                        seconds, 1, 1, nullptr, 0);
     env->ReleaseStringUTFChars(code, lang);
+    if (session && characters) {
+        // v11 prioritizes title > caption > description. It promotes the final
+        // search to beam 2 only when a usable context graph was built.
+        const auto roles = source(env, characters);
+        const auto cast = source(env, actors);
+        const auto names = source(env, titles);
+        tinyasr_session_set_context(session, roles.c_str(), cast.c_str(), names.c_str(), 0.0f);
+    }
     return reinterpret_cast<jlong>(session);
 }
 

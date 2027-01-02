@@ -1,5 +1,10 @@
 # Onyx release notes
 
+## [2.0.21-tinyasr.6]
+
+- AI Live Captions now uses TinyASR v11 and offers an in-player update to the standalone English pack.
+- Captions use available TMDB titles, character names and cast credits on device to help recognize proper names.
+
 ## [2.0.21-tinyasr.5]
 
 - AI captions keep more audio around quiet replies and split long dialogue into shorter, capitalized cues.

@@ -69,7 +69,7 @@ Source package: https://deb.debian.org/debian/pool/main/m/mpeg2dec/mpeg2dec_0.5.
 
 ## TinyASR
 
-The arm64 build links [TinyASR](https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31)
+The arm64 build links [TinyASR](https://github.com/dkaraush/tinyasr/tree/1aeee83863b9fd795a8b994965d379735dfdab67)
 under Apache-2.0. The license is in `assets/licenses/TinyASR-Apache-2.0.txt`.
 Run `bash scripts/build-tinyasr.sh` before the Android build on Linux with
 rustup and the Android SDK installed. Speech packs and Silero VAD are downloaded

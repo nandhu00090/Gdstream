@@ -1,6 +1,5 @@
 package com.gdstream
 
-import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -12,7 +11,8 @@ import kotlin.math.abs
 internal class CaptionWorker(
     val owner: Any,
     val external: Boolean,
-    private val files: List<File>,
+    val selection: CaptionSelection,
+    val hints: CaptionContext,
     private val language: String,
     private val emit: (List<CaptionCue>, Boolean) -> Unit
 ) {
@@ -32,12 +32,16 @@ internal class CaptionWorker(
 
     fun run() {
         if (closed) return
-        val models = TinyAsr.load(files[0].path, files[1].path)
+        val models = TinyAsr.load(selection.model.path, selection.vad.path)
         if (models == 0L) {
-            if (!closed) files.forEach { it.delete() }
+            // The C loader reports a single failure for both files.
+            if (!closed) {
+                selection.model.delete()
+                selection.vad.delete()
+            }
             error("Invalid pack")
         }
-        val speech = CaptionSpeech(models, language, { closed }, { throughMs, mode, gap ->
+        val speech = CaptionSpeech(models, language, hints, { closed }, { throughMs, mode, gap ->
             decodedMs = throughMs
             mix = mode
             if (gap) gaps++
@@ -88,6 +92,7 @@ internal class CaptionWorker(
 internal class CaptionSpeech(
     private val models: Long,
     private val language: String,
+    private val hints: CaptionContext,
     private val closed: () -> Boolean,
     private val progress: (Long?, String, Boolean) -> Unit,
     private val emit: (List<CaptionCue>) -> Unit
@@ -112,7 +117,7 @@ internal class CaptionSpeech(
         if (gap) finish()
         if (closed()) return
         if (session == 0L) {
-            session = TinyAsr.start(models, language)
+            session = TinyAsr.start(models, language, hints.roles, hints.cast, hints.names)
             check(session != 0L)
             rate = sampleRate
             originUs = ptsUs ?: 0L

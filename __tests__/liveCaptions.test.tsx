@@ -1,7 +1,7 @@
 import React from 'react';
 import {DeviceEventEmitter, NativeModules, StyleSheet, Text} from 'react-native';
 import Renderer, {act} from 'react-test-renderer';
-import {captionLanguage} from '../src/player/liveCaptions';
+import {captionContext, captionLanguage} from '../src/player/liveCaptions';
 
 const TestButton = ({children}: any) => children;
 const api = {captionModels: jest.fn(), setLiveCaptions: jest.fn(), cancelCaptionDownload: jest.fn()};
@@ -82,5 +82,48 @@ test('only shows timed finals from the current session and keeps HUD placement w
   await send(null);
   expect(displayed()).toBeUndefined();
   await act(async () => tree.unmount());
-  expect(api.setLiveCaptions).toHaveBeenLastCalledWith('', false, token);
+  expect(api.setLiveCaptions).toHaveBeenLastCalledWith('', false, token, '', '', '');
+});
+
+test('biases only matched TMDB names and titles, with bounded clean Unicode context', () => {
+  expect(captionContext({title: 'Local.mkv', cast: 'Unknown'})).toBeUndefined();
+  expect(captionContext({tmdbId: 0, title: 'Unknown'})).toBeUndefined();
+  const cast = [
+    {name: 'Albus', character: '  Hagrid (voice) / Other '},
+    {name: 'Zoë\u0000Saldaña', character: 'ALBUS'},
+    {name: 'https://example.com', character: 'hagrid'},
+    {name: '李明', character: 'Self'},
+  ];
+  expect(captionContext({tmdbId: 21, title: 'A Tale', cast})).toEqual({
+    characters: 'Hagrid\nALBUS', actors: 'Zoë Saldaña\n李明', titles: 'A Tale',
+  });
+  const series = {tmdbId: 12, title: 'The Series', cast: Array.from({length: 20},
+    (_, i) => ({character: 'Role ' + i, name: 'Actor ' + i}))};
+  const episode = captionContext({tmdbId: 99, title: 'Other', cast}, {
+    id: 12, episodeTitle: 'A New Chapter!', series,
+  });
+  expect(episode?.titles).toBe('The Series\nA New Chapter');
+  expect(episode?.characters.split('\n')).toHaveLength(8);
+  expect(episode?.actors.split('\n')).toHaveLength(4);
+  expect(captionContext({tmdbId: 99, title: 'Other'}, {id: 10, series})).toBeUndefined();
+});
+
+test('existing English users see cancellable update progress and start on the new pack', async () => {
+  api.captionModels.mockClear();
+  const select = jest.fn();
+  const old = [{...rows[0], update: true}];
+  const installed = [{...rows[0], ready: true}];
+  let finish!: (result: unknown) => void;
+  api.captionModels.mockResolvedValueOnce(old).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  let tree!: Renderer.ReactTestRenderer;
+  await act(async () => { tree = Renderer.create(<CaptionMenu Button={TestButton} select={select} track={{language: 'eng'}}/>); });
+  await act(async () => { tree.root.findByType(TestButton).props.onPress(); });
+  expect(api.captionModels).toHaveBeenLastCalledWith('install', 'en', expect.any(String));
+  expect(select).not.toHaveBeenCalled();
+  const id = api.captionModels.mock.calls[1][2];
+  await act(async () => { DeviceEventEmitter.emit('CAPTION_PROGRESS', {id, body: '[25,100]'}); });
+  expect(tree.root.findAllByType(Text).some(t => t.props.children.join('').includes('Updating English 25% · Cancel'))).toBe(true);
+  await act(async () => finish(installed));
+  expect(select).toHaveBeenCalledWith('en', true, installed);
+  await act(async () => tree.unmount());
 });

@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, NativeModules, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
-import {captionLanguage, type Language} from './liveCaptions';
+import {type captionContext, captionLanguage, type Language} from './liveCaptions';
 import type {PlayerTrack} from './trackFingerprint';
 
 const api = NativeModules.VideoPlayerManager;
@@ -46,23 +46,24 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
     setBusy('');
     setFailed('');
   };
-  const load = async (action: string) => {
+  const load = async (action: string, target = chosen, follow = !choice): Promise<void> => {
     const id = request.current = String(++sequence);
     setBusy(action);
     setProgress('');
     setFailed('');
     try {
-      const result: Language[] = await api.captionModels(action, chosen?.code || '', id);
+      const result: Language[] = await api.captionModels(action, target?.code || '', id);
       if (request.current !== id) return;
       setRows(result);
       const automatic = captionLanguage(result, track);
-      if (action === 'install' && chosen && result.some(l => l.ready && l.code === chosen.code)) {
-        select(chosen.code, !choice, result);
+      if (action === 'install' && target && result.some(l => l.ready && l.code === target.code)) {
+        select(target.code, follow, result);
       } else if (action === 'list') {
         if (!active && automatic?.ready) select(automatic.code, true, result);
         else {
           choose(active);
           showPicker(!active && !automatic);
+          if (!active && automatic?.update) await load('install', automatic, true);
         }
       }
     } catch {
@@ -93,10 +94,11 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
       expand(!expanded);
     }, !!active)}
     {expanded && <View style={styles.panel}>
-      {busy ? button((busy === 'install' ? 'Downloading ' + progress : 'Preparing…') + ' · Cancel', cancel, false, 'cancel')
+      {busy ? button((busy === 'install' ? (chosen?.update ? 'Updating English ' : 'Downloading ') + progress : 'Preparing…') + ' · Cancel', cancel, false, 'cancel')
         : failed ? button('Couldn’t prepare captions · Retry', () => load(failed))
         : <>
           {chosen && !picker && button(chosen.ready ? 'Use ' + label(chosen) :
+            chosen.update ? 'Update ' + label(chosen) + ' (~34 MiB)' :
             'Download ' + label(chosen) + ' + voice detection (~32–40 MiB)',
             () => chosen.ready ? select(chosen.code, !choice, rows) : load('install'), chosen.code === active)}
           {button(picker ? 'Close languages' : 'Choose language', () => showPicker(!picker))}
@@ -116,9 +118,11 @@ export function CaptionMenu({Button, active, prompt, track, select, disable}: Pr
   </>;
 }
 
-export function LiveCaptionOverlay({code, external, size, bottom, failure}: {
+export function LiveCaptionOverlay({code, external, size, bottom, failure, context}: {
+  context?: ReturnType<typeof captionContext>;
   code: string; external: boolean; size: number; bottom: number; failure: () => void;
 }) {
+  const {characters = '', actors = '', titles = ''} = context || {};
   const [cue, setCue] = useState<string>();
   const {width} = useWindowDimensions();
   const [available, measure] = useState(width);
@@ -140,12 +144,12 @@ export function LiveCaptionOverlay({code, external, size, bottom, failure}: {
         setCue(next.text);
       }
     });
-    api.setLiveCaptions(code, external, token);
+    api.setLiveCaptions(code, external, token, characters, actors, titles);
     return () => {
       listener.remove();
-      api.setLiveCaptions('', false, token);
+      api.setLiveCaptions('', false, token, '', '', '');
     };
-  }, [code, external]);
+  }, [code, external, characters, actors, titles]);
 
   const fontSize = Math.min(size, Math.max(12, available / 12));
   return <View testID="live-captions" pointerEvents="none" style={[styles.overlay, {bottom}]}

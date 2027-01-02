@@ -93,7 +93,7 @@ import {ArtShade, MicroPill, catalogTitle, canPlayFromCatalog} from './src/compo
 import { LoginGate } from './src/auth/LoginGate';
 import DvdSubtitleOverlay from './DvdSubtitleOverlay';
 import {CaptionMenu, LiveCaptionOverlay} from './src/player/LiveCaptionControls';
-import {captionLanguage} from './src/player/liveCaptions';
+import {captionContext, captionLanguage} from './src/player/liveCaptions';
 import { DeviceHdrCaps, StreamHdrFlags, hasHdr10Base, hdrPlaybackRoute } from './hdrRouting';
 import InAppAudioFileBrowser from './InAppAudioFileBrowser';
 import {
@@ -6177,6 +6177,7 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
     const seekSide = portrait && !loading && seekOverlay.visible ? seekOverlay.position : null;
     const quality = realMi?.resolution || playerInfo.resolution;
     const activeEpisode = playingEpisode && episodeMetadata.season(playingEpisode.show, playingEpisode.season)?.episodes[playingEpisode.episode];
+    const captionShow = liveSelected && playingEpisode ? episodeMetadata.series(playingEpisode.show) : undefined;
     const titleDetails = [playerInfo.seasonEpisode, activeEpisode?.episodeTitle,
       (effectiveHasDV || effectiveHasHDR) && (activeHdrMode === 'dv' ? 'Dolby Vision' : 'HDR10')].filter(Boolean).join(' • ');
     const toggleFit = () => {
@@ -6371,6 +6372,11 @@ const AccountLibrary = ({uid, idToken, homeVisible, onLogout, onHomeReady, accou
         {overlaySubtitles && <View pointerEvents="none" testID="subtitle-overlay"
           style={[StyleSheet.absoluteFill, trayOverVideo && {zIndex: 2}]}>
           {liveSelected && <LiveCaptionOverlay code={captionCode} external={isExternalAudioSelected}
+            context={captionContext(playingArt, playingEpisode && {
+              id: playingEpisode.show.tmdbId || captionShow?.id,
+              name: captionShow?.name, episodeTitle: activeEpisode?.episodeTitle,
+              series: metadataMap[playingEpisode.show.title] || seriesArt,
+            })}
             size={subtitleSize} bottom={captionBottom} failure={() => {
               setSelectedText(DISABLED_TRACK);
               Alert.alert('Live captions unavailable', 'Open Subtitles to download the language pack again.');

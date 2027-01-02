@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rev=82df8aaa266baacd80f54f80459028dd24e55b31
+rev=1aeee83863b9fd795a8b994965d379735dfdab67
 patch="$PWD/scripts/tinyasr-dialogue.patch"
 revision="$rev-$(sha256sum "$patch" | cut -d' ' -f1)"
 rust=1.93.0
@@ -68,11 +68,13 @@ if [[ ! -s "$out/libtinyasr.a" || ! -s "$out/tinyasr.h" || "$(cat "$out/revision
   git -C "$src" checkout "$rev" -- Cargo.toml include src
   # The pinned C API does not expose Silero thresholds or endpoint controls.
   git -C "$src" apply "$patch"
-  rustup run "$rust" cargo test --offline --manifest-path "$src/Cargo.toml" --lib --features c-api dialogue_tests
+  rustup run "$rust" cargo test --offline --manifest-path "$src/Cargo.toml" --lib --features c-api
   rustup run "$rust" cargo build --offline --manifest-path "$src/Cargo.toml" --lib --release --features c-api --target "$target"
   cp "$src/target/$target/release/libtinyasr.a" "$src/include/tinyasr.h" "$out/"
   echo "$revision" > "$out/revision"
 fi
 "$tools/llvm-nm" --defined-only "$out/libtinyasr.a" > "$out/symbols"
 grep -q ' T tinyasr_session_push$' "$out/symbols"
+grep -q ' T tinyasr_session_set_context$' "$out/symbols"
+grep -q 'void tinyasr_session_set_context(' "$out/tinyasr.h"
 rm "$out/symbols"

@@ -47,6 +47,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
     private val tick = Runnable { present() }
     private var audio: Any? = null
     private var language = ""
+    private var contextHints = CaptionContext()
     private var external = false
     private var token = ""
 
@@ -71,15 +72,18 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
                     emit("CAPTION_PROGRESS", id, "[$received,$total]")
                 }
                 task.checkActive()
+                val ready = models.ready(task)
+                task.checkActive()
                 val rows = Arguments.createArray()
-                for (key in catalog.keys) {
+                for ((key, pack) in catalog) {
                     if (key == VAD) continue
                     val locale = Locale.forLanguageTag(key.substringBefore('-'))
                     rows.pushMap(Arguments.createMap().apply {
                         putString("code", key)
                         putString("name", locale.getDisplayLanguage(Locale.ENGLISH))
                         putString("iso3", runCatching { locale.isO3Language }.getOrDefault(""))
-                        putBoolean("ready", models.files(key).all { it.isFile })
+                        putBoolean("ready", pack in ready && catalog[VAD] in ready)
+                        putBoolean("update", pack !in ready && models.updating(pack))
                     })
                 }
                 promise.resolve(rows)
@@ -109,8 +113,9 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         audio = null
     }
 
-    fun select(code: String, sidecar: Boolean, id: String) {
+    fun select(code: String, sidecar: Boolean, id: String, hints: CaptionContext) {
         stop()
+        contextHints = hints
         language = code
         external = sidecar
         token = id
@@ -193,6 +198,7 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
             if (worker != null && DebugLogger.isEnabled()) {
                 val lead = worker.decodedMs?.minus(position) ?: 0L
                 DebugLogger.logDeferred("TINYASR_STATS",
+                    "model=${worker.selection.id} biasedTerms=${worker.hints.terms} " +
                     "mix=${worker.mix} leadMs=$lead bufferMs=${source.bufferedPosition - position} " +
                     "finalized=${timeline.finalized} late=${timeline.late} dropped=${timeline.dropped} " +
                     "gaps=${worker.gaps} fallback=${worker.fallback}")
@@ -223,14 +229,14 @@ internal class LiveCaptions(private val context: ReactApplicationContext) : Play
         }
         if (CaptionTap.active != null) return
         val id = token
-        val files = runCatching { models.files(language) }.getOrNull()
-        if (files == null) {
+        val selection = runCatching { models.selection(language) }.getOrNull()
+        if (selection == null) {
             language = ""
             emit("CAPTION_EVENTS", id, "error")
             return
         }
         lateinit var worker: CaptionWorker
-        worker = CaptionWorker(view, external, files, language) { cues, live ->
+        worker = CaptionWorker(view, external, selection, contextHints, language) { cues, live ->
             UiThreadUtil.runOnUiThread {
                 if (CaptionTap.active === worker) {
                     if (cues.isEmpty()) timeline.flushLive()

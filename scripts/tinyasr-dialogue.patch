@@ -1,5 +1,5 @@
 diff --git a/src/session.rs b/src/session.rs
-index 9d76ecc..e034c73 100644
+index 0a14632..d362987 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -9,4 +9,5 @@
@@ -8,21 +8,21 @@ index 9d76ecc..e034c73 100644
 +use alloc::collections::VecDeque;
  use alloc::string::String;
  use alloc::vec;
-@@ -78,4 +79,6 @@ pub struct Session<'m> {
-     full_dirty: bool,
+@@ -79,4 +80,6 @@ pub struct Session<'m> {
+     open_greedy: bool, // true when `open` came from a low_cpu pass (beam < opt.beam or skipped ctx_graph)
      quiet: i64,
 +    pre_roll: VecDeque<f32>,
 +    last_voice: i64,
      vbuf: Vec<f32>,
      vst: VadState,
-@@ -130,4 +133,6 @@ impl<'m> Session<'m> {
-             full_dirty: false,
+@@ -134,4 +137,6 @@ impl<'m> Session<'m> {
+             open_greedy: false,
              quiet: 0,
 +            pre_roll: VecDeque::with_capacity(PRE_ROLL),
 +            last_voice: 0,
              vbuf: Vec::new(),
              vst: VadState::new(),
-@@ -214,4 +219,22 @@ impl<'m> Session<'m> {
+@@ -225,4 +230,23 @@ impl<'m> Session<'m> {
              self.frame(&rest);
          }
 +        // A final short reply may still be in Silero's pending samples.
@@ -32,6 +32,7 @@ index 9d76ecc..e034c73 100644
 +            for _ in 0..PRE_ROLL.div_ceil(CHUNK) {
 +                let p = self.m.vad.chunk(&mut self.vst, &self.vbuf);
 +                if p > dialogue_on(self.m.asr.vad_on, self.m.asr.vad_off) {
++                    self.spoke = true;
 +                    self.aud0 = self.pos - self.pre_roll.len() as i64;
 +                    self.open0 = self.aud0;
 +                    self.turn0 = self.aud0;
@@ -45,36 +46,40 @@ index 9d76ecc..e034c73 100644
 +        }
          self.finished = true;
          if !self.skip_stream {
-@@ -251,5 +274,12 @@ impl<'m> Session<'m> {
-         let mut ws: Vec<W> = ws.iter().zip(texts).map(|(w, text)| W { w: text, ..w.clone() }).collect();
+@@ -263,5 +287,13 @@ impl<'m> Session<'m> {
          ws = units(ws, self.m.asr.langs[self.lang].units);
--        let sp = spans(&ws, from, |f| usize::try_from(f - f0).ok().and_then(|i| self.vf.get(i).copied()));
+         // a word may stay on screen longer than its audio is kept: the frames dropped were quiet
+-        let sp = spans(&ws, from, |f| if f < f0 { Some(false) } else { self.vf.get((f - f0) as usize).copied() });
 +        // Allow 200 ms on either side of a Silero decision for soft
 +        // starts and endings. Keep the actual flags for decoder padding.
 +        let margin = if self.opt.low_cpu { (SHORT_SPEECH / FR) as usize } else { 0 };
 +        let sp = spans(&ws, from, |f| {
-+            let i = usize::try_from(f - f0).ok()?;
++            if f < f0 { return Some(false); }
++            let i = (f - f0) as usize;
 +            self.vf.get(i)?;
 +            Some(self.vf[i.saturating_sub(margin)..(i + margin + 1).min(self.vf.len())].contains(&true))
 +        });
          ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
      }
-@@ -361,8 +391,8 @@ impl<'m> Session<'m> {
+@@ -396,5 +428,5 @@ impl<'m> Session<'m> {
          let a = self.aud0.max(self.open0 - self.ctx_len) / FR;
          let b = self.pos / FR; // frames (cuts and the buffer are frame aligned)
 -        if b * FR - self.open0 < SR / 5 {
 +        if b * FR - self.open0 < SHORT_SPEECH {
              return;
          }
+@@ -407,5 +439,5 @@ impl<'m> Session<'m> {
+             return;
+         }
 -        let (x, map) = {
 +        let (mut x, map) = {
              let (fr, v) = self.frames(a, b);
              compress(fr, v, a)
-@@ -376,5 +406,19 @@ impl<'m> Session<'m> {
-         // in low_cpu mode, mid-sentence live refreshes use greedy (beam 1), while sentence-end / finish use opt.beam
-         let beam = if self.opt.low_cpu && !final_pass { 1 } else { self.opt.beam };
--        let tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
-+        let mut tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
+@@ -421,5 +453,19 @@ impl<'m> Session<'m> {
+         let (beam, use_ctx) = redecode_mode(self.opt.low_cpu, final_pass, self.opt.beam, self.ctx_graph.is_some());
+         let ctx = if use_ctx { self.ctx_graph.as_ref() } else { None };
+-        let tk = self.m.asr.full(&x, self.lang, beam, true, ctx);
++        let mut tk = self.m.asr.full(&x, self.lang, beam, true, ctx);
 +        // Some brief replies decode blank with a long quiet tail. Retry once
 +        // with a different amount of synthetic padding, keeping the real
 +        // samples, VAD flags and original frame map intact.
@@ -87,11 +92,11 @@ index 9d76ecc..e034c73 100644
 +            } else {
 +                x.truncate(x.len() - pad);
 +            }
-+            tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
++            tk = self.m.asr.full(&x, self.lang, beam, true, ctx);
 +        }
          let secs = match (t0, self.now()) {
              (Some(a), Some(b)) => b - a,
-@@ -541,4 +585,7 @@ impl<'m> Session<'m> {
+@@ -737,4 +783,7 @@ impl<'m> Session<'m> {
          let mut f = vec![0.0; FR as usize];
          f[..fr.len()].copy_from_slice(fr);
 +        if self.opt.low_cpu {
@@ -99,7 +104,7 @@ index 9d76ecc..e034c73 100644
 +        }
          self.aud.extend_from_slice(&f);
          self.pos += FR;
-@@ -859,2 +906,141 @@ mod tests {
+@@ -1643,2 +1692,141 @@ mod tests {
      }
  }
 +
@@ -185,12 +190,12 @@ index 9d76ecc..e034c73 100644
 +        } else if self.pos - self.turn0 >= WINDOW {
 +            self.redecode(true);
 +            if let Some((n, cut)) = dialogue_cut(&self.open, &self.aud, self.aud0, self.pos) {
-+                self.freeze(n, cut, SR);
++                self.freeze(n, cut, SR, Some(false), true, false);
 +                self.turn0 = self.open0;
 +                return;
 +            }
 +            // A single long word or untranscribable sound must not stall the stream.
-+            self.freeze(self.open.len(), self.pos, 0);
++            self.freeze(self.open.len(), self.pos, 0, Some(false), true, false);
 +            self.spoke = false;
 +        } else {
 +            return;

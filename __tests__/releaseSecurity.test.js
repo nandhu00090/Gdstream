@@ -13,7 +13,7 @@ const read = file => fs.readFileSync(path.join(workflows, file), 'utf8');
 
 const drafts = [
   ['trailer', 'feat/portrait-trailer', 'v2.0.18-trailer.13'],
-  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.5'],
+  ['tinyasr', 'feat/tinyasr-live-captions', 'v2.0.21-tinyasr.6'],
   ['motion', 'feat/open-ui-motion', 'v2.0.19-motion.20'],
 ];
 function lintWorkflow(source, file) {
@@ -347,10 +347,11 @@ test.each(['PATH', 'latest', '20.0', 'installed', 'failed'])(
       write(path.join(dir, 'scripts/tinyasr-dialogue.patch'), patch);
       const sha = createHash('sha256').update(patch).digest('hex');
       write(path.join(cache, 'revision'), source.match(/^rev=(\w+)/m)[1] + '-' + sha);
-      for (const file of ['libtinyasr.a', 'tinyasr.h']) write(path.join(cache, file), 'cached');
+      write(path.join(cache, 'libtinyasr.a'), 'cached');
+      write(path.join(cache, 'tinyasr.h'), 'void tinyasr_session_set_context(...);');
       write(path.join(dir, '.cargo/bin/rustup'), '#!/bin/bash\necho "$*"');
       const tools = path.join(dir, 'tools/toolchains/llvm/prebuilt/linux-x86_64/bin');
-      write(path.join(tools, 'llvm-nm'), '#!/bin/bash\necho "0000 T tinyasr_session_push"');
+      write(path.join(tools, 'llvm-nm'), '#!/bin/bash\necho "0000 T tinyasr_session_push"\necho "0000 T tinyasr_session_set_context"');
       write(path.join(tools, 'aarch64-linux-android24-clang'), '#!/bin/bash\nexit 1');
       const install = [
         '#!/bin/bash', 'set -eu', 'read -r answer', '[[ "$answer" == y ]]',
